@@ -1660,10 +1660,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&Name=EvidenceRecordID"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T16:12:46.885Z",
-            "checksum": "9530d2ffa1c0eb13f8e45e367bf944ec38a78fdbbebface03474dff207084918"
           }
         }
       ]
@@ -1687,10 +1683,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T16:12:46.900Z",
-            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
           }
         }
       ]

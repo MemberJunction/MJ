@@ -14,10 +14,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
-    },
-    "sync": {
-      "lastModified": "2026-12-03T22:29:12.362Z",
-      "checksum": "f21d533a7cc38f6730f6bfc6647f2052630cb2a72da1f10701ebf857ca412672"
     }
   },
   {

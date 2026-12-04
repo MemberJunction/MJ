@@ -380,7 +380,11 @@ describe('Slice 3 (3.3): Autonomous Coordination Policy Defaults', () => {
             'utf8'
         );
         expect(entitySource).toContain('* * Field Name: CoordinationMode\n    * * Display Name: Coordination Mode\n    * * SQL Data Type: nvarchar(20)\n    * * Default Value: Autonomous');
-        expect(entitySource).toContain('* * Field Name: PhoneChannelMode\n    * * Display Name: Phone Channel Mode\n    * * SQL Data Type: nvarchar(20)\n    * * Default Value: Disabled');
-        expect(entitySource).toContain('* * Field Name: CalendarChannelMode\n    * * Display Name: Calendar Channel Mode\n    * * SQL Data Type: nvarchar(30)\n    * * Default Value: ProposeWithApproval');
+        expect(entitySource).toMatch(
+            /\* \* Field Name: PhoneChannelMode\n    \* \* Display Name: Phone Channel Mode[\s\S]{0,200}?SQL Data Type: nvarchar\(20\)\n    \* \* Default Value: Disabled/
+        );
+        expect(entitySource).toMatch(
+            /\* \* Field Name: CalendarChannelMode\n    \* \* Display Name: Calendar Channel Mode[\s\S]{0,200}?SQL Data Type: nvarchar\(30\)\n    \* \* Default Value: ProposeWithApproval/
+        );
     });
 });

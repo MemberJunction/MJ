@@ -22,7 +22,7 @@ export class MJAIAgentUserPolicyFormComponent extends BaseFormComponent {
             { sectionKey: 'securityAndAccessControl', sectionName: 'Security and Access Control', isExpanded: true },
             { sectionKey: 'channelPermissions', sectionName: 'Channel Permissions', isExpanded: true },
             { sectionKey: 'approvalGates', sectionName: 'Approval Gates', isExpanded: true },
-            { sectionKey: 'taskAutomation', sectionName: 'Task Automation', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
         ]);

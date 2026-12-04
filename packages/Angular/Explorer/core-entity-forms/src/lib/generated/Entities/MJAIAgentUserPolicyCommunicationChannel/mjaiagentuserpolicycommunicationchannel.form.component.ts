@@ -15,8 +15,7 @@ export class MJAIAgentUserPolicyCommunicationChannelFormComponent extends BaseFo
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'channelConfiguration', sectionName: 'Channel Configuration', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

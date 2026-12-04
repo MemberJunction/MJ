@@ -28,7 +28,6 @@ const OWNER_ONLY_RATING_FIELDS = ['UserRating', 'UserFeedback'];
  * A `NULL` `SourceTypeID` on `MJ: Conversation Details` represents an ordinary interactive chat turn.
  */
 export const CONVERSATION_DETAIL_SOURCE_TYPE_IDS = {
-    CHAT: '5FD7AA65-8663-4BF3-837E-296422CD27BF',
     ROUTINE: '57E5448E-6623-44A7-AB09-18C7F2A6E0E9',
     WAKE: '605913EF-0391-4D41-B313-FA2A7FEC74A3',
     EMAIL: 'FCB64010-FC1F-49EA-9743-C4058EE3715F',
@@ -264,17 +263,19 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         // the conversation or hold a grant on it: some server paths elevate an anonymous visitor to the system user
         // (MJ#4791), and this gate is what keeps those paths out of other people's conversations.
         const isSystemUser = WellKnownUserSource.Instance.IsSystemUser(user);
-        const canWriteProvenance = isSystemUser || this.serverProvenance || this.serverAuthoredReply;
-        const variableGated = [
-            ...(isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS),
-            ...(canWriteProvenance ? [] : PROVENANCE_FIELDS),
-        ];
+        const variableGated = isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS;
         const touchesReply = isReplyRole(this.Role) || isReplyRole(this.originalFieldText('Role'));
         if (operation === 'save' && this.fieldSetByTransactionVariable(touchesReply && !this.serverAuthoredReply ? [...variableGated, ...REPLY_FIELDS] : variableGated)) {
             // A transaction variable sets its field after this check has passed, at submit, to any value an earlier
             // item in the group produced: a message would be checked as one row, author or conversation and saved as
             // another, and an unmarked save could rewrite what an agent's reply says.
             this.recordDenied('A conversation message cannot take its values from a transaction variable.', resultType);
+            return false;
+        }
+
+        const provRefusal = this.evaluateProvenanceRefusal(operation, isSystemUser);
+        if (provRefusal) {
+            this.recordDenied(provRefusal, resultType);
             return false;
         }
 
@@ -285,12 +286,6 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         // creates qualify: updating or deleting an existing message keeps the checks below.
         if (resultType === 'create' && this.CloneContext) {
             return true;
-        }
-
-        const provRefusal = this.provenanceRefusal(operation, canWriteProvenance);
-        if (provRefusal) {
-            this.recordDenied(provRefusal, resultType);
-            return false;
         }
 
         try {
@@ -343,11 +338,22 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
     }
 
     /**
-     * Prevents non-system / unmarked client calls from forging or mutating server-set turn provenance
-     * (`SourceTypeID`, `SourceEntityID`, `SourceRecordID`). NULL `SourceTypeID` denotes an ordinary chat turn.
+     * Single canonical server-set turn provenance guard shared by both the standard save path and
+     * {@link MJConversationDetailEntityServer}'s pluggable write-permission path.
+     *
+     * Prevents non-system / unmarked client calls from forging or mutating `SourceTypeID`,
+     * `SourceEntityID`, or `SourceRecordID` directly or through a transaction variable.
+     * `NULL` `SourceTypeID` denotes an ordinary interactive chat turn.
      */
-    private provenanceRefusal(operation: 'save' | 'delete', canWriteProvenance: boolean): string | null {
+    protected evaluateProvenanceRefusal(operation: 'save' | 'delete', isSystemUser: boolean): string | null {
+        const canWriteProvenance = isSystemUser || this.serverProvenance || this.serverAuthoredReply;
         if (operation === 'delete' || canWriteProvenance) {
+            return null;
+        }
+        if (this.fieldSetByTransactionVariable(PROVENANCE_FIELDS)) {
+            return 'A conversation message cannot take its values from a transaction variable.';
+        }
+        if (!this.IsSaved && this.CloneContext) {
             return null;
         }
         if (!this.IsSaved) {

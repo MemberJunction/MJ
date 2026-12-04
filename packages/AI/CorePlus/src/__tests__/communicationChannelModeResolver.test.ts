@@ -3,9 +3,11 @@ import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     LEGACY_CALENDAR_CHANNEL_MODE_MAP,
     LEGACY_EMAIL_CHANNEL_MODE_MAP,
+    LEGACY_EMAIL_CHANNEL_POLICY_MAP,
     LEGACY_MESSAGING_CHANNEL_MODE_MAP,
     LEGACY_PHONE_CHANNEL_MODE_MAP,
     ResolveEffectiveCommunicationChannelMode,
+    ResolveEffectiveCommunicationChannelPolicy,
     type CommunicationChannelPolicyRow,
     type LegacyPolicyChannelColumns,
 } from '../AgentUserPolicyEngine';
@@ -82,7 +84,7 @@ describe('ResolveEffectiveCommunicationChannelMode', () => {
         ).toBe('Disabled');
     });
 
-    it('maps every legacy EmailChannelMode value accurately', () => {
+    it('maps every legacy EmailChannelMode value accurately and preserves replyIdentity in Settings', () => {
         expect(LEGACY_EMAIL_CHANNEL_MODE_MAP).toEqual({
             Disabled: 'Disabled',
             ReadOnly: 'Receive Only',
@@ -90,15 +92,68 @@ describe('ResolveEffectiveCommunicationChannelMode', () => {
             SendAsAgent: 'Reply Autonomous',
             SendAsUser: 'Reply Autonomous',
         });
-        for (const [legacy, expected] of Object.entries(LEGACY_EMAIL_CHANNEL_MODE_MAP)) {
+        expect(LEGACY_EMAIL_CHANNEL_POLICY_MAP).toEqual({
+            Disabled: { Mode: 'Disabled', Settings: null },
+            ReadOnly: { Mode: 'Receive Only', Settings: null },
+            DraftOnly: { Mode: 'Draft Only', Settings: null },
+            SendAsAgent: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'Agent' } },
+            SendAsUser: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'User' } },
+        });
+        for (const [legacy, expected] of Object.entries(LEGACY_EMAIL_CHANNEL_POLICY_MAP)) {
+            const resolved = ResolveEffectiveCommunicationChannelPolicy(
+                { EmailChannelMode: legacy as LegacyPolicyChannelColumns['EmailChannelMode'] },
+                [],
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL
+            );
+            expect(resolved).toEqual(expected);
             expect(
                 ResolveEffectiveCommunicationChannelMode(
                     { EmailChannelMode: legacy as LegacyPolicyChannelColumns['EmailChannelMode'] },
                     [],
                     COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL
                 )
-            ).toBe(expected);
+            ).toBe(expected.Mode);
         }
+    });
+
+    it('parses SettingsJSON from normalized rows and ignores malformed JSON safely', () => {
+        const rows: CommunicationChannelPolicyRow[] = [
+            {
+                CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                CommunicationProviderID: null,
+                Mode: 'Reply Autonomous',
+                SettingsJSON: JSON.stringify({ replyIdentity: 'User', maxDailyOutboundCount: 25 }),
+            },
+            {
+                CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                CommunicationProviderID: PROVIDER_GMAIL,
+                Mode: 'Reply Autonomous',
+                SettingsJSON: '{invalid-json',
+            },
+        ];
+
+        expect(
+            ResolveEffectiveCommunicationChannelPolicy(
+                { EmailChannelMode: 'SendAsAgent' },
+                rows,
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL
+            )
+        ).toEqual({
+            Mode: 'Reply Autonomous',
+            Settings: { replyIdentity: 'User', maxDailyOutboundCount: 25 },
+        });
+
+        expect(
+            ResolveEffectiveCommunicationChannelPolicy(
+                { EmailChannelMode: 'SendAsAgent' },
+                rows,
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                PROVIDER_GMAIL
+            )
+        ).toEqual({
+            Mode: 'Reply Autonomous',
+            Settings: null,
+        });
     });
 
     it('maps every legacy PhoneChannelMode value accurately', () => {

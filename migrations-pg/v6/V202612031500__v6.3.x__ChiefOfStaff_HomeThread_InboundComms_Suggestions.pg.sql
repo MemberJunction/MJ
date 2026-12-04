@@ -60,8 +60,6 @@ CREATE UNIQUE INDEX "UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider" ON __
 WHERE
   NOT "CommunicationProviderID" IS NULL;
 
-CREATE INDEX "IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID" ON __mj."AIAgentUserPolicyCommunicationChannel"("AgentUserPolicyID");
-
 /* ----------------------------------------------------------------------------- */ /* 3. ConversationDetailSourceType (§6.1 Metadata-Seeded Turn Source Lookup) */ /* ----------------------------------------------------------------------------- */
 CREATE TABLE __mj."ConversationDetailSourceType" (
   "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
@@ -185,6 +183,10 @@ CREATE TABLE __mj."CommunicationSubscription" (
 
 CREATE INDEX "IDX_CommunicationSubscription_Status_ExpiresAt" ON __mj."CommunicationSubscription"("Status", "ExpiresAt");
 
+CREATE UNIQUE INDEX "UX_CommunicationSubscription_Active_Mailbox" ON __mj."CommunicationSubscription"("CommunicationProviderID", "BaseMessageTypeID", "AddressOrMailbox") NULLS NOT DISTINCT
+WHERE
+  "Status" <> 'Disabled' AND "Status" <> 'Expired';
+
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."HomeConversationID" IS 'Pointer to the user''s designated home conversation with this agent where chats, routines, wakes, and inbound messages land.';
 
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."AutoApplyOwnTaskSuggestions" IS 'When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user''s own tasks; defaults to 0 (ask first).';
@@ -211,7 +213,7 @@ COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."SettingsJSON" IS
 
 COMMENT ON TABLE __mj."ConversationDetailSourceType" IS 'Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.';
 
-COMMENT ON COLUMN __mj."ConversationDetailSourceType"."Name" IS 'Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).';
+COMMENT ON COLUMN __mj."ConversationDetailSourceType"."Name" IS 'Unique human-readable name for the non-chat conversation detail source type (e.g. Routine, Wake, Email, SMS; NULL SourceTypeID represents an ordinary interactive chat turn).';
 
 COMMENT ON COLUMN __mj."ConversationDetailSourceType"."Description" IS 'Description of when this source type is stamped on a conversation turn.';
 
@@ -10391,6 +10393,18 @@ BEGIN
     LOOP
         -- Update related record to set FK to NULL
         UPDATE "__mj"."AIResultCache"
+        SET "PromptRunID" = NULL
+        WHERE "ID" = v_rec."ID";
+    END LOOP;
+
+        -- Cascade: Set MJ: Agent Decision Logs.PromptRunID to NULL
+    FOR v_rec IN
+        SELECT "ID"
+        FROM "__mj"."AgentDecisionLog"
+        WHERE "PromptRunID" = p_id
+    LOOP
+        -- Update related record to set FK to NULL
+        UPDATE "__mj"."AgentDecisionLog"
         SET "PromptRunID" = NULL
         WHERE "ID" = v_rec."ID";
     END LOOP;

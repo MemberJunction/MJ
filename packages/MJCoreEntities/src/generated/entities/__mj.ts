@@ -16896,7 +16896,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
 
     /**
     * * Field Name: AutoApplyOwnTaskSuggestions
-    * * Display Name: Auto-Apply Own Task Suggestions
+    * * Display Name: Auto Apply Own Task Suggestions
     * * SQL Data Type: bit
     * * Default Value: 0
     * * Description: When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first).
@@ -16910,7 +16910,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
 
     /**
     * * Field Name: AutoApplyConfidenceThreshold
-    * * Display Name: Auto-Apply Confidence Threshold
+    * * Display Name: Auto Apply Confidence Threshold
     * * SQL Data Type: decimal(5, 4)
     * * Description: Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.
     */
@@ -16923,7 +16923,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
 
     /**
     * * Field Name: AutoApplyAllowedChangeTypes
-    * * Display Name: Auto-Apply Allowed Change Types
+    * * Display Name: Auto Apply Allowed Change Types
     * * SQL Data Type: nvarchar(MAX)
     * * JSON Type: Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>
     * * Description: JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user's own tasks.
@@ -17034,8 +17034,11 @@ export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyC
     /** Optional maximum outbound messages per rolling 24-hour period before requiring approval. */
     maxDailyOutboundCount?: number;
 
-    /** When true, outbound messages on this channel send on behalf of the agent identity rather than the user identity. */
-    sendAsAgentIdentity?: boolean;
+    /**
+     * Outbound reply identity for channels that distinguish between sending on behalf of the agent
+     * versus sending as the owning user (e.g. legacy EmailChannelMode SendAsAgent vs SendAsUser).
+     */
+    replyIdentity?: 'Agent' | 'User';
 
     /** Optional provider-specific non-secret channel toggles. */
     channelOptions?: Record<string, string | number | boolean | null>;
@@ -17086,7 +17089,7 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
 
     /**
     * * Field Name: AgentUserPolicyID
-    * * Display Name: Agent User Policy
+    * * Display Name: Agent User Policy ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)
     * * Description: Parent AI Agent User Policy that owns this channel configuration.
@@ -17100,7 +17103,7 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
 
     /**
     * * Field Name: CommunicationBaseMessageTypeID
-    * * Display Name: Communication Base Message Type
+    * * Display Name: Communication Base Message Type ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
     * * Description: MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.
@@ -17114,7 +17117,7 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
 
     /**
     * * Field Name: CommunicationProviderID
-    * * Display Name: Communication Provider
+    * * Display Name: Communication Provider ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
     * * Description: Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.
@@ -17198,7 +17201,7 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
 
     /**
     * * Field Name: CommunicationBaseMessageType
-    * * Display Name: Base Message Type Name
+    * * Display Name: Communication Base Message Type
     * * SQL Data Type: nvarchar(100)
     */
     get CommunicationBaseMessageType(): string | null {
@@ -17207,7 +17210,7 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
 
     /**
     * * Field Name: CommunicationProvider
-    * * Display Name: Provider Name
+    * * Display Name: Communication Provider
     * * SQL Data Type: nvarchar(255)
     */
     get CommunicationProvider(): string | null {
@@ -51136,7 +51139,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: CommunicationProviderID
-    * * Display Name: Communication Provider
+    * * Display Name: Communication Provider ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
     * * Description: CommunicationProvider handling inbound delivery and subscription renewal.
@@ -51150,7 +51153,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: CredentialID
-    * * Display Name: Credential
+    * * Display Name: Credential ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
     * * Description: Optional Credential used to authenticate subscription creation, renewal, and webhook verification.
@@ -51164,7 +51167,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: BaseMessageTypeID
-    * * Display Name: Base Message Type
+    * * Display Name: Base Message Type ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
     * * Description: Base message type (e.g. Email, SMS) covered by this inbound subscription.
@@ -51353,7 +51356,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: CommunicationProvider
-    * * Display Name: Communication Provider Name
+    * * Display Name: Communication Provider
     * * SQL Data Type: nvarchar(255)
     */
     get CommunicationProvider(): string | null {
@@ -51362,7 +51365,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: Credential
-    * * Display Name: Credential Name
+    * * Display Name: Credential
     * * SQL Data Type: nvarchar(200)
     */
     get Credential(): string | null {
@@ -51371,7 +51374,7 @@ export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicatio
 
     /**
     * * Field Name: BaseMessageType
-    * * Display Name: Base Message Type Name
+    * * Display Name: Base Message Type
     * * SQL Data Type: nvarchar(100)
     */
     get BaseMessageType(): string | null {
@@ -62592,7 +62595,7 @@ export class MJConversationDetailSourceTypeEntity extends BaseEntity<MJConversat
     * * Field Name: Name
     * * Display Name: Name
     * * SQL Data Type: nvarchar(100)
-    * * Description: Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).
+    * * Description: Unique human-readable name for the non-chat conversation detail source type (e.g. Routine, Wake, Email, SMS; NULL SourceTypeID represents an ordinary interactive chat turn).
     */
     get Name(): string {
         return this.Get('Name');
@@ -63244,7 +63247,7 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
 
     /**
     * * Field Name: SourceTypeID
-    * * Display Name: Source Type
+    * * Display Name: Source Type ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Conversation Detail Source Types (vwConversationDetailSourceTypes.ID)
     * * Description: Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.
@@ -63258,7 +63261,7 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
 
     /**
     * * Field Name: SourceEntityID
-    * * Display Name: Source Entity
+    * * Display Name: Source Entity ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
     * * Description: Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.
@@ -84276,7 +84279,7 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
 
     /**
     * * Field Name: EvidenceEntityID
-    * * Display Name: Evidence Entity
+    * * Display Name: Evidence Entity ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
     * * Description: Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.

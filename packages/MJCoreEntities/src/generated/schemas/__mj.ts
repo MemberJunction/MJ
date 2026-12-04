@@ -5462,18 +5462,18 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Description: Pointer to the user's designated home conversation with this agent where chats, routines, wakes, and inbound messages land.`),
     AutoApplyOwnTaskSuggestions: z.boolean().describe(`
         * * Field Name: AutoApplyOwnTaskSuggestions
-        * * Display Name: Auto-Apply Own Task Suggestions
+        * * Display Name: Auto Apply Own Task Suggestions
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first).`),
     AutoApplyConfidenceThreshold: z.number().nullable().describe(`
         * * Field Name: AutoApplyConfidenceThreshold
-        * * Display Name: Auto-Apply Confidence Threshold
+        * * Display Name: Auto Apply Confidence Threshold
         * * SQL Data Type: decimal(5, 4)
         * * Description: Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.`),
     AutoApplyAllowedChangeTypes: z.any().nullable().describe(`
         * * Field Name: AutoApplyAllowedChangeTypes
-        * * Display Name: Auto-Apply Allowed Change Types
+        * * Display Name: Auto Apply Allowed Change Types
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>
         * * Description: JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user's own tasks.`),
@@ -5520,19 +5520,19 @@ export const MJAIAgentUserPolicyCommunicationChannelSchema = z.object({
         * * Default Value: newsequentialid()`),
     AgentUserPolicyID: z.string().describe(`
         * * Field Name: AgentUserPolicyID
-        * * Display Name: Agent User Policy
+        * * Display Name: Agent User Policy ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)
         * * Description: Parent AI Agent User Policy that owns this channel configuration.`),
     CommunicationBaseMessageTypeID: z.string().describe(`
         * * Field Name: CommunicationBaseMessageTypeID
-        * * Display Name: Communication Base Message Type
+        * * Display Name: Communication Base Message Type ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
         * * Description: MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.`),
     CommunicationProviderID: z.string().nullable().describe(`
         * * Field Name: CommunicationProviderID
-        * * Display Name: Communication Provider
+        * * Display Name: Communication Provider ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
         * * Description: Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.`),
@@ -5567,11 +5567,11 @@ export const MJAIAgentUserPolicyCommunicationChannelSchema = z.object({
         * * Default Value: getutcdate()`),
     CommunicationBaseMessageType: z.string().nullable().describe(`
         * * Field Name: CommunicationBaseMessageType
-        * * Display Name: Base Message Type Name
+        * * Display Name: Communication Base Message Type
         * * SQL Data Type: nvarchar(100)`),
     CommunicationProvider: z.string().nullable().describe(`
         * * Field Name: CommunicationProvider
-        * * Display Name: Provider Name
+        * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -16516,19 +16516,19 @@ export const MJCommunicationSubscriptionSchema = z.object({
         * * Default Value: newsequentialid()`),
     CommunicationProviderID: z.string().describe(`
         * * Field Name: CommunicationProviderID
-        * * Display Name: Communication Provider
+        * * Display Name: Communication Provider ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
         * * Description: CommunicationProvider handling inbound delivery and subscription renewal.`),
     CredentialID: z.string().nullable().describe(`
         * * Field Name: CredentialID
-        * * Display Name: Credential
+        * * Display Name: Credential ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
         * * Description: Optional Credential used to authenticate subscription creation, renewal, and webhook verification.`),
     BaseMessageTypeID: z.string().describe(`
         * * Field Name: BaseMessageTypeID
-        * * Display Name: Base Message Type
+        * * Display Name: Base Message Type ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
         * * Description: Base message type (e.g. Email, SMS) covered by this inbound subscription.`),
@@ -16604,15 +16604,15 @@ export const MJCommunicationSubscriptionSchema = z.object({
         * * Default Value: getutcdate()`),
     CommunicationProvider: z.string().nullable().describe(`
         * * Field Name: CommunicationProvider
-        * * Display Name: Communication Provider Name
+        * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
     Credential: z.string().nullable().describe(`
         * * Field Name: Credential
-        * * Display Name: Credential Name
+        * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
     BaseMessageType: z.string().nullable().describe(`
         * * Field Name: BaseMessageType
-        * * Display Name: Base Message Type Name
+        * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -20705,7 +20705,7 @@ export const MJConversationDetailSourceTypeSchema = z.object({
         * * Field Name: Name
         * * Display Name: Name
         * * SQL Data Type: nvarchar(100)
-        * * Description: Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).`),
+        * * Description: Unique human-readable name for the non-chat conversation detail source type (e.g. Routine, Wake, Email, SMS; NULL SourceTypeID represents an ordinary interactive chat turn).`),
     Description: z.string().nullable().describe(`
         * * Field Name: Description
         * * Display Name: Description
@@ -20950,13 +20950,13 @@ export const MJConversationDetailSchema = z.object({
         * * Description: When a rerun of this message's turn replaced it (Regenerate or Save and resend while forking is off). A replaced row is kept for audit, is hidden from the user and is never sent to an agent. NULL means the row is live.`),
     SourceTypeID: z.string().nullable().describe(`
         * * Field Name: SourceTypeID
-        * * Display Name: Source Type
+        * * Display Name: Source Type ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversation Detail Source Types (vwConversationDetailSourceTypes.ID)
         * * Description: Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.`),
     SourceEntityID: z.string().nullable().describe(`
         * * Field Name: SourceEntityID
-        * * Display Name: Source Entity
+        * * Display Name: Source Entity ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
         * * Description: Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.`),
@@ -28693,7 +28693,7 @@ export const MJFieldSuggestionSchema = z.object({
         * * Description: Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.`),
     EvidenceEntityID: z.string().nullable().describe(`
         * * Field Name: EvidenceEntityID
-        * * Display Name: Evidence Entity
+        * * Display Name: Evidence Entity ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
         * * Description: Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.`),

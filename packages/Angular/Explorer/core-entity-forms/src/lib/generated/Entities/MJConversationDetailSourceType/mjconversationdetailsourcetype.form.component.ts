@@ -16,9 +16,7 @@ export class MJConversationDetailSourceTypeFormComponent extends BaseFormCompone
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'sourceTypeDetails', sectionName: 'Source Type Details', isExpanded: true },
-            { sectionKey: 'communicationSettings', sectionName: 'Communication Settings', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJConversationDetails', sectionName: 'Conversation Details', isExpanded: false }
         ]);
     }
