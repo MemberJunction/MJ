@@ -57,6 +57,8 @@ export interface LiveRLSEnforcementDBState {
     readonly ViewWrapperHashesByView: ReadonlyMap<string, string | null>;
     /** Existing index column signatures (`schema.table:col1,col2` lowercased) to avoid re-emitting existing indexes. */
     readonly ExistingIndexSignatures: ReadonlySet<string>;
+    /** Live database RLS integrity violations per lowercased `schema.basetable` (e.g. disabled RLS, missing security_invoker on views, altered policy predicates). */
+    readonly IntegrityViolationsByTable: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface DBLoginRLSExemptionCheckOptions {
@@ -183,6 +185,7 @@ export async function LoadLiveRLSEnforcementState(
         PolicyHashesByTable: state.PolicyHashes,
         ViewWrapperHashesByView: state.ViewHashes,
         ExistingIndexSignatures: state.ExistingIndexSignatures,
+        IntegrityViolationsByTable: state.IntegrityViolationsByTable ?? new Map<string, readonly string[]>(),
     };
 }
 
@@ -455,19 +458,26 @@ export async function ReconcileRLSEnforcement(
                     LogWarning(`   RLS enforcement warning: ${plan.Warning}`);
                 }
 
+                const ddlSeparator = activePlatform === 'sqlserver' ? '\nGO\n' : '\n\n';
                 const combinedDDL = [plan.EnforcementDDL, plan.IndexDDL]
                     .map(s => s.trim())
                     .filter(s => s.length > 0)
-                    .join('\n\n');
+                    .join(ddlSeparator);
 
-                // W5 warm-twice idempotency: compare compiled RuleHash against the live DB hash.
-                // Skip re-applying when the DB already holds the exact rule set and all required indexes exist.
+                // W5 warm-twice idempotency: compare compiled RuleHash against the live DB hash AND
+                // verify live DB RLS integrity (relrowsecurity, relforcerowsecurity, policy expression
+                // digest, command coverage, and PostgreSQL dependent-view security_invoker/security_barrier).
+                // Skip re-applying ONLY when the hash matches, integrity is intact, and no indexes are pending.
                 const needsNative = plan.NativeOperations.length > 0;
                 const needsView = plan.Rules.Operations.Read.EffectiveLayer === 'View';
                 const liveNativeHash = liveState?.PolicyHashesByTable.get(tableKey) ?? null;
                 const liveViewHash = liveState?.ViewWrapperHashesByView.get(viewKey) ?? null;
-                const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash);
-                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash);
+                const tableIntegrityViolations = liveState?.IntegrityViolationsByTable.get(tableKey) ?? [];
+                const viewIntegrityViolations = liveState?.IntegrityViolationsByTable.get(viewKey) ?? [];
+                const integrityIntact = tableIntegrityViolations.length === 0;
+                const viewIntegrityIntact = viewIntegrityViolations.length === 0;
+                const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash && integrityIntact);
+                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash && viewIntegrityIntact);
                 const indexPending = plan.IndexDDL.trim().length > 0;
 
                 if (combinedDDL.length > 0 && conn) {

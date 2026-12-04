@@ -391,7 +391,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
         ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
         ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
-        ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 6], // PS1-PS6 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests & dual-DB parity (IT218)
+        ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
         ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
         ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
     ];
@@ -584,7 +584,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'performance-benchmark': 23,
         'permission-engine': 15,
         'perplexity-decider': 5,
-        'phase1b-sensitive-rls': 6,
+        'phase1b-sensitive-rls': 7,
         'predictive-shadow-drift': 2,
         'predictive-studio': 5,
         'prompt-eval-harness': 7,
@@ -1104,6 +1104,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'phase1b-sensitive-rls.PS4',
         'phase1b-sensitive-rls.PS5',
         'phase1b-sensitive-rls.PS6',
+        'phase1b-sensitive-rls.PS7',
         'ps-gate-c1-c1-1.G4.1',
         'ps-gate-c1-c1-2.G4.2',
         'ps-gate-c1-c1-3.G4.3',

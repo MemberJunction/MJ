@@ -171,7 +171,12 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMLSearchStrategyComparisons', sectionName: 'ML Search Strategy Comparisons', isExpanded: false },
             { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
             { sectionKey: 'mJFieldSuggestionsAppliedByUserID', sectionName: 'Field Suggestions (Applied By User ID)', isExpanded: false },
-            { sectionKey: 'mJFieldSuggestionsUndoneByUserID', sectionName: 'Field Suggestions (Undone By User ID)', isExpanded: false }
+            { sectionKey: 'mJFieldSuggestionsUndoneByUserID', sectionName: 'Field Suggestions (Undone By User ID)', isExpanded: false },
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
+            { sectionKey: 'mJNotetakerTemplates', sectionName: 'Notetaker Templates', isExpanded: false },
+            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
         ]);
     }
 }
