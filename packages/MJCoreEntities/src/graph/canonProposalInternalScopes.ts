@@ -29,9 +29,8 @@ export const INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY = 'canonDomainWriterVeri
 
 const SOURCE_RETRACTION_SCOPE_KEY = '__MJ_INTERNAL_CANON_SOURCE_RETRACTION_PROPOSAL__';
 const DOMAIN_WRITER_SCOPE_KEY = '__MJ_INTERNAL_CANON_DOMAIN_PROPOSAL_WRITER__';
-const EXTRACTION_READ_MEMO_SCOPE_KEY = '__MJ_INTERNAL_CANON_EXTRACTION_READ_MEMO__';
 const GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES = '___MJ_CANON_INTERNAL_PROPOSAL_SCOPES___';
-const GLOBAL_KEY_EXTRACTION_READ_MEMO_REGISTRY = '___MJ_CANON_EXTRACTION_READ_MEMO_REGISTRY___';
+const GLOBAL_KEY_EXTRACTION_READ_MEMO_STORE = '___MJ_CANON_EXTRACTION_READ_MEMO_STORE___';
 
 interface InternalScopeRecord {
     readonly kind: 'sourceRetraction' | 'domainWriter';
@@ -158,11 +157,21 @@ export function HasActiveDomainProposalWriterScope(): boolean {
 }
 
 /**
- * Short-lived, per-`GraphStage.Run` read-only memo (Finding 1236) caching immutable-for-the-run
- * governance lookups (`Graph:ExternalAudience` policy by graph ID and pure document-source facts
- * by `(proposerUserID, ordered pending doc refs)`) across the multiple concept/edge proposals
- * emitted for the same document section. Strictly scoped via `ServerOperationScopeManager` and
- * cleared in `finally`; inactive outside `EntityGraphOverlayStore.RunWithTrackingScope`.
+ * Minimal `AsyncLocalStorage`-compatible interface for the per-`GraphStage.Run` read-only memo
+ * (Finding 1242). Using a plain `AsyncLocalStorage` instead of `ServerOperationScopeManager`
+ * guarantees zero server-authority elevation and leaves `IsInDirectClientCrud()` untouched.
+ */
+export interface CanonExtractionReadMemoContextStore {
+    run<T>(store: CanonExtractionReadMemo, callback: () => T): T;
+    getStore(): CanonExtractionReadMemo | undefined;
+}
+
+/**
+ * Short-lived, per-`GraphStage.Run` read-only memo (Findings 1236, 1242 & 1243) caching
+ * immutable-for-the-run, provider-scoped governance lookups (`Graph:ExternalAudience` policy,
+ * concept types, authority tiers, and pure pending document-source facts) across proposals
+ * emitted for the same document section. Backed by a plain `AsyncLocalStorage` store registered
+ * on Node hosts by `@memberjunction/core-entities-server` (browser-safe no-op when unregistered).
  */
 export interface CanonExtractionReadMemo {
     readonly ExternalAudienceByGraphId: Map<
@@ -173,56 +182,83 @@ export interface CanonExtractionReadMemo {
             readonly ExplicitExternalAudienceGraph: boolean;
         }
     >;
+    readonly ConceptTypeNameByProviderKey: Map<string, string>;
+    readonly AuthorityTierByProviderKey: Map<string, { readonly Name: string; readonly Rank: number | null }>;
+    readonly ReadabilityByKey: Map<string, boolean>;
+    readonly ContentSourceFactsByKey: Map<string, unknown>;
+    readonly ConceptStatusByProviderKey: Map<string, string | null>;
+    readonly VerifiedUnreviewedProposalKeys: Set<string>;
     readonly PendingDocSourceFactsByKey: Map<string, unknown>;
 }
 
-const fallbackExtractionMemoRegistry = new Map<string, CanonExtractionReadMemo>();
+let fallbackExtractionMemoContextStore: CanonExtractionReadMemoContextStore | null = null;
 
-function getExtractionMemoRegistry(): Map<string, CanonExtractionReadMemo> {
-    const store = GetGlobalObjectStore();
-    if (!store) {
-        return fallbackExtractionMemoRegistry;
+/**
+ * Registers the Node `AsyncLocalStorage<CanonExtractionReadMemo>` context store (called once at
+ * module load time by `@memberjunction/core-entities-server`, matching `AgentUserPolicyEngine`).
+ */
+export function RegisterCanonExtractionReadMemoContextStore(store: CanonExtractionReadMemoContextStore): void {
+    const globalStore = GetGlobalObjectStore();
+    if (globalStore) {
+        globalStore[GLOBAL_KEY_EXTRACTION_READ_MEMO_STORE] = store;
+    } else {
+        fallbackExtractionMemoContextStore = store;
     }
-    const existing = store[GLOBAL_KEY_EXTRACTION_READ_MEMO_REGISTRY];
-    if (existing instanceof Map) {
-        return existing as Map<string, CanonExtractionReadMemo>;
-    }
-    const created = new Map<string, CanonExtractionReadMemo>();
-    store[GLOBAL_KEY_EXTRACTION_READ_MEMO_REGISTRY] = created;
-    return created;
 }
 
-/** Opens a short-lived read memo scoped strictly to a single `GraphStage.Run` execution (Finding 1236). */
-export async function RunWithCanonExtractionReadMemo<T>(fn: () => Promise<T>): Promise<T> {
-    const token = `canon-extract-memo-${++internalScopeNonceCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const registry = getExtractionMemoRegistry();
-    registry.set(token, {
-        ExternalAudienceByGraphId: new Map(),
-        PendingDocSourceFactsByKey: new Map(),
-    });
-    try {
-        return await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: EXTRACTION_READ_MEMO_SCOPE_KEY,
-                source: 'ServerEngine',
-                allowedEntities: [PROPOSAL_LEDGER_ENTITY_NAME],
-                operationToken: token,
-            },
-            fn,
-        );
-    } finally {
-        registry.delete(token);
+function getExtractionMemoContextStore(): CanonExtractionReadMemoContextStore | null {
+    const globalStore = GetGlobalObjectStore();
+    if (globalStore) {
+        const candidate = globalStore[GLOBAL_KEY_EXTRACTION_READ_MEMO_STORE];
+        if (
+            candidate &&
+            typeof candidate === 'object' &&
+            typeof (candidate as CanonExtractionReadMemoContextStore).run === 'function' &&
+            typeof (candidate as CanonExtractionReadMemoContextStore).getStore === 'function'
+        ) {
+            return candidate as CanonExtractionReadMemoContextStore;
+        }
+        return null;
     }
+    return fallbackExtractionMemoContextStore;
+}
+
+/**
+ * Opens a short-lived read memo scoped strictly to a single `GraphStage.Run` execution via a plain
+ * `AsyncLocalStorage` store (Findings 1236 & 1242 — zero `ServerOperationScopeManager` frame).
+ */
+export function RunWithCanonExtractionReadMemo<T>(fn: () => Promise<T>): Promise<T> {
+    const contextStore = getExtractionMemoContextStore();
+    if (!contextStore) {
+        return fn();
+    }
+    const memo: CanonExtractionReadMemo = {
+        ExternalAudienceByGraphId: new Map(),
+        ConceptTypeNameByProviderKey: new Map(),
+        AuthorityTierByProviderKey: new Map(),
+        ReadabilityByKey: new Map(),
+        ContentSourceFactsByKey: new Map(),
+        ConceptStatusByProviderKey: new Map(),
+        VerifiedUnreviewedProposalKeys: new Set(),
+        PendingDocSourceFactsByKey: new Map(),
+    };
+    return contextStore.run(memo, fn);
+}
+
+const extractionMemoProviderIds = new WeakMap<object, number>();
+let nextExtractionMemoProviderId = 0;
+
+/** Returns a stable per-provider key prefix so memo entries are strictly isolated by `IMetadataProvider` (Finding 1243). */
+export function GetExtractionMemoProviderPrefix(provider: object): string {
+    let id = extractionMemoProviderIds.get(provider);
+    if (id === undefined) {
+        id = ++nextExtractionMemoProviderId;
+        extractionMemoProviderIds.set(provider, id);
+    }
+    return `p${id}:`;
 }
 
 /** Returns the active per-extraction-run read memo, or `null` outside `RunWithCanonExtractionReadMemo`. */
 export function GetActiveCanonExtractionReadMemo(): CanonExtractionReadMemo | null {
-    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-        [EXTRACTION_READ_MEMO_SCOPE_KEY],
-        PROPOSAL_LEDGER_ENTITY_NAME,
-    );
-    if (!frame || frame.source !== 'ServerEngine' || !frame.operationToken) {
-        return null;
-    }
-    return getExtractionMemoRegistry().get(frame.operationToken) ?? null;
+    return getExtractionMemoContextStore()?.getStore() ?? null;
 }

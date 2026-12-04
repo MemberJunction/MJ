@@ -14,6 +14,7 @@
  * @module @memberjunction/core-entities-server
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     AttachServerSecurityPredicate,
     BaseEntity,
@@ -38,9 +39,12 @@ import {
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    type CanonExtractionReadMemo,
     EvaluateAuthorizationChecks,
+    GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
@@ -51,6 +55,7 @@ import {
     MJAIAgentLearningCycleProposalSourceEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    RegisterCanonExtractionReadMemoContextStore,
 } from '@memberjunction/core-entities';
 import {
     BlankFieldsOnProtectedRow,
@@ -59,6 +64,7 @@ import {
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
 import { EnsureCanonProposalBlindReviewSecurityRegistered } from './CanonProposalBlindSampleRedactor';
+import { EnsureGraphEdgeContradictionReadSecurityRegistered } from './GraphEdgeContradictionReadSecurityHook';
 import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
 
 export const LEARNING_CYCLE_PROPOSALS_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
@@ -111,6 +117,103 @@ const PROPOSAL_REQUIRED_FIELDS = [
     'ProblemKey',
     'ProposedPayload',
 ] as const;
+
+/**
+ * Decision A69 (Findings 1231 & 1237): EVERY text or JSON-with-text column on
+ * `MJ: AI Agent Learning Cycle Proposals` blanked to `null` when a reader sees a contradiction
+ * proposal row but cannot see BOTH endpoint concepts.
+ */
+const CONTRADICTION_PROPOSAL_BLANK_FIELDS = [
+    'Title',
+    'Claim',
+    'Rationale',
+    'TestablePrediction',
+    'FalsifierCritique',
+    'VerificationEvidence',
+    'ProblemSummary',
+    'EffectMetric',
+    'EvaluationContext',
+    'ReviewBrief',
+    'AIReviewerRationale',
+    'HumanOverruleReason',
+    'AIReviewLastError',
+    'GeneratorMetadata',
+    'ImpactInputs',
+    'ConfidenceInputs',
+    'SecondaryScopes',
+    'SupersedesProposal',
+    'AppliedNote',
+    'AppliedSkill',
+    'AppliedGraphConcept',
+] as const;
+
+/**
+ * Explicit allow-list of non-text structural keys retained inside `ProposedPayload` on a
+ * restricted contradiction proposal (Finding 1237). Strips `description`, `higherAuthorityNote`,
+ * and any other free-text or future concept-naming keys fail-closed.
+ */
+const CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+    'proposalKind',
+    'graphId',
+    'edgeId',
+    'edgeTypeId',
+    'edgeTypeName',
+    'sourceEntityId',
+    'sourceRecordId',
+    'targetEntityId',
+    'targetRecordId',
+    'weight',
+    'confidence',
+    'similarity',
+]);
+
+/**
+ * Sanitizes `ProposedPayload` JSON for a restricted contradiction proposal (Decision A69 / Finding 1237),
+ * retaining only structural non-text keys from {@link CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS}.
+ * Returns `null` when the payload is absent or not a valid JSON object (fail closed).
+ */
+export function SanitizeRestrictedContradictionProposalPayload(rawPayload: string | null | undefined): string | null {
+    if (!rawPayload || rawPayload.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<unknown>(rawPayload);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS.has(key)) {
+            sanitized[key] = value;
+        }
+    }
+    return JSON.stringify(sanitized);
+}
+
+function redactRestrictedContradictionProposalRow(rawRow: unknown): unknown {
+    const blanked = BlankFieldsOnProtectedRow(rawRow, CONTRADICTION_PROPOSAL_BLANK_FIELDS);
+    const rawPayload = ReadProtectedRowStringField(blanked, 'ProposedPayload');
+    if (rawPayload === null) {
+        return blanked;
+    }
+    const sanitizedPayload = SanitizeRestrictedContradictionProposalPayload(rawPayload);
+    if (blanked instanceof BaseEntity) {
+        const field = blanked.GetFieldByName('ProposedPayload');
+        if (field) {
+            field.Value = sanitizedPayload;
+            field.ResetOldValue();
+        }
+        return blanked;
+    }
+    if (blanked && typeof blanked === 'object') {
+        const rec = blanked as Record<string, unknown>;
+        const payloadKey = Object.keys(rec).find((k) => k.trim().toLowerCase() === 'proposedpayload') ?? 'ProposedPayload';
+        if (rec[payloadKey] === sanitizedPayload) {
+            return blanked;
+        }
+        return { ...rec, [payloadKey]: sanitizedPayload };
+    }
+    return blanked;
+}
 
 const PROPOSAL_SOURCE_REQUIRED_FIELDS = [
     'ID',
@@ -747,9 +850,22 @@ async function evaluateProposalRows(
         if (!EffectiveGraphId && !HasLinkedGraphRow) {
             return { Action: 'Keep' };
         }
+        const canSeeBothContradictionEndpoints =
+            entry.IsContradictionProposal &&
+            entry.ContradictionEndpointConceptIds.length >= 2 &&
+            entry.ContradictionEndpointConceptIds.every((cid) => allowedConceptIds.Has(cid));
         if (HasLinkedGraphRow && !HasDeletedOrRetractedTarget) {
             if (!EffectiveGraphId || graphReadCache.Get(EffectiveGraphId) !== true) {
                 return { Action: 'Drop' };
+            }
+            // Decision A69 (Finding 1237): ANY contradiction proposal (Proposed, Approved, or
+            // Provisional edge) where the reader cannot see BOTH endpoint concepts is KEPT so it
+            // still counts, with all text fields blanked and ProposedPayload stripped of judge text.
+            if (entry.IsContradictionProposal) {
+                if (canSeeBothContradictionEndpoints) {
+                    return { Action: 'Keep' };
+                }
+                return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rows[idx]) };
             }
             if (LinkedConceptIds.some((cid) => !allowedConceptIds.Has(cid))) {
                 return { Action: 'Drop' };
@@ -764,25 +880,16 @@ async function evaluateProposalRows(
         if (!isProposer && !canApprove) {
             return { Action: 'Drop' };
         }
-        // Defense-in-depth (Findings 429 & 465) + Decision A69 (Finding 1231):
+        // Defense-in-depth (Findings 429 & 465) + Decision A69 (Findings 1231 & 1237):
+        // - For contradiction proposals, return text fields and judge payload ONLY to a reader who
+        //   can see BOTH endpoint concepts; otherwise keep the row with all text blanked & payload sanitized.
         // - Blank AppliedGraphConcept label whenever the concept is absent or retracted.
-        // - For contradiction proposals, return Title and Claim ONLY to a reader who can see BOTH
-        //   endpoint concepts; otherwise blank Title and Claim while keeping the row so it still counts.
         const rawRow = rows[idx];
-        const fieldsToBlank: string[] = [];
+        if (entry.IsContradictionProposal && !canSeeBothContradictionEndpoints) {
+            return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rawRow) };
+        }
         if (ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept')) {
-            fieldsToBlank.push('AppliedGraphConcept');
-        }
-        if (entry.IsContradictionProposal) {
-            const canSeeBothEndpoints =
-                entry.ContradictionEndpointConceptIds.length >= 2 &&
-                entry.ContradictionEndpointConceptIds.every((cid) => allowedConceptIds.Has(cid));
-            if (!canSeeBothEndpoints) {
-                fieldsToBlank.push('Title', 'Claim');
-            }
-        }
-        if (fieldsToBlank.length > 0) {
-            return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, fieldsToBlank) };
+            return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) };
         }
         return { Action: 'Keep' };
     });
@@ -1155,6 +1262,16 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
                 ValidationErrorType.Failure,
             );
         }
+        // Finding 1236: when RecordCanonProposal saves multiple initial ProposalSource rows for the
+        // same brand-new proposal inside GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION, reuse the
+        // DB verification from the 1st source row within the active GraphStage.Run AsyncLocalStorage memo.
+        const extractionMemo = GetActiveCanonExtractionReadMemo();
+        const verifiedProposalKey = extractionMemo
+            ? `${GetExtractionMemoProviderPrefix(provider)}${NormalizeUUID(effectiveProposalId)}`
+            : null;
+        if (extractionMemo && verifiedProposalKey && extractionMemo.VerifiedUnreviewedProposalKeys.has(verifiedProposalKey)) {
+            return null;
+        }
         const readUser = this.ContextCurrentUser
             ? await resolveSystemReadUser(provider, this.ContextCurrentUser)
             : await WellKnownUserSource.Instance.GetSystemUser(provider);
@@ -1202,6 +1319,9 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
+        }
+        if (extractionMemo && verifiedProposalKey) {
+            extractionMemo.VerifiedUnreviewedProposalKeys.add(verifiedProposalKey);
         }
         return null;
     }
@@ -1414,9 +1534,11 @@ export async function CheckSingleProposalRecordVisibilityForUser(
  * entities (Findings 417, 429, 431, 736 & 752). Idempotent.
  */
 export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
+    RegisterCanonExtractionReadMemoContextStore(new AsyncLocalStorage<CanonExtractionReadMemo>());
     proposalHooks.EnsureRegistered();
     proposalSourceHooks.EnsureRegistered();
     contextItemHooks.EnsureRegistered();
+    EnsureGraphEdgeContradictionReadSecurityRegistered();
     EnsureCanonProposalBlindReviewSecurityRegistered();
     RegisterEntitySingleRecordReadChecker(
         LEARNING_CYCLE_PROPOSALS_ENTITY,

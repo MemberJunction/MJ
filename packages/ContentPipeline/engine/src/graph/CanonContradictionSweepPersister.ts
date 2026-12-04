@@ -30,7 +30,6 @@ import {
 import { NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { AssertPipelineProposerStatus } from '../stages/EntityGraphProposalBridge.js';
 import {
-    ComputeContradictionConceptFingerprint,
     ComputeContradictionPairFingerprintHash,
     type ValidatedCanonContradictionVerdict,
 } from './CanonContradictionSweepHelpers.js';
@@ -106,10 +105,6 @@ export async function PersistProposedContradiction(params: {
     const similarityRounded = Number(params.Pair.Similarity.toFixed(4));
     const edgeStatus: MJGraphEdgeEntity['Status'] = 'Proposed';
     AssertPipelineProposerStatus(edgeStatus, 'RunCanonContradictionSweep');
-    const conceptContentFingerprints = {
-        [NormalizeUUID(sourceConcept.ID)]: ComputeContradictionConceptFingerprint(sourceConcept),
-        [NormalizeUUID(targetConcept.ID)]: ComputeContradictionConceptFingerprint(targetConcept),
-    };
     const pairFpHash = ComputeContradictionPairFingerprintHash(sourceConcept, targetConcept);
 
     return RunInEntityTransaction(toTransactableProvider(params.Provider), async () => {
@@ -120,7 +115,6 @@ export async function PersistProposedContradiction(params: {
                   Description: params.Verdict.Reason,
                   Similarity: similarityRounded,
                   HigherAuthorityNote: params.Verdict.HigherAuthorityNote,
-                  ConceptContentFingerprints: conceptContentFingerprints,
                   ContextUser: params.ContextUser,
                   Provider: params.Provider,
               })
@@ -133,7 +127,6 @@ export async function PersistProposedContradiction(params: {
                   Description: params.Verdict.Reason,
                   Similarity: similarityRounded,
                   HigherAuthorityNote: params.Verdict.HigherAuthorityNote,
-                  ConceptContentFingerprints: conceptContentFingerprints,
                   ContextUser: params.ContextUser,
                   Provider: params.Provider,
               });
@@ -229,7 +222,6 @@ async function createProposedContradictionEdge(input: {
     readonly Description: string;
     readonly Similarity: number;
     readonly HigherAuthorityNote?: string;
-    readonly ConceptContentFingerprints: Record<string, string>;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
 }): Promise<MJGraphEdgeEntity> {
@@ -246,9 +238,10 @@ async function createProposedContradictionEdge(input: {
     edge.Origin = 'Inferred';
     edge.Status = input.Status;
     edge.Description = input.Description;
+    // Finding 1238: `conceptContentFingerprints` is strictly server-owned and stamped by
+    // `MJGraphEdgeEntityServer` when the edge enters `Rejected` status.
     edge.Attributes = JSON.stringify({
         similarity: input.Similarity,
-        conceptContentFingerprints: input.ConceptContentFingerprints,
         ...(input.HigherAuthorityNote ? { higherAuthorityNote: input.HigherAuthorityNote } : {}),
     });
     if (!(await edge.Save())) {
@@ -265,7 +258,6 @@ async function reopenRejectedContradictionEdge(input: {
     readonly Description: string;
     readonly Similarity: number;
     readonly HigherAuthorityNote?: string;
-    readonly ConceptContentFingerprints: Record<string, string>;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
 }): Promise<MJGraphEdgeEntity> {
@@ -290,10 +282,11 @@ async function reopenRejectedContradictionEdge(input: {
         reopenedAt: new Date().toISOString(),
     });
 
+    // Finding 1238: keep `existingAttrs['conceptContentFingerprints']` untouched on reopen;
+    // `MJGraphEdgeEntityServer` owns it and will overwrite it with fresh fingerprints if rejected again.
     const nextAttrs: Record<string, unknown> = {
         ...existingAttrs,
         similarity: input.Similarity,
-        conceptContentFingerprints: input.ConceptContentFingerprints,
         priorRejections,
     };
     if (input.HigherAuthorityNote) {

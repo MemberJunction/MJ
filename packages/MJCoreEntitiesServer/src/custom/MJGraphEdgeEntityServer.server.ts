@@ -2,6 +2,7 @@ import {
     AuthorizationInfo,
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
     LogError,
@@ -46,6 +47,7 @@ import {
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
 } from './graphEdgeValidationHelpers';
+import { EnforceGraphEdgeContradictionDirectLoadVisibility } from './GraphEdgeContradictionReadSecurityHook';
 
 export {
     CheckGraphEdgeEndpointsExist,
@@ -253,6 +255,9 @@ export function GraphEdgeDeleteRefusal(
 /** `Attributes` keys the server writes when an edge is approved or rejected; a caller never sets them. */
 export const GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS: readonly string[] = ['ReviewedByUserID', 'ReviewedAt'];
 
+/** Server-owned `Attributes` key written exclusively by `MJGraphEdgeEntityServer` when a `Contradicts` edge is rejected (Finding 1238). */
+export const GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY = 'conceptContentFingerprints';
+
 /**
  * The first review-stamp key ({@link GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS}) whose value differs between
  * the stored and the new `Attributes` JSON, or `null`. A save that is not itself a stamped review
@@ -267,6 +272,27 @@ export function FindReviewStampChange(storedAttributes: string | null | undefine
         }
     }
     return null;
+}
+
+/**
+ * True when `storedAttributes` and `nextAttributes` differ on the server-owned
+ * `conceptContentFingerprints` key (add, change, or removal — Finding 1238).
+ */
+export function HasContradictionFingerprintAttributeChange(
+    storedAttributes: string | null | undefined,
+    nextAttributes: string | null | undefined,
+): boolean {
+    const stored = parseAttributeObject(storedAttributes);
+    const next = parseAttributeObject(nextAttributes);
+    const hasStored = Object.prototype.hasOwnProperty.call(stored, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
+    const hasNext = Object.prototype.hasOwnProperty.call(next, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
+    if (!hasStored && !hasNext) {
+        return false;
+    }
+    if (hasStored !== hasNext) {
+        return true;
+    }
+    return JSON.stringify(stored[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]) !== JSON.stringify(next[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]);
 }
 
 function parseAttributeObject(raw: string | null | undefined): Record<string, unknown> {
@@ -387,9 +413,22 @@ const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confid
 @RegisterClass(BaseEntity, 'MJ: Graph Edges')
 export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     private _serverStampedApproval: EdgeApprovalStampSnapshot | null = null;
+    private _serverStampedFingerprintAttr: string | null = null;
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return EnforceGraphEdgeContradictionDirectLoadVisibility(this, this.ContextCurrentUser, provider);
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
@@ -428,6 +467,13 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const clientStampError = this.evaluateClientApprovalStampError();
         if (clientStampError) {
             errors.push(clientStampError);
+        }
+
+        // Finding 1238: `conceptContentFingerprints` is strictly server-owned across ALL saves
+        // (including creates, updates to already-Rejected edges, and Approver saves).
+        const fingerprintTamperError = this.evaluateClientFingerprintTamperError();
+        if (fingerprintTamperError) {
+            errors.push(fingerprintTamperError);
         }
 
         const approvalInput: GraphEdgeApprovalInput = {
@@ -481,7 +527,12 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             return result;
         }
 
-        await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
+        const fpStampError = await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
+        if (fpStampError) {
+            result.Errors.push(fpStampError);
+            result.Success = false;
+            return result;
+        }
         this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
         return result;
     }
@@ -492,6 +543,10 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', stampError.Message);
+            }
+            const fpTamperError = this.evaluateClientFingerprintTamperError();
+            if (fpTamperError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', fpTamperError.Message);
             }
             const provider = this.ProviderToUse;
             if (!IsGraphDataProvider(provider)) {
@@ -523,12 +578,16 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
                 this.stampReview(this.ContextCurrentUser.ID);
             }
-            await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
+            const fpStampError = await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
+            if (fpStampError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', fpStampError.Message);
+            }
             this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
         }
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
+            this._serverStampedFingerprintAttr = null;
         }
         return saved;
     }
@@ -801,22 +860,41 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         }
     }
 
+    private evaluateClientFingerprintTamperError(): ValidationErrorInfo | null {
+        if (
+            this._serverStampedFingerprintAttr !== null &&
+            (this.Attributes ?? null) === this._serverStampedFingerprintAttr
+        ) {
+            return null;
+        }
+        if (HasContradictionFingerprintAttributeChange(this.storedAttributes(), this.Attributes)) {
+            return new ValidationErrorInfo(
+                'Attributes',
+                `"${GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY}" in Attributes is recorded by the server when a Contradicts edge is rejected (A67); it cannot be added, changed, or removed.`,
+                this.Attributes,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
+
     private async maybeStampContradictionRejectionFingerprintsAsync(
         provider: GraphDataProvider,
         edgeType: MJGraphEdgeTypeEntity | undefined,
         approvalInput: GraphEdgeApprovalInput,
-    ): Promise<void> {
+    ): Promise<ValidationErrorInfo | null> {
         if (
             approvalInput.NextStatus !== 'Rejected' ||
             (edgeType?.Name ?? '').trim().toLowerCase() !== 'contradicts'
         ) {
-            return;
+            return null;
         }
         if (approvalInput.IsSaved && approvalInput.PreviousStatus === 'Rejected') {
-            return;
+            return null;
         }
-        const stamped = await ComputeRejectedContradictionEdgeAttributesAsync(
+        const stampResult = await ComputeRejectedContradictionEdgeAttributesAsync(
             {
+                EdgeID: this.ID,
                 SourceEntityID: this.SourceEntityID,
                 SourceRecordID: this.SourceRecordID,
                 TargetEntityID: this.TargetEntityID,
@@ -826,9 +904,19 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             provider,
             this.ContextCurrentUser,
         );
-        if (stamped !== null) {
-            this.Attributes = stamped;
+        if (stampResult.Status === 'Failed') {
+            return new ValidationErrorInfo(
+                'Attributes',
+                stampResult.ErrorMessage,
+                this.Attributes,
+                ValidationErrorType.Failure,
+            );
         }
+        if (stampResult.Status === 'Stamped') {
+            this.Attributes = stampResult.Attributes;
+            this._serverStampedFingerprintAttr = stampResult.Attributes;
+        }
+        return null;
     }
 
     private setApprovalStamp(

@@ -2,10 +2,11 @@ import { SafeJSONParse } from '@memberjunction/global';
 
 /**
  * Strictly judge-visible concept fields used to fingerprint a Canon concept for `Rejected`
- * `Contradicts` edge freshness checks (Decision A67 / Findings 1214 & 1230).
+ * `Contradicts` edge freshness checks (Decision A67 / Findings 1214, 1230 & 1246).
  *
- * Unrelated metadata touches (such as `__mj_UpdatedAt`, `ParentID`, or `Confidence`) are
- * deliberately excluded so they never re-open a human-rejected contradiction edge.
+ * Unrelated metadata touches (such as `__mj_UpdatedAt`, `ParentID`, `Confidence`, or effective
+ * dates not passed to the contradiction judge) are deliberately excluded so they never re-open
+ * a human-rejected contradiction edge.
  */
 export interface ContradictionConceptJudgeFields {
     readonly ID?: string;
@@ -15,8 +16,6 @@ export interface ContradictionConceptJudgeFields {
     readonly Description?: string | null;
     readonly Specification?: string | null;
     readonly AuthorityTier?: string | null;
-    readonly EffectiveFrom?: Date | string | null;
-    readonly EffectiveTo?: Date | string | null;
 }
 
 /**
@@ -30,7 +29,8 @@ export function ParseContradictionConceptTimestampMs(value: Date | string | null
 
 /**
  * Normalizes `Synonyms` from either a `string[]`, JSON-encoded array string, or comma-delimited string
- * into a sorted, trimmed, non-empty string array.
+ * into a sorted, trimmed, non-empty string array. Shared by both `MJGraphEdgeEntityServer` and
+ * `CanonContradictionSweep` so both sides always produce identical fingerprints (Finding 1246).
  */
 export function NormalizeContradictionConceptSynonyms(synonyms: readonly string[] | string | null | undefined): string[] {
     if (synonyms == null) return [];
@@ -61,13 +61,10 @@ export function NormalizeContradictionConceptSynonyms(synonyms: readonly string[
 /**
  * Builds the canonical deterministic JSON payload over strictly the judge-visible fields of a
  * Canon concept so both `MJGraphEdgeEntityServer` (at rejection time) and
- * `CanonContradictionSweep` (at sweep time) hash the exact same byte representation (Decision A67 / F1230).
+ * `CanonContradictionSweep` (at sweep time) hash the exact same byte representation
+ * (Decision A67 / Findings 1230 & 1246).
  */
 export function BuildCanonicalContradictionConceptPayload(concept: ContradictionConceptJudgeFields): string {
-    const normalizeDateIso = (value: Date | string | null | undefined): string | null => {
-        const ms = ParseContradictionConceptTimestampMs(value);
-        return ms === null ? null : new Date(ms).toISOString();
-    };
     const canonical = {
         name: (concept.Name ?? '').trim(),
         conceptType: (concept.ConceptType ?? '').trim(),
@@ -75,8 +72,6 @@ export function BuildCanonicalContradictionConceptPayload(concept: Contradiction
         description: (concept.Description ?? '').trim(),
         specification: (concept.Specification ?? '').trim(),
         authorityTier: (concept.AuthorityTier ?? '').trim(),
-        effectiveFrom: normalizeDateIso(concept.EffectiveFrom),
-        effectiveTo: normalizeDateIso(concept.EffectiveTo),
     };
     return JSON.stringify(canonical);
 }

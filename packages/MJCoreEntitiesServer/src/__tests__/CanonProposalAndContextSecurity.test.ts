@@ -8,6 +8,7 @@
  *   while Awaiting Approval, settlement-only Applied/Rejected scoped to proposal.ID).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { GraphEdgeContradictionPostRunViewHook } from '../custom/GraphEdgeContradictionReadSecurityHook';
 import {
     DatabasePlatform,
     DatabaseProviderBase,
@@ -1589,13 +1590,16 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         }
     });
 
-    it('Decision A69 (Finding 1231): blanks Title and Claim on rejected contradiction proposals unless reader can see BOTH endpoint concepts', async () => {
+    it('Decision A69 (Findings 1231 & 1237): blanks ALL text fields and ProposedPayload judge text on Proposed and Rejected contradiction proposals AND Contradicts edges unless reader sees BOTH concepts', async () => {
         const EDGE_CONTRADICTS = 'eeeeeeee-1111-4111-8111-000000001231';
         const CONCEPT_PUBLIC = 'cccccccc-1111-4111-8111-000000001231';
         const CONCEPT_RESTRICTED = 'cccccccc-2222-4222-8222-000000001231';
         const PROPOSAL_CONTRADICTION = 'dddddddd-1111-4111-8111-000000001231';
         const EDGES_ENTITY_ID_LOCAL = 'eeeeeeee-0000-4000-8000-000000000001';
         const PROPOSALS_ENTITY_ID_LOCAL = 'ffffffff-0000-4000-8000-000000000001';
+        const SECRET_CONCEPT_NAME = 'Secret Executive Note';
+        const SECRET_JUDGE_REASON = 'Secret Executive Note states confidential override details.';
+        const SECRET_AUTH_NOTE = 'Board Policy supersedes Secret Executive Note clause.';
 
         const ents: EntityInfo[] = [
             { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseView: 'vwGraphs' } as EntityInfo,
@@ -1614,11 +1618,31 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             AppliedGraphConcept: null,
             ProposalType: 'Resolve Graph Contradiction',
             ProblemKey: 'canon:contradiction:test-pair',
-            Title: 'Contradiction: Public Policy vs Secret Executive Note',
-            Claim: 'Secret Executive Note states confidential override details.',
-            ProposedPayload: JSON.stringify({ graphId: GRAPH_1, conceptAID: CONCEPT_PUBLIC, conceptBID: CONCEPT_RESTRICTED }),
+            Title: `Contradiction: Public Policy vs ${SECRET_CONCEPT_NAME}`,
+            Claim: SECRET_JUDGE_REASON,
+            Rationale: `Vector-neighbor sweep conflict. Authority note: ${SECRET_AUTH_NOTE}`,
+            ReviewBrief: `Review conflict involving ${SECRET_CONCEPT_NAME}`,
+            AIReviewerRationale: `AI noted ${SECRET_JUDGE_REASON}`,
+            HumanOverruleReason: `Overrule quoting ${SECRET_CONCEPT_NAME}`,
+            ProblemSummary: `Summary quoting ${SECRET_CONCEPT_NAME}`,
+            ProposedPayload: JSON.stringify({
+                proposalKind: 'ResolveGraphContradiction',
+                graphId: GRAPH_1,
+                edgeId: EDGE_CONTRADICTS,
+                edgeTypeName: 'Contradicts',
+                sourceEntityId: CONCEPTS_ENTITY_ID,
+                sourceRecordId: CONCEPT_PUBLIC,
+                targetEntityId: CONCEPTS_ENTITY_ID,
+                targetRecordId: CONCEPT_RESTRICTED,
+                weight: 0.9,
+                confidence: 0.95,
+                similarity: 0.88,
+                description: SECRET_JUDGE_REASON,
+                higherAuthorityNote: SECRET_AUTH_NOTE,
+            }),
         };
 
+        let edgeStatusForTest: 'Proposed' | 'Rejected' = 'Proposed';
         const provider = {
             ProviderType: CoreModule.ProviderType.Database,
             PlatformKey: 'sqlserver',
@@ -1638,7 +1662,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                             {
                                 ID: EDGE_CONTRADICTS,
                                 GraphID: GRAPH_1,
-                                Status: 'Rejected',
+                                Status: edgeStatusForTest,
                                 EdgeType: 'Contradicts',
                                 SourceEntityID: CONCEPTS_ENTITY_ID,
                                 SourceRecordID: CONCEPT_PUBLIC,
@@ -1663,6 +1687,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         const approverUser = makeUser(APPROVER_ID, 'User');
         const fullReaderUser = makeUser('99999999-9999-4999-8999-000000001231', 'User');
 
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
         const visSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, user, opts) => {
             const prov = opts?.Provider!;
@@ -1681,34 +1706,92 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         });
 
         try {
-            // 1. Reader with Approve on the graph who CANNOT see CONCEPT_RESTRICTED:
-            //    row still counts (kept), but Title and Claim MUST be blanked (null).
-            const resPartial = await CanonProposalPostRunViewHook(
-                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
-                { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            // 1. Test BOTH Proposed (active, NOT dropped!) AND Rejected contradiction proposals:
+            for (const status of ['Proposed', 'Rejected'] as const) {
+                edgeStatusForTest = status;
+                const resPartial = await CanonProposalPostRunViewHook(
+                    { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+                    { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                    approverUser,
+                    provider as unknown as IMetadataProvider,
+                );
+                expect(resPartial.Success).toBe(true);
+                expect(resPartial.Results).toHaveLength(1);
+                const partialRow = resPartial.Results[0] as Record<string, unknown>;
+                expect(partialRow['ID']).toBe(PROPOSAL_CONTRADICTION);
+                expect(partialRow['Title']).toBeNull();
+                expect(partialRow['Claim']).toBeNull();
+                expect(partialRow['Rationale']).toBeNull();
+                expect(partialRow['ReviewBrief']).toBeNull();
+                expect(partialRow['AIReviewerRationale']).toBeNull();
+                expect(partialRow['HumanOverruleReason']).toBeNull();
+                expect(partialRow['ProblemSummary']).toBeNull();
+                const payloadObj = JSON.parse(String(partialRow['ProposedPayload'])) as Record<string, unknown>;
+                expect(payloadObj['edgeId']).toBe(EDGE_CONTRADICTS);
+                expect(payloadObj['description']).toBeUndefined();
+                expect(payloadObj['higherAuthorityNote']).toBeUndefined();
+                const serializedRow = JSON.stringify(partialRow);
+                expect(serializedRow).not.toContain(SECRET_CONCEPT_NAME);
+                expect(serializedRow).not.toContain(SECRET_JUDGE_REASON);
+                expect(serializedRow).not.toContain(SECRET_AUTH_NOTE);
+
+                // Reader who sees BOTH endpoints gets full text intact.
+                const resFull = await CanonProposalPostRunViewHook(
+                    { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+                    { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                    fullReaderUser,
+                    provider as unknown as IMetadataProvider,
+                );
+                expect(resFull.Success).toBe(true);
+                expect(resFull.Results).toHaveLength(1);
+                const fullRow = resFull.Results[0] as Record<string, unknown>;
+                expect(fullRow['Title']).toBe(baseProposalRow.Title);
+                expect(fullRow['Claim']).toBe(baseProposalRow.Claim);
+                expect(fullRow['Rationale']).toBe(baseProposalRow.Rationale);
+            }
+
+            // 2. Contradicts edge itself (Finding 1237): Description & Attributes free text blanked when one concept is hidden!
+            const rawEdgeRow = {
+                ID: EDGE_CONTRADICTS,
+                GraphID: GRAPH_1,
+                Status: 'Rejected',
+                EdgeType: 'Contradicts',
+                SourceEntityID: CONCEPTS_ENTITY_ID,
+                SourceRecordID: CONCEPT_PUBLIC,
+                TargetEntityID: CONCEPTS_ENTITY_ID,
+                TargetRecordID: CONCEPT_RESTRICTED,
+                Description: SECRET_JUDGE_REASON,
+                Attributes: JSON.stringify({
+                    similarity: 0.88,
+                    higherAuthorityNote: SECRET_AUTH_NOTE,
+                    priorRejections: [{ reviewedAt: '2026-12-04T00:00:00Z', previousDescription: SECRET_JUDGE_REASON }],
+                }),
+            };
+            const edgePartial = await GraphEdgeContradictionPostRunViewHook(
+                { EntityName: 'MJ: Graph Edges', ResultType: 'simple' },
+                { Success: true, Results: [{ ...rawEdgeRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
                 approverUser,
                 provider as unknown as IMetadataProvider,
             );
-            expect(resPartial.Success).toBe(true);
-            expect(resPartial.Results).toHaveLength(1);
-            const partialRow = resPartial.Results[0] as Record<string, unknown>;
-            expect(partialRow['ID']).toBe(PROPOSAL_CONTRADICTION);
-            expect(partialRow['Title']).toBeNull();
-            expect(partialRow['Claim']).toBeNull();
+            expect(edgePartial.Success).toBe(true);
+            expect(edgePartial.Results).toHaveLength(1);
+            const redactedEdge = edgePartial.Results[0] as Record<string, unknown>;
+            expect(redactedEdge['Description']).toBeNull();
+            const serializedEdge = JSON.stringify(redactedEdge);
+            expect(serializedEdge).not.toContain(SECRET_JUDGE_REASON);
+            expect(serializedEdge).not.toContain(SECRET_AUTH_NOTE);
+            const redactedAttrs = JSON.parse(String(redactedEdge['Attributes'])) as Record<string, unknown>;
+            expect(redactedAttrs['similarity']).toBe(0.88);
+            expect(redactedAttrs['higherAuthorityNote']).toBeUndefined();
 
-            // 2. Reader with Approve on the graph who CAN see BOTH concepts:
-            //    Title and Claim are preserved intact.
-            const resFull = await CanonProposalPostRunViewHook(
-                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
-                { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            // Full reader sees edge Description & higherAuthorityNote intact.
+            const edgeFull = await GraphEdgeContradictionPostRunViewHook(
+                { EntityName: 'MJ: Graph Edges', ResultType: 'simple' },
+                { Success: true, Results: [{ ...rawEdgeRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
                 fullReaderUser,
                 provider as unknown as IMetadataProvider,
             );
-            expect(resFull.Success).toBe(true);
-            expect(resFull.Results).toHaveLength(1);
-            const fullRow = resFull.Results[0] as Record<string, unknown>;
-            expect(fullRow['Title']).toBe(baseProposalRow.Title);
-            expect(fullRow['Claim']).toBe(baseProposalRow.Claim);
+            expect((edgeFull.Results[0] as Record<string, unknown>)['Description']).toBe(SECRET_JUDGE_REASON);
         } finally {
             visSpy.mockRestore();
         }

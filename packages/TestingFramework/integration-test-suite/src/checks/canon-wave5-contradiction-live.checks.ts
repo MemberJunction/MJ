@@ -46,19 +46,25 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     Assert(report.ConceptsApprovedWithoutEditing >= 10, `W5CL1: expected >=10 Approved CWRS concepts, got ${report.ConceptsApprovedWithoutEditing}`);
     Assert(report.AllPairsCount > 45, `W5CL1: expected AllPairsCount > 45 for CWRS corpus, got ${report.AllPairsCount}`);
     Assert(
-        report.CandidatePairsEvaluated > 0 && report.CandidatePairsEvaluated < report.AllPairsCount,
-        `W5CL1 (D63/F1216): vector narrowing must hold (judged ${report.CandidatePairsEvaluated} of ${report.AllPairsCount} all-pairs)`,
+        report.CandidatePairsConsidered > 0 && report.CandidatePairsConsidered < report.AllPairsCount,
+        `W5CL1 (D63/F1216/F1241): vector narrowing must hold on CandidatePairsConsidered (${report.CandidatePairsConsidered} of ${report.AllPairsCount} all-pairs)`,
+    );
+    Assert(
+        report.CandidatePairsEvaluated > 0 && report.CandidatePairsEvaluated <= report.CandidatePairsConsidered,
+        `W5CL1 (D63): CandidatePairsEvaluated (${report.CandidatePairsEvaluated}) must be in (0, ${report.CandidatePairsConsidered}]`,
     );
     Assert(Boolean(report.RunAuditLogID), 'W5CL1 (F603): sweep must persist an MJ: Audit Logs run record');
 
     console.log(
         `[W5CL1] CWRS 7 docs: concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +
-            `judged=${report.CandidatePairsEvaluated}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
-            `droppedLowSim=${report.HitsDroppedBySimilarityFloor}, sweepFound=${report.ContradictionsFoundBySweep}, ` +
-            `extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
+            `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
+            `judged=${report.CandidatePairsEvaluated}, droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
+            `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
             `plantedSweep=${report.PlantedDetectedBySweepCount}/${report.PlantedContradictionsTotal}, ` +
-            `plantedCombined=${report.PlantedDetectedCombinedCount}/${report.PlantedContradictionsTotal}, ` +
-            `stop=${report.StopReason}, cost=$${report.TotalSweepCostUSD.toFixed(6)}, audit=${report.RunAuditLogID}`,
+            `plantedExtraction=${report.PlantedDetectedByExtractionCount}/${report.PlantedContradictionsTotal}, ` +
+            `sweepMeetsTarget=${report.SweepMeetsPlantedTarget}, stop=${report.StopReason}, ` +
+            `extractionCost=$${report.ExtractionTotalCostUSD.toFixed(6)} (${report.ExtractionDurationMs}ms), ` +
+            `sweepCost=$${report.TotalSweepCostUSD.toFixed(6)} (${report.SweepDurationMs}ms), audit=${report.RunAuditLogID}`,
     );
 
     if (process.env['CANON_CONTRADICTION_SWEEP_WRITE_REPORT'] === '1') {

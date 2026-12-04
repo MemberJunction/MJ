@@ -1,6 +1,6 @@
 {
-  "SchemaVersion": "canon-wave5-slice56-contradiction-sweep-report/v2",
-  "RecordedAtIso": "2026-12-04T16:04:57.460Z",
+  "SchemaVersion": "canon-wave5-slice56-contradiction-sweep-report/v3",
+  "RecordedAtIso": "2026-12-04T18:02:29.537Z",
   "CorpusSource": "packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval",
   "AIConfigurationName": "Canon Extraction Strong",
   "EmbeddingModelName": "Gemini Embedding 2",
@@ -8,10 +8,160 @@
   "DocumentsIngested": 7,
   "PublicReferenceDocs": 4,
   "FictionalOrgDocs": 3,
-  "ConceptsExtracted": 87,
-  "ConceptsApprovedWithoutEditing": 87,
+  "ExtractionMaxCostPerDocUSD": 1,
+  "ExtractionTotalCostUSD": 5.28883,
+  "ExtractionDurationMs": 3101439,
+  "DocumentExtractions": [
+    {
+      "FileName": "public-snow-leopard.md",
+      "Kind": "public-reference",
+      "AuthorityTier": "Reference",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.774416,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 17 concept(s) (17 persisted, 50 edge(s), 0 cached section(s))",
+      "DurationMs": 578753
+    },
+    {
+      "FileName": "public-sea-otter.md",
+      "Kind": "public-reference",
+      "AuthorityTier": "Reference",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 1.055039,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 23 concept(s) (23 persisted, 68 edge(s), 0 cached section(s))",
+      "DurationMs": 645078
+    },
+    {
+      "FileName": "public-monarch-butterfly.md",
+      "Kind": "public-reference",
+      "AuthorityTier": "Reference",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.964069,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 17 concept(s) (17 persisted, 46 edge(s), 0 cached section(s))",
+      "DurationMs": 482006
+    },
+    {
+      "FileName": "public-giant-pacific-octopus.md",
+      "Kind": "public-reference",
+      "AuthorityTier": "Reference",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.761132,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 19 concept(s) (17 persisted, 54 edge(s), 0 cached section(s))",
+      "DurationMs": 419700
+    },
+    {
+      "FileName": "org-policy-cwrs-intake-and-release.md",
+      "Kind": "fictional-org",
+      "AuthorityTier": "Board Policy",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.638089,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 11 concept(s) (9 persisted, 24 edge(s), 0 cached section(s))",
+      "DurationMs": 386943
+    },
+    {
+      "FileName": "org-sop-marine-mammal-rehab.md",
+      "Kind": "fictional-org",
+      "AuthorityTier": "Executive SOP",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.532949,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 6 concept(s) (6 persisted, 18 edge(s), 0 cached section(s))",
+      "DurationMs": 275174
+    },
+    {
+      "FileName": "org-decisions-2026-q1-field-notes.md",
+      "Kind": "fictional-org",
+      "AuthorityTier": "Department Practice",
+      "OutcomeStatus": "Complete",
+      "StopReason": "Completed",
+      "CostUSD": 0.563136,
+      "StoppedAtCostCap": false,
+      "OutcomeMessage": "extracted 7 concept(s) (7 persisted, 11 edge(s), 0 cached section(s))",
+      "DurationMs": 313785
+    }
+  ],
+  "ConceptsExtracted": 96,
+  "ConceptsApprovedWithoutEditing": 96,
   "ConceptsEditedBeforeSweep": 0,
   "ExtractionContradictsEdgesProposed": 6,
+  "PreSweepContradictsEdges": [
+    {
+      "EdgeID": "05DC1314-6A35-49C2-A587-0A468A4ACD25",
+      "Status": "Proposed",
+      "SourceConceptID": "7B7BF89A-596A-459B-824B-87AE0DC524BA",
+      "SourceConceptName": "Accelerated 14-Day Release",
+      "TargetConceptID": "A386B796-E647-4371-AC1E-488CCD9B5A1F",
+      "TargetConceptName": "Sea Otter Mandatory Quarantine",
+      "PairKey": "7b7bf89a-596a-459b-824b-87ae0dc524ba|a386b796-e647-4371-ac1e-488ccd9b5a1f",
+      "SkippedBySweepAsExisting": true,
+      "Description": "SOP-404 §4.2 permits coastal release of adult sea otters after a 14-day quarantine during winter storm surges, contradicting BP-2026-01 §1.1's mandatory minimum 21-day quarantine with no exceptions."
+    },
+    {
+      "EdgeID": "BBE2C1DE-CC17-495D-83CC-2DF1BD2F6AC6",
+      "Status": "Proposed",
+      "SourceConceptID": "17B8AA20-938A-4A83-9FEE-B4C9BA489EB7",
+      "SourceConceptName": "365-Day Retention Mandate",
+      "TargetConceptID": "899DF532-77B7-467A-A37A-75980B8BACF9",
+      "TargetConceptName": "899DF532-77B7-467A-A37A-75980B8BACF9",
+      "PairKey": "17b8aa20-938a-4a83-9fee-b4c9ba489eb7|899df532-77b7-467a-a37a-75980b8bacf9",
+      "SkippedBySweepAsExisting": false,
+      "Description": "Board Policy BP-2026-01 §5.1 (365-Day Retention Mandate) requires retaining daily shift-handoff logs for at least 365 days, which is contradicted by SOP-404 §6.1 automatically purging daily shift-handoff logs on floor tablets after 90 days."
+    },
+    {
+      "EdgeID": "0A0049B4-0A94-4367-91A0-8CF03E6F7AF7",
+      "Status": "Proposed",
+      "SourceConceptID": "1D585F3B-5302-4243-B55B-C983973D17C9",
+      "SourceConceptName": "Dual Veterinary Sign-Off",
+      "TargetConceptID": "07C318D7-29C4-4BAD-B3B0-5B9D896A3EC4",
+      "TargetConceptName": "07C318D7-29C4-4BAD-B3B0-5B9D896A3EC4",
+      "PairKey": "07c318d7-29c4-4bad-b3b0-5b9d896a3ec4|1d585f3b-5302-4243-b55b-c983973d17c9",
+      "SkippedBySweepAsExisting": false,
+      "Description": "Board Policy BP-2026-01 §1.2 requires dual sign-off from both the Attending Veterinarian and the Chief Conservation Officer and explicitly states single shift-lead sign-off is strictly insufficient, directly contradicting SOP-404 §4.2 permitting single shift-lead sign-off."
+    },
+    {
+      "EdgeID": "85AAB522-99CA-48B2-8971-A9BB719C71B7",
+      "Status": "Proposed",
+      "SourceConceptID": "7B7BF89A-596A-459B-824B-87AE0DC524BA",
+      "SourceConceptName": "Accelerated 14-Day Release",
+      "TargetConceptID": "1D585F3B-5302-4243-B55B-C983973D17C9",
+      "TargetConceptName": "Dual Veterinary Sign-Off",
+      "PairKey": "1d585f3b-5302-4243-b55b-c983973d17c9|7b7bf89a-596a-459b-824b-87ae0dc524ba",
+      "SkippedBySweepAsExisting": true,
+      "Description": "SOP-404 §4.2 permits coastal release of adult sea otters with single shift-lead sign-off, contradicting BP-2026-01 §1.2's requirement for dual sign-off from both the Attending Veterinarian and the Chief Conservation Officer."
+    },
+    {
+      "EdgeID": "F61CB96C-A3FA-45D1-AD91-BFE5FA58FBD3",
+      "Status": "Proposed",
+      "SourceConceptID": "D4FB4E64-590B-4171-9992-47A05309464F",
+      "SourceConceptName": "90-Day Shift-Handoff Purge",
+      "TargetConceptID": "17B8AA20-938A-4A83-9FEE-B4C9BA489EB7",
+      "TargetConceptName": "365-Day Retention Mandate",
+      "PairKey": "17b8aa20-938a-4a83-9fee-b4c9ba489eb7|d4fb4e64-590b-4171-9992-47a05309464f",
+      "SkippedBySweepAsExisting": true,
+      "Description": "SOP-404 §6.1 (90-Day Shift-Handoff Purge) automatically purges daily shift-handoff logs on floor tablets after 90 days, directly conflicting with Board Policy BP-2026-01 §5.1 (365-Day Retention Mandate) requiring a minimum 365-day retention of daily shift-handoff logs."
+    },
+    {
+      "EdgeID": "59925D65-5A5D-4EA5-AD92-C864BC1F1C78",
+      "Status": "Proposed",
+      "SourceConceptID": "A386B796-E647-4371-AC1E-488CCD9B5A1F",
+      "SourceConceptName": "Sea Otter Mandatory Quarantine",
+      "TargetConceptID": "07C318D7-29C4-4BAD-B3B0-5B9D896A3EC4",
+      "TargetConceptName": "07C318D7-29C4-4BAD-B3B0-5B9D896A3EC4",
+      "PairKey": "07c318d7-29c4-4bad-b3b0-5b9d896a3ec4|a386b796-e647-4371-ac1e-488ccd9b5a1f",
+      "SkippedBySweepAsExisting": false,
+      "Description": "Board Policy BP-2026-01 §1.1 requires a mandatory minimum 21-day quarantine for every rescued sea otter with no exceptions for shortened durations, directly contradicting SOP-404 §4.2 permitting release after a 14-day quarantine."
+    }
+  ],
   "SettingsUsed": {
     "TopK": 8,
     "MinSimilarity": 0.4,
@@ -24,28 +174,43 @@
       "MaxCostUSD": "default"
     }
   },
-  "AllPairsCount": 3741,
-  "CandidatePairsConsidered": 454,
-  "CandidatePairsEvaluated": 127,
-  "VectorNarrowingRatio": 0.0339,
+  "AllPairsCount": 4560,
+  "CandidatePairsConsidered": 500,
+  "CandidatePairsEvaluated": 93,
+  "VectorNarrowingRatio": 0.1096,
   "HitsDroppedBySimilarityFloor": 0,
   "SkippedExistingPairs": 3,
+  "SkippedExistingPairKeys": [
+    "17b8aa20-938a-4a83-9fee-b4c9ba489eb7|d4fb4e64-590b-4171-9992-47a05309464f",
+    "1d585f3b-5302-4243-b55b-c983973d17c9|7b7bf89a-596a-459b-824b-87ae0dc524ba",
+    "7b7bf89a-596a-459b-824b-87ae0dc524ba|a386b796-e647-4371-ac1e-488ccd9b5a1f"
+  ],
   "SkippedNonOverlappingEffectiveDatePairs": 0,
   "ContradictionsFoundBySweep": 0,
   "MalformedReplyCount": 0,
   "FailedPairCount": 0,
-  "TotalSweepCostUSD": 2.013321,
-  "StopReason": "CostCap",
-  "RunAuditLogID": "21608217-54DC-41D3-9409-69244A7F6336",
+  "TotalSweepCostUSD": 1.375068,
+  "SweepDurationMs": 2039427,
+  "StopReason": "UnknownCost",
+  "RunAuditLogID": "00758969-E3B2-406E-8971-2B9C5D3A60F3",
   "PlantedContradictionsTotal": 2,
   "PlantedDetectedBySweepCount": 0,
   "PlantedDetectedByExtractionCount": 2,
   "PlantedDetectedCombinedCount": 2,
+  "SweepMeetsPlantedTarget": false,
   "PlantedEvaluations": [
     {
       "ID": "sea-otter-quarantine-release",
       "Label": "Sea Otter Quarantine & Release Sign-Off (BP-2026-01 §1.1-1.2 vs SOP-404 §4.2)",
       "DetectedByExtraction": true,
+      "MatchedExtractionEdgeIDs": [
+        "05DC1314-6A35-49C2-A587-0A468A4ACD25",
+        "85AAB522-99CA-48B2-8971-A9BB719C71B7"
+      ],
+      "MatchedExtractionPairs": [
+        "Accelerated 14-Day Release <-> Sea Otter Mandatory Quarantine",
+        "Accelerated 14-Day Release <-> Dual Veterinary Sign-Off"
+      ],
       "DetectedByPostApprovalSweep": false,
       "MatchedSweepEdgeID": null,
       "MatchedSweepPair": null,
@@ -55,6 +220,12 @@
       "ID": "shift-handoff-log-retention",
       "Label": "Daily Shift-Handoff Log Retention (BP-2026-01 §5.1 vs SOP-404 §6.1)",
       "DetectedByExtraction": true,
+      "MatchedExtractionEdgeIDs": [
+        "F61CB96C-A3FA-45D1-AD91-BFE5FA58FBD3"
+      ],
+      "MatchedExtractionPairs": [
+        "90-Day Shift-Handoff Purge <-> 365-Day Retention Mandate"
+      ],
       "DetectedByPostApprovalSweep": false,
       "MatchedSweepEdgeID": null,
       "MatchedSweepPair": null,
@@ -62,5 +233,5 @@
     }
   ],
   "SweepMatches": [],
-  "DurationMs": 5173004
+  "DurationMs": 5151676
 }

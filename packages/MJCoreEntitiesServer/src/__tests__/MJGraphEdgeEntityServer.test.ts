@@ -7,6 +7,7 @@
  * `AuthorizationInfo` objects resolving their role grants through an owning provider, so the gate is
  * evaluated by MJ's own `EvaluateAuthorizationChecks`.
  */
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     AuthorizationInfo,
@@ -21,6 +22,7 @@ import {
     ValidationResult,
 } from '@memberjunction/core';
 import {
+    BuildCanonicalContradictionConceptPayload,
     CanonicalizeUndirectedEdgeEndpoints,
     GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
@@ -951,14 +953,13 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
         provider['EntityByName'] = (name: string) =>
             name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+        const conceptRowA = { ID: conceptAId, Name: 'Policy A', ConceptType: 'Policy', Synonyms: null, Description: '21-day quarantine', Specification: null, AuthorityTier: 'Board Policy' };
+        const conceptRowB = { ID: conceptBId, Name: 'SOP B', ConceptType: 'Process', Synonyms: '["fast-release"]', Description: '14-day release', Specification: null, AuthorityTier: 'Executive SOP' };
         provider['RunView'] = async (params: { EntityName?: string }) => {
             if (params.EntityName === 'MJ: Graph Concepts') {
                 return {
                     Success: true,
-                    Results: [
-                        { ID: conceptAId, Name: 'Policy A', ConceptType: 'Policy', Synonyms: null, Description: '21-day quarantine', Specification: null, AuthorityTier: 'Board Policy', EffectiveFrom: null, EffectiveTo: null },
-                        { ID: conceptBId, Name: 'SOP B', ConceptType: 'Process', Synonyms: '["fast-release"]', Description: '14-day release', Specification: null, AuthorityTier: 'Executive SOP', EffectiveFrom: null, EffectiveTo: null },
-                    ],
+                    Results: [conceptRowA, conceptRowB],
                     RowCount: 2,
                     TotalRowCount: 2,
                 };
@@ -989,10 +990,106 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         expect(parsed['ReviewedByUserID']).toBe(curator.ID);
         const fps = parsed['conceptContentFingerprints'] as Record<string, string>;
         expect(fps).toBeDefined();
-        expect(typeof fps[conceptAId.toLowerCase()]).toBe('string');
-        expect(fps[conceptAId.toLowerCase()]).toHaveLength(64);
-        expect(typeof fps[conceptBId.toLowerCase()]).toBe('string');
-        expect(fps[conceptBId.toLowerCase()]).toHaveLength(64);
+        // Finding 1247: assert exact SHA-256 parity with BuildCanonicalContradictionConceptPayload used by the sweep.
+        const expectedA = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowA)).digest('hex');
+        const expectedB = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowB)).digest('hex');
+        expect(fps[conceptAId.toLowerCase()]).toBe(expectedA);
+        expect(fps[conceptBId.toLowerCase()]).toBe(expectedB);
+    });
+
+    it('Finding 1238: refuses client add, change, or removal of server-owned conceptContentFingerprints on Attributes', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const storedAttrs = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+            conceptContentFingerprints: { a: 'aaa', b: 'bbb' },
+        });
+
+        // 1. Add on create (Proposed edge) -> REFUSED
+        const addEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: false }, curator, makeProvider({ Authorizations: auths }));
+        addEdge.Attributes = JSON.stringify({ conceptContentFingerprints: { a: 'forged' } });
+        const addRes = await addEdge.ValidateAsync();
+        expect(addRes.Success).toBe(false);
+        expect(addRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+
+        // 2. Change on already-Rejected edge (even by Approver!) -> REFUSED
+        const changeEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Rejected', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        changeEdge.Attributes = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+            conceptContentFingerprints: { a: 'corrupted', b: 'bbb' },
+        });
+        markSaved(changeEdge, 'Rejected', [], storedAttrs);
+        const changeRes = await changeEdge.ValidateAsync();
+        expect(changeRes.Success).toBe(false);
+        expect(changeRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+
+        // 3. Removal on already-Rejected edge -> REFUSED
+        const removeEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Rejected', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        removeEdge.Attributes = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+        });
+        markSaved(removeEdge, 'Rejected', [], storedAttrs);
+        const removeRes = await removeEdge.ValidateAsync();
+        expect(removeRes.Success).toBe(false);
+        expect(removeRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+    });
+
+    it('Finding 1239: fails rejection validation and logs edge ID when concept read fails or concept row is missing', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const edgeId = 'E0000000-0000-4000-8000-000000001239';
+        const conceptAId = '11111111-1111-4111-8111-000000001239';
+        const conceptBId = '22222222-2222-4222-8222-000000001239';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+
+        // 1. RunView returns Success: false -> rejection MUST fail
+        const failProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        failProvider['EntityByName'] = (name: string) =>
+            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+        failProvider['RunView'] = async () => ({ Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 });
+
+        const failEdge = makeEdge(
+            { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+            curator,
+            failProvider,
+        );
+        failEdge.ID = edgeId;
+        markSaved(failEdge, 'Proposed', [], null);
+        const failRes = await failEdge.ValidateAsync();
+        expect(failRes.Success).toBe(false);
+        expect(failRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /simulated DB error/.test(e.Message))).toBe(true);
+
+        // 2. Missing endpoint concept row -> rejection MUST fail with edge ID
+        const missingProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        missingProvider['EntityByName'] = (name: string) =>
+            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+        missingProvider['RunView'] = async () => ({
+            Success: true,
+            Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
+            RowCount: 1,
+            TotalRowCount: 1,
+        });
+
+        const missingEdge = makeEdge(
+            { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+            curator,
+            missingProvider,
+        );
+        missingEdge.ID = edgeId;
+        markSaved(missingEdge, 'Proposed', [], null);
+        const missingRes = await missingEdge.ValidateAsync();
+        expect(missingRes.Success).toBe(false);
+        expect(missingRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && e.Message.includes(conceptBId))).toBe(true);
     });
 });
 

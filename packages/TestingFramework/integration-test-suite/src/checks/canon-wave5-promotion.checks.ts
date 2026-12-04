@@ -36,6 +36,7 @@ import type { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
+    FindProposalsForGraphEdge,
     GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
     GraphEngine,
     LoadGraphEdgeProviders,
@@ -125,6 +126,19 @@ import { VerifyW5P3Slice54RealServerChecks } from './canon-wave5-promotion-w5p3-
 import { VerifyFinding597RandomHoldoutTelemetryPersistence } from './canon-wave5-promotion-w5p3-rulings.helpers';
 import { VerifySlice55PastDecisionReplay } from './canon-wave5-promotion-w5p3-replay.helpers';
 import { VerifyW5P3Slice56ContradictionSweep } from './canon-wave5-promotion-w5p3-contradiction.helpers';
+import {
+    BasePipelineStage,
+    type ExtractSectionConceptsResult,
+    type IGraphModelExtractor,
+} from '@memberjunction/content-pipeline-base';
+import { GRAPH_STAGE, type GraphStage } from '@memberjunction/content-pipeline';
+import {
+    BuildLiveStageContext,
+    BuildWorkingRecord,
+    CreateDbFixture,
+    RunCleanups,
+    type CleanupFn,
+} from './canon-wave1b-extraction.fixtures';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 export const CANON_WAVE5_PROMOTION_BUNDLE = 'canon-wave5-promotion';
@@ -1446,6 +1460,122 @@ async function verifyW5P1PreA42AuditWithdrawal(
     AssertEqual(after.Status, 'Canceled', 'Withdrawn pre-A42 audit request must be Canceled');
 }
 
+/**
+ * Findings 716 & 744 (relocated from Wave 1b IT201.W1B_2 to Wave 5 IT221.W5P1 under Finding 1236):
+ * proves end-to-end on a real DB that `GraphStage` -> `GraphStageConceptWriter` ->
+ * `EntityGraphOverlayStore` propagates section/chunk provenance onto a non-`SourcedFrom` (`RelatedTo`)
+ * edge between two newly created `Proposed` concepts so the ledger offers a real unassigned
+ * `MJ: AI Agent Requests` review request with `ProposingModelID` stamped.
+ */
+async function verifyW5P1InterConceptEdgeReviewRequest(
+    ctx: IntegrationCheckContext,
+    suffix: string,
+): Promise<void> {
+    const cleanups: CleanupFn[] = [];
+    let failed = false;
+    try {
+        const subSuffix = `${suffix}-r716`;
+        const fixture = await CreateDbFixture(ctx, cleanups, {
+            suffix: subSuffix,
+            chunkTexts: ['Retention Policy relates directly to Renewal Notice Window in annual contract governance.'],
+        });
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const activeModelRes = await rv.RunView<{ ID: string }>(
+            { EntityName: 'MJ: AI Models', Fields: ['ID'], ExtraFilter: `[IsActive] = 1`, MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            ctx.User,
+        );
+        Assert(activeModelRes.Success && activeModelRes.Results.length === 1, 'Finding 744: need at least 1 active MJ: AI Models row');
+        const pipelineProposingModelId = activeModelRes.Results[0].ID;
+
+        const conceptA = `Retention Policy ${subSuffix}`;
+        const conceptB = `Renewal Notice Window ${subSuffix}`;
+        const interConceptExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req): Promise<ExtractSectionConceptsResult> => ({
+                ProposingModelID: pipelineProposingModelId,
+                Concepts: [
+                    {
+                        Name: conceptA,
+                        ConceptType: 'Policy',
+                        Description: 'Governs customer retention terms.',
+                        Specification: 'Governs customer retention terms.',
+                        Synonyms: [],
+                        AuthorityTier: req.OverlayConfig.AuthorityTier,
+                        Confidence: 0.9,
+                        Citations: [],
+                    },
+                    {
+                        Name: conceptB,
+                        ConceptType: 'Policy',
+                        Description: 'Specifies advance notice required before renewal.',
+                        Specification: 'Specifies advance notice required before renewal.',
+                        Synonyms: [],
+                        AuthorityTier: req.OverlayConfig.AuthorityTier,
+                        Confidence: 0.9,
+                        Citations: [],
+                    },
+                ],
+                // Deliberately omit SourceContentItemID/SourceChunkID so GraphStageConceptWriter must populate them.
+                Edges: [
+                    {
+                        EdgeTypeName: 'RelatedTo',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: `concept:${conceptA}`,
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: `concept:${conceptB}`,
+                        Weight: 0.85,
+                        Confidence: 0.88,
+                        Description: 'Retention policy references renewal notice window.',
+                    },
+                ],
+                ModelResolved: true,
+            }),
+        };
+
+        const rec = BuildWorkingRecord(fixture, []);
+        const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
+            rec,
+            BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixture.Graph.ID }, { ModelExtractor: interConceptExtractor }),
+        );
+        AssertEqual(outcome.Status, 'Complete', 'Finding 716: inter-concept GraphStage run must complete');
+
+        const edges = await rv.RunView<MJGraphEdgeEntity>(
+            { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+            ctx.User,
+        );
+        Assert(edges.Success, `Finding 724: RunView MJ: Graph Edges failed: ${edges.ErrorMessage ?? 'unknown error'}`);
+        const relatedEdges = edges.Results.filter((e) => e.EdgeType !== 'SourcedFrom');
+        AssertEqual(relatedEdges.length, 1, 'Finding 716: expected 1 persisted non-SourcedFrom RelatedTo edge');
+        AssertEqual(relatedEdges[0].Status, 'Proposed', 'Finding 716: RelatedTo edge must persist as Proposed');
+
+        const edgeProposals = await FindProposalsForGraphEdge(relatedEdges[0].ID, ctx.User, ctx.Provider);
+        AssertEqual(edgeProposals.length, 1, 'Finding 716: RelatedTo edge between Proposed concepts must record 1 ledger proposal');
+        AssertEqual(
+            edgeProposals[0].Status,
+            'Awaiting Approval',
+            `Finding 716: RelatedTo edge proposal must be Awaiting Approval (not held in Draft), got '${edgeProposals[0].Status}'`,
+        );
+        Assert(Boolean(edgeProposals[0].ApprovalRequestID), 'Finding 716: RelatedTo edge proposal must link an ApprovalRequestID');
+        Assert(
+            Boolean(edgeProposals[0].ProposingModelID && UUIDsEqual(edgeProposals[0].ProposingModelID, pipelineProposingModelId)),
+            `Finding 744: pipeline-recorded proposal MUST store ProposingModelID '${pipelineProposingModelId}', got '${edgeProposals[0].ProposingModelID ?? 'null'}'`,
+        );
+
+        const reviewReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+        Assert(
+            await reviewReq.InnerLoad(CompositeKey.FromID(edgeProposals[0].ApprovalRequestID!)),
+            'Finding 716: Linked MJ: AI Agent Requests review request must exist in DB',
+        );
+        AssertEqual(reviewReq.Status, 'Requested', 'Finding 716: Linked review request must be Requested');
+        AssertEqual(reviewReq.RequestForUserID, null, 'Finding 716: Linked review request must be unassigned');
+    } catch (err: unknown) {
+        failed = true;
+        throw err;
+    } finally {
+        await RunCleanups(cleanups, failed);
+    }
+}
+
 async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
     LoadGraphEdgeProviders();
     await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -1529,6 +1659,7 @@ async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
         );
         await verifyW5P1OverruleAndCalibration(ctx, lookups, graphA, graphB, w5p1TrustedSource, reviewedProposalA, proposer, steward, suffix, tracker);
         await verifyW5P1PreA42AuditWithdrawal(ctx, lookups, proposer, suffix, tracker);
+        await verifyW5P1InterConceptEdgeReviewRequest(ctx, suffix);
     } catch (err: unknown) {
         failed = true;
         throw err;

@@ -51,8 +51,7 @@ import {
     ResolveProposalSourceFactsOrThrow,
     type PendingProposalSourceRef,
 } from './CanonProposalSourceFactsResolver';
-import { GetActiveCanonExtractionReadMemo, IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
-import { GraphEngine } from './GraphEngine';
+import { GetActiveCanonExtractionReadMemo, GetExtractionMemoProviderPrefix, IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
 import type { CanonSourceKind } from './GraphOverlayConfig';
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -479,6 +478,11 @@ async function loadConceptInfoOrThrow(
         LogError(`CanonProposalScoringInputsResolver: ${msg}`);
         throw new Error(msg);
     }
+    const extractionMemo = GetActiveCanonExtractionReadMemo();
+    if (extractionMemo) {
+        const providerPrefix = GetExtractionMemoProviderPrefix(provider);
+        extractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${NormalizeUUID(conceptId)}`, concept.Status ?? null);
+    }
     return {
         graphId: concept.GraphID,
         conceptTypeId: concept.ConceptTypeID ?? null,
@@ -522,6 +526,24 @@ async function loadEdgeInfoOrThrow(
     }
 
     let touchesApprovedConcept = false;
+    const extractionMemo = GetActiveCanonExtractionReadMemo();
+    const providerPrefix = extractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
+    const uncachedConceptEndpointIds: string[] = [];
+    if (extractionMemo && conceptEndpointIds.length > 0) {
+        for (const cid of conceptEndpointIds) {
+            const cKey = `${providerPrefix}${NormalizeUUID(cid)}`;
+            if (extractionMemo.ConceptStatusByProviderKey.has(cKey)) {
+                if (extractionMemo.ConceptStatusByProviderKey.get(cKey) === 'Approved') {
+                    touchesApprovedConcept = true;
+                }
+            } else {
+                uncachedConceptEndpointIds.push(cid);
+            }
+        }
+    } else {
+        uncachedConceptEndpointIds.push(...conceptEndpointIds);
+    }
+
     if (canRunView(provider)) {
         const rv = RunView.FromMetadataProvider(provider);
         const queries: RunViewParams[] = [];
@@ -537,14 +559,14 @@ async function loadEdgeInfoOrThrow(
                 ResultType: 'simple',
             });
         }
-        if (conceptEndpointIds.length > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
-            const inList = conceptEndpointIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        if (!touchesApprovedConcept && uncachedConceptEndpointIds.length > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
+            const inList = uncachedConceptEndpointIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             queryKeys.push('approvedEndpoints');
             queries.push({
                 EntityName: CONCEPTS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[ID] IN (${inList}) AND [Status] = 'Approved'`,
-                MaxRows: 1,
+                Fields: ['ID', 'Status'],
+                ExtraFilter: `[ID] IN (${inList})`,
+                MaxRows: uncachedConceptEndpointIds.length,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -566,7 +588,23 @@ async function loadEdgeInfoOrThrow(
                     const row = res.Results?.[0] as Pick<MJGraphEdgeTypeEntity, 'Name'> | undefined;
                     edgeTypeName = row?.Name?.trim() || null;
                 } else {
-                    touchesApprovedConcept = (res.Results?.length ?? 0) > 0 || (res.TotalRowCount ?? 0) > 0;
+                    const foundByNorm = new Map<string, string | null>();
+                    for (const rawRow of res.Results ?? []) {
+                        const row = rawRow as Pick<MJGraphConceptEntity, 'ID' | 'Status'>;
+                        if (row.ID) {
+                            const status = row.Status ?? null;
+                            foundByNorm.set(NormalizeUUID(row.ID), status);
+                            if (status === 'Approved') {
+                                touchesApprovedConcept = true;
+                            }
+                        }
+                    }
+                    if (extractionMemo) {
+                        for (const cid of uncachedConceptEndpointIds) {
+                            const norm = NormalizeUUID(cid);
+                            extractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${norm}`, foundByNorm.get(norm) ?? null);
+                        }
+                    }
                 }
             }
         }
@@ -649,13 +687,19 @@ function buildStage2Specs(params: {
         });
     }
     if (params.appliedConceptId && provider.EntityByName?.(EDGES_ENTITY)) {
-        // Findings 653, 659, 673 & 1236: PostgreSQL needs LOWER() for case-insensitive UUID match on
-        // varchar SourceRecordID/TargetRecordID, whereas SQL Server uses a CI collation natively —
-        // omitting LOWER() on SQL Server lets it seek IDX_AUTO_MJ_FKEY_GraphEdge_* instead of scanning.
+        // Findings 653, 659, 673, 1236 & 1245: PostgreSQL uses LOWER() for case-insensitive UUID match
+        // on varchar SourceRecordID/TargetRecordID. On SQL Server, match both uppercase and lowercase
+        // canonical forms via IN (...) so SQL Server can seek IDX_AUTO_MJ_FKEY_GraphEdge_* even under
+        // case-sensitive collations without LOWER() defeating the index.
         const isSqlServer = (provider as { PlatformKey?: string }).PlatformKey === 'sqlserver';
-        const safeId = EscapeSQLString(isSqlServer ? params.appliedConceptId : params.appliedConceptId.toLowerCase());
-        const srcExpr = isSqlServer ? `[SourceRecordID] = '${safeId}'` : `LOWER([SourceRecordID]) = '${safeId}'`;
-        const tgtExpr = isSqlServer ? `[TargetRecordID] = '${safeId}'` : `LOWER([TargetRecordID]) = '${safeId}'`;
+        const lowerId = params.appliedConceptId.toLowerCase();
+        const upperId = params.appliedConceptId.toUpperCase();
+        const sqlServerMatcher = (col: string): string =>
+            lowerId === upperId
+                ? `[${col}] = '${EscapeSQLString(lowerId)}'`
+                : `[${col}] IN ('${EscapeSQLString(upperId)}', '${EscapeSQLString(lowerId)}')`;
+        const srcExpr = isSqlServer ? sqlServerMatcher('SourceRecordID') : `LOWER([SourceRecordID]) = '${EscapeSQLString(lowerId)}'`;
+        const tgtExpr = isSqlServer ? sqlServerMatcher('TargetRecordID') : `LOWER([TargetRecordID]) = '${EscapeSQLString(lowerId)}'`;
         const excludedList = NON_DEPENDENT_EDGE_TYPES.map((t) => `'${t}'`).join(', ');
         specs.push({
             key: 'depCount',
@@ -702,33 +746,7 @@ function buildStage2Specs(params: {
     return specs;
 }
 
-function lookupCachedConceptTypeName(conceptTypeId: string | null): string | null {
-    if (!conceptTypeId) return null;
-    const types = GraphEngine.Instance?.ConceptTypes;
-    if (!Array.isArray(types) || types.length === 0) return null;
-    const match = types.find((t) => t?.ID && UUIDsEqual(t.ID, conceptTypeId));
-    return match?.Name?.trim() || null;
-}
-
-function lookupCachedAuthorityTier(
-    tierId: string | null,
-    tierName: string | null,
-): { readonly Name: string; readonly Rank: number | null } | null {
-    const tiers = GraphEngine.Instance?.AuthorityTiers;
-    if (!Array.isArray(tiers) || tiers.length === 0) return null;
-    const match = tierId
-        ? tiers.find((t) => t?.ID && UUIDsEqual(t.ID, tierId))
-        : tierName
-          ? tiers.find((t) => (t?.Name ?? '').trim().toLowerCase() === tierName.trim().toLowerCase())
-          : undefined;
-    if (!match?.Name?.trim()) return null;
-    return {
-        Name: match.Name.trim(),
-        Rank: typeof match.Rank === 'number' && Number.isFinite(match.Rank) ? match.Rank : null,
-    };
-}
-
-/** Executes all stage-2 metadata/edge/decision-class lookups in ONE batched `RunViews` call (Finding 670). */
+/** Executes all stage-2 metadata/edge/decision-class lookups in ONE batched `RunViews` call (Findings 670, 1242 & 1243). */
 async function resolveStage2FactsInOneBatchOrThrow(
     params: {
         readonly effectiveConceptTypeId: string | null;
@@ -758,13 +776,34 @@ async function resolveStage2FactsInOneBatchOrThrow(
         };
     }
 
+    // Finding 1243: ALWAYS read ConceptTypes and AuthorityTiers through the caller's provider
+    // (never global GraphEngine.Instance), optionally memoizing per-provider results within the
+    // short-lived AsyncLocalStorage extraction read memo (Finding 1242).
     const extractionMemo = GetActiveCanonExtractionReadMemo();
-    const memoGraphKey = params.graphId?.trim() ? NormalizeUUID(params.graphId.trim()) : null;
+    const providerPrefix = extractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
+    const memoGraphKey = extractionMemo && params.graphId?.trim() ? `${providerPrefix}${NormalizeUUID(params.graphId.trim())}` : null;
     const cachedExternalPolicy = memoGraphKey ? (extractionMemo?.ExternalAudienceByGraphId.get(memoGraphKey) ?? null) : null;
 
-    const cachedConceptTypeName = params.knownConceptTypeName ?? lookupCachedConceptTypeName(params.effectiveConceptTypeId);
-    const cachedConceptTier = lookupCachedAuthorityTier(params.conceptAuthorityTierId, null);
-    const cachedSourceTier = lookupCachedAuthorityTier(params.sourceAuthorityTierId, params.sourceAuthorityTierName);
+    const conceptTypeKey =
+        extractionMemo && params.effectiveConceptTypeId?.trim()
+            ? `${providerPrefix}ct:${NormalizeUUID(params.effectiveConceptTypeId.trim())}`
+            : null;
+    const conceptTierKey =
+        extractionMemo && params.conceptAuthorityTierId?.trim()
+            ? `${providerPrefix}at-id:${NormalizeUUID(params.conceptAuthorityTierId.trim())}`
+            : null;
+    const sourceTierKey = extractionMemo
+        ? params.sourceAuthorityTierId?.trim()
+            ? `${providerPrefix}at-id:${NormalizeUUID(params.sourceAuthorityTierId.trim())}`
+            : params.sourceAuthorityTierName?.trim()
+              ? `${providerPrefix}at-name:${params.sourceAuthorityTierName.trim().toLowerCase()}`
+              : null
+        : null;
+
+    const cachedConceptTypeName =
+        params.knownConceptTypeName ?? (conceptTypeKey ? (extractionMemo?.ConceptTypeNameByProviderKey.get(conceptTypeKey) ?? null) : null);
+    const cachedConceptTier = conceptTierKey ? (extractionMemo?.AuthorityTierByProviderKey.get(conceptTierKey) ?? null) : null;
+    const cachedSourceTier = sourceTierKey ? (extractionMemo?.AuthorityTierByProviderKey.get(sourceTierKey) ?? null) : null;
 
     const specs = buildStage2Specs({
         effectiveConceptTypeId: cachedConceptTypeName ? null : params.effectiveConceptTypeId,
@@ -809,8 +848,25 @@ async function resolveStage2FactsInOneBatchOrThrow(
                   ExplicitExternalAudienceGraph: !(extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit'),
               }
             : defaultExternal);
-    if (!cachedExternalPolicy && memoGraphKey && extractionMemo) {
-        extractionMemo.ExternalAudienceByGraphId.set(memoGraphKey, extPolicy);
+    if (extractionMemo) {
+        if (!cachedExternalPolicy && memoGraphKey) {
+            extractionMemo.ExternalAudienceByGraphId.set(memoGraphKey, extPolicy);
+        }
+        if (!cachedConceptTypeName && conceptTypeKey && ctRow?.Name?.trim()) {
+            extractionMemo.ConceptTypeNameByProviderKey.set(conceptTypeKey, ctRow.Name.trim());
+        }
+        if (!cachedConceptTier && conceptTierKey && catRow?.Name?.trim()) {
+            extractionMemo.AuthorityTierByProviderKey.set(conceptTierKey, {
+                Name: catRow.Name.trim(),
+                Rank: typeof catRow.Rank === 'number' && Number.isFinite(catRow.Rank) ? catRow.Rank : null,
+            });
+        }
+        if (!cachedSourceTier && sourceTierKey && satRow?.Name?.trim()) {
+            extractionMemo.AuthorityTierByProviderKey.set(sourceTierKey, {
+                Name: satRow.Name.trim(),
+                Rank: typeof satRow.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
+            });
+        }
     }
 
     return {

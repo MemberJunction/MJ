@@ -34,9 +34,10 @@ import {
     type MJGraphEdgeEntity,
     type MJGraphEdgeTypeEntity,
     type MJGraphEntity,
+    NormalizeContradictionConceptSynonyms,
     NormalizeGraphEdgeTypeName,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     type ExistingGraphConceptSeed,
     type GraphExtractionSectionInput,
@@ -178,6 +179,7 @@ export interface CanonContradictionSweepResult {
     readonly AllPairsCount: number;
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
+    readonly SkippedExistingPairKeys: readonly string[];
     readonly SkippedRejectedUnchangedPairs: number;
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
     readonly SkippedConceptStatusChangedCount: number;
@@ -199,6 +201,7 @@ interface CandidateCollectionSummary {
     readonly CandidatePairs: CandidateContradictionPair[];
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
+    readonly SkippedExistingPairKeys: readonly string[];
     readonly SkippedRejectedUnchangedPairs: number;
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
 }
@@ -237,6 +240,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     let candidatePairsEvaluated = 0;
     let hitsDroppedBySimilarityFloor = 0;
     let skippedExistingPairs = 0;
+    let skippedExistingPairKeys: readonly string[] = [];
     let skippedRejectedUnchangedPairs = 0;
     let skippedNonOverlappingEffectiveDatePairs = 0;
     let skippedConceptStatusChangedCount = 0;
@@ -283,6 +287,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
             candidatePairsConsidered = collected.CandidatePairs.length;
             hitsDroppedBySimilarityFloor = collected.HitsDroppedBySimilarityFloor;
             skippedExistingPairs = collected.SkippedExistingPairs;
+            skippedExistingPairKeys = collected.SkippedExistingPairKeys;
             skippedRejectedUnchangedPairs = collected.SkippedRejectedUnchangedPairs;
             skippedNonOverlappingEffectiveDatePairs = collected.SkippedNonOverlappingEffectiveDatePairs;
 
@@ -347,6 +352,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
         AllPairsCount: allPairsCount,
         HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
         SkippedExistingPairs: skippedExistingPairs,
+        SkippedExistingPairKeys: skippedExistingPairKeys,
         SkippedRejectedUnchangedPairs: skippedRejectedUnchangedPairs,
         SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingEffectiveDatePairs,
         SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
@@ -573,7 +579,7 @@ async function loadApprovedGraphConcepts(graphID: string, contextUser: UserInfo,
                 Specification: row.Specification ?? null,
                 AuthorityTier: row.AuthorityTier ?? null,
                 AuthorityTierID: row.AuthorityTierID ?? null,
-                Synonyms: parseSynonymsJson(row.Synonyms),
+                Synonyms: NormalizeContradictionConceptSynonyms(row.Synonyms),
                 Status: row.Status,
                 EffectiveFrom: row.EffectiveFrom ?? null,
                 EffectiveTo: row.EffectiveTo ?? null,
@@ -728,10 +734,12 @@ async function collectUniqueCandidatePairs(params: {
     }
 
     const candidatePairs = Array.from(pairByKey.values()).sort((a, b) => b.Similarity - a.Similarity || a.Key.localeCompare(b.Key));
+    const skippedExistingPairKeys = Array.from(new Set([...skippedActiveKeys, ...skippedRejectedKeys])).sort();
     return {
         CandidatePairs: candidatePairs,
         HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
-        SkippedExistingPairs: skippedActiveKeys.size + skippedRejectedKeys.size,
+        SkippedExistingPairs: skippedExistingPairKeys.length,
+        SkippedExistingPairKeys: skippedExistingPairKeys,
         SkippedRejectedUnchangedPairs: skippedRejectedKeys.size,
         SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingKeys.size,
     };
@@ -833,10 +841,4 @@ function recordJudgeSpend(
     }
     costTracker.AddSpend(spendKey, costUSD);
     return { DeltaUSD: costUSD, CostUnknown: false };
-}
-
-function parseSynonymsJson(raw: string | null | undefined): string[] {
-    if (!raw || raw.trim().length === 0) return [];
-    const parsed = SafeJSONParse<string[]>(raw);
-    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim()) : [];
 }

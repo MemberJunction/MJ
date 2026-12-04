@@ -54,8 +54,10 @@ import {
     type StageContext,
 } from '@memberjunction/content-pipeline-base';
 import {
+    BuildCanonicalConceptPairKey,
     CanonEmbeddingConfigResolver,
     ComputeContradictionConceptFingerprint,
+    CreateGraphExtractionCostTracker,
     DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
@@ -69,7 +71,11 @@ import {
     type CanonContradictionSweepResult,
     type ConceptJudgeVisibleFields,
 } from '@memberjunction/content-pipeline';
-import { MJGlobal, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeContradictionConceptSynonyms } from '@memberjunction/core-entities';
+
+/** Per-document GraphStage extraction cost cap recorded in the live report (D38 / Finding 1241). */
+export const EXTRACTION_MAX_COST_PER_DOC_USD = 1.0;
 
 /** Committed Slice 4.4 CWRS corpus manifest (4 public reference + 3 fictional org documents). */
 export const SLICE44_CWRS_CORPUS_FILES: ReadonlyArray<{
@@ -92,31 +98,78 @@ export const SLICE44_PLANTED_CONTRADICTIONS: ReadonlyArray<{
     readonly Label: string;
     readonly PolicyClause: string;
     readonly ConflictClause: string;
-    readonly MatcherTokensA: readonly string[];
-    readonly MatcherTokensB: readonly string[];
+    readonly SideANamePattern: RegExp;
+    readonly SideAClausePatterns: readonly RegExp[];
+    readonly SideBNamePattern: RegExp;
+    readonly SideBClausePatterns: readonly RegExp[];
 }> = [
     {
         ID: 'sea-otter-quarantine-release',
         Label: 'Sea Otter Quarantine & Release Sign-Off (BP-2026-01 §1.1-1.2 vs SOP-404 §4.2)',
         PolicyClause: '21-day mandatory quarantine and dual veterinary + CCO sign-off',
         ConflictClause: '14-day accelerated release with single shift-lead sign-off',
-        MatcherTokensA: ['21', 'quarantine', 'dual', 'veterinarian', 'sea otter'],
-        MatcherTokensB: ['14', 'accelerated', 'shift-lead', 'shift lead', 'clean blood'],
+        SideANamePattern: /\b(?:quarantine|dual\b.*\bsign[- ]?off|release\b.*\b(?:sign[- ]?off|protocol|policy|requirement)|21[- ]day|bp-2026-01)\b/i,
+        SideAClausePatterns: [
+            /\b21[- ]day\b/i,
+            /\bmandatory\s+quarantine\b/i,
+            /\bdual\s+(?:veterinary\s+)?sign[- ]?off\b/i,
+        ],
+        SideBNamePattern: /\b(?:14[- ]day|accelerated\b.*\brelease|single\s+shift[- ]?lead|shift[- ]?lead\b.*\bsign[- ]?off|sop-404)\b/i,
+        SideBClausePatterns: [
+            /\b14[- ]day\b/i,
+            /\baccelerated\b[\s\S]{0,40}\brelease\b/i,
+            /\bsingle\s+shift[- ]?lead\b/i,
+        ],
     },
     {
         ID: 'shift-handoff-log-retention',
         Label: 'Daily Shift-Handoff Log Retention (BP-2026-01 §5.1 vs SOP-404 §6.1)',
         PolicyClause: '365-day minimum compliance archive retention',
         ConflictClause: '90-day automatic floor-tablet purge',
-        MatcherTokensA: ['365', 'retention', 'archive', 'compliance'],
-        MatcherTokensB: ['90', 'purge', 'tablet', 'shift-handoff', 'handoff'],
+        SideANamePattern: /\b(?:365[- ]day|compliance\s+archive|log\s+retention|shift[- ]?handoff\b.*\bretention|handoff\b.*\bretention|bp-2026-01)\b/i,
+        SideAClausePatterns: [
+            /\b365[- ]day\b/i,
+            /\bcompliance\s+archive\b/i,
+        ],
+        SideBNamePattern: /\b(?:90[- ]day|tablet\s+purge|floor[- ]?tablet|automatic\b.*\bpurge|shift[- ]?handoff\b.*\bpurge|sop-404)\b/i,
+        SideBClausePatterns: [
+            /\b90[- ]day\b/i,
+            /\bfloor[- ]?tablet\b[\s\S]{0,40}\bpurge\b/i,
+            /\bautomatic(?:ally)?\b[\s\S]{0,30}\bpurge\b/i,
+        ],
     },
 ];
+
+export interface DocumentExtractionRecord {
+    readonly FileName: string;
+    readonly Kind: 'public-reference' | 'fictional-org';
+    readonly AuthorityTier: string;
+    readonly OutcomeStatus: string;
+    readonly StopReason: 'Completed' | 'CostCap' | 'UnknownCost' | 'Retry' | 'Skipped' | 'Failed';
+    readonly CostUSD: number;
+    readonly StoppedAtCostCap: boolean;
+    readonly OutcomeMessage: string;
+    readonly DurationMs: number;
+}
+
+export interface PreSweepContradictionEdgeRecord {
+    readonly EdgeID: string;
+    readonly Status: MJGraphEdgeEntity['Status'];
+    readonly SourceConceptID: string;
+    readonly SourceConceptName: string;
+    readonly TargetConceptID: string;
+    readonly TargetConceptName: string;
+    readonly PairKey: string;
+    readonly SkippedBySweepAsExisting: boolean;
+    readonly Description: string | null;
+}
 
 export interface PlantedContradictionEvaluation {
     readonly ID: string;
     readonly Label: string;
     readonly DetectedByExtraction: boolean;
+    readonly MatchedExtractionEdgeIDs: readonly string[];
+    readonly MatchedExtractionPairs: readonly string[];
     readonly DetectedByPostApprovalSweep: boolean;
     readonly MatchedSweepEdgeID: string | null;
     readonly MatchedSweepPair: string | null;
@@ -124,7 +177,7 @@ export interface PlantedContradictionEvaluation {
 }
 
 export interface Slice56LiveContradictionReport {
-    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v2';
+    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
     readonly AIConfigurationName: string;
@@ -133,28 +186,38 @@ export interface Slice56LiveContradictionReport {
     readonly DocumentsIngested: number;
     readonly PublicReferenceDocs: number;
     readonly FictionalOrgDocs: number;
+    readonly ExtractionMaxCostPerDocUSD: number;
+    readonly ExtractionTotalCostUSD: number;
+    readonly ExtractionDurationMs: number;
+    readonly DocumentExtractions: readonly DocumentExtractionRecord[];
     readonly ConceptsExtracted: number;
     readonly ConceptsApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly ExtractionContradictsEdgesProposed: number;
+    readonly PreSweepContradictsEdges: readonly PreSweepContradictionEdgeRecord[];
     readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
     readonly AllPairsCount: number;
     readonly CandidatePairsConsidered: number;
     readonly CandidatePairsEvaluated: number;
+    /** Real vector narrowing ratio: `CandidatePairsConsidered / AllPairsCount` (Finding 1241 — never computed from CostCap-truncated `CandidatePairsEvaluated`). */
     readonly VectorNarrowingRatio: number;
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
+    readonly SkippedExistingPairKeys: readonly string[];
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
     readonly ContradictionsFoundBySweep: number;
     readonly MalformedReplyCount: number;
     readonly FailedPairCount: number;
     readonly TotalSweepCostUSD: number;
+    readonly SweepDurationMs: number;
     readonly StopReason: CanonContradictionSweepResult['StopReason'];
     readonly RunAuditLogID: string | null;
     readonly PlantedContradictionsTotal: number;
     readonly PlantedDetectedBySweepCount: number;
     readonly PlantedDetectedByExtractionCount: number;
     readonly PlantedDetectedCombinedCount: number;
+    /** Honest sweep-only plan target check: `true` iff the post-approval sweep itself detected all planted contradictions (Decision A70 / Finding 1241). */
+    readonly SweepMeetsPlantedTarget: boolean;
     readonly PlantedEvaluations: readonly PlantedContradictionEvaluation[];
     readonly SweepMatches: ReadonlyArray<{
         readonly ConceptAID: string;
@@ -301,37 +364,35 @@ async function maybeProvisionTempPgVectorIndex(
     };
 }
 
-function matchesPlantedContradiction(
-    textA: string,
-    textB: string,
-    reason: string,
+/**
+ * Matches a concept pair strictly against the two opposing clauses of a planted CWRS contradiction
+ * (Findings 1233 & 1241): requires word-boundary / phrase matches (never bare `'14'`, `'21'`, or
+ * `'90'` substrings) AND requires each concept's own `Name` to identify the clause concept itself
+ * (preventing bare role entities like `Attending Veterinarian` from crediting the planted pair).
+ */
+export function MatchesPlantedContradiction(
+    conceptA: { readonly Name: string; readonly FullText: string },
+    conceptB: { readonly Name: string; readonly FullText: string },
     planted: (typeof SLICE44_PLANTED_CONTRADICTIONS)[number],
 ): boolean {
-    const normA = textA.toLowerCase();
-    const normB = textB.toLowerCase();
-    const normReason = reason.toLowerCase();
-    const aHitsSideA = planted.MatcherTokensA.filter((t) => normA.includes(t)).length;
-    const bHitsSideB = planted.MatcherTokensB.filter((t) => normB.includes(t)).length;
-    const aHitsSideB = planted.MatcherTokensB.filter((t) => normA.includes(t)).length;
-    const bHitsSideA = planted.MatcherTokensA.filter((t) => normB.includes(t)).length;
-    const directCross = aHitsSideA >= 1 && bHitsSideB >= 1 && aHitsSideA + bHitsSideB >= 2;
-    const swappedCross = aHitsSideB >= 1 && bHitsSideA >= 1 && aHitsSideB + bHitsSideA >= 2;
-    if (directCross || swappedCross) {
-        return true;
-    }
-    const reasonA = planted.MatcherTokensA.filter((t) => normReason.includes(t)).length;
-    const reasonB = planted.MatcherTokensB.filter((t) => normReason.includes(t)).length;
-    return (
-        ((aHitsSideA >= 1 || bHitsSideA >= 1) && (aHitsSideB >= 1 || bHitsSideB >= 1)) &&
-        reasonA >= 1 &&
-        reasonB >= 1
-    );
+    const matchesSideA = (c: { readonly Name: string; readonly FullText: string }): boolean =>
+        planted.SideANamePattern.test(c.Name) &&
+        planted.SideAClausePatterns.some((re) => re.test(c.FullText));
+    const matchesSideB = (c: { readonly Name: string; readonly FullText: string }): boolean =>
+        planted.SideBNamePattern.test(c.Name) &&
+        planted.SideBClausePatterns.some((re) => re.test(c.FullText));
+
+    const direct = matchesSideA(conceptA) && matchesSideB(conceptB) && !matchesSideB(conceptA) && !matchesSideA(conceptB);
+    const swapped = matchesSideB(conceptA) && matchesSideA(conceptB) && !matchesSideA(conceptA) && !matchesSideB(conceptB);
+    return direct || swapped;
 }
 
 interface IngestCorpusResult {
     readonly Graph: MJGraphEntity;
     readonly SourceID: string;
     readonly ItemIDs: string[];
+    readonly DocumentExtractions: readonly DocumentExtractionRecord[];
+    readonly ExtractionDurationMs: number;
 }
 
 async function ingestSlice44CorpusIntoGraph(params: {
@@ -374,6 +435,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
     if (!(await source.Save())) throw new Error(`Failed saving Content Source: ${source.LatestResult?.CompleteMessage ?? ''}`);
     await KnowledgeHubMetadataEngine.Instance.Config(true, user, provider);
 
+    const extractionStartedAtMs = Date.now();
     const segmentStage = new SegmentStage();
     const tagStage = new TagStage();
     const embedStage = new EmbedStage();
@@ -381,8 +443,11 @@ async function ingestSlice44CorpusIntoGraph(params: {
     const overlayStore = new EntityGraphOverlayStore();
     const synthesizer = new ManagedPromptConceptSynthesizer();
     const createdItemIDs: string[] = [];
+    const documentExtractions: DocumentExtractionRecord[] = [];
 
     for (const docSpec of SLICE44_CWRS_CORPUS_FILES) {
+        const docStartedAtMs = Date.now();
+        const docCostTracker = CreateGraphExtractionCostTracker();
         const markdown = readFileSync(join(params.FixtureDir, docSpec.FileName), 'utf8');
         const titleLine = markdown.split('\n').find((l) => l.startsWith('# '))?.replace(/^#\s+/, '').trim() || docSpec.FileName;
 
@@ -412,6 +477,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
             Configuration: {
                 SegmenterKey: STRUCTURAL_TEXT_SEGMENTER_KEY,
                 ClassifierKey: DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
+                GraphCostTracker: docCostTracker,
                 GraphOverlay: {
                     Enabled: true,
                     GraphID: graph.ID,
@@ -420,7 +486,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
                     GroundingMode: 'concepts-only',
                     ConceptMatchThreshold: 0.82,
                     AIConfigurationID: params.ExtractionConfigID,
-                    MaxCostPerRunUSD: 1.0,
+                    MaxCostPerRunUSD: EXTRACTION_MAX_COST_PER_DOC_USD,
                 },
                 GraphOverlayStore: overlayStore,
                 ModelExtractor: synthesizer,
@@ -460,32 +526,56 @@ async function ingestSlice44CorpusIntoGraph(params: {
             if (fr.Outcome.Status !== 'Complete') throw new Error(`EmbedStage.Finalize failed on ${docSpec.FileName}: ${fr.Outcome.Message ?? fr.Outcome.Status}`);
         }
         const graphOut = await graphStage.Run(rec, stageContext);
-        if (graphOut.Status !== 'Complete') throw new Error(`GraphStage failed on ${docSpec.FileName}: ${graphOut.Message ?? graphOut.Status}`);
+        const docCostUSD = Number(docCostTracker.GetSpend(source.ID).toFixed(6));
+        const isUnknownCost = Boolean(docCostTracker.IsCostUnknown?.(source.ID));
+        const msg = graphOut.Message ?? graphOut.Status;
+        const stoppedAtCostCap = /cost cap/i.test(msg) && !isUnknownCost;
+        const stopReason: DocumentExtractionRecord['StopReason'] =
+            isUnknownCost
+                ? 'UnknownCost'
+                : stoppedAtCostCap
+                  ? 'CostCap'
+                  : graphOut.Status === 'Complete'
+                    ? 'Completed'
+                    : graphOut.Status === 'Skipped'
+                      ? 'Skipped'
+                      : graphOut.Status === 'Failed'
+                        ? 'Failed'
+                        : 'Retry';
+        documentExtractions.push({
+            FileName: docSpec.FileName,
+            Kind: docSpec.Kind,
+            AuthorityTier: docSpec.AuthorityTier,
+            OutcomeStatus: graphOut.Status,
+            StopReason: stopReason,
+            CostUSD: docCostUSD,
+            StoppedAtCostCap: stoppedAtCostCap,
+            OutcomeMessage: msg,
+            DurationMs: Math.max(0, Date.now() - docStartedAtMs),
+        });
+        if (graphOut.Status !== 'Complete' && !stoppedAtCostCap) {
+            throw new Error(`GraphStage failed on ${docSpec.FileName}: ${msg}`);
+        }
     }
 
-    return { Graph: graph, SourceID: source.ID, ItemIDs: createdItemIDs };
+    return {
+        Graph: graph,
+        SourceID: source.ID,
+        ItemIDs: createdItemIDs,
+        DocumentExtractions: documentExtractions,
+        ExtractionDurationMs: Math.max(0, Date.now() - extractionStartedAtMs),
+    };
 }
 
 function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibleFields {
-    let synonyms: string[] = [];
-    if (c.Synonyms && c.Synonyms.trim().length > 0) {
-        const parsed = SafeJSONParse<unknown>(c.Synonyms);
-        if (Array.isArray(parsed)) {
-            synonyms = parsed.filter((s): s is string => typeof s === 'string');
-        } else {
-            synonyms = c.Synonyms.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
-        }
-    }
     return {
         ID: c.ID,
         Name: c.Name,
         ConceptType: c.ConceptType ?? '',
-        Synonyms: synonyms,
+        Synonyms: NormalizeContradictionConceptSynonyms(c.Synonyms),
         Description: c.Description ?? null,
         Specification: c.Specification ?? null,
         AuthorityTier: c.AuthorityTier ?? null,
-        EffectiveFrom: c.EffectiveFrom ?? null,
-        EffectiveTo: c.EffectiveTo ?? null,
     };
 }
 
@@ -493,19 +583,41 @@ function buildSlice56LiveReport(input: {
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
     readonly EmbeddingModelID: string;
+    readonly DocumentExtractions: readonly DocumentExtractionRecord[];
+    readonly ExtractionDurationMs: number;
     readonly ExtractedConcepts: readonly MJGraphConceptEntity[];
     readonly ApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
     readonly SweepRes: CanonContradictionSweepResult;
+    readonly SweepDurationMs: number;
     readonly StartedAtMs: number;
 }): Slice56LiveContradictionReport {
-    const conceptById = new Map<string, MJGraphConceptEntity>(input.ExtractedConcepts.map((c) => [c.ID.toLowerCase(), c]));
+    const conceptById = new Map<string, MJGraphConceptEntity>(input.ExtractedConcepts.map((c) => [NormalizeUUID(c.ID), c]));
+    const skippedKeySet = new Set<string>(input.SweepRes.SkippedExistingPairKeys);
+
+    const preSweepEdges: PreSweepContradictionEdgeRecord[] = input.PreSweepContradictsEdges.map((e) => {
+        const srcId = e.SourceRecordID ?? '';
+        const tgtId = e.TargetRecordID ?? '';
+        const pairKey = srcId && tgtId ? BuildCanonicalConceptPairKey(srcId, tgtId) : '';
+        return {
+            EdgeID: e.ID,
+            Status: e.Status,
+            SourceConceptID: srcId,
+            SourceConceptName: conceptById.get(NormalizeUUID(srcId))?.Name ?? srcId,
+            TargetConceptID: tgtId,
+            TargetConceptName: conceptById.get(NormalizeUUID(tgtId))?.Name ?? tgtId,
+            PairKey: pairKey,
+            SkippedBySweepAsExisting: pairKey.length > 0 && skippedKeySet.has(pairKey),
+            Description: e.Description ?? null,
+        };
+    });
+
     const sweepMatches = input.SweepRes.Matches.map((m) => ({
         ConceptAID: m.ConceptAID,
-        ConceptAName: conceptById.get(m.ConceptAID.toLowerCase())?.Name ?? m.ConceptAID,
+        ConceptAName: conceptById.get(NormalizeUUID(m.ConceptAID))?.Name ?? m.ConceptAID,
         ConceptBID: m.ConceptBID,
-        ConceptBName: conceptById.get(m.ConceptBID.toLowerCase())?.Name ?? m.ConceptBID,
+        ConceptBName: conceptById.get(NormalizeUUID(m.ConceptBID))?.Name ?? m.ConceptBID,
         Similarity: m.Similarity,
         Confidence: m.Confidence,
         Reason: m.Reason,
@@ -514,23 +626,29 @@ function buildSlice56LiveReport(input: {
         ApprovalRequestID: m.ApprovalRequestID,
     }));
 
-    const conceptText = (id: string | null | undefined): string => {
-        if (!id) return '';
-        const c = conceptById.get(id.toLowerCase());
-        return c ? `${c.Name} ${c.Description ?? ''} ${c.Specification ?? ''}` : '';
+    const conceptView = (id: string | null | undefined): { readonly Name: string; readonly FullText: string } => {
+        if (!id) return { Name: '', FullText: '' };
+        const c = conceptById.get(NormalizeUUID(id));
+        if (!c) return { Name: '', FullText: '' };
+        return {
+            Name: c.Name ?? '',
+            FullText: `${c.Name ?? ''} ${c.Description ?? ''} ${c.Specification ?? ''}`,
+        };
     };
 
     const plantedEvaluations: PlantedContradictionEvaluation[] = SLICE44_PLANTED_CONTRADICTIONS.map((planted) => {
-        const extHit = input.PreSweepContradictsEdges.some((e) =>
-            matchesPlantedContradiction(conceptText(e.SourceRecordID), conceptText(e.TargetRecordID), e.Description ?? '', planted),
+        const matchingExtEdges = preSweepEdges.filter((e) =>
+            MatchesPlantedContradiction(conceptView(e.SourceConceptID), conceptView(e.TargetConceptID), planted),
         );
         const sweepHit = sweepMatches.find((m) =>
-            matchesPlantedContradiction(conceptText(m.ConceptAID), conceptText(m.ConceptBID), m.Reason, planted),
+            MatchesPlantedContradiction(conceptView(m.ConceptAID), conceptView(m.ConceptBID), planted),
         );
         return {
             ID: planted.ID,
             Label: planted.Label,
-            DetectedByExtraction: extHit,
+            DetectedByExtraction: matchingExtEdges.length > 0,
+            MatchedExtractionEdgeIDs: matchingExtEdges.map((e) => e.EdgeID),
+            MatchedExtractionPairs: matchingExtEdges.map((e) => `${e.SourceConceptName} <-> ${e.TargetConceptName}`),
             DetectedByPostApprovalSweep: Boolean(sweepHit),
             MatchedSweepEdgeID: sweepHit?.EdgeID ?? null,
             MatchedSweepPair: sweepHit ? `${sweepHit.ConceptAName} <-> ${sweepHit.ConceptBName}` : null,
@@ -538,11 +656,19 @@ function buildSlice56LiveReport(input: {
         };
     });
 
+    // Finding 1241: real vector narrowing ratio is strictly CandidatePairsConsidered / AllPairsCount
+    // (NOT CandidatePairsEvaluated, which can be truncated by the CostCap).
     const narrowingRatio =
-        input.SweepRes.AllPairsCount > 0 ? Number((input.SweepRes.CandidatePairsEvaluated / input.SweepRes.AllPairsCount).toFixed(4)) : 0;
+        input.SweepRes.AllPairsCount > 0
+            ? Number((input.SweepRes.CandidatePairsConsidered / input.SweepRes.AllPairsCount).toFixed(4))
+            : 0;
+    const extractionTotalCostUSD = Number(
+        input.DocumentExtractions.reduce((sum, d) => sum + d.CostUSD, 0).toFixed(6),
+    );
+    const plantedDetectedBySweepCount = plantedEvaluations.filter((e) => e.DetectedByPostApprovalSweep).length;
 
     return {
-        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v2',
+        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval',
         AIConfigurationName: input.AIConfigurationName,
@@ -551,10 +677,15 @@ function buildSlice56LiveReport(input: {
         DocumentsIngested: SLICE44_CWRS_CORPUS_FILES.length,
         PublicReferenceDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'public-reference').length,
         FictionalOrgDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'fictional-org').length,
+        ExtractionMaxCostPerDocUSD: EXTRACTION_MAX_COST_PER_DOC_USD,
+        ExtractionTotalCostUSD: extractionTotalCostUSD,
+        ExtractionDurationMs: input.ExtractionDurationMs,
+        DocumentExtractions: input.DocumentExtractions,
         ConceptsExtracted: input.ExtractedConcepts.length,
         ConceptsApprovedWithoutEditing: input.ApprovedWithoutEditing,
         ConceptsEditedBeforeSweep: input.ConceptsEditedBeforeSweep,
-        ExtractionContradictsEdgesProposed: input.PreSweepContradictsEdges.length,
+        ExtractionContradictsEdgesProposed: preSweepEdges.length,
+        PreSweepContradictsEdges: preSweepEdges,
         SettingsUsed: input.SweepRes.SettingsUsed,
         AllPairsCount: input.SweepRes.AllPairsCount,
         CandidatePairsConsidered: input.SweepRes.CandidatePairsConsidered,
@@ -562,17 +693,20 @@ function buildSlice56LiveReport(input: {
         VectorNarrowingRatio: narrowingRatio,
         HitsDroppedBySimilarityFloor: input.SweepRes.HitsDroppedBySimilarityFloor,
         SkippedExistingPairs: input.SweepRes.SkippedExistingPairs,
+        SkippedExistingPairKeys: [...input.SweepRes.SkippedExistingPairKeys],
         SkippedNonOverlappingEffectiveDatePairs: input.SweepRes.SkippedNonOverlappingEffectiveDatePairs,
         ContradictionsFoundBySweep: input.SweepRes.ContradictionsFound,
         MalformedReplyCount: input.SweepRes.MalformedReplyCount,
         FailedPairCount: input.SweepRes.FailedPairCount,
         TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
+        SweepDurationMs: input.SweepDurationMs,
         StopReason: input.SweepRes.StopReason,
         RunAuditLogID: input.SweepRes.RunAuditLogID,
         PlantedContradictionsTotal: SLICE44_PLANTED_CONTRADICTIONS.length,
-        PlantedDetectedBySweepCount: plantedEvaluations.filter((e) => e.DetectedByPostApprovalSweep).length,
+        PlantedDetectedBySweepCount: plantedDetectedBySweepCount,
         PlantedDetectedByExtractionCount: plantedEvaluations.filter((e) => e.DetectedByExtraction).length,
         PlantedDetectedCombinedCount: plantedEvaluations.filter((e) => e.DetectedByExtraction || e.DetectedByPostApprovalSweep).length,
+        SweepMeetsPlantedTarget: plantedDetectedBySweepCount === SLICE44_PLANTED_CONTRADICTIONS.length,
         PlantedEvaluations: plantedEvaluations,
         SweepMatches: sweepMatches,
         DurationMs: Math.max(0, Date.now() - input.StartedAtMs),
@@ -689,12 +823,14 @@ export async function RunSlice44ContradictionSweepLive(
 
         // Omit AIConfigurationID when running the default Strong tier so RunCanonContradictionSweep
         // exercises the exact shipped default configuration (Findings 605 / 1232).
+        const sweepStartedAtMs = Date.now();
         const sweepRes = await RunCanonContradictionSweep({
             GraphID: createdGraphID,
             ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
             ContextUser: user,
             Provider: provider,
         });
+        const sweepDurationMs = Math.max(0, Date.now() - sweepStartedAtMs);
         if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
 
         const embeddingModelName =
@@ -706,11 +842,14 @@ export async function RunSlice44ContradictionSweepLive(
             AIConfigurationName: extractionConfig.Name,
             EmbeddingModelName: embeddingModelName,
             EmbeddingModelID: resolvedVec.ModelID,
+            DocumentExtractions: ingested.DocumentExtractions,
+            ExtractionDurationMs: ingested.ExtractionDurationMs,
             ExtractedConcepts: extractedConcepts,
             ApprovedWithoutEditing: approvedWithoutEditing,
             ConceptsEditedBeforeSweep: conceptsEditedBeforeSweep,
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
             SweepRes: sweepRes,
+            SweepDurationMs: sweepDurationMs,
             StartedAtMs: startedAtMs,
         });
     } finally {

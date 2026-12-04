@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import {
     IMetadataProvider,
     LogError,
+    LogWarning,
     RunView,
     RunViewParams,
     UserInfo,
@@ -244,17 +245,25 @@ interface ConceptFingerprintQueryRow extends ContradictionConceptJudgeFields {
     readonly ID: string;
 }
 
+/** Discriminated result returned by {@link ComputeRejectedContradictionEdgeAttributesAsync} (Finding 1239). */
+export type RejectedContradictionFingerprintStampResult =
+    | { readonly Status: 'Stamped'; readonly Attributes: string }
+    | { readonly Status: 'Skipped'; readonly Reason: string }
+    | { readonly Status: 'Failed'; readonly ErrorMessage: string };
+
 /**
  * Stamps `conceptContentFingerprints` onto a `Contradicts` edge's `Attributes` JSON when the edge
- * enters `Rejected` status (Decision A67 / Finding 1230), regardless of whether the edge was
- * proposed by extraction, contradiction sweep, or manual entry, and capturing any edits made
- * between proposal and rejection.
+ * enters `Rejected` status (Decision A67 / Findings 1230, 1239 & 1246), regardless of whether the
+ * edge was proposed by extraction, contradiction sweep, or manual entry, and capturing any edits
+ * made between proposal and rejection.
  *
- * Returns the updated `Attributes` JSON string, or `null` if endpoints are not both
- * `MJ: Graph Concepts` or could not be loaded.
+ * Fails closed (`Status: 'Failed'`) when the concept read fails, throws, or returns missing
+ * endpoint concept rows so a rejected `Contradicts` edge is never silently saved without
+ * fingerprints; logs every skip or failure path with `EdgeID` (Finding 1239).
  */
 export async function ComputeRejectedContradictionEdgeAttributesAsync(
     input: {
+        readonly EdgeID?: string | null;
         readonly SourceEntityID: string | null | undefined;
         readonly SourceRecordID: string | null | undefined;
         readonly TargetEntityID: string | null | undefined;
@@ -263,7 +272,8 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
     },
     provider: IMetadataProvider,
     fallbackUser: UserInfo | undefined,
-): Promise<string | null> {
+): Promise<RejectedContradictionFingerprintStampResult> {
+    const edgeLabel = input.EdgeID?.trim() ? `edge '${input.EdgeID.trim()}'` : 'unsaved Contradicts edge';
     const conceptsEntity = provider.EntityByName?.('MJ: Graph Concepts');
     if (
         !conceptsEntity?.ID ||
@@ -274,14 +284,18 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
         !UUIDsEqual(input.SourceEntityID, conceptsEntity.ID) ||
         !UUIDsEqual(input.TargetEntityID, conceptsEntity.ID)
     ) {
-        return null;
+        const reason = `ComputeRejectedContradictionEdgeAttributesAsync: skipping fingerprint stamp for ${edgeLabel} because endpoints are not both MJ: Graph Concepts.`;
+        LogWarning(reason);
+        return { Status: 'Skipped', Reason: reason };
     }
 
     const sourceId = input.SourceRecordID.trim();
     const targetId = input.TargetRecordID.trim();
     const readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallbackUser;
     if (!readUser) {
-        return null;
+        const msg = `Cannot reject ${edgeLabel}: no system or caller user available to load endpoint concepts (${sourceId}, ${targetId}) for A67 fingerprint stamping.`;
+        LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
+        return { Status: 'Failed', ErrorMessage: msg };
     }
 
     try {
@@ -296,20 +310,22 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
                     'Description',
                     'Specification',
                     'AuthorityTier',
-                    'EffectiveFrom',
-                    'EffectiveTo',
                 ],
                 ExtraFilter: `[ID] IN ('${EscapeSQLString(sourceId)}', '${EscapeSQLString(targetId)}')`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
             },
             readUser,
         );
-        if (!res.Success || !res.Results || res.Results.length === 0) {
-            return null;
+        if (!res.Success) {
+            const msg = `Cannot reject ${edgeLabel}: failed reading endpoint concepts (${sourceId}, ${targetId}) to stamp A67 fingerprints: ${res.ErrorMessage || 'unknown error'}.`;
+            LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
+            return { Status: 'Failed', ErrorMessage: msg };
         }
+        const rows = res.Results ?? [];
         const byNormId = new Map<string, ConceptFingerprintQueryRow>();
-        for (const row of res.Results) {
+        for (const row of rows) {
             if (row.ID) {
                 byNormId.set(NormalizeUUID(row.ID), row);
             }
@@ -317,7 +333,10 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
         const sourceRow = byNormId.get(NormalizeUUID(sourceId));
         const targetRow = byNormId.get(NormalizeUUID(targetId));
         if (!sourceRow || !targetRow) {
-            return null;
+            const missing = [!sourceRow ? sourceId : null, !targetRow ? targetId : null].filter(Boolean).join(', ');
+            const msg = `Cannot reject ${edgeLabel}: endpoint concept(s) [${missing}] could not be loaded to stamp A67 fingerprints.`;
+            LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
+            return { Status: 'Failed', ErrorMessage: msg };
         }
         const fpSource = createHash('sha256')
             .update(BuildCanonicalContradictionConceptPayload(sourceRow))
@@ -338,11 +357,10 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
             [NormalizeUUID(sourceRow.ID)]: fpSource,
             [NormalizeUUID(targetRow.ID)]: fpTarget,
         };
-        return JSON.stringify(attrsObj);
+        return { Status: 'Stamped', Attributes: JSON.stringify(attrsObj) };
     } catch (err: unknown) {
-        LogError(
-            `ComputeRejectedContradictionEdgeAttributesAsync: failed stamping fingerprints for (${sourceId}, ${targetId}): ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return null;
+        const msg = `Cannot reject ${edgeLabel}: exception while stamping A67 fingerprints for (${sourceId}, ${targetId}): ${err instanceof Error ? err.message : String(err)}`;
+        LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
+        return { Status: 'Failed', ErrorMessage: msg };
     }
 }

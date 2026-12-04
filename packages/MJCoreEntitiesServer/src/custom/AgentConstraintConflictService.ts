@@ -365,13 +365,6 @@ export async function ResolveConceptTypeNameForConstraintScan(
     if (!conceptTypeId || !provider?.EntityByName?.(GRAPH_CONCEPT_TYPES_ENTITY)) {
         return null;
     }
-    const cachedTypes = GraphEngine.Instance?.ConceptTypes;
-    if (Array.isArray(cachedTypes) && cachedTypes.length > 0) {
-        const cached = cachedTypes.find((t) => t?.ID && UUIDsEqual(t.ID, conceptTypeId));
-        if (cached?.Name) {
-            return cached.Name;
-        }
-    }
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
     if (!readUser) {
         const msg = `AgentConstraintConflictService: cannot resolve ConceptType '${conceptTypeId}' without an authenticated or system user.`;

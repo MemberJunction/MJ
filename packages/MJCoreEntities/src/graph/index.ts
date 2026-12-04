@@ -15,7 +15,14 @@ export * from './CanonProposalLedger';
 export * from './CanonProposalScorer';
 export * from './CanonProposalSourceFactsResolver';
 export * from './CanonProposalScoringInputsResolver';
-export { RunWithCanonExtractionReadMemo } from './canonProposalInternalScopes';
+export {
+    GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
+    RegisterCanonExtractionReadMemoContextStore,
+    RunWithCanonExtractionReadMemo,
+    type CanonExtractionReadMemo,
+    type CanonExtractionReadMemoContextStore,
+} from './canonProposalInternalScopes';
 export * from './CanonKnowledgeHubSettings';
 export * from './CanonAutonomySuggestionAdvisor';
 export * from './CanonAgreementStats';

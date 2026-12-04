@@ -711,31 +711,16 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (provider && this.ContextCurrentUser) {
-            // Finding 1236: when RecordCanonProposal already ran HasRejectedProposalWithClaimHash
-            // for this exact computedHash inside the same server-managed create scope, avoid the
-            // duplicate round trip while still enforcing D68 authoritatively on all other saves.
-            const precheckedFrame = !this.IsSaved
-                ? ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                      [GRAPH_PROPOSAL_SCORE_STAMP_OPERATION],
-                      LEARNING_CYCLE_PROPOSALS_ENTITY,
-                  )
-                : null;
-            const alreadyPrechecked = Boolean(
-                precheckedFrame &&
-                    precheckedFrame.source === 'ServerEngine' &&
-                    precheckedFrame.operationToken === computedHash &&
-                    (!precheckedFrame.userId || UUIDsEqual(precheckedFrame.userId, this.ContextCurrentUser.ID)),
-            );
-            if (!alreadyPrechecked) {
-                const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
-                if (alreadyRejected) {
-                    return new ValidationErrorInfo(
-                        'ClaimHash',
-                        `D68 duplicate rejection: a proposal with ClaimHash '${computedHash}' was previously Rejected and cannot be proposed again.`,
-                        computedHash,
-                        ValidationErrorType.Failure,
-                    );
-                }
+            // D68 duplicate rejection check (Finding 1244): always re-check authoritatively inside
+            // ValidateAsync/transaction so concurrent rejections cannot slip through.
+            const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            if (alreadyRejected) {
+                return new ValidationErrorInfo(
+                    'ClaimHash',
+                    `D68 duplicate rejection: a proposal with ClaimHash '${computedHash}' was previously Rejected and cannot be proposed again.`,
+                    computedHash,
+                    ValidationErrorType.Failure,
+                );
             }
         }
         return null;
@@ -793,6 +778,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 Fields: ['ID', 'Status', 'RequestTypeID', 'RequestType'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(approvalRequestId)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },

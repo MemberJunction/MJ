@@ -610,11 +610,13 @@ async function verifyA69RestrictedContradictionBlanking(
                 : [],
     };
     const a69PairIds = new UUIDSet([restrictedConcept.ID, fixture.Unrelated[2].ID]);
+    const secretReason = 'Confidential restricted policy text conflicts with Unrelated Term 3.';
+    const secretAuthorityNote = 'Confidential board override note referencing hidden executive policy.';
     const a69Judge: ICanonContradictionJudge = {
         JudgePair: async (req) => ({
             RawPayload:
                 a69PairIds.Has(req.ConceptA.ID) && a69PairIds.Has(req.ConceptB.ID)
-                    ? { verdict: 'contradicts', confidence: 0.96, reason: 'Confidential restricted policy text conflicts with Unrelated Term 3.' }
+                    ? { verdict: 'contradicts', confidence: 0.96, reason: secretReason, higherAuthorityNote: secretAuthorityNote }
                     : { verdict: 'unrelated', confidence: 0.9, reason: 'Unrelated.' },
             CostUSD: 0.001,
             PromptRunID: null,
@@ -639,43 +641,31 @@ async function verifyA69RestrictedContradictionBlanking(
     const a69Match = a69Run.Matches[0];
     tracker.EdgeIDs.push(a69Match.EdgeID);
 
-    // Verify Decision A69 (positive case): when Steward CAN see both endpoint concepts of a
-    // rejected contradiction proposal, Title and Claim remain intact.
-    const visibleEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-    Assert(await visibleEdge.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69: contradiction edge must load'); // first-pk-ok: MJ: Graph Edges single PK ID
-    visibleEdge.Status = 'Rejected';
-    Assert(await visibleEdge.Save(), `A69: rejecting contradiction edge failed: ${visibleEdge.LatestResult?.CompleteMessage ?? ''}`);
-
     const rvSteward = RunView.FromMetadataProvider(ctx.Provider);
-    const visibleReadRes = await rvSteward.RunView<{ ID: string; Title: string | null; Claim: string | null }>(
+
+    // 1. Positive case (both endpoints visible while Approved): full proposal row AND edge row return intact text.
+    const visibleProposalRes = await rvSteward.RunView<Record<string, unknown>>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'Title', 'Claim'],
             ExtraFilter: `[ID] = '${a69Match.ProposalID}'`,
             ResultType: 'simple',
             BypassCache: true,
         },
         fixture.Steward,
     );
-    Assert(visibleReadRes.Success, `A69: steward visible proposal query failed: ${visibleReadRes.ErrorMessage ?? ''}`);
-    AssertEqual(visibleReadRes.Results?.length ?? 0, 1, 'A69 (F1231): rejected contradiction proposal with two visible endpoints must return 1 row');
-    Assert(
-        typeof visibleReadRes.Results![0].Title === 'string' && visibleReadRes.Results![0].Title.length > 0,
-        'A69 (F1231): Title must remain populated when reader can see BOTH endpoint concepts',
-    );
-    Assert(
-        typeof visibleReadRes.Results![0].Claim === 'string' && visibleReadRes.Results![0].Claim.length > 0,
-        'A69 (F1231): Claim must remain populated when reader can see BOTH endpoint concepts',
-    );
+    Assert(visibleProposalRes.Success, `A69: steward visible proposal query failed: ${visibleProposalRes.ErrorMessage ?? ''}`);
+    AssertEqual(visibleProposalRes.Results?.length ?? 0, 1, 'A69 (F1237): Proposed contradiction proposal with two visible endpoints must return 1 row');
+    const visProp = visibleProposalRes.Results![0];
+    Assert(typeof visProp['Title'] === 'string' && String(visProp['Title']).includes(restrictedConcept.Name), 'A69: Title must be populated when both endpoints are visible');
+    Assert(visProp['Claim'] === secretReason, 'A69: Claim must be populated when both endpoints are visible');
+    Assert(typeof visProp['Rationale'] === 'string' && String(visProp['Rationale']).includes(secretAuthorityNote), 'A69: Rationale must be populated when both endpoints are visible');
 
-    // Now move restrictedConcept back to Provisional so its private ConversationDetail provenance
-    // makes it Hidden from Steward even though Steward holds Approve on the graph.
+    // 2. Demote restrictedConcept to Provisional so its private ConversationDetail provenance hides it from Steward.
     const demoteRestricted = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
     Assert(await demoteRestricted.InnerLoad(CompositeKey.FromID(restrictedConcept.ID)), 'A69: restricted concept must load for demotion'); // first-pk-ok: MJ: Graph Concepts single PK ID
     demoteRestricted.Status = 'Provisional';
     Assert(await demoteRestricted.Save(), `A69: demoting restricted concept to Provisional failed: ${demoteRestricted.LatestResult?.CompleteMessage ?? ''}`);
 
-    // Confirm Steward truly cannot read restrictedConcept directly
     const restrictedReadRes = await rvSteward.RunView<{ ID: string }>(
         {
             EntityName: 'MJ: Graph Concepts',
@@ -689,20 +679,54 @@ async function verifyA69RestrictedContradictionBlanking(
     Assert(restrictedReadRes.Success, `A69: steward restricted concept check failed: ${restrictedReadRes.ErrorMessage ?? ''}`);
     AssertEqual(restrictedReadRes.Results?.length ?? 0, 0, 'A69: Steward must NOT be able to read provenance-restricted Provisional concept');
 
-    // Decision A69 (negative case): rejected contradiction proposal STILL counts (1 row),
-    // with Title and Claim blanked to null so restrictedConcept's name/claim never leak.
-    const a69ReadRes = await rvSteward.RunView<{ ID: string; Title: string | null; Claim: string | null }>(
-        {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'Title', 'Claim'],
-            ExtraFilter: `[ID] = '${a69Match.ProposalID}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        fixture.Steward,
-    );
-    Assert(a69ReadRes.Success, `A69: steward proposal query failed: ${a69ReadRes.ErrorMessage ?? ''}`);
-    AssertEqual(a69ReadRes.Results?.length ?? 0, 1, 'A69 (F1231): rejected contradiction proposal must still count for Approve holder');
-    AssertEqual(a69ReadRes.Results![0].Title, null, 'A69 (F1231): Title must be blanked when Approve holder cannot see both endpoint concepts');
-    AssertEqual(a69ReadRes.Results![0].Claim, null, 'A69 (F1231): Claim must be blanked when Approve holder cannot see both endpoint concepts');
+    const assertFullRowLeakFree = async (stageLabel: string): Promise<void> => {
+        // Full proposal row read (no narrow Fields)
+        const propRes = await rvSteward.RunView<Record<string, unknown>>(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                ExtraFilter: `[ID] = '${a69Match.ProposalID}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            fixture.Steward,
+        );
+        Assert(propRes.Success, `A69 (${stageLabel}): steward proposal query failed: ${propRes.ErrorMessage ?? ''}`);
+        AssertEqual(propRes.Results?.length ?? 0, 1, `A69 (${stageLabel}): contradiction proposal MUST be kept (not dropped) with blanked fields`);
+        const propRow = propRes.Results![0];
+        AssertEqual(propRow['Title'], null, `A69 (${stageLabel}): Title must be null`);
+        AssertEqual(propRow['Claim'], null, `A69 (${stageLabel}): Claim must be null`);
+        AssertEqual(propRow['Rationale'], null, `A69 (${stageLabel}): Rationale must be null`);
+        const serializedProp = JSON.stringify(propRow);
+        Assert(!serializedProp.includes(restrictedConcept.Name), `A69 (${stageLabel}): full proposal row leaked restricted concept name`);
+        Assert(!serializedProp.includes(secretReason), `A69 (${stageLabel}): full proposal row leaked judge reason`);
+        Assert(!serializedProp.includes(secretAuthorityNote), `A69 (${stageLabel}): full proposal row leaked higherAuthorityNote`);
+
+        // Full Contradicts edge row read (no narrow Fields)
+        const edgeRes = await rvSteward.RunView<Record<string, unknown>>(
+            {
+                EntityName: 'MJ: Graph Edges',
+                ExtraFilter: `[ID] = '${a69Match.EdgeID}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            fixture.Steward,
+        );
+        Assert(edgeRes.Success, `A69 (${stageLabel}): steward Contradicts edge query failed: ${edgeRes.ErrorMessage ?? ''}`);
+        AssertEqual(edgeRes.Results?.length ?? 0, 1, `A69 (${stageLabel}): Contradicts edge row must still be returned`);
+        const edgeRow = edgeRes.Results![0];
+        AssertEqual(edgeRow['Description'], null, `A69 (${stageLabel}): Contradicts edge Description must be null`);
+        const serializedEdge = JSON.stringify(edgeRow);
+        Assert(!serializedEdge.includes(secretReason), `A69 (${stageLabel}): Contradicts edge leaked judge reason`);
+        Assert(!serializedEdge.includes(secretAuthorityNote), `A69 (${stageLabel}): Contradicts edge leaked higherAuthorityNote`);
+    };
+
+    // 2a. While Contradicts edge is still Proposed (active, NOT dropped! — Finding 1237)
+    await assertFullRowLeakFree('Proposed');
+
+    // 2b. After Contradicts edge is Rejected
+    const rejectEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    Assert(await rejectEdge.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69: contradiction edge must load for rejection'); // first-pk-ok: MJ: Graph Edges single PK ID
+    rejectEdge.Status = 'Rejected';
+    Assert(await rejectEdge.Save(), `A69: rejecting contradiction edge failed: ${rejectEdge.LatestResult?.CompleteMessage ?? ''}`);
+    await assertFullRowLeakFree('Rejected');
 }

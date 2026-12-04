@@ -51,6 +51,7 @@ import type {
 } from '../generated/entity_subclasses';
 import {
     GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
     INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
     INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     IsInDomainProposalWriterScope,
@@ -621,6 +622,7 @@ async function collectStage1RefsAndProposerOrThrow(
                 ],
                 ExtraFilter: `[ProposalID] = '${EscapeSQLString(trimmedProposalId)}'`,
                 IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -658,6 +660,7 @@ async function collectStage1RefsAndProposerOrThrow(
                     Fields: ['UserID', 'RoleID', 'Role'],
                     ExtraFilter: `[UserID] = '${safeUid}'`,
                     IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -704,24 +707,53 @@ async function resolveProposerReadabilityAsync(
         return out;
     }
 
+    const extractionMemo = GetActiveCanonExtractionReadMemo();
+    const providerPrefix = extractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
+    const proposerKey = extractionMemo && proposerUser.ID ? NormalizeUUID(proposerUser.ID) : '';
+    const memoKeyFor = (entityName: string, id: string): string =>
+        `${providerPrefix}${proposerKey}|${entityName}|${NormalizeUUID(id)}`;
+
     const visRefs: VisibilityNodeRef[] = [];
-    const visTargets = new Map<string, { readonly id: string; readonly target: UUIDSet }>();
-    const fallbackSpecs: Array<{ readonly target: UUIDSet; readonly params: RunViewParams }> = [];
+    const visTargets = new Map<string, { readonly id: string; readonly entityName: string; readonly target: UUIDSet }>();
+    const fallbackSpecs: Array<{
+        readonly entityName: string;
+        readonly chunkIds: readonly string[];
+        readonly target: UUIDSet;
+        readonly params: RunViewParams;
+    }> = [];
 
     for (const grp of activeGroups) {
         const meta = provider.EntityByName?.(grp.entityName);
         if (!meta) {
             continue;
         }
+        const uncachedIds = new UUIDSet();
+        for (const id of grp.ids) {
+            if (extractionMemo && proposerKey) {
+                const mk = memoKeyFor(grp.entityName, id);
+                if (extractionMemo.ReadabilityByKey.has(mk)) {
+                    if (extractionMemo.ReadabilityByKey.get(mk) === true) {
+                        grp.target.Add(id);
+                    }
+                    continue;
+                }
+            }
+            uncachedIds.Add(id);
+        }
+        if (uncachedIds.Size === 0) {
+            continue;
+        }
         if (typeof meta.GetUserPermisions === 'function') {
-            for (const id of grp.ids) {
+            for (const id of uncachedIds) {
                 const ref: VisibilityNodeRef = { EntityName: grp.entityName, EntityID: meta.ID, RecordID: id };
                 visRefs.push(ref);
-                visTargets.set(FormatVisibilityNodeKey(ref, provider), { id, target: grp.target });
+                visTargets.set(FormatVisibilityNodeKey(ref, provider), { id, entityName: grp.entityName, target: grp.target });
             }
         } else {
-            for (const chunk of chunkIdList(grp.ids)) {
+            for (const chunk of chunkIdList(uncachedIds)) {
                 fallbackSpecs.push({
+                    entityName: grp.entityName,
+                    chunkIds: chunk,
                     target: grp.target,
                     params: {
                         EntityName: grp.entityName,
@@ -744,8 +776,12 @@ async function resolveProposerReadabilityAsync(
             SkipAuditLog: true,
         });
         for (const [key, entry] of visTargets) {
-            if (decisions.get(key)?.Outcome === 'Allowed') {
+            const allowed = decisions.get(key)?.Outcome === 'Allowed';
+            if (allowed) {
                 entry.target.Add(entry.id);
+            }
+            if (extractionMemo && proposerKey) {
+                extractionMemo.ReadabilityByKey.set(memoKeyFor(entry.entityName, entry.id), allowed);
             }
         }
     }
@@ -765,9 +801,17 @@ async function resolveProposerReadabilityAsync(
                 );
                 continue;
             }
+            const allowedChunk = new UUIDSet();
             for (const row of res.Results ?? []) {
                 if (typeof row.ID === 'string' && row.ID.trim()) {
-                    fallbackSpecs[i].target.Add(row.ID.trim());
+                    const trimmedId = row.ID.trim();
+                    fallbackSpecs[i].target.Add(trimmedId);
+                    allowedChunk.Add(trimmedId);
+                }
+            }
+            if (extractionMemo && proposerKey) {
+                for (const cid of fallbackSpecs[i].chunkIds) {
+                    extractionMemo.ReadabilityByKey.set(memoKeyFor(fallbackSpecs[i].entityName, cid), allowedChunk.Has(cid));
                 }
             }
         }
@@ -856,6 +900,10 @@ function buildStage2ReadSpecs(
     buckets: SourceBuckets,
     persistedProposal: PersistedProposalMeta | null,
     provider: IMetadataProvider,
+    options?: {
+        readonly skipContentReads?: boolean;
+        readonly conceptIdsToRead?: UUIDSet;
+    },
 ): Array<{ readonly key: string; readonly params: RunViewParams }> {
     const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
     if (persistedProposal?.ApprovalRequestID?.trim() && provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
@@ -872,10 +920,10 @@ function buildStage2ReadSpecs(
             },
         });
     }
-    if (buckets.contentChunkIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEM_CHUNKS_ENTITY)) {
+    if (!options?.skipContentReads && buckets.contentChunkIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEM_CHUNKS_ENTITY)) {
         pushChunkedIdSpecs(specs, 'chunks', CONTENT_ITEM_CHUNKS_ENTITY, ['ID', 'ContentItemID'], buckets.contentChunkIds);
     }
-    if (buckets.contentItemIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEMS_ENTITY)) {
+    if (!options?.skipContentReads && buckets.contentItemIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEMS_ENTITY)) {
         pushChunkedIdSpecs(specs, 'directItems', CONTENT_ITEMS_ENTITY, ['ID', 'ContentSourceID'], buckets.contentItemIds);
     }
     if (buckets.noteIds.Size > 0 && provider.EntityByName?.(AGENT_NOTES_ENTITY)) {
@@ -887,9 +935,10 @@ function buildStage2ReadSpecs(
     if (buckets.agentRunIds.Size > 0 && provider.EntityByName?.(AGENT_RUNS_ENTITY)) {
         pushChunkedIdSpecs(specs, 'agentRuns', AGENT_RUNS_ENTITY, ['ID', 'Status'], buckets.agentRunIds);
     }
-    if (buckets.conceptIds.Size > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
+    const conceptsToRead = options?.conceptIdsToRead ?? buckets.conceptIds;
+    if (conceptsToRead.Size > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
         // Finding 674: strictly bounded MaxRows (NEVER IgnoreMaxRows) on MJ: Graph Concepts!
-        pushChunkedIdSpecs(specs, 'concepts', CONCEPTS_ENTITY, ['ID', 'Status'], buckets.conceptIds);
+        pushChunkedIdSpecs(specs, 'concepts', CONCEPTS_ENTITY, ['ID', 'Status'], conceptsToRead);
     }
     if (buckets.edgeIds.Size > 0 && provider.EntityByName?.(EDGES_ENTITY)) {
         pushChunkedIdSpecs(specs, 'edges', EDGES_ENTITY, ['ID', 'Status'], buckets.edgeIds);
@@ -1291,6 +1340,8 @@ export async function ResolveProposalSourceFactsOrThrow(
         };
     }
 
+    const activeExtractionMemo = !input.ProposalID?.trim() ? GetActiveCanonExtractionReadMemo() : null;
+    const providerPrefix = activeExtractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
     const isPurePendingDocSources =
         !input.ProposalID?.trim() &&
         Array.isArray(input.PendingSources) &&
@@ -1303,34 +1354,90 @@ export async function ResolveProposalSourceFactsOrThrow(
         buckets.entityMetadataIds.Size === 0 &&
         !buckets.hasOpaqueOtherSource &&
         !buckets.hasEmployeeStatementSource;
-    const extractionMemo = isPurePendingDocSources ? GetActiveCanonExtractionReadMemo() : null;
     const docMemoKey =
-        extractionMemo && proposerUser?.ID
-            ? `${NormalizeUUID(proposerUser.ID)}|${(input.PendingSources ?? [])
+        isPurePendingDocSources && activeExtractionMemo && proposerUser?.ID
+            ? `${providerPrefix}${NormalizeUUID(proposerUser.ID)}|${(input.PendingSources ?? [])
                   .map((s) => `${s.Kind}:${s.EntityID ?? ''}:${s.RecordID ?? ''}`)
                   .join(',')}`
             : null;
-    if (docMemoKey && extractionMemo) {
-        const cached = extractionMemo.PendingDocSourceFactsByKey.get(docMemoKey) as ResolvedProposalSourceFacts | undefined;
+    if (docMemoKey && activeExtractionMemo) {
+        const cached = activeExtractionMemo.PendingDocSourceFactsByKey.get(docMemoKey) as ResolvedProposalSourceFacts | undefined;
         if (cached) {
             return cached;
         }
     }
 
-    const stage2Specs = buildStage2ReadSpecs(buckets, persistedProposal, provider);
+    const contentMemoKey =
+        activeExtractionMemo &&
+        proposerUser?.ID &&
+        (buckets.contentChunkIds.Size > 0 || buckets.contentItemIds.Size > 0)
+            ? `${providerPrefix}${NormalizeUUID(proposerUser.ID)}|c:${Array.from(buckets.contentChunkIds).map(NormalizeUUID).sort().join(',')}|i:${Array.from(buckets.contentItemIds).map(NormalizeUUID).sort().join(',')}`
+            : null;
+    const cachedContentResult =
+        contentMemoKey && activeExtractionMemo
+            ? (activeExtractionMemo.ContentSourceFactsByKey.get(contentMemoKey) as ContentSourceResolutionResult | undefined)
+            : undefined;
+
+    const uncachedConceptIds = new UUIDSet();
+    const cachedConceptRows: Array<Record<string, unknown>> = [];
+    if (activeExtractionMemo && buckets.conceptIds.Size > 0) {
+        for (const cid of buckets.conceptIds) {
+            const cKey = `${providerPrefix}${NormalizeUUID(cid)}`;
+            if (activeExtractionMemo.ConceptStatusByProviderKey.has(cKey)) {
+                const status = activeExtractionMemo.ConceptStatusByProviderKey.get(cKey);
+                if (status) {
+                    cachedConceptRows.push({ ID: cid, Status: status });
+                }
+            } else {
+                uncachedConceptIds.Add(cid);
+            }
+        }
+    } else {
+        for (const cid of buckets.conceptIds) {
+            uncachedConceptIds.Add(cid);
+        }
+    }
+
+    const stage2Specs = buildStage2ReadSpecs(buckets, persistedProposal, provider, {
+        skipContentReads: Boolean(cachedContentResult),
+        conceptIdsToRead: uncachedConceptIds,
+    });
     const [stage2Batch, readable, noteCreatorRows] = await Promise.all([
         runBatchedViewsOrThrow(stage2Specs, readUser, provider),
         resolveProposerReadabilityAsync(buckets, proposerUser, provider),
         fetchNoteCreatorChangesOrThrow(buckets.noteIds, entityIds.notes, readUser, provider),
     ]);
 
-    const contentResult = await resolveContentSourcesFromStage2OrThrow(
-        buckets,
-        readable,
-        stage2Batch,
-        readUser,
-        provider,
-    );
+    if (activeExtractionMemo && uncachedConceptIds.Size > 0) {
+        const fetchedConcepts = collectChunkedBatchRows<Pick<MJGraphConceptEntity, 'ID' | 'Status'>>(stage2Batch, 'concepts');
+        const fetchedMap = new Map<string, string | null>();
+        for (const row of fetchedConcepts) {
+            if (row.ID) {
+                fetchedMap.set(NormalizeUUID(row.ID), row.Status ?? null);
+            }
+        }
+        for (const cid of uncachedConceptIds) {
+            const norm = NormalizeUUID(cid);
+            activeExtractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${norm}`, fetchedMap.get(norm) ?? null);
+        }
+    }
+    if (cachedConceptRows.length > 0) {
+        const existingConcepts = stage2Batch.get('concepts') ?? [];
+        stage2Batch.set('concepts', [...existingConcepts, ...cachedConceptRows]);
+    }
+
+    const contentResult =
+        cachedContentResult ??
+        (await resolveContentSourcesFromStage2OrThrow(
+            buckets,
+            readable,
+            stage2Batch,
+            readUser,
+            provider,
+        ));
+    if (!cachedContentResult && contentMemoKey && activeExtractionMemo) {
+        activeExtractionMemo.ContentSourceFactsByKey.set(contentMemoKey, contentResult);
+    }
     const approvalReqRow = (stage2Batch.get('approvalRequest') ?? [])[0] as
         | Pick<MJAIAgentRequestEntity, 'ID' | 'RequestTypeID' | 'ResponseSchema'>
         | undefined;
@@ -1397,8 +1504,8 @@ export async function ResolveProposalSourceFactsOrThrow(
         IsVerifiedSourceRetractionProposal: isVerifiedSourceRetractionProposal,
         DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),
     };
-    if (docMemoKey && extractionMemo) {
-        extractionMemo.PendingDocSourceFactsByKey.set(docMemoKey, resolved);
+    if (docMemoKey && activeExtractionMemo) {
+        activeExtractionMemo.PendingDocSourceFactsByKey.set(docMemoKey, resolved);
     }
     return resolved;
 }

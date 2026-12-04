@@ -874,7 +874,6 @@ function saveCreatedProposalInServerScopes(
             source: 'ServerEngine',
             allowedEntities: [PROPOSAL_LEDGER_ENTITY],
             userId,
-            operationToken: proposal.ClaimHash ?? undefined,
         },
         () =>
             approvalRequestID
@@ -1072,6 +1071,7 @@ export async function FindProposalsForGraphConcept(
             EntityName: PROPOSAL_LEDGER_ENTITY,
             ExtraFilter: `[AppliedGraphConceptID] = '${EscapeSQLString(conceptID)}'`,
             OrderBy: '__mj_CreatedAt DESC',
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
             BypassCache: true,
         },
@@ -1097,6 +1097,7 @@ export async function FindProposalsForGraphEdge(
             EntityName: PROPOSAL_LEDGER_ENTITY,
             ExtraFilter: `[AppliedGraphEdgeID] = '${EscapeSQLString(edgeID)}'`,
             OrderBy: '__mj_CreatedAt DESC',
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
             BypassCache: true,
         },

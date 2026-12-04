@@ -146,6 +146,7 @@ export * from './custom/MJGraphConceptEntityServer.server';
 export * from './custom/MJGraphDecisionClassEntityServer.server';
 export * from './custom/ProtectedEntityReadHookHelper';
 export * from './custom/GraphConceptReadSecurityHook';
+export * from './custom/GraphEdgeContradictionReadSecurityHook';
 export * from './custom/CanonProposalAndContextReadSecurityHooks';
 export * from './custom/MJAIAgentLearningCycleProposalEntityServer.server';
 export * from './custom/graphInitialProvenanceCheck';
