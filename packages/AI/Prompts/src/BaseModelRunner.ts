@@ -2770,26 +2770,27 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // Queue the force-persisted UPDATE chained after the initial INSERT. Two races can occur if the
-    // INSERT was still in flight when FinalizeRunRecord ran:
-    //  1. `full` reload mode reverts in-memory fields back to the inserted 'Running' snapshot.
-    //  2. `datestamps_only` mode leaves the finalized in-memory values intact AND calls
-    //     `ResetOldValues()`, setting `field.OldValue = field.Value` (`field.Dirty === false`), so
-    //     re-assigning `runRecord[key] = value` is a no-op on dirty tracking and downstream
-    //     `Save()` overrides (such as `MJAIPromptRunEntityServer.ShouldCalculateCost()`) see zero
-    //     dirty completion/token fields.
-    // Re-applying `pendingFailover` and `finalizedEntries`, and restoring `OldValue` to the
-    // pre-finalize baseline whenever a changed field is no longer dirty, handles both modes cleanly.
+    // Queue the force-persisted UPDATE chained after the initial INSERT. When `FinalizeRunRecord`
+    // mutates fields while the initial INSERT is still in flight, three outcomes can occur on settlement:
+    //  1. Server `datestamps_only` (`__mj_preMerged`) snapshot reload or `full` reload reverts
+    //     post-snapshot mutations back to the 'Running' row, which re-assignment below re-dirties.
+    //  2. Window (a): finalize lands BEFORE `GenerateSaveSQL` reads the fields (e.g. while an async
+    //     global `PreSave` hook awaits in `BaseEntity.Save`). The INSERT persists `CompletedAt` and
+    //     tokens so `Dirty === false` after settlement, even though `MJAIPromptRunEntityServer.ShouldCalculateCost()`
+    //     already returned `false` on INSERT entry when `CompletedAt` was still null.
+    //  3. Window (b): finalize lands between `GenerateSaveSQL`'s field read and `capturePreSaveValues()`,
+    //     or hits the fallback branch of `BaseEntity.finalizeSave` without `__mj_preMerged`, marking
+    //     unwritten fields clean (`OldValue = Value`).
+    // Re-applying `pendingFailover` and `finalizedEntries`, and calling the internal undo helper
+    // `EntityField.RestoreOldValue(beforeVal)` (otherwise used by transaction rollback; safe here
+    // because `TrackRecordChanges` is off on `MJ: AI Prompt Runs`) when a changed field is no longer
+    // dirty guarantees the queued UPDATE sees `CompletedAt` dirty and runs cost calculation.
     this._promptRunQueue.Update(promptRun, () => {
       try {
         pendingFailover?.(promptRun);
-        const getField =
-          typeof promptRun.GetFieldByName === 'function'
-            ? (name: string) => promptRun.GetFieldByName(name)
-            : null;
         for (const [key, value] of finalizedEntries) {
-          if (getField && beforeValues.has(key)) {
-            const field = getField(key);
+          if (beforeValues.has(key)) {
+            const field = promptRun.GetFieldByName(key);
             const beforeVal = beforeValues.get(key);
             if (field && !field.Dirty && !Object.is(value, beforeVal)) {
               field.RestoreOldValue(beforeVal);
