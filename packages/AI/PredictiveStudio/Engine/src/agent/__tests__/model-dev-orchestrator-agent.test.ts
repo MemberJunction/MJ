@@ -86,6 +86,7 @@ const sub = (name: string): BaseAgentNextStep => ({ step: 'Sub-Agent', terminate
 let superNext: ReturnType<typeof vi.spyOn>;
 let claim: ReturnType<typeof vi.spyOn>;
 let settle: ReturnType<typeof vi.spyOn>;
+let repair: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   superNext = vi.spyOn(BaseAgent.prototype as unknown as { executeNextStep: (...a: unknown[]) => Promise<BaseAgentNextStep> }, 'executeNextStep')
@@ -93,6 +94,7 @@ beforeEach(() => {
   vi.spyOn(BaseAgent.prototype as unknown as { checkTreeBudgetLimit: () => { exceeded: boolean; reason?: string } }, 'checkTreeBudgetLimit').mockReturnValue({ exceeded: false });
   claim = vi.spyOn(BuildApprovalClaims, 'Claim').mockResolvedValue({ Claimed: true, ClaimID: 'CL1' });
   settle = vi.spyOn(BuildApprovalClaims, 'Settle').mockResolvedValue(undefined);
+  repair = vi.spyOn(BuildApprovalClaims, 'RepairChatAnswer').mockResolvedValue(true);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -187,6 +189,24 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
     expect(dispatchesBuilder(s)).toBe(true);
     expect((s.newPayload as PredictiveStudioBuilderPayload).BuildClaimID).toBe('CL1');
+  });
+
+  it('PR 6: claim → the chat answer recorded on its request → the request-build row → dispatch (F-004 order)', async () => {
+    const order: string[] = [];
+    claim.mockImplementation(async () => { order.push('claim'); return { Claimed: true, ClaimID: 'CL1' }; });
+    repair.mockImplementation(async () => { order.push('record'); return true; });
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const s = await o.Next(params(), retry());
+    order.push(...o.Rows.map((r) => r.Decision));
+    expect(order).toEqual(['claim', 'record', 'request-build']);
+    expect(repair).toHaveBeenCalledWith('CL1', expect.anything(), expect.anything());
+    expect(dispatchesBuilder(s)).toBe(true);
+  });
+
+  it('PR 6: a failed record of the chat answer is logged and the build still dispatches under its claim', async () => {
+    repair.mockRejectedValue(new Error('save failed'));
+    const s = await new TestOrchestrator(facts({ Approval: APPROVAL })).Next(params(), retry());
+    expect(dispatchesBuilder(s)).toBe(true);
   });
 
   it('F-028: a refused request-build row settles the fresh claim failed, dispatches nothing, and says a new approval is needed', async () => {

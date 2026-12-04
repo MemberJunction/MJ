@@ -119,6 +119,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private session: RunSession | null = null;
   /** The payload the log rebuilt on this run's first turn, when the run's payload was behind the log. */
   private rebuiltPayload: PredictiveStudioBuilderPayload | null = null;
+  /** Whether this run already recorded (or tried to record) its session claim's chat answer on the request (F-004). */
+  private chatAnswerRepaired = false;
   /** The profile Action's failures this run, by profile input hash. */
   private readonly profileFailures = new Map<string, string>();
 
@@ -185,20 +187,23 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /**
-   * Takes the session's turn lock and reports a live sibling run that holds the session, or null. A run that continues
-   * nothing (no `LastRunID`) starts its own session and takes no lock.
+   * Takes the session's turn lock and reports a live sibling run that holds the session, or null. The session is the
+   * run's `LastRunID` chain or, for a chat turn (no `LastRunID`), its conversation's presenting session
+   * (`BuildApprovalResolver.SessionRuns`); the agent's running runs in the conversation are siblings too, so a live
+   * claiming chat turn or a concurrent chat turn holds the session (F-002). A run with neither a `LastRunID` nor a
+   * conversation continues nothing and takes no lock.
    */
   protected async TakeSessionTurn(params: ExecuteAgentParams): Promise<SessionBusy | null> {
     const run = this.AgentRun;
     const ctx = this.contextOf(params);
-    if (!run || !run.LastRunID || !ctx) return null;
+    if (!run || !ctx || (!run.LastRunID && !run.ConversationID)) return null;
     const session = await BuildApprovalResolver.SessionRuns(run, ctx.Provider, ctx.ContextUser);
     const sessionRunId = session[session.length - 1].ID;
     const result = await AgentSessionLease.WithSessionLock(sessionRunId, async (dbNow) => {
       this.dbClockOffsetMs = dbNow.getTime() - Date.now();
       await this.LoadSession(params);
       return null;
-    }, ctx, { CurrentRunID: run.ID, SessionRunIDs: session.map((r) => r.ID) });
+    }, ctx, { CurrentRunID: run.ID, SessionRunIDs: session.map((r) => r.ID), ConversationID: run.ConversationID, AgentID: run.AgentID });
     return result;
   }
 
@@ -288,6 +293,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   protected async LoadControlFacts(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts> {
     const payloadHash = AgentControlPath.PlanHash(payload);
     const approval = await this.approvalFor(params, payloadHash);
+    const ctx = this.contextOf(params);
+    if (ctx && !this.chatAnswerRepaired && approval !== null && 'kind' in approval && approval.kind === 'consumed') await this.recordChatAnswer(ctx, approval.claimId);
     return {
       PayloadHash: payloadHash,
       PlanComplete: AgentControlPath.IsPlanComplete(payload),
@@ -631,6 +638,21 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     }, presented);
   }
 
+  /**
+   * Records a chat approval on its request once the claim is taken (`BuildApprovalClaims.RepairChatAnswer`: a request
+   * still `Requested` whose approval is the person's card answer is saved `Responded` for the claiming run), so the
+   * Agent Requests inbox shows it answered and no second run starts. A failure is logged: the build goes on under its
+   * claim, and the next turn that finds the claim repairs the record (F-004).
+   */
+  private async recordChatAnswer(ctx: { readonly ContextUser: UserInfo; readonly Provider: IMetadataProvider }, claimId: string): Promise<void> {
+    this.chatAnswerRepaired = true;
+    try {
+      await BuildApprovalClaims.RepairChatAnswer(claimId, ctx.Provider, ctx.ContextUser);
+    } catch (e) {
+      LogError(`PredictiveStudioModelDevAgent: recording the chat approval of claim ${claimId} failed (a later turn retries): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** Claims the approval, then dispatches the Pipeline Builder with the claim named in the payload (D5-39 order). */
   private async requestBuildStep<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, previous: BaseAgentNextStep<P>, approval: BuildApproval, planHash: string): Promise<BaseAgentNextStep<P>> {
     const ctx = this.contextOf(params);
@@ -640,7 +662,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       this.resolvedApproval = claim;
       return this.replyStep<P>(params, 'That approval was already used by another build; another build needs a new approval of the plan.', payload);
     }
-    // D5-39: claim → request-build row (with the claim) → dispatch → settle.
+    // D5-39 + PR 6: claim → the chat answer recorded on its request → request-build row (with the claim) → dispatch → settle.
+    await this.recordChatAnswer(ctx, claim.ClaimID);
     const call: AgentDecisionToolCall = { action: CLAIM_CALL, paramsHash: null, result: { claimId: claim.ClaimID, requestId: approval.requestId } };
     const claimed = AgentSessionReplay.ApplyCall(payload, call);
     const refused = await this.AppendDecision<P>(params, {
@@ -769,12 +792,17 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     }
   }
 
-  /** The approval of this run, resolved once. A run with no `LastRunID` continues no session, so it holds none. */
+  /**
+   * The approval of this run, resolved once. A run that continues nothing — no `LastRunID` and no conversation — holds
+   * none; a chat turn resolves through its conversation (`BuildApprovalResolver.Resolve`).
+   */
   private async approvalFor(params: ExecuteAgentParams, payloadHash: string): Promise<BuildApproval | AgentBuildApprovalRefusal | null> {
     if (this.resolvedApproval !== undefined) return this.resolvedApproval;
     const run = this.AgentRun;
     const ctx = this.contextOf(params);
-    this.resolvedApproval = !run || !run.LastRunID || !ctx ? { kind: 'no-request' } : await BuildApprovalResolver.Resolve(run, payloadHash, ctx.Provider, ctx.ContextUser);
+    this.resolvedApproval = !run || !ctx || (!run.LastRunID && !run.ConversationID)
+      ? { kind: 'no-request' }
+      : await BuildApprovalResolver.Resolve(run, payloadHash, ctx.Provider, ctx.ContextUser);
     return this.resolvedApproval;
   }
 

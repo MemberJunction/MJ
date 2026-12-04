@@ -313,3 +313,92 @@ describe('attack 3 (a–c): the answering-save hook records a non-person answer 
     expect(e.ResponseByUserID).toBe(PERSON);
   });
 });
+
+describe('PR 6: a chat turn (no LastRunID) — the session through the conversation, the card answer, the claim first', () => {
+  const CONV = 'C0000000-0000-4000-8000-0000000000C1';
+  const R3 = 'B3000000-0000-4000-8000-000000000003'; // the chat turn's run
+  const D_AI = 'DA000000-0000-4000-8000-000000000001'; // the presenting run's detail
+  const D_USER = 'DB000000-0000-4000-8000-000000000001'; // the card's approve answer
+  const BRANCH = 'BB000000-0000-4000-8000-000000000001';
+  const chatRun = { ID: R3, AgentID: MDA, LastRunID: null, UserID: PERSON, ConversationID: CONV, ConversationDetailID: null } as unknown as MJAIAgentRunEntity;
+
+  function card(decision: string, plan: string = PLAN_TEXT): string {
+    return `@${JSON.stringify({ _mode: 'form', action: 'formSubmit', title: 'Review Plan', fields: [{ name: 'plan', value: plan }, { name: 'decision', value: decision }] })}`;
+  }
+  function userDetail(id: string, message: string, at: string, over: Row = {}): Row {
+    return { ID: id, ConversationID: CONV, Role: 'User', UserID: PERSON, Message: message, BranchID: null, __mj_CreatedAt: at, ...over };
+  }
+
+  beforeEach(() => {
+    db['MJ: AI Agent Runs'][1] = { ...db['MJ: AI Agent Runs'][1], ConversationID: CONV, ConversationDetailID: D_AI };
+    db['MJ: AI Agent Requests'][0] = { ...db['MJ: AI Agent Requests'][0], ...REQUESTED };
+    db['MJ: Record Changes'] = [change('Create', PERSON, REQUESTED, '2026-11-26T09:01:00Z')];
+    db['MJ: Conversation Details'] = [
+      { ID: D_AI, ConversationID: CONV, Role: 'AI', UserID: null, Message: 'Here is the plan', BranchID: null, __mj_CreatedAt: '2026-11-26T09:00:30Z' },
+      userDetail(D_USER, card('approve'), '2026-11-26T09:04:00Z'),
+    ];
+  });
+  const resolveChat = (hash: string = HASH) => BuildApprovalResolver.Resolve(chatRun, hash, provider, caller);
+
+  it("SessionRuns: a no-LastRunID turn finds the presenting run through its conversation's open request", async () => {
+    expect((await BuildApprovalResolver.SessionRuns(chatRun, provider, caller)).map((r) => r.ID)).toEqual([R3, R1]);
+  });
+  it('SessionRuns: a run with no LastRunID and no open or claimed request in its conversation is its own session', async () => {
+    db['MJ: AI Agent Requests'][0].Status = 'Rejected';
+    expect((await BuildApprovalResolver.SessionRuns(chatRun, provider, caller)).map((r) => r.ID)).toEqual([R3]);
+  });
+  it("a chat approve of the presented plan passes rules 1–5 (rule 5 on the presented payload) → the BuildApproval", async () => {
+    expect(await resolveChat()).toEqual({
+      planId: '9A000000-0000-4000-8000-000000000001', planHash: HASH, approvedBy: { kind: 'human', userId: PERSON },
+      conversationDetailId: D_USER, approvedAt: new Date('2026-11-26T09:04:00Z').toISOString(), requestId: Q1,
+    });
+  });
+  it('the claim is checked first: after a chat approval was claimed (and the request recorded Responded with no responder), a second turn sees consumed (F-003)', async () => {
+    db['MJ: AI Agent Requests'][0] = { ...db['MJ: AI Agent Requests'][0], Status: 'Responded', ResponseByUserID: null };
+    db['MJ: ML Build Approval Claims'] = [{ ID: 'K1', AgentRequestID: Q1, ClaimingAgentRunID: R3, PlanHash: HASH, Outcome: 'claimed', MLTrainingPipelineID: null }];
+    expect(await resolveChat()).toEqual({ kind: 'consumed', claimId: 'K1' });
+  });
+  it('Review Focus 1: two open requests; the answer is the older card → the older request, never the newer', async () => {
+    const R4 = 'B4000000-0000-4000-8000-000000000004';
+    const S2 = 'C2000000-0000-4000-8000-000000000002';
+    const Q2 = 'D2000000-0000-4000-8000-000000000002';
+    const newerPayload = { ...PAYLOAD, Goal: 'Predict churn' };
+    db['MJ: AI Agent Runs'].push({ ...runRow(R4, null, { ...newerPayload, PlanHash: AgentControlPath.PlanHash(newerPayload), PlanId: 'P-NEW' }), ConversationID: CONV, ConversationDetailID: D_AI });
+    db['MJ: AI Agent Run Steps'].push({ ID: S2, AgentRunID: R4, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: '## Plan\nPredict churn.' }) });
+    db['MJ: AI Agent Requests'].push({ ...db['MJ: AI Agent Requests'][0], ID: Q2, OriginatingAgentRunID: R4, OriginatingAgentRunStepID: S2, __mj_CreatedAt: '2026-11-26T09:02:00Z' });
+    const r = await resolveChat();
+    expect(r).toMatchObject({ requestId: Q1, planId: '9A000000-0000-4000-8000-000000000001' });
+  });
+  it('Review Focus 1: both open requests present the same text → not-approved (ambiguous), nothing approved', async () => {
+    const R4 = 'B4000000-0000-4000-8000-000000000004';
+    const S2 = 'C2000000-0000-4000-8000-000000000002';
+    db['MJ: AI Agent Runs'].push({ ...runRow(R4, null, { ...PAYLOAD, PlanHash: HASH }), ConversationID: CONV });
+    db['MJ: AI Agent Run Steps'].push({ ID: S2, AgentRunID: R4, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: PLAN_TEXT }) });
+    db['MJ: AI Agent Requests'].push({ ...db['MJ: AI Agent Requests'][0], ID: 'D2000000-0000-4000-8000-000000000002', OriginatingAgentRunID: R4, OriginatingAgentRunStepID: S2, __mj_CreatedAt: '2026-11-26T09:02:00Z' });
+    expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+  it('Review Focus 2: the plan changed after it was presented (the agent re-planned) → plan-changed', async () => {
+    const changed = AgentControlPath.PlanHash({ ...PAYLOAD, Goal: 'Predict renewal, but only for 2026' });
+    expect(await resolveChat(changed)).toMatchObject({ kind: 'plan-changed', approvedHash: HASH, currentHash: changed });
+  });
+  it('Review Focus 2: the card was edited before Approve (its plan is not the presented text) → plan-edited', async () => {
+    db['MJ: Conversation Details'][1] = userDetail(D_USER, card('approve', `${PLAN_TEXT}\nAlso predict churn.`), '2026-11-26T09:04:00Z');
+    expect(await resolveChat()).toEqual({ kind: 'plan-edited', requestId: Q1 });
+  });
+  it("Review Focus 4: a second user's Approve on the owner's card in a shared conversation → not-approved", async () => {
+    db['MJ: Conversation Details'][1] = userDetail(D_USER, card('approve'), '2026-11-26T09:04:00Z', { UserID: OTHER });
+    expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+  it('Review Focus 5: an approve on a branch other than the turn\'s path does not approve', async () => {
+    db['MJ: Conversation Details'][1] = userDetail(D_USER, card('approve'), '2026-11-26T09:04:00Z', { BranchID: BRANCH });
+    expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+  it('a reject on the card → not-approved', async () => {
+    db['MJ: Conversation Details'][1] = userDetail(D_USER, card('reject'), '2026-11-26T09:04:00Z');
+    expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+  it('a typed message (no card answer) → the newest request of the session, still Requested → not-approved', async () => {
+    db['MJ: Conversation Details'][1] = userDetail(D_USER, 'please build it', '2026-11-26T09:04:00Z');
+    expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+});
