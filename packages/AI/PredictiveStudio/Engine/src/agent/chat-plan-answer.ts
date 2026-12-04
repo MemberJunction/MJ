@@ -125,6 +125,22 @@ export class ChatPlanAnswer {
     return matches[0] ? { RequestID: matches[0].RequestID } : { Refusal: 'no-match' };
   }
 
+  /**
+   * The plan card's answer the turn of `run` carries: the newest `Role='User'` detail of the run's conversation on the
+   * run's branch, when it is a plan-card answer (any decision). Null for a run with no conversation, or when the newest
+   * user message is not a card answer (typed text).
+   *
+   * @throws Error when a read fails
+   */
+  public static async TurnAnswer(run: Pick<MJAIAgentRunEntity, 'ConversationID' | 'ConversationDetailID'>, provider: IMetadataProvider, contextUser: UserInfo): Promise<PlanCardAnswer | null> {
+    if (!run.ConversationID) return null;
+    const { branchId, details } = await ChatPlanAnswer.readConversation({ ID: '', ConversationID: run.ConversationID, ConversationDetailID: run.ConversationDetailID }, null, provider, contextUser);
+    const newest = details
+      .filter((d) => d.Role === 'User' && ChatPlanAnswer.sameBranch(d.BranchID, branchId))
+      .sort((a, b) => new Date(b.__mj_CreatedAt).getTime() - new Date(a.__mj_CreatedAt).getTime())[0];
+    return newest ? PlanApprovalAnswer.FromMessage(newest.Message) : null;
+  }
+
   /** The orchestrator agent's ID in this provider's metadata, or null when it is not there. */
   public static async OrchestratorAgentID(provider: IMetadataProvider, contextUser: UserInfo): Promise<string | null> {
     const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>({
@@ -177,9 +193,9 @@ export class ChatPlanAnswer {
     return result.Results.find((r) => UUIDsEqual(r.ID, runId)) ?? null;
   }
 
-  /** The presenting run's branch and the conversation's user details created after `after`, in one batch. */
-  private static async readConversation(run: RunRow, after: Date | string, provider: IMetadataProvider, contextUser: UserInfo): Promise<{ branchId: string | null; details: DetailRow[] }> {
-    const since = new Date(after);
+  /** The run's branch and the conversation's user details (created after `after`, when given), in one batch. */
+  private static async readConversation(run: RunRow, after: Date | string | null, provider: IMetadataProvider, contextUser: UserInfo): Promise<{ branchId: string | null; details: DetailRow[] }> {
+    const since = after === null ? null : new Date(after);
     const conversationId = run.ConversationID ?? '';
     const fields: (keyof DetailRow)[] = ['ID', 'ConversationID', 'Role', 'UserID', 'Message', 'BranchID', '__mj_CreatedAt'];
     const [presenting, users] = await RunView.FromMetadataProvider(provider).RunViews([
@@ -190,13 +206,13 @@ export class ChatPlanAnswer {
       },
       {
         EntityName: 'MJ: Conversation Details',
-        ExtraFilter: `ConversationID='${EscapeSQLString(conversationId)}' AND Role='User' AND __mj_CreatedAt > '${since.toISOString()}'`,
+        ExtraFilter: `ConversationID='${EscapeSQLString(conversationId)}' AND Role='User'${since ? ` AND __mj_CreatedAt > '${since.toISOString()}'` : ''}`,
         Fields: fields, ResultType: 'simple', BypassCache: true,
       },
     ], contextUser);
     if (!presenting.Success || !users.Success) throw new Error(`Predictive Studio: reading conversation ${conversationId}'s messages failed: ${presenting.ErrorMessage || users.ErrorMessage || 'unknown error'}`);
     const presentingRow = (presenting.Results as Pick<DetailRow, 'ID' | 'BranchID'>[]).find((d) => UUIDsEqual(d.ID, run.ConversationDetailID ?? ''));
-    const details = (users.Results as DetailRow[]).filter((d) => UUIDsEqual(d.ConversationID, conversationId) && new Date(d.__mj_CreatedAt).getTime() > since.getTime());
+    const details = (users.Results as DetailRow[]).filter((d) => UUIDsEqual(d.ConversationID, conversationId) && (since === null || new Date(d.__mj_CreatedAt).getTime() > since.getTime()));
     return { branchId: presentingRow?.BranchID ?? null, details };
   }
 

@@ -185,20 +185,23 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /**
-   * Takes the session's turn lock and reports a live sibling run that holds the session, or null. A run that continues
-   * nothing (no `LastRunID`) starts its own session and takes no lock.
+   * Takes the session's turn lock and reports a live sibling run that holds the session, or null. The session is the
+   * run's `LastRunID` chain or, for a chat turn (no `LastRunID`), its conversation's presenting session
+   * (`BuildApprovalResolver.SessionRuns`); the agent's running runs in the conversation are siblings too, so a live
+   * claiming chat turn or a concurrent chat turn holds the session (F-002). A run with neither a `LastRunID` nor a
+   * conversation continues nothing and takes no lock.
    */
   protected async TakeSessionTurn(params: ExecuteAgentParams): Promise<SessionBusy | null> {
     const run = this.AgentRun;
     const ctx = this.contextOf(params);
-    if (!run || !run.LastRunID || !ctx) return null;
+    if (!run || !ctx || (!run.LastRunID && !run.ConversationID)) return null;
     const session = await BuildApprovalResolver.SessionRuns(run, ctx.Provider, ctx.ContextUser);
     const sessionRunId = session[session.length - 1].ID;
     const result = await AgentSessionLease.WithSessionLock(sessionRunId, async (dbNow) => {
       this.dbClockOffsetMs = dbNow.getTime() - Date.now();
       await this.LoadSession(params);
       return null;
-    }, ctx, { CurrentRunID: run.ID, SessionRunIDs: session.map((r) => r.ID) });
+    }, ctx, { CurrentRunID: run.ID, SessionRunIDs: session.map((r) => r.ID), ConversationID: run.ConversationID, AgentID: run.AgentID });
     return result;
   }
 
@@ -763,12 +766,17 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     }
   }
 
-  /** The approval of this run, resolved once. A run with no `LastRunID` continues no session, so it holds none. */
+  /**
+   * The approval of this run, resolved once. A run that continues nothing — no `LastRunID` and no conversation — holds
+   * none; a chat turn resolves through its conversation (`BuildApprovalResolver.Resolve`).
+   */
   private async approvalFor(params: ExecuteAgentParams, payloadHash: string): Promise<BuildApproval | AgentBuildApprovalRefusal | null> {
     if (this.resolvedApproval !== undefined) return this.resolvedApproval;
     const run = this.AgentRun;
     const ctx = this.contextOf(params);
-    this.resolvedApproval = !run || !run.LastRunID || !ctx ? { kind: 'no-request' } : await BuildApprovalResolver.Resolve(run, payloadHash, ctx.Provider, ctx.ContextUser);
+    this.resolvedApproval = !run || !ctx || (!run.LastRunID && !run.ConversationID)
+      ? { kind: 'no-request' }
+      : await BuildApprovalResolver.Resolve(run, payloadHash, ctx.Provider, ctx.ContextUser);
     return this.resolvedApproval;
   }
 
