@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ConvertMigration, ExtractKeptTSQL, type TSQLToPGTranspiler } from '../MigrationConverter.js';
+import { SplitByStatement } from '../MigrationStatementSplitter.js';
 
 const codegenItem = (title: string, body: string) =>
   [
@@ -465,6 +466,31 @@ describe('convertMigration', () => {
     const sql = "UPDATE __mj.UserView SET ViewTypeID = 'x' WHERE ViewTypeID IS NULL;";
     const r = await ConvertMigration(sql, 'V_Backfill_UserView_ViewTypeID.sql', { transpiler: passthrough });
     expect(r.status).toBe('converted');
+  });
+
+  it('converts a file of only description updates instead of emitting an empty marker', async () => {
+    const sql = [
+      '-- Descriptions only',
+      "EXEC sp_updateextendedproperty @name = N'MS_Description', @value = N'New text',",
+      "    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',",
+      "    @level1type = N'TABLE', @level1name = N'AIAgent',",
+      "    @level2type = N'COLUMN', @level2name = N'PayloadUpstreamPaths';",
+      'GO',
+      "EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Added text',",
+      "    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',",
+      "    @level1type = N'TABLE', @level1name = N'AIAgent';",
+    ].join('\n');
+    const kept = ExtractKeptTSQL(sql, 'V_Field_Descriptions.sql');
+    expect(kept.status).not.toBe('reseed-or-regen-only');
+    expect(kept.tsql).toContain('sp_updateextendedproperty');
+    expect(kept.tsql).toContain('sp_addextendedproperty');
+  });
+
+  it('classifies a description update batch as a comment (kept), like an add', () => {
+    const batches = SplitByStatement(
+      "EXEC sp_updateextendedproperty @name = N'MS_Description', @value = N'x', @level0type = N'SCHEMA', @level0name = N'__mj', @level1type = N'TABLE', @level1name = N'AIAgent'"
+    );
+    expect(batches.map((b) => [b.kind, b.evidence])).toEqual([['comment', 'sp_updateextendedproperty']]);
   });
 
   it('treats a pure CodeGen-only file as reseed-or-regen-only', async () => {
