@@ -479,6 +479,9 @@ Until it runs, only the API tier reflects the change.
   access, so nothing changes until you tighten a field; switching it off keeps your rules for
   later. You do not maintain the rows by hand — MJ reconciles them as the schema and
   entity-level permissions change, and never overwrites a rule you wrote.
+- **Enabling reads the existing rules from the database, not from cached metadata.** Rules
+  deleted with direct SQL, or by another server this one has not heard from, are recreated at
+  snapshot defaults when you turn the flag on. If that read fails, the flag is not saved.
 - **Run CodeGen after a schema change on an enabled entity.** That is the pass which creates
   rows for new columns. Until it runs, a new column is denied to everyone (§1.5).
 - **Restricted users still need their baseline roles.** A user holding *only* a custom
