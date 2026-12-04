@@ -174,10 +174,34 @@ describe('HeldApproval: the builder re-reads the claim and its request\'s answer
   const PERSON = 'E1000000-0000-4000-8000-000000000001';
   const respondedAt = new Date('2026-12-02T19:20:00Z');
 
+  interface ClaimAndRequestInput {
+    Status: string;
+    ResponseData: string | null;
+    claimLoaded?: boolean;
+    outcome?: string;
+    claimingAgentRunId?: string;
+    claimPlanHash?: string;
+    requestLoaded?: boolean;
+    responseByUserId?: string | null;
+  }
+
   /** A provider whose claim and request load as given; request fields are the answer under test. */
-  function providerWith(request: { Status: string; ResponseData: string | null }): IMetadataProvider {
-    const claim = { Load: async () => true, Outcome: 'claimed', ClaimingAgentRunID: PARENT, PlanHash: 'H1', AgentRequestID: REQ, ClaimedAt: respondedAt };
-    const req = { Load: async () => true, ResponseByUserID: PERSON, RespondedAt: respondedAt, ...request };
+  function providerWith(input: ClaimAndRequestInput): IMetadataProvider {
+    const claim = {
+      Load: async () => input.claimLoaded ?? true,
+      Outcome: input.outcome ?? 'claimed',
+      ClaimingAgentRunID: input.claimingAgentRunId ?? PARENT,
+      PlanHash: input.claimPlanHash ?? 'H1',
+      AgentRequestID: REQ,
+      ClaimedAt: respondedAt,
+    };
+    const req = {
+      Load: async () => input.requestLoaded ?? true,
+      ResponseByUserID: input.responseByUserId === undefined ? PERSON : input.responseByUserId,
+      RespondedAt: respondedAt,
+      Status: input.Status,
+      ResponseData: input.ResponseData,
+    };
     return {
       GetEntityObject: async (name: string) => (name === 'MJ: AI Agent Requests' ? req : claim),
     } as unknown as IMetadataProvider;
@@ -193,6 +217,27 @@ describe('HeldApproval: the builder re-reads the claim and its request\'s answer
   });
   it('Responded with decision reject → null', async () => {
     expect(await held(providerWith({ Status: 'Responded', ResponseData: JSON.stringify({ decision: 'reject' }) }))).toBeNull();
+  });
+  it('missing claim → null', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, claimLoaded: false }))).toBeNull();
+  });
+  it.each(['built', 'failed'])('claim with Outcome %s → null', async (outcome) => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, outcome }))).toBeNull();
+  });
+  it('claim held by another parent run → null', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, claimingAgentRunId: 'B2000000-0000-4000-8000-000000000002' }))).toBeNull();
+  });
+  it('claim for a different PlanHash → null', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, claimPlanHash: 'H2' }))).toBeNull();
+  });
+  it('missing request → null', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, requestLoaded: false }))).toBeNull();
+  });
+  it('request with no ResponseByUserID → null', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null, responseByUserId: null }))).toBeNull();
+  });
+  it.each(['Requested', 'Rejected'])('request in non-approving status %s → null', async (Status) => {
+    expect(await held(providerWith({ Status, ResponseData: null }))).toBeNull();
   });
 });
 
