@@ -2,8 +2,8 @@
   "TestId": "E6098D0D-8C3D-4544-82D4-94700B449641",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "5e801f0f",
-  "RecordedAt": "2026-12-03T07:54:54.011Z",
+  "GoalHash": "f6f6d6b1",
+  "RecordedAt": "2026-12-04T08:08:10.132Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. I will click the 'Chat' application card [15] to open the Chat application.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "I am on the Home page. I need to open the Chat application first, which is visible as a card under 'My applications' at index 15.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +35,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The top bar shows Conversations, Library, and Agent Activity. I will click 'Library' [4] to see if Collections is located there or if Library itself is the collections view.",
+      "Instruction": "The Chat workspace has loaded. Now I need to click the 'Library' tab in the top navigation (index 4) to reach the 'library-tab' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -70,7 +70,7 @@
       }
     },
     {
-      "Instruction": "We are in the Library view (/app/chat/Library), which is the unified workspace for documents and collections, featuring a breadcrumb, Grid/List view-mode toggle buttons, and a valid empty state. Marki",
+      "Instruction": "The Library full view has rendered with the 'Library' header, Grid/List view-mode toggle, and 'Your Library is ready' empty state. I have reached the 'library-tab' checkpoint. Now I will click the 'Ag",
       "UrlBefore": "http://localhost:4200/app/chat/Library",
       "Action": {
         "Method": "click",
@@ -95,7 +95,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Agent%20Activity"
-      }
+      },
+      "CheckpointsSeen": [
+        "library-tab"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -106,7 +109,6 @@
     }
   ],
   "EndCheckpoints": [
-    "tasks-tab",
-    "collections-tab"
+    "agent-activity-tab"
   ]
 }
