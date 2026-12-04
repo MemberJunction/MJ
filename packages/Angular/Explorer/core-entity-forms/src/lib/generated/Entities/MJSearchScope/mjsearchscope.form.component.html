@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="generalInformation"
         SectionName="General Information"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -48,7 +48,7 @@
     <mj-collapsible-panel
         SectionKey="scopeBehavior"
         SectionName="Scope Behavior"
-        Icon="fa fa-toggle-on"
+        Icon="fa-solid fa-toggle-on"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -74,7 +74,7 @@
     <mj-collapsible-panel
         SectionKey="accessControl"
         SectionName="Access Control"
-        Icon="fa fa-lock"
+        Icon="fa-solid fa-lock"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -93,7 +93,7 @@
     <mj-collapsible-panel
         SectionKey="lifecycleAndAvailability"
         SectionName="Lifecycle and Availability"
-        Icon="fa fa-calendar-alt"
+        Icon="fa-solid fa-calendar-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -127,7 +127,7 @@
     <mj-collapsible-panel
         SectionKey="configuration"
         SectionName="Configuration"
-        Icon="fa fa-cogs"
+        Icon="fa-solid fa-cogs"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -161,7 +161,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -193,7 +193,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeEntities"
         SectionName="Search Scope Entities"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -218,7 +218,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeExternalIndexes"
         SectionName="Search Scope External Indexes"
-        Icon="fa fa-search-plus"
+        Icon="fa-solid fa-search-plus"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -243,7 +243,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopePermissions"
         SectionName="Search Scope Permissions"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -268,7 +268,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeProviders"
         SectionName="Search Scope Providers"
-        Icon="fa fa-search-plus"
+        Icon="fa-solid fa-search-plus"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -293,7 +293,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeStorageAccounts"
         SectionName="Search Scope Storage Accounts"
-        Icon="fa fa-folder-open"
+        Icon="fa-solid fa-folder-open"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -318,7 +318,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeTestQueries"
         SectionName="Search Scope Test Queries"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -343,7 +343,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSearchScopes"
         SectionName="AI Agent Search Scopes"
-        Icon="fa fa-search-plus"
+        Icon="fa-solid fa-search-plus"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -368,7 +368,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchExecutionLogs"
         SectionName="Search Execution Logs"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -393,7 +393,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillSearchScopes"
         SectionName="AI Skill Search Scopes"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -408,6 +408,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAISkillSearchScopes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Search Scope Graphs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSearchScopeGraphs"
+        SectionName="Search Scope Graphs"
+        Icon="fa-solid fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSearchScopeGraphs')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Search Scope Graphs','SearchScopeID')"
+                [NewRecordValues]="NewRecordValues('MJ: Search Scope Graphs','SearchScopeID')"
+                [AllowLoad]="IsSectionExpanded('mJSearchScopeGraphs')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSearchScopeGraphs', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

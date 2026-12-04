@@ -453,7 +453,11 @@ describe('CLI end to end (real turbo graph)', () => {
     });
 
     it('Vitest --shard=1/2 and --shard=2/2 partition a real package disjointly and completely', () => {
-        const pkgDir = join(REPO_ROOT, 'packages', 'SQLDialect');
+        // Use MJGlobal because it has zero internal @memberjunction/* workspace dependencies:
+        // on leaf-package PRs the build lane only builds the touched leaf package, so running
+        // a package that imports @memberjunction/global (like SQLDialect) fails in esm-guard
+        // when dist/ for @memberjunction/global was not materialized.
+        const pkgDir = join(REPO_ROOT, 'packages', 'MJGlobal');
         const vitestBin = join(REPO_ROOT, 'node_modules', '.bin', 'vitest');
         const all = execFileSync(vitestBin, ['list', '--filesOnly'], { cwd: pkgDir, encoding: 'utf8' })
             .split('\n')

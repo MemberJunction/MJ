@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="skillDefinition"
         SectionName="Skill Definition"
-        Icon="fa fa-book"
+        Icon="fa-solid fa-book"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -48,7 +48,7 @@
     <mj-collapsible-panel
         SectionKey="configuration"
         SectionName="Configuration"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -91,6 +91,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="IsCanonical"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -98,7 +106,7 @@
     <mj-collapsible-panel
         SectionKey="uICustomization"
         SectionName="UI Customization"
-        Icon="fa fa-palette"
+        Icon="fa-solid fa-palette"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -124,13 +132,39 @@
     <mj-collapsible-panel
         SectionKey="ownershipAndAudit"
         SectionName="Ownership and Audit"
-        Icon="fa fa-user-shield"
+        Icon="fa-solid fa-user-shield"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
             FieldName="CreatedByUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="CanonApprovedByUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="CanonApprovedAt"
+            Type="datepicker"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OriginProposalID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -143,7 +177,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -175,7 +209,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillSubAgents"
         SectionName="AI Skill Sub Agents"
-        Icon="fa fa-network-wired"
+        Icon="fa-solid fa-network-wired"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -200,7 +234,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSkills"
         SectionName="AI Agent Skills"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -225,7 +259,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillActions"
         SectionName="AI Skill Actions"
-        Icon="fa fa-bolt"
+        Icon="fa-solid fa-bolt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -250,7 +284,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillPermissions"
         SectionName="AI Skill Permissions"
-        Icon="fa fa-user-shield"
+        Icon="fa-solid fa-user-shield"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -275,7 +309,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchExecutionLogs"
         SectionName="Search Execution Logs"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -300,7 +334,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillSearchScopes"
         SectionName="AI Skill Search Scopes"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -325,7 +359,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationSkills"
         SectionName="Conversation Skills"
-        Icon="fa fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -350,7 +384,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRhythmTemplates"
         SectionName="AI Agent Rhythm Templates"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -365,6 +399,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIAgentRhythmTemplates', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent Context Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentContextItems"
+        SectionName="AI Agent Context Items"
+        Icon="fa-solid fa-network-wired"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentContextItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Context Items','SkillID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Context Items','SkillID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentContextItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentContextItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent Learning Cycle Proposals Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentLearningCycleProposals"
+        SectionName="AI Agent Learning Cycle Proposals"
+        Icon="fa-solid fa-lightbulb"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentLearningCycleProposals')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Learning Cycle Proposals','AppliedSkillID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Learning Cycle Proposals','AppliedSkillID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentLearningCycleProposals')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

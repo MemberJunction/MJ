@@ -120,18 +120,22 @@
                         @if (HasVectorDBProvider) {
                             <div class="setup-step-detail">
                                 @for (provider of VectorDBProviders; track provider.ID) {
-                                    <div class="provider-card">
-                                        <div class="provider-icon">
-                                            <i class="fa-solid fa-database"></i>
-                                        </div>
-                                        <div class="provider-info">
-                                            <span class="provider-name">{{ provider.Name }}</span>
-                                            <span class="provider-class">{{ provider.ClassKey }}</span>
-                                        </div>
-                                        <span class="config-status-badge config-status-active">
-                                            <i class="fa-solid fa-circle-check"></i> Active
-                                        </span>
-                                    </div>
+                                    <mj-card class="provider-card" Level="elevated" Elevation="sm" Padding="sm" Gap="xs">
+                                        <mj-row Density="sm">
+                                            <span mjRowLeading class="provider-icon">
+                                                <i class="fa-solid fa-database"></i>
+                                            </span>
+                                            <span mjRowContent class="provider-info">
+                                                <span class="provider-name">{{ provider.Name }}</span>
+                                                <span class="provider-class">{{ provider.ClassKey }}</span>
+                                            </span>
+                                            <span mjRowTrailing>
+                                                <mj-badge class="config-status-badge config-status-active" Tone="success" Variant="subtle" Size="xs" Pill Dot>
+                                                    Active
+                                                </mj-badge>
+                                            </span>
+                                        </mj-row>
+                                    </mj-card>
                                     <div class="provider-credential-row">
                                         <label class="provider-credential-label">
                                             <i class="fa-solid fa-key"></i> API Credential

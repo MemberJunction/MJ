@@ -49,8 +49,8 @@
       <!-- Job Type Summary Cards -->
       @if (JobTypes.length > 0) {
         <div class="type-cards-row">
-          @for (type of JobTypes; track type) {
-            <div class="type-card">
+          @for (type of JobTypes; track type.typeId) {
+            <mj-card class="type-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
               <div class="type-card-icon">
                 <i [class]="GetTypeIcon(type.typeName)"></i>
               </div>
@@ -61,9 +61,9 @@
                   <span class="dot">&middot;</span>
                   <span>{{type.totalRuns}} runs</span>
                   <span class="dot">&middot;</span>
-                  <span [style.color]="GetSuccessRateColor(type.successRate)">
+                  <mj-badge [Tone]="type.successRate >= 0.9 ? 'success' : type.successRate >= 0.7 ? 'warning' : 'error'" Variant="subtle" Size="xs" Pill>
                     {{FormatPercentage(type.successRate)}}
-                  </span>
+                  </mj-badge>
                 </div>
               </div>
               <div class="type-card-bar">
@@ -72,22 +72,22 @@
                   [style.background]="GetSuccessRateColor(type.successRate)">
                 </div>
               </div>
-            </div>
+            </mj-card>
           }
         </div>
       }
       <!-- Execution Trends Chart -->
       @if (Trends.length > 0) {
-        <div class="panel">
+        <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none">
           <div class="panel-header">
             <div class="panel-title">
               <i class="fa-solid fa-chart-bar"></i> Execution Trends
             </div>
-            <span class="result-count">{{FilteredExecutions.length}} executions</span>
+            <mj-badge class="result-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{FilteredExecutions.length}} executions</mj-badge>
           </div>
           <div class="panel-body chart-container">
             <div class="trend-chart">
-              @for (trend of Trends; track trend; let i = $index) {
+              @for (trend of Trends; track trend.timestamp.getTime(); let i = $index) {
                 <div class="chart-column">
                   <div class="bars-wrapper">
                     <div class="bar success-bar"
@@ -110,15 +110,15 @@
               <span class="legend-item"><span class="legend-dot failure"></span> Failed</span>
             </div>
           </div>
-        </div>
+        </mj-card>
       }
       <!-- Execution History Table -->
-      <div class="panel">
+      <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none">
         <div class="panel-header">
           <div class="panel-title">
             <i class="fa-solid fa-clock-rotate-left"></i> Execution History
           </div>
-          <span class="result-count">{{FilteredExecutions.length}} of {{Executions.length}}</span>
+          <mj-badge class="result-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{FilteredExecutions.length}} of {{Executions.length}}</mj-badge>
         </div>
         <div class="panel-body table-container">
           @if (FilteredExecutions.length === 0) {
@@ -144,17 +144,22 @@
                 </tr>
               </thead>
               <tbody>
-                @for (exec of FilteredExecutions; track exec) {
+                @for (exec of FilteredExecutions; track exec.id) {
                   <tr class="exec-row" [class.expanded]="IsExpanded(exec)" (click)="ToggleExpand(exec)">
                     <td class="col-expand">
                       <i class="fa-solid fa-chevron-right expand-icon"
                       [class.rotated]="IsExpanded(exec)"></i>
                     </td>
                     <td>
-                      <span class="exec-status-badge" [ngClass]="GetStatusClass(exec.status)">
-                        <i [class]="GetStatusIcon(exec.status)"></i>
+                      <mj-badge
+                        class="exec-status-badge"
+                        [ngClass]="GetStatusClass(exec.status)"
+                        [Tone]="exec.status === 'Completed' ? 'success' : exec.status === 'Failed' ? 'error' : exec.status === 'Running' ? 'info' : 'warning'"
+                        Variant="subtle"
+                        Size="xs"
+                        Pill>
                         {{exec.status}}
-                      </span>
+                      </mj-badge>
                     </td>
                     <td class="cell-name">{{exec.jobName}}</td>
                     <td class="cell-meta">{{FormatDateTime(exec.startedAt)}}</td>
@@ -215,7 +220,7 @@
             </table>
           }
         </div>
-      </div>
+      </mj-card>
     </div>
   }
 </div>

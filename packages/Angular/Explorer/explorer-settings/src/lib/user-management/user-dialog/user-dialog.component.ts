@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ViewEncapsulation, ChangeDetectorRef, NgZone } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ChangeDetectorRef, NgZone } from '@angular/core';
 
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Metadata, RunView } from '@memberjunction/core';
@@ -22,7 +22,6 @@ export interface UserDialogResult {
 @Component({
   standalone: false,
   selector: 'mj-user-dialog',
-  encapsulation: ViewEncapsulation.None,
   templateUrl: './user-dialog.component.html',
   styleUrls: ['./user-dialog.component.css']
 })

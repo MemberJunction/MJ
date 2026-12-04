@@ -1,11 +1,23 @@
 export * from './BaseGraphEdgeProvider';
+export * from './EffectiveDateFilter';
+export * from './GraphEdgeSanitizer';
+export * from './WeightedPathFinder';
+export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
+export * from './CanonSemanticSearch';
+export * from './ConceptAuthorityResolver';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
+export * from './CanonProposalLedger';
+export * from './LearningCycleProposalMaterializer';
+export * from './AgentConstraintConflictDetector';
+export * from './AgentConstraintConflictRequests';
 export * from './GraphAccessPolicy';
 export * from './RecordRelations';
+export * from './policies/AIAccessHelpers';
+export * from './policies/CoreVisibilityRules';
 export * from './policies/ProvenanceAccessPolicies';
 export * from './providers/ForeignKeyEdgeProvider';
 export * from './providers/JoinEntityEdgeProvider';
@@ -15,6 +27,7 @@ export * from './providers/EntityMetadataEdgeProvider';
 export * from './providers/QueryMetadataEdgeProvider';
 export * from './providers/AlternateBaseViewEdgeProvider';
 export * from './providers/SharedConceptEdgeProvider';
+export * from './providers/u2Providers';
 
 import { LoadForeignKeyEdgeProvider } from './providers/ForeignKeyEdgeProvider';
 import { LoadJoinEntityEdgeProvider } from './providers/JoinEntityEdgeProvider';
@@ -24,13 +37,18 @@ import { LoadEntityMetadataEdgeProvider } from './providers/EntityMetadataEdgePr
 import { LoadQueryMetadataEdgeProvider } from './providers/QueryMetadataEdgeProvider';
 import { LoadAlternateBaseViewEdgeProvider } from './providers/AlternateBaseViewEdgeProvider';
 import { LoadSharedConceptEdgeProvider } from './providers/SharedConceptEdgeProvider';
+import { LoadU2GraphEdgeProviders } from './providers/u2Providers';
 import { LoadProvenanceAccessPolicies } from './policies/ProvenanceAccessPolicies';
+import { LoadCoreVisibilityRules } from './policies/CoreVisibilityRules';
+import { LoadCoreCanonMemberAdapters } from './canon-members';
 
 /**
- * Tree-shaking anchor registering the built-in {@link BaseGraphEdgeProvider} subclasses and graph
- * access policies.
+ * Tree-shaking anchor registering the built-in {@link BaseGraphEdgeProvider} subclasses,
+ * {@link BaseCanonMemberAdapter} implementations, and graph access policies.
  */
 export function LoadGraphEdgeProviders(): void {
+    LoadCoreCanonMemberAdapters();
+    LoadCoreVisibilityRules();
     LoadForeignKeyEdgeProvider();
     LoadJoinEntityEdgeProvider();
     LoadQueryEdgeProvider();
@@ -39,5 +57,6 @@ export function LoadGraphEdgeProviders(): void {
     LoadQueryMetadataEdgeProvider();
     LoadAlternateBaseViewEdgeProvider();
     LoadSharedConceptEdgeProvider();
+    LoadU2GraphEdgeProviders();
     LoadProvenanceAccessPolicies();
 }

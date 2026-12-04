@@ -421,7 +421,7 @@ export function ResolveFormContributionWinners(
     const railItems = new Map<string, FormContributionRegistration>();
     for (const reg of winners) {
         const meta = reg.Metadata;
-        if (meta.entity !== entityName || reg.Presentation === 'bare' || meta.presentation === 'bare') continue;
+        if (meta.entity !== entityName || meta.slot === 'header' || reg.Presentation === 'bare' || meta.presentation === 'bare') continue;
         const key = ContributionSectionKey(reg);
         const filed = key ? railItems.get(key) : undefined;
         if (key && (!filed || outranks(reg, filed))) railItems.set(key, reg);

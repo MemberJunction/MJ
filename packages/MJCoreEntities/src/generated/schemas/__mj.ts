@@ -268,6 +268,12 @@ export const MJAIAgentCategorySchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: File Storage Accounts (vwFileStorageAccounts.ID)
         * * Description: Default file storage account for agents in this category. Inherited by child categories that do not define their own value — resolution walks up the ParentID tree until a non-null value is found. Overrides the Type-level default. FK to FileStorageAccount.`),
+    DefaultConfiguration: z.any().nullable().describe(`
+        * * Field Name: DefaultConfiguration
+        * * Display Name: Default Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentCategoryEntity_IAgentConfiguration
+        * * Description: Default typed JSON configuration bag (IAgentConfiguration) inherited by agents in this category and child categories (walks ParentID tree). Narrow-only security invariants cannot be loosened by category defaults.`),
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
@@ -605,6 +611,166 @@ export const MJAIAgentConfigurationSchema = z.object({
 });
 
 export type MJAIAgentConfigurationEntityType = z.infer<typeof MJAIAgentConfigurationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Context Items
+ */
+export const MJAIAgentContextItemSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentRunID: z.string().nullable().describe(`
+        * * Field Name: AgentRunID
+        * * Display Name: Agent Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    AgentRunStepID: z.string().nullable().describe(`
+        * * Field Name: AgentRunStepID
+        * * Display Name: Agent Run Step
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)`),
+    AgentSessionID: z.string().nullable().describe(`
+        * * Field Name: AgentSessionID
+        * * Display Name: Agent Session
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Sessions (vwAIAgentSessions.ID)`),
+    ConversationDetailID: z.string().nullable().describe(`
+        * * Field Name: ConversationDetailID
+        * * Display Name: Conversation Detail
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)`),
+    EventType: z.union([z.literal('Cited'), z.literal('Injected'), z.literal('Other'), z.literal('Retrieved'), z.literal('Withheld')]).describe(`
+        * * Field Name: EventType
+        * * Display Name: Event Type
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cited
+    *   * Injected
+    *   * Other
+    *   * Retrieved
+    *   * Withheld
+        * * Description: Context telemetry event kind: Retrieved, Injected, Withheld, Cited, or Other.`),
+    ItemType: z.union([z.literal('Example'), z.literal('Graph Concept'), z.literal('Note'), z.literal('Other'), z.literal('Scoped Prompt Part'), z.literal('Skill')]).describe(`
+        * * Field Name: ItemType
+        * * Display Name: Item Type
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Example
+    *   * Graph Concept
+    *   * Note
+    *   * Other
+    *   * Scoped Prompt Part
+    *   * Skill
+        * * Description: Context item classification: Note, Example, Skill, Graph Concept, Scoped Prompt Part, or Other.`),
+    AgentNoteID: z.string().nullable().describe(`
+        * * Field Name: AgentNoteID
+        * * Display Name: Agent Note
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
+    AgentExampleID: z.string().nullable().describe(`
+        * * Field Name: AgentExampleID
+        * * Display Name: Agent Example
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Examples (vwAIAgentExamples.ID)`),
+    SkillID: z.string().nullable().describe(`
+        * * Field Name: SkillID
+        * * Display Name: Skill
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Skills (vwAISkills.ID)`),
+    GraphConceptID: z.string().nullable().describe(`
+        * * Field Name: GraphConceptID
+        * * Display Name: Graph Concept
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)`),
+    ScopedPromptPartID: z.string().nullable().describe(`
+        * * Field Name: ScopedPromptPartID
+        * * Display Name: Scoped Prompt Part
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scoped Prompt Parts (vwScopedPromptParts.ID)`),
+    ItemEntityID: z.string().nullable().describe(`
+        * * Field Name: ItemEntityID
+        * * Display Name: Item Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    ItemRecordID: z.string().nullable().describe(`
+        * * Field Name: ItemRecordID
+        * * Display Name: Item Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Polymorphic target record ID paired with ItemEntityID for item types without dedicated FK columns.`),
+    ShortID: z.string().nullable().describe(`
+        * * Field Name: ShortID
+        * * Display Name: Short ID
+        * * SQL Data Type: nvarchar(10)
+        * * Description: Compact reference identifier rendered into the prompt so cited items resolve reliably.`),
+    Rank: z.number().nullable().describe(`
+        * * Field Name: Rank
+        * * Display Name: Rank
+        * * SQL Data Type: int
+        * * Description: Zero-based or 1-based display rank position within the assembled context block.`),
+    Similarity: z.number().nullable().describe(`
+        * * Field Name: Similarity
+        * * Display Name: Similarity Score
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Vector similarity score captured during semantic retrieval when available.`),
+    Details: z.any().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentContextItemEntity_IAgentContextItemDetails
+        * * Description: Structured JSON telemetry details conforming to IAgentContextItemDetails (strategy, lane, scores, snapshot flags, citation source).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    AgentRun: z.string().nullable().describe(`
+        * * Field Name: AgentRun
+        * * Display Name: Agent Run Text
+        * * SQL Data Type: nvarchar(255)`),
+    AgentRunStep: z.string().nullable().describe(`
+        * * Field Name: AgentRunStep
+        * * Display Name: Agent Run Step Text
+        * * SQL Data Type: nvarchar(255)`),
+    ConversationDetail: z.string().nullable().describe(`
+        * * Field Name: ConversationDetail
+        * * Display Name: Conversation Detail Text
+        * * SQL Data Type: nvarchar(100)`),
+    AgentNote: z.string().nullable().describe(`
+        * * Field Name: AgentNote
+        * * Display Name: Agent Note Text
+        * * SQL Data Type: nvarchar(20)`),
+    AgentExample: z.string().nullable().describe(`
+        * * Field Name: AgentExample
+        * * Display Name: Agent Example Text
+        * * SQL Data Type: nvarchar(20)`),
+    Skill: z.string().nullable().describe(`
+        * * Field Name: Skill
+        * * Display Name: Skill Text
+        * * SQL Data Type: nvarchar(255)`),
+    GraphConcept: z.string().nullable().describe(`
+        * * Field Name: GraphConcept
+        * * Display Name: Graph Concept Text
+        * * SQL Data Type: nvarchar(255)`),
+    ScopedPromptPart: z.string().nullable().describe(`
+        * * Field Name: ScopedPromptPart
+        * * Display Name: Scoped Prompt Part Text
+        * * SQL Data Type: nvarchar(255)`),
+    ItemEntity: z.string().nullable().describe(`
+        * * Field Name: ItemEntity
+        * * Display Name: Item Entity Text
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentContextItemEntityType = z.infer<typeof MJAIAgentContextItemSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agent Credentials
@@ -1101,6 +1267,577 @@ export const MJAIAgentHarnessSchema = z.object({
 export type MJAIAgentHarnessEntityType = z.infer<typeof MJAIAgentHarnessSchema>;
 
 /**
+ * zod schema definition for the entity MJ: AI Agent Learning Cycle Proposal Sources
+ */
+export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ProposalID: z.string().describe(`
+        * * Field Name: ProposalID
+        * * Display Name: Proposal
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
+    Role: z.union([z.literal('Bridge Node'), z.literal('Contradicting Note'), z.literal('Exemplar Run'), z.literal('Failed Run'), z.literal('Other'), z.literal('Supporting Note'), z.literal('User Correction')]).describe(`
+        * * Field Name: Role
+        * * Display Name: Role
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Bridge Node
+    *   * Contradicting Note
+    *   * Exemplar Run
+    *   * Failed Run
+    *   * Other
+    *   * Supporting Note
+    *   * User Correction
+        * * Description: Evidentiary role of this source: Supporting Note, Contradicting Note, Failed Run, Exemplar Run, User Correction, Bridge Node, or Other.`),
+    TrustTierAtSnapshot: z.union([z.literal('Approved Canon'), z.literal('Provisional User'), z.literal('Untrusted External'), z.literal('Verified Active')]).describe(`
+        * * Field Name: TrustTierAtSnapshot
+        * * Display Name: Trust Tier At Snapshot
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approved Canon
+    *   * Provisional User
+    *   * Untrusted External
+    *   * Verified Active
+        * * Description: Trust tier snapshot recorded when the source was attached to the proposal.`),
+    SourceNoteID: z.string().nullable().describe(`
+        * * Field Name: SourceNoteID
+        * * Display Name: Source Note
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
+    SourceAgentRunID: z.string().nullable().describe(`
+        * * Field Name: SourceAgentRunID
+        * * Display Name: Source Agent Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    SourceConversationDetailID: z.string().nullable().describe(`
+        * * Field Name: SourceConversationDetailID
+        * * Display Name: Source Conversation Detail
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)`),
+    SourceGraphConceptID: z.string().nullable().describe(`
+        * * Field Name: SourceGraphConceptID
+        * * Display Name: Source Graph Concept
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)`),
+    SourceGraphEdgeID: z.string().nullable().describe(`
+        * * Field Name: SourceGraphEdgeID
+        * * Display Name: Source Graph Edge
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Edges (vwGraphEdges.ID)`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Polymorphic source record ID paired with SourceEntityID when the source is outside the dedicated FK columns.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Proposal: z.string().nullable().describe(`
+        * * Field Name: Proposal
+        * * Display Name: Proposal
+        * * SQL Data Type: nvarchar(255)`),
+    SourceNote: z.string().nullable().describe(`
+        * * Field Name: SourceNote
+        * * Display Name: Source Note Details
+        * * SQL Data Type: nvarchar(20)`),
+    SourceAgentRun: z.string().nullable().describe(`
+        * * Field Name: SourceAgentRun
+        * * Display Name: Source Agent Run Details
+        * * SQL Data Type: nvarchar(255)`),
+    SourceConversationDetail: z.string().nullable().describe(`
+        * * Field Name: SourceConversationDetail
+        * * Display Name: Source Conversation Details
+        * * SQL Data Type: nvarchar(100)`),
+    SourceGraphConcept: z.string().nullable().describe(`
+        * * Field Name: SourceGraphConcept
+        * * Display Name: Source Graph Concept Details
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity Details
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentLearningCycleProposalSourceEntityType = z.infer<typeof MJAIAgentLearningCycleProposalSourceSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Learning Cycle Proposals
+ */
+export const MJAIAgentLearningCycleProposalSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    LearningCycleID: z.string().nullable().describe(`
+        * * Field Name: LearningCycleID
+        * * Display Name: Learning Cycle
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycles (vwAIAgentLearningCycles.ID)`),
+    TargetAgentID: z.string().nullable().describe(`
+        * * Field Name: TargetAgentID
+        * * Display Name: Target Agent
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
+    CompanyID: z.string().nullable().describe(`
+        * * Field Name: CompanyID
+        * * Display Name: Company
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)`),
+    UserID: z.string().nullable().describe(`
+        * * Field Name: UserID
+        * * Display Name: User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    PrimaryScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntityID
+        * * Display Name: Primary Scope Entity
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    PrimaryScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeRecordID
+        * * Display Name: Primary Scope Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record identifier within PrimaryScopeEntityID when the proposal is scoped to a single entity record.`),
+    SecondaryScopes: z.string().nullable().describe(`
+        * * Field Name: SecondaryScopes
+        * * Display Name: Secondary Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON specification matching ScopedPromptPart/AIAgentNote SecondaryScopes isolation filters.`),
+    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
+        * * Field Name: ProposalType
+        * * Display Name: Proposal Type
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Add Synonym
+    *   * Create Canon Concept
+    *   * Create Graph Edge
+    *   * Create Note
+    *   * Deprecate Concept
+    *   * Draft Skill
+    *   * Evolve Workflow
+    *   * Promote To Canon
+    *   * Promote Workflow
+    *   * Prompt Revision
+    *   * Resolve Graph Contradiction
+    *   * Revise Concept
+    *   * Supersede Notes
+    *   * Update Concept Profile
+        * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).`),
+    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
+        * * Field Name: SamplerStrategy
+        * * Display Name: Sampler Strategy
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Contradiction Resolution
+    *   * Contradiction Sweep
+    *   * Cross User Pattern
+    *   * DBAutoDoc
+    *   * Distant Note Pair
+    *   * Document Extraction
+    *   * Failed Run Cluster
+    *   * Graph Bridge Walk
+    *   * Graph Overlay Conflict
+    *   * Harness Refiner Probe
+    *   * Resolution By Meaning
+    *   * Source Retraction
+    *   * Successful Trajectory
+    *   * Taxonomy Import
+    *   * Usage Retrospective
+    *   * Workflow Telemetry
+        * * Description: Sampler or generator pipeline stage that discovered this candidate proposal.`),
+    Title: z.string().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Concise human-readable title summarizing the proposed change.`),
+    Claim: z.string().describe(`
+        * * Field Name: Claim
+        * * Display Name: Claim
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Core factual or behavioral claim asserted by this proposal.`),
+    TestablePrediction: z.string().nullable().describe(`
+        * * Field Name: TestablePrediction
+        * * Display Name: Testable Prediction
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional falsifiable prediction describing how downstream evaluation should improve if this proposal holds.`),
+    ProposedPayload: z.string().describe(`
+        * * Field Name: ProposedPayload
+        * * Display Name: Proposed Payload
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON payload consumed by the deterministic materializer when the proposal is applied.`),
+    ClaimHash: z.string().describe(`
+        * * Field Name: ClaimHash
+        * * Display Name: Claim Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hash of the canonicalized claim used for deduplication and anti-redreaming lookup.`),
+    SourceTrustCeiling: z.union([z.literal('Approved Canon'), z.literal('Provisional User'), z.literal('Untrusted External'), z.literal('Verified Active')]).describe(`
+        * * Field Name: SourceTrustCeiling
+        * * Display Name: Source Trust Ceiling
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Untrusted External
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approved Canon
+    *   * Provisional User
+    *   * Untrusted External
+    *   * Verified Active
+        * * Description: Monotonic minimum trust tier across all attached proposal sources.`),
+    DistinctUserCount: z.number().nullable().describe(`
+        * * Field Name: DistinctUserCount
+        * * Display Name: Distinct User Count
+        * * SQL Data Type: int
+        * * Description: Number of distinct users represented in the supporting evidence (for k-anonymity cross-user promotion rules).`),
+    GeneratorMetadata: z.string().nullable().describe(`
+        * * Field Name: GeneratorMetadata
+        * * Display Name: Generator Metadata
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON metadata describing candidate generation prompts, temperatures, and ensemble members.`),
+    CrossModelAgreementCount: z.number().describe(`
+        * * Field Name: CrossModelAgreementCount
+        * * Display Name: Cross Model Agreement Count
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Count of independent proposer models agreeing on this claim.`),
+    IsSingleModelOutlier: z.boolean().describe(`
+        * * Field Name: IsSingleModelOutlier
+        * * Display Name: Is Single Model Outlier
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True if surfaced by a single high-temperature outlier generator rather than consensus.`),
+    GateProbability: z.number().nullable().describe(`
+        * * Field Name: GateProbability
+        * * Display Name: Gate Probability
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Pre-verification admission probability assigned by the proposal gate (0.0000 to 1.0000).`),
+    FalsifierVerdict: z.union([z.literal('Needs Scope Narrowing'), z.literal('Passed'), z.literal('Rejected')]).nullable().describe(`
+        * * Field Name: FalsifierVerdict
+        * * Display Name: Falsifier Verdict
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Needs Scope Narrowing
+    *   * Passed
+    *   * Rejected
+        * * Description: Result from the falsifier check: Passed, Rejected, or Needs Scope Narrowing.`),
+    FalsifierCritique: z.string().nullable().describe(`
+        * * Field Name: FalsifierCritique
+        * * Display Name: Falsifier Critique
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Detailed critique explaining why the falsifier rejected or requested scope narrowing.`),
+    VerificationMethod: z.union([z.literal('Counterfactual Replay'), z.literal('Hybrid'), z.literal('Manual Only'), z.literal('None'), z.literal('Query Check')]).describe(`
+        * * Field Name: VerificationMethod
+        * * Display Name: Verification Method
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Counterfactual Replay
+    *   * Hybrid
+    *   * Manual Only
+    *   * None
+    *   * Query Check
+        * * Description: Verification mechanism used for this proposal: Counterfactual Replay, Query Check, Hybrid, Manual Only, or None.`),
+    ReplayTrialsCount: z.number().describe(`
+        * * Field Name: ReplayTrialsCount
+        * * Display Name: Replay Trials Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of counterfactual replay trials executed.`),
+    ReplayWinsCount: z.number().describe(`
+        * * Field Name: ReplayWinsCount
+        * * Display Name: Replay Wins Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of replay trials won with this proposal active.`),
+    ReplayLossesCount: z.number().describe(`
+        * * Field Name: ReplayLossesCount
+        * * Display Name: Replay Losses Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of replay trials lost with this proposal active.`),
+    ReplayWinDelta: z.number().nullable().describe(`
+        * * Field Name: ReplayWinDelta
+        * * Display Name: Replay Win Delta
+        * * SQL Data Type: decimal(6, 4)
+        * * Description: Net win-rate delta observed across paired counterfactual replay trials.`),
+    QueryCheckPassed: z.boolean().nullable().describe(`
+        * * Field Name: QueryCheckPassed
+        * * Display Name: Query Check Passed
+        * * SQL Data Type: bit
+        * * Description: Outcome of deterministic SQL/query verification checks when applicable.`),
+    VerificationEvidence: z.string().nullable().describe(`
+        * * Field Name: VerificationEvidence
+        * * Display Name: Verification Evidence
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON verification evidence linking paired trial prompt runs, judges, and query outputs.`),
+    ProblemKey: z.string().describe(`
+        * * Field Name: ProblemKey
+        * * Display Name: Problem Key
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Normalized recurring problem key grouping prior attempts for Self-Improvement Memory retrieval.`),
+    ProblemSummary: z.string().nullable().describe(`
+        * * Field Name: ProblemSummary
+        * * Display Name: Problem Summary
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable description of the underlying problem targeted by this proposal.`),
+    Rationale: z.string().describe(`
+        * * Field Name: Rationale
+        * * Display Name: Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Proposer rationale explaining why this edit is expected to improve outcomes.`),
+    PredictedEffect: z.number().nullable().describe(`
+        * * Field Name: PredictedEffect
+        * * Display Name: Predicted Effect
+        * * SQL Data Type: decimal(6, 4)
+        * * Description: Proposer forecast of expected metric improvement prior to verification.`),
+    ObservedEffect: z.number().nullable().describe(`
+        * * Field Name: ObservedEffect
+        * * Display Name: Observed Effect
+        * * SQL Data Type: decimal(6, 4)
+        * * Description: Measured metric effect observed during verification or post-promotion evaluation.`),
+    EffectMetric: z.string().nullable().describe(`
+        * * Field Name: EffectMetric
+        * * Display Name: Effect Metric
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Name of the metric quantified by PredictedEffect and ObservedEffect.`),
+    EvaluationContext: z.string().nullable().describe(`
+        * * Field Name: EvaluationContext
+        * * Display Name: Evaluation Context
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON snapshot of model, vendor, prompt version, agent config, cohort, and sample size under which effects were measured.`),
+    SupersedesProposalID: z.string().nullable().describe(`
+        * * Field Name: SupersedesProposalID
+        * * Display Name: Supersedes Proposal
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
+    ImpactLevel: z.union([z.literal('Critical'), z.literal('High'), z.literal('Low'), z.literal('Medium')]).nullable().describe(`
+        * * Field Name: ImpactLevel
+        * * Display Name: Impact Level
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * High
+    *   * Low
+    *   * Medium
+        * * Description: Rule 6 computed impact classification: Low, Medium, High, or Critical.`),
+    ImpactInputs: z.string().nullable().describe(`
+        * * Field Name: ImpactInputs
+        * * Display Name: Impact Inputs
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON capture of exact inputs that produced ImpactLevel.`),
+    ConfidenceScore: z.number().nullable().describe(`
+        * * Field Name: ConfidenceScore
+        * * Display Name: Confidence Score
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Rule 6 computed evidence confidence score (0.0000 to 1.0000).`),
+    ConfidenceInputs: z.string().nullable().describe(`
+        * * Field Name: ConfidenceInputs
+        * * Display Name: Confidence Inputs
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON capture of exact evidence inputs that produced ConfidenceScore.`),
+    PromotionRoute: z.union([z.literal('Approved by Policy'), z.literal('Human'), z.literal('Named Owner'), z.literal('Provisional')]).nullable().describe(`
+        * * Field Name: PromotionRoute
+        * * Display Name: Promotion Route
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approved by Policy
+    *   * Human
+    *   * Named Owner
+    *   * Provisional
+        * * Description: Selected Rule 6 promotion route: Approved by Policy, Provisional, Human, or Named Owner.`),
+    ReviewByDate: z.date().nullable().describe(`
+        * * Field Name: ReviewByDate
+        * * Display Name: Review By Date
+        * * SQL Data Type: datetimeoffset
+        * * Description: Deadline by which a Provisional approval must be ratified, re-evaluated, or withdrawn.`),
+    ReviewBrief: z.string().nullable().describe(`
+        * * Field Name: ReviewBrief
+        * * Display Name: Review Brief
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON or structured markdown review brief presenting evidence, dependents, and pros/cons to reviewers.`),
+    ProposingModelID: z.string().nullable().describe(`
+        * * Field Name: ProposingModelID
+        * * Display Name: Proposing Model
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
+    AIReviewerModelID: z.string().nullable().describe(`
+        * * Field Name: AIReviewerModelID
+        * * Display Name: AI Reviewer Model
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
+    AIReviewerDecision: z.union([z.literal('Approve'), z.literal('Needs Revision'), z.literal('Reject')]).nullable().describe(`
+        * * Field Name: AIReviewerDecision
+        * * Display Name: AI Reviewer Decision
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * Needs Revision
+    *   * Reject
+        * * Description: AI reviewer recommendation: Approve, Reject, or Needs Revision.`),
+    AIReviewerRationale: z.string().nullable().describe(`
+        * * Field Name: AIReviewerRationale
+        * * Display Name: AI Reviewer Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Written rationale recorded by the independent AI reviewer model.`),
+    AIReviewerConfidence: z.number().nullable().describe(`
+        * * Field Name: AIReviewerConfidence
+        * * Display Name: AI Reviewer Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Confidence score reported by the AI reviewer model (0.0000 to 1.0000).`),
+    AIReviewedAt: z.date().nullable().describe(`
+        * * Field Name: AIReviewedAt
+        * * Display Name: AI Reviewed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the AI reviewer evaluation completed.`),
+    HumanOverruleReason: z.string().nullable().describe(`
+        * * Field Name: HumanOverruleReason
+        * * Display Name: Human Overrule Reason
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human reviewer explanation captured when overruling the AI reviewer recommendation or policy route.`),
+    Status: z.union([z.literal('Applied'), z.literal('Approved'), z.literal('Awaiting Approval'), z.literal('Draft'), z.literal('Filtered Out'), z.literal('Rejected'), z.literal('Rolled Back'), z.literal('Verification Failed'), z.literal('Verifying')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Applied
+    *   * Approved
+    *   * Awaiting Approval
+    *   * Draft
+    *   * Filtered Out
+    *   * Rejected
+    *   * Rolled Back
+    *   * Verification Failed
+    *   * Verifying
+        * * Description: Proposal lifecycle status (Draft, Filtered Out, Verifying, Verification Failed, Awaiting Approval, Approved, Applied, Rejected, or Rolled Back).`),
+    ApprovalRequestID: z.string().nullable().describe(`
+        * * Field Name: ApprovalRequestID
+        * * Display Name: Approval Request
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)`),
+    AppliedNoteID: z.string().nullable().describe(`
+        * * Field Name: AppliedNoteID
+        * * Display Name: Applied Note ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
+    AppliedSkillID: z.string().nullable().describe(`
+        * * Field Name: AppliedSkillID
+        * * Display Name: Applied Skill ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Skills (vwAISkills.ID)`),
+    AppliedGraphConceptID: z.string().nullable().describe(`
+        * * Field Name: AppliedGraphConceptID
+        * * Display Name: Applied Graph Concept ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)`),
+    AppliedGraphEdgeID: z.string().nullable().describe(`
+        * * Field Name: AppliedGraphEdgeID
+        * * Display Name: Applied Graph Edge ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Edges (vwGraphEdges.ID)`),
+    AppliedEntityID: z.string().nullable().describe(`
+        * * Field Name: AppliedEntityID
+        * * Display Name: Applied Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    AppliedRecordID: z.string().nullable().describe(`
+        * * Field Name: AppliedRecordID
+        * * Display Name: Applied Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Polymorphic applied record ID paired with AppliedEntityID when the materialized target is outside the dedicated FK columns.`),
+    AppliedAt: z.date().nullable().describe(`
+        * * Field Name: AppliedAt
+        * * Display Name: Applied At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the approved proposal was materialized to target records.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    LearningCycle: z.string().nullable().describe(`
+        * * Field Name: LearningCycle
+        * * Display Name: Learning Cycle Name
+        * * SQL Data Type: nvarchar(30)`),
+    TargetAgent: z.string().nullable().describe(`
+        * * Field Name: TargetAgent
+        * * Display Name: Target Agent Name
+        * * SQL Data Type: nvarchar(255)`),
+    Company: z.string().nullable().describe(`
+        * * Field Name: Company
+        * * Display Name: Company Name
+        * * SQL Data Type: nvarchar(50)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User Name
+        * * SQL Data Type: nvarchar(100)`),
+    PrimaryScopeEntity: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntity
+        * * Display Name: Primary Scope Entity Name
+        * * SQL Data Type: nvarchar(255)`),
+    SupersedesProposal: z.string().nullable().describe(`
+        * * Field Name: SupersedesProposal
+        * * Display Name: Supersedes Proposal
+        * * SQL Data Type: nvarchar(255)`),
+    ProposingModel: z.string().nullable().describe(`
+        * * Field Name: ProposingModel
+        * * Display Name: Proposing Model Name
+        * * SQL Data Type: nvarchar(50)`),
+    AIReviewerModel: z.string().nullable().describe(`
+        * * Field Name: AIReviewerModel
+        * * Display Name: AI Reviewer Model Name
+        * * SQL Data Type: nvarchar(50)`),
+    AppliedNote: z.string().nullable().describe(`
+        * * Field Name: AppliedNote
+        * * Display Name: Applied Note Name
+        * * SQL Data Type: nvarchar(20)`),
+    AppliedSkill: z.string().nullable().describe(`
+        * * Field Name: AppliedSkill
+        * * Display Name: Applied Skill Name
+        * * SQL Data Type: nvarchar(255)`),
+    AppliedGraphConcept: z.string().nullable().describe(`
+        * * Field Name: AppliedGraphConcept
+        * * Display Name: Applied Graph Concept Name
+        * * SQL Data Type: nvarchar(255)`),
+    AppliedEntity: z.string().nullable().describe(`
+        * * Field Name: AppliedEntity
+        * * Display Name: Applied Entity Name
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentLearningCycleProposalEntityType = z.infer<typeof MJAIAgentLearningCycleProposalSchema>;
+
+/**
  * zod schema definition for the entity MJ: AI Agent Learning Cycles
  */
 export const MJAIAgentLearningCycleSchema = z.object({
@@ -1152,9 +1889,63 @@ export const MJAIAgentLearningCycleSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CycleType: z.union([z.literal('Consolidation'), z.literal('Dreaming'), z.literal('Harness Refinement'), z.literal('Mixed'), z.literal('Skill Extraction')]).describe(`
+        * * Field Name: CycleType
+        * * Display Name: Cycle Type
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Mixed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consolidation
+    *   * Dreaming
+    *   * Harness Refinement
+    *   * Mixed
+    *   * Skill Extraction
+        * * Description: Classification of the learning cycle pass: Consolidation, Dreaming, Skill Extraction, Harness Refinement, or Mixed.`),
+    CompanyID: z.string().nullable().describe(`
+        * * Field Name: CompanyID
+        * * Display Name: Company
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)`),
+    ExecutedByAgentRunID: z.string().nullable().describe(`
+        * * Field Name: ExecutedByAgentRunID
+        * * Display Name: Executed By Agent Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    ProposalsGenerated: z.number().describe(`
+        * * Field Name: ProposalsGenerated
+        * * Display Name: Proposals Generated
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of candidate proposals generated during this learning cycle.`),
+    ProposalsVerified: z.number().describe(`
+        * * Field Name: ProposalsVerified
+        * * Display Name: Proposals Verified
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of proposals verified by replay or deterministic checks during this learning cycle.`),
+    ProposalsApplied: z.number().describe(`
+        * * Field Name: ProposalsApplied
+        * * Display Name: Proposals Applied
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of proposals materialized/applied to live records during this learning cycle.`),
+    TotalCostUSD: z.number().nullable().describe(`
+        * * Field Name: TotalCostUSD
+        * * Display Name: Total Cost (USD)
+        * * SQL Data Type: decimal(10, 4)
+        * * Description: Total LLM and execution cost in USD incurred by this learning cycle.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    Company: z.string().nullable().describe(`
+        * * Field Name: Company
+        * * Display Name: Company Name
+        * * SQL Data Type: nvarchar(50)`),
+    ExecutedByAgentRun: z.string().nullable().describe(`
+        * * Field Name: ExecutedByAgentRun
+        * * Display Name: Executed By Agent Run
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -1279,6 +2070,66 @@ export const MJAIAgentModelSchema = z.object({
 });
 
 export type MJAIAgentModelEntityType = z.infer<typeof MJAIAgentModelSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Note Sources
+ */
+export const MJAIAgentNoteSourceSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NoteID: z.string().describe(`
+        * * Field Name: NoteID
+        * * Display Name: Note
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
+    SourceNoteID: z.string().describe(`
+        * * Field Name: SourceNoteID
+        * * Display Name: Source Note ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
+    RelationshipType: z.union([z.literal('Consolidated From'), z.literal('Disambiguated From'), z.literal('Dream Synthesized From'), z.literal('Other'), z.literal('Supersedes')]).describe(`
+        * * Field Name: RelationshipType
+        * * Display Name: Relationship Type
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Consolidated From
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consolidated From
+    *   * Disambiguated From
+    *   * Dream Synthesized From
+    *   * Other
+    *   * Supersedes
+        * * Description: Provenance relationship kind: Consolidated From, Supersedes, Disambiguated From, Dream Synthesized From, or Other.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Zero-based ordering position among source notes contributing to the derived note.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Note: z.string().nullable().describe(`
+        * * Field Name: Note
+        * * Display Name: Note
+        * * SQL Data Type: nvarchar(20)`),
+    SourceNote: z.string().nullable().describe(`
+        * * Field Name: SourceNote
+        * * Display Name: Source Note
+        * * SQL Data Type: nvarchar(20)`),
+});
+
+export type MJAIAgentNoteSourceEntityType = z.infer<typeof MJAIAgentNoteSourceSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agent Note Types
@@ -1489,7 +2340,7 @@ export const MJAIAgentNoteSchema = z.object({
         * * Field Name: DerivedFromNoteIDs
         * * Display Name: Derived From Note IDs
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON array of source note IDs that were consolidated into this note. Enables provenance chain resolution and rollback.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by the relational MJ: AI Agent Note Sources table. Existing IDs are backfilled into __mj.AIAgentNoteSource.`),
     ProtectionTier: z.union([z.literal('Ephemeral'), z.literal('Immutable'), z.literal('Protected'), z.literal('Standard')]).describe(`
         * * Field Name: ProtectionTier
         * * Display Name: Protection Tier
@@ -1523,6 +2374,27 @@ export const MJAIAgentNoteSchema = z.object({
         * * Display Name: Embedding Vector Binary
         * * SQL Data Type: varbinary(MAX)
         * * Description: The note embedding as little-endian IEEE-754 float32 bytes (4 bytes per dimension): the compact form of EmbeddingVector. Written alongside EmbeddingVector; readers prefer it and fall back to EmbeddingVector when it is NULL.`),
+    IsCanonical: z.boolean().describe(`
+        * * Field Name: IsCanonical
+        * * Display Name: Is Canonical
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when this note has been ratified as authoritative organizational behavioral Canon.`),
+    CanonApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: CanonApprovedByUserID
+        * * Display Name: Canon Approved By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    CanonApprovedAt: z.date().nullable().describe(`
+        * * Field Name: CanonApprovedAt
+        * * Display Name: Canon Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this note was approved into organizational Canon.`),
+    OriginProposalID: z.string().nullable().describe(`
+        * * Field Name: OriginProposalID
+        * * Display Name: Origin Proposal
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -1563,6 +2435,14 @@ export const MJAIAgentNoteSchema = z.object({
         * * Field Name: ConsolidatedIntoNote
         * * Display Name: Consolidated Into Note Name
         * * SQL Data Type: nvarchar(20)`),
+    CanonApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: CanonApprovedByUser
+        * * Display Name: Canon Approved By User Name
+        * * SQL Data Type: nvarchar(100)`),
+    OriginProposal: z.string().nullable().describe(`
+        * * Field Name: OriginProposal
+        * * Display Name: Origin Proposal
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAIAgentNoteEntityType = z.infer<typeof MJAIAgentNoteSchema>;
@@ -2486,7 +3366,7 @@ export const MJAIAgentRunStepSchema = z.object({
         * * Display Name: Step Number
         * * SQL Data Type: int
         * * Description: Sequential number of this step within the agent run, starting from 1`),
-    StepType: z.union([z.literal('Actions'), z.literal('Chat'), z.literal('Compaction'), z.literal('Decision'), z.literal('ForEach'), z.literal('Handoff'), z.literal('Plan'), z.literal('Prompt'), z.literal('Skill'), z.literal('Sub-Agent'), z.literal('TaskGraph'), z.literal('Tool'), z.literal('Validation'), z.literal('While')]).describe(`
+    StepType: z.union([z.literal('Actions'), z.literal('Chat'), z.literal('Compaction'), z.literal('Custom'), z.literal('Decision'), z.literal('ForEach'), z.literal('Handoff'), z.literal('Plan'), z.literal('Prompt'), z.literal('Skill'), z.literal('Sub-Agent'), z.literal('TaskGraph'), z.literal('Tool'), z.literal('Validation'), z.literal('While')]).describe(`
         * * Field Name: StepType
         * * Display Name: Step Type
         * * SQL Data Type: nvarchar(50)
@@ -2496,6 +3376,7 @@ export const MJAIAgentRunStepSchema = z.object({
     *   * Actions
     *   * Chat
     *   * Compaction
+    *   * Custom
     *   * Decision
     *   * ForEach
     *   * Handoff
@@ -2507,7 +3388,7 @@ export const MJAIAgentRunStepSchema = z.object({
     *   * Tool
     *   * Validation
     *   * While
-        * * Description: Type of execution step: Actions, Chat, Compaction, Decision, ForEach, Handoff, Plan, Prompt, Skill, Sub-Agent, TaskGraph, Tool, Validation, While.`),
+        * * Description: Type of execution step: Actions, Chat, Compaction, Custom, Decision, ForEach, Handoff, Plan, Prompt, Skill, Sub-Agent, TaskGraph, Tool, Validation, While.`),
     StepName: z.string().describe(`
         * * Field Name: StepName
         * * Display Name: Step Name
@@ -2665,6 +3546,12 @@ detailed information about what validation rules failed.`),
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)
         * * Description: When set, PayloadAtEnd is not stored on this row because it equals the PayloadAtEnd of the referenced step in the same run. Read that step's PayloadAtEnd to get this step's ending payload.`),
+    StepTypeID: z.string().nullable().describe(`
+        * * Field Name: StepTypeID
+        * * Display Name: Step Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Step Types (vwAIAgentStepTypes.ID)
+        * * Description: Optional foreign key to AIAgentStepType identifying the pluggable step type definition executed by this run step (especially when StepType is Custom).`),
     AgentRun: z.string().nullable().describe(`
         * * Field Name: AgentRun
         * * Display Name: Agent Run Context
@@ -2681,6 +3568,10 @@ detailed information about what validation rules failed.`),
         * * Field Name: PayloadAtEndSourceStep
         * * Display Name: Payload At End Source Step
         * * SQL Data Type: nvarchar(255)`),
+    StepType_Virtual: z.string().nullable().describe(`
+        * * Field Name: StepType_Virtual
+        * * Display Name: Step Type Virtual
+        * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
         * * Display Name: Root Parent
@@ -3863,6 +4754,100 @@ export const MJAIAgentStepPathSchema = z.object({
 export type MJAIAgentStepPathEntityType = z.infer<typeof MJAIAgentStepPathSchema>;
 
 /**
+ * zod schema definition for the entity MJ: AI Agent Step Types
+ */
+export const MJAIAgentStepTypeSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique canonical step key (e.g. Actions, Sub-Agent, Skill, Plan, Handoff, or a custom OpenApp step key).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable description of what this step type performs during agent execution.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: @RegisterClass(BaseAgentStepHandler, DriverClass) key used by AgentStepTypeRegistry to instantiate the runtime handler for this step type.`),
+    AppliesTo: z.union([z.literal('All'), z.literal('Both'), z.literal('Flow'), z.literal('Loop')]).describe(`
+        * * Field Name: AppliesTo
+        * * Display Name: Applies To
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Loop
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All
+    *   * Both
+    *   * Flow
+    *   * Loop
+        * * Description: Which agent execution models support this step type: Loop, Flow, Both, or All.`),
+    AllowedInUnapprovedPlanMode: z.boolean().describe(`
+        * * Field Name: AllowedInUnapprovedPlanMode
+        * * Display Name: Allowed In Unapproved Plan Mode
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When false, invoking this step while Plan Mode is active and unapproved is rejected with a Retry prompting the agent to present a Plan first.`),
+    CountsAgainstTreeBudget: z.boolean().describe(`
+        * * Field Name: CountsAgainstTreeBudget
+        * * Display Name: Counts Against Tree Budget
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When true, dispatching this step checks and counts against cumulative AgentTreeBudget limits.`),
+    DefaultEnabledInPrompt: z.boolean().describe(`
+        * * Field Name: DefaultEnabledInPrompt
+        * * Display Name: Default Enabled In Prompt
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether prompt templates should advertise this step type by default when constructing agent instructions.`),
+    PromptDocsTemplate: z.string().nullable().describe(`
+        * * Field Name: PromptDocsTemplate
+        * * Display Name: Prompt Docs Template
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional Nunjucks/Markdown prompt documentation snippet describing how an LLM invokes this step type.`),
+    ResponseSchemaSnippet: z.string().nullable().describe(`
+        * * Field Name: ResponseSchemaSnippet
+        * * Display Name: Response Schema Snippet
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON schema fragment describing the payload fields emitted by an LLM response envelope for this step type.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+        * * Description: Lifecycle status of this step type registration: Active, Deprecated, or Disabled.`),
+    Configuration: z.string().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON configuration bag specific to this step type handler.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJAIAgentStepTypeEntityType = z.infer<typeof MJAIAgentStepTypeSchema>;
+
+/**
  * zod schema definition for the entity MJ: AI Agent Steps
  */
 export const MJAIAgentStepSchema = z.object({
@@ -3884,13 +4869,14 @@ export const MJAIAgentStepSchema = z.object({
         * * Field Name: Description
         * * Display Name: Description
         * * SQL Data Type: nvarchar(MAX)`),
-    StepType: z.union([z.literal('Action'), z.literal('Decision'), z.literal('External'), z.literal('ForEach'), z.literal('Human'), z.literal('Prompt'), z.literal('Sub-Agent'), z.literal('Wait'), z.literal('While')]).describe(`
+    StepType: z.union([z.literal('Action'), z.literal('Custom'), z.literal('Decision'), z.literal('External'), z.literal('ForEach'), z.literal('Human'), z.literal('Prompt'), z.literal('Sub-Agent'), z.literal('Wait'), z.literal('While')]).describe(`
         * * Field Name: StepType
         * * Display Name: Step Type
         * * SQL Data Type: nvarchar(20)
     * * Value List Type: List
     * * Possible Values 
     *   * Action
+    *   * Custom
     *   * Decision
     *   * External
     *   * ForEach
@@ -3899,7 +4885,7 @@ export const MJAIAgentStepSchema = z.object({
     *   * Sub-Agent
     *   * Wait
     *   * While
-        * * Description: Type of step: Action (execute an action), Sub-Agent (delegate to another agent), Prompt (run an AI prompt), Decision (one typed decision call whose answers the outgoing paths route on), Human (ask a person), or ForEach / While (a loop).`),
+        * * Description: Type of step: Action (execute an action), Custom (pluggable step type referenced by StepTypeID), Decision (one typed decision call whose answers the outgoing paths route on), External, ForEach / While (a loop), Human (ask a person), Prompt (run an AI prompt), Sub-Agent (delegate to another agent), or Wait.`),
     StartingStep: z.boolean().describe(`
         * * Field Name: StartingStep
         * * Display Name: Starting Step
@@ -4007,6 +4993,12 @@ export const MJAIAgentStepSchema = z.object({
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON configuration object for step-specific settings. For loop steps: { type: "ForEach"|"While", collectionPath?, itemVariable?, indexVariable?, maxIterations?, continueOnError?, condition? }. For Decision steps: { key, state?, questions }, where key names the step in path conditions (decisions.<key>.<question>), state is "payload" or "payload.<path>", and questions are Likelihood, Choice or Score questions. For Human steps: { assignToUserID?, expiresInHours? }.`),
+    StepTypeID: z.string().nullable().describe(`
+        * * Field Name: StepTypeID
+        * * Display Name: Step Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Step Types (vwAIAgentStepTypes.ID)
+        * * Description: Optional foreign key to AIAgentStepType identifying the pluggable step type definition for this flow agent step (especially when StepType is Custom).`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent
@@ -4023,6 +5015,10 @@ export const MJAIAgentStepSchema = z.object({
         * * Field Name: Prompt
         * * Display Name: Prompt
         * * SQL Data Type: nvarchar(255)`),
+    StepType_Virtual: z.string().nullable().describe(`
+        * * Field Name: StepType_Virtual
+        * * Display Name: Step Type Virtual
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJAIAgentStepEntityType = z.infer<typeof MJAIAgentStepSchema>;
@@ -4213,41 +5209,47 @@ export const MJAIAgentTypeSchema = z.object({
         * * Field Name: ContextCompressionMessageThreshold
         * * Display Name: Context Compression Message Threshold
         * * SQL Data Type: int
-        * * Description: Type-level default for the in-turn context-compression message-count threshold. Overridable per agent via AIAgent.ContextCompressionMessageThreshold.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x.`),
     ContextCompressionPromptID: z.string().nullable().describe(`
         * * Field Name: ContextCompressionPromptID
         * * Display Name: Context Compression Prompt ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
-        * * Description: Type-level default prompt used for in-turn context compression. Overridable per agent via AIAgent.ContextCompressionPromptID.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x.`),
     ContextCompressionMessageRetentionCount: z.number().nullable().describe(`
         * * Field Name: ContextCompressionMessageRetentionCount
         * * Display Name: Context Compression Message Retention Count
         * * SQL Data Type: int
-        * * Description: Type-level default for the number of most-recent messages kept uncompressed (the "hot tail") when context compression is applied. Overridable per agent via AIAgent.ContextCompressionMessageRetentionCount.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x.`),
     ContextWindowMaxTokens: z.number().nullable().describe(`
         * * Field Name: ContextWindowMaxTokens
         * * Display Name: Context Window Max Tokens
         * * SQL Data Type: int
-        * * Description: Type-level default effective working-context budget, in tokens. Null means use the selected model's MaxInputTokens. The resolved value is clamped to the model's limit at runtime (a warning is logged if it would exceed it). Overridable per agent via AIAgent.ContextWindowMaxTokens.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x.`),
     CompactionTriggerPercent: z.number().describe(`
         * * Field Name: CompactionTriggerPercent
         * * Display Name: Compaction Trigger Percent
         * * SQL Data Type: int
         * * Default Value: 75
-        * * Description: Type-level default: the percentage of the effective context budget at which cross-turn conversation compaction is triggered. Defaults to 75. Overridable per agent via AIAgent.CompactionTriggerPercent.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x.`),
     CompactionTargetPercent: z.number().describe(`
         * * Field Name: CompactionTargetPercent
         * * Display Name: Compaction Target Percent
         * * SQL Data Type: int
         * * Default Value: 30
-        * * Description: Type-level default: the target percentage of the effective context budget to reduce to after a cross-turn compaction. Defaults to 30. Overridable per agent via AIAgent.CompactionTargetPercent.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x.`),
     ConversationSummaryPromptID: z.string().nullable().describe(`
         * * Field Name: ConversationSummaryPromptID
         * * Display Name: Conversation Summary Prompt ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
-        * * Description: Type-level default prompt used for cross-turn conversation compaction (the durable summary baseline). Distinct from ContextCompressionPromptID, which governs in-turn compression. Overridable per agent via AIAgent.ConversationSummaryPromptID.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.summaryPromptID. Kept bidirectionally synced during v6.x.`),
+    DefaultAgentConfiguration: z.any().nullable().describe(`
+        * * Field Name: DefaultAgentConfiguration
+        * * Display Name: Default Agent Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentTypeEntity_IAgentConfiguration
+        * * Description: Default typed JSON configuration bag (IAgentConfiguration) providing agent-type-level defaults (such as contextWindow settings) inherited by agents of this type beneath category and agent overrides. Distinct from DefaultConfiguration, which seeds type-specific TypeConfiguration.`),
     SystemPrompt: z.string().nullable().describe(`
         * * Field Name: SystemPrompt
         * * Display Name: System Prompt
@@ -4361,7 +5363,7 @@ export const MJAIAgentUserPolicySchema = z.object({
     *   * ReadOnly
     *   * SendAsAgent
     *   * SendAsUser
-        * * Description: Email channel permission level: Disabled, ReadOnly, DraftOnly, SendAsAgent, or SendAsUser.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Email). Retained as a read-fallback during v6.x.`),
     PhoneChannelMode: z.union([z.literal('Disabled'), z.literal('InboundOnly'), z.literal('OutboundAutonomous'), z.literal('OutboundWithApproval')]).describe(`
         * * Field Name: PhoneChannelMode
         * * Display Name: Phone Channel Mode
@@ -4373,7 +5375,7 @@ export const MJAIAgentUserPolicySchema = z.object({
     *   * InboundOnly
     *   * OutboundAutonomous
     *   * OutboundWithApproval
-        * * Description: Telephony channel permission level: Disabled, InboundOnly, OutboundWithApproval, or OutboundAutonomous.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Phone). Retained as a read-fallback during v6.x.`),
     MessagingChannelMode: z.union([z.literal('Disabled'), z.literal('Enabled')]).describe(`
         * * Field Name: MessagingChannelMode
         * * Display Name: Messaging Channel Mode
@@ -4383,7 +5385,7 @@ export const MJAIAgentUserPolicySchema = z.object({
     * * Possible Values 
     *   * Disabled
     *   * Enabled
-        * * Description: Messaging channel permission level (Slack/Teams/In-App): Disabled or Enabled.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Messaging). Retained as a read-fallback during v6.x.`),
     CalendarChannelMode: z.union([z.literal('Autonomous'), z.literal('Disabled'), z.literal('ProposeWithApproval'), z.literal('ReadOnly')]).describe(`
         * * Field Name: CalendarChannelMode
         * * Display Name: Calendar Channel Mode
@@ -4395,7 +5397,7 @@ export const MJAIAgentUserPolicySchema = z.object({
     *   * Disabled
     *   * ProposeWithApproval
     *   * ReadOnly
-        * * Description: Calendar channel permission level: Disabled, ReadOnly (check events & free/busy only), ProposeWithApproval (create/modify events or send invites only with explicit user approval), or Autonomous.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Calendar). Retained as a read-fallback during v6.x.`),
     AllowInterAgentCoordination: z.boolean().describe(`
         * * Field Name: AllowInterAgentCoordination
         * * Display Name: Allow Inter-Agent Coordination
@@ -4452,6 +5454,41 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    HomeConversationID: z.string().nullable().describe(`
+        * * Field Name: HomeConversationID
+        * * Display Name: Home Conversation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
+        * * Description: Pointer to the user's designated home conversation with this agent where chats, routines, wakes, and inbound messages land.`),
+    AutoApplyOwnTaskSuggestions: z.boolean().describe(`
+        * * Field Name: AutoApplyOwnTaskSuggestions
+        * * Display Name: Auto Apply Own Task Suggestions
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first).`),
+    AutoApplyConfidenceThreshold: z.number().nullable().describe(`
+        * * Field Name: AutoApplyConfidenceThreshold
+        * * Display Name: Auto Apply Confidence Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.`),
+    AutoApplyAllowedChangeTypes: z.any().nullable().describe(`
+        * * Field Name: AutoApplyAllowedChangeTypes
+        * * Display Name: Auto Apply Allowed Change Types
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>
+        * * Description: JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user's own tasks.`),
+    MonitorOwnMailbox: z.boolean().describe(`
+        * * Field Name: MonitorOwnMailbox
+        * * Display Name: Monitor Own Mailbox
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), permits the agent to monitor the user's own connected mailbox for task suggestions and wakes; defaults to 0 (off).`),
+    MonitorAgentMailbox: z.boolean().describe(`
+        * * Field Name: MonitorAgentMailbox
+        * * Display Name: Monitor Agent Mailbox
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -4464,9 +5501,81 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Field Name: PreferredPersona
         * * Display Name: Preferred Persona Name
         * * SQL Data Type: nvarchar(100)`),
+    HomeConversation: z.string().nullable().describe(`
+        * * Field Name: HomeConversation
+        * * Display Name: Home Conversation
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAIAgentUserPolicyEntityType = z.infer<typeof MJAIAgentUserPolicySchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent User Policy Communication Channels
+ */
+export const MJAIAgentUserPolicyCommunicationChannelSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentUserPolicyID: z.string().describe(`
+        * * Field Name: AgentUserPolicyID
+        * * Display Name: Agent User Policy ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)
+        * * Description: Parent AI Agent User Policy that owns this channel configuration.`),
+    CommunicationBaseMessageTypeID: z.string().describe(`
+        * * Field Name: CommunicationBaseMessageTypeID
+        * * Display Name: Communication Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+        * * Description: MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.`),
+    CommunicationProviderID: z.string().nullable().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+        * * Description: Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.`),
+    Mode: z.union([z.literal('Disabled'), z.literal('Draft Only'), z.literal('Receive Only'), z.literal('Reply Autonomous'), z.literal('Reply With Approval')]).describe(`
+        * * Field Name: Mode
+        * * Display Name: Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Disabled
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Draft Only
+    *   * Receive Only
+    *   * Reply Autonomous
+    *   * Reply With Approval
+        * * Description: Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.`),
+    SettingsJSON: z.any().nullable().describe(`
+        * * Field Name: SettingsJSON
+        * * Display Name: Settings JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings
+        * * Description: Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationBaseMessageType: z.string().nullable().describe(`
+        * * Field Name: CommunicationBaseMessageType
+        * * Display Name: Communication Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentUserPolicyCommunicationChannelEntityType = z.infer<typeof MJAIAgentUserPolicyCommunicationChannelSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agents
@@ -4530,28 +5639,29 @@ export const MJAIAgentSchema = z.object({
     * * Possible Values 
     *   * Parallel
     *   * Sequential
-        * * Description: Controls how this agent's child agents are executed. Sequential runs children in order, Parallel runs them simultaneously.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.mode. Kept bidirectionally synced during v6.x.`),
     EnableContextCompression: z.boolean().describe(`
         * * Field Name: EnableContextCompression
         * * Display Name: Enable Context Compression
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: When true, enables automatic compression of conversation context when the message threshold is reached.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.enableCompression. Kept bidirectionally synced during v6.x.`),
     ContextCompressionMessageThreshold: z.number().nullable().describe(`
         * * Field Name: ContextCompressionMessageThreshold
         * * Display Name: Context Compression Message Threshold
         * * SQL Data Type: int
-        * * Description: Number of messages that triggers context compression when EnableContextCompression is true.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x.`),
     ContextCompressionPromptID: z.string().nullable().describe(`
         * * Field Name: ContextCompressionPromptID
         * * Display Name: Context Compression Prompt ID
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)`),
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x.`),
     ContextCompressionMessageRetentionCount: z.number().nullable().describe(`
         * * Field Name: ContextCompressionMessageRetentionCount
         * * Display Name: Context Compression Message Retention Count
         * * SQL Data Type: int
-        * * Description: Number of recent messages to keep uncompressed when context compression is applied.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x.`),
     TypeID: z.string().nullable().describe(`
         * * Field Name: TypeID
         * * Display Name: Type
@@ -4588,41 +5698,39 @@ export const MJAIAgentSchema = z.object({
     * * Possible Values 
     *   * Agent
     *   * Agent Type
-        * * Description: Controls whether model selection is driven by the Agent Type's system prompt or the Agent's specific prompt. Default is Agent Type for backward compatibility.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.modelSelectionMode. Kept bidirectionally synced during v6.x.`),
     PayloadDownstreamPaths: z.string().describe(`
         * * Field Name: PayloadDownstreamPaths
         * * Display Name: Payload Downstream Paths
         * * SQL Data Type: nvarchar(MAX)
         * * Default Value: ["*"]
-        * * Description: JSON array of paths that define which parts of the payload should be sent downstream to sub-agents. Use ["*"] to send entire payload, or specify paths like ["customer.id", "campaign.*", "analysis.sentiment"]`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.downstreamPaths. Kept bidirectionally synced during v6.x.`),
     PayloadUpstreamPaths: z.string().describe(`
         * * Field Name: PayloadUpstreamPaths
         * * Display Name: Payload Upstream Paths
         * * SQL Data Type: nvarchar(MAX)
         * * Default Value: ["*"]
-        * * Description: JSON array of paths that define which parts of the payload sub-agents are allowed to write back upstream. Use ["*"] to allow all writes, or specify paths like ["analysis.results", "recommendations.*"]`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.upstreamPaths. Kept bidirectionally synced during v6.x.`),
     PayloadSelfReadPaths: z.string().nullable().describe(`
         * * Field Name: PayloadSelfReadPaths
         * * Display Name: Payload Self Read Paths
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON array of paths that specify what parts of the payload the agent's own prompt can read. Controls downstream data 
-flow when the agent executes its own prompt step.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfReadPaths. Kept bidirectionally synced during v6.x.`),
     PayloadSelfWritePaths: z.string().nullable().describe(`
         * * Field Name: PayloadSelfWritePaths
         * * Display Name: Payload Self Write Paths
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON array of paths that specify what parts of the payload the agent's own prompt can write back. Controls upstream 
-data flow when the agent executes its own prompt step.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfWritePaths. Kept bidirectionally synced during v6.x.`),
     PayloadScope: z.string().nullable().describe(`
         * * Field Name: PayloadScope
         * * Display Name: Payload Scope
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Defines the scope/path within the parent payload that this sub-agent operates on. When set, the sub-agent receives only this portion of the payload and all change requests are relative to this scope. Format: /path/to/scope (e.g. /PropA/SubProp1)`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.scope. Kept bidirectionally synced during v6.x.`),
     FinalPayloadValidation: z.string().nullable().describe(`
         * * Field Name: FinalPayloadValidation
         * * Display Name: Final Payload Validation
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Optional JSON schema or requirements that define the expected structure and content of the agent's final payload. Used to validate the output when the agent declares success. Similar to OutputExample in AI Prompts.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationSchema. Kept bidirectionally synced during v6.x.`),
     FinalPayloadValidationMode: z.union([z.literal('Fail'), z.literal('Retry'), z.literal('Warn')]).describe(`
         * * Field Name: FinalPayloadValidationMode
         * * Display Name: Final Payload Validation Mode
@@ -4633,14 +5741,13 @@ data flow when the agent executes its own prompt step.`),
     *   * Fail
     *   * Retry
     *   * Warn
-        * * Description: Determines how to handle validation failures when FinalPayloadValidation is specified. Options: Retry (default) - retry the agent with validation feedback, Fail - fail the agent run immediately, Warn - log a warning but allow success.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMode. Kept bidirectionally synced during v6.x.`),
     FinalPayloadValidationMaxRetries: z.number().describe(`
         * * Field Name: FinalPayloadValidationMaxRetries
         * * Display Name: Final Payload Validation Max Retries
         * * SQL Data Type: int
         * * Default Value: 3
-        * * Description: Maximum number of retry attempts allowed when FinalPayloadValidation fails with
-Retry mode. After reaching this limit, the validation will fail permanently.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMaxRetries. Kept bidirectionally synced during v6.x.`),
     MaxCostPerRun: z.number().nullable().describe(`
         * * Field Name: MaxCostPerRun
         * * Display Name: Max Cost Per Run
@@ -4669,17 +5776,17 @@ if this limit is exceeded.`),
         * * Field Name: MinExecutionsPerRun
         * * Display Name: Min Executions Per Run
         * * SQL Data Type: int
-        * * Description: When acting as a sub-agent, minimum number of times this agent must be executed per parent agent run`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.minExecutionsPerRun. Kept bidirectionally synced during v6.x.`),
     MaxExecutionsPerRun: z.number().nullable().describe(`
         * * Field Name: MaxExecutionsPerRun
         * * Display Name: Max Executions Per Run
         * * SQL Data Type: int
-        * * Description: When acting as a sub-agent, maximum number of times this agent can be executed per parent agent run`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxExecutionsPerRun. Kept bidirectionally synced during v6.x.`),
     StartingPayloadValidation: z.string().nullable().describe(`
         * * Field Name: StartingPayloadValidation
         * * Display Name: Starting Payload Validation
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Optional JSON schema validation to apply to the input payload before agent execution begins. Uses the same JSONValidator format as FinalPayloadValidation.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationSchema. Kept bidirectionally synced during v6.x.`),
     StartingPayloadValidationMode: z.union([z.literal('Fail'), z.literal('Warn')]).describe(`
         * * Field Name: StartingPayloadValidationMode
         * * Display Name: Starting Payload Validation Mode
@@ -4689,12 +5796,12 @@ if this limit is exceeded.`),
     * * Possible Values 
     *   * Fail
     *   * Warn
-        * * Description: Determines how to handle StartingPayloadValidation failures. Fail = reject invalid input, Warn = log warning but proceed.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationMode. Kept bidirectionally synced during v6.x.`),
     DefaultPromptEffortLevel: z.number().nullable().describe(`
         * * Field Name: DefaultPromptEffortLevel
         * * Display Name: Default Effort Level
         * * SQL Data Type: int
-        * * Description: Default effort level for all prompts executed by this agent (1-100, where 1=minimal effort, 100=maximum effort). Takes precedence over individual prompt EffortLevel settings but can be overridden by runtime parameters. Inherited by sub-agents unless explicitly overridden.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.defaultPromptEffortLevel. Kept bidirectionally synced during v6.x.`),
     ChatHandlingOption: z.union([z.literal('Consult'), z.literal('Failed'), z.literal('Retry'), z.literal('Success')]).nullable().describe(`
         * * Field Name: ChatHandlingOption
         * * Display Name: Chat Handling Option
@@ -4705,7 +5812,7 @@ if this limit is exceeded.`),
     *   * Failed
     *   * Retry
     *   * Success
-        * * Description: Controls how Chat next steps are handled. NULL (default): Chat propagates to the caller. Success, Failed or Retry: the Chat is remapped to that step. Consult: when a sub-agent of this agent returns Chat, this agent answers it itself (or asks its own caller) instead of ending its run; this agent's own Chat still goes to its caller. AIAgentRelationship.ChatHandlingOption overrides this per sub-agent.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.chatHandlingOption. Kept bidirectionally synced during v6.x.`),
     DefaultArtifactTypeID: z.string().nullable().describe(`
         * * Field Name: DefaultArtifactTypeID
         * * Display Name: Default Artifact Type
@@ -4740,7 +5847,7 @@ if this limit is exceeded.`),
     *   * Always
     *   * Never
     *   * System Only
-        * * Description: Controls how artifacts are created from this agent's payloads. "Always" creates visible artifacts, "Never" skips artifact creation, "System Only" creates hidden system artifacts.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.artifacts.creationMode. Kept bidirectionally synced during v6.x.`),
     FunctionalRequirements: z.string().nullable().describe(`
         * * Field Name: FunctionalRequirements
         * * Display Name: Functional Requirements
@@ -4756,13 +5863,13 @@ if this limit is exceeded.`),
         * * Display Name: Inject Notes
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: When enabled, agent notes will be automatically injected into the agent context based on scoping rules.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectNotes. Kept bidirectionally synced during v6.x.`),
     MaxNotesToInject: z.number().describe(`
         * * Field Name: MaxNotesToInject
         * * Display Name: Max Notes To Inject
         * * SQL Data Type: int
         * * Default Value: 5
-        * * Description: Maximum number of notes to inject into agent context per request.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxNotesToInject. Kept bidirectionally synced during v6.x.`),
     NoteInjectionStrategy: z.union([z.literal('All'), z.literal('Recent'), z.literal('Relevant')]).describe(`
         * * Field Name: NoteInjectionStrategy
         * * Display Name: Note Injection Strategy
@@ -4773,19 +5880,19 @@ if this limit is exceeded.`),
     *   * All
     *   * Recent
     *   * Relevant
-        * * Description: Strategy for selecting which notes to inject: Relevant (semantic search), Recent (most recent first), or All (up to max limit).`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteInjectionStrategy. Kept bidirectionally synced during v6.x.`),
     InjectExamples: z.boolean().describe(`
         * * Field Name: InjectExamples
         * * Display Name: Inject Examples
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: When enabled, agent examples will be automatically injected into the agent context based on scoping rules.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectExamples. Kept bidirectionally synced during v6.x.`),
     MaxExamplesToInject: z.number().describe(`
         * * Field Name: MaxExamplesToInject
         * * Display Name: Max Examples To Inject
         * * SQL Data Type: int
         * * Default Value: 3
-        * * Description: Maximum number of examples to inject into agent context per request.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxExamplesToInject. Kept bidirectionally synced during v6.x.`),
     ExampleInjectionStrategy: z.union([z.literal('Rated'), z.literal('Recent'), z.literal('Semantic')]).describe(`
         * * Field Name: ExampleInjectionStrategy
         * * Display Name: Example Injection Strategy
@@ -4796,7 +5903,7 @@ if this limit is exceeded.`),
     *   * Rated
     *   * Recent
     *   * Semantic
-        * * Description: Strategy for selecting which examples to inject: Semantic (vector similarity), Recent (most recent first), or Rated (highest success score first).`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleInjectionStrategy. Kept bidirectionally synced during v6.x.`),
     IsRestricted: z.boolean().describe(`
         * * Field Name: IsRestricted
         * * Display Name: Is Restricted
@@ -4814,12 +5921,12 @@ if this limit is exceeded.`),
     *   * Bookend
     *   * Latest
     *   * None
-        * * Description: Specifies how conversation messages are passed from parent agent to this child sub-agent (when this agent is a child via ParentID). Valid values: 'None' (fresh start - only context and task message, default), 'All' (all parent conversation history), 'Latest' (most recent MaxMessages messages), 'Bookend' (first 2 messages + most recent MaxMessages-2 messages with indicator between). Stored on child agent because each child has only one parent relationship.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.messageMode. Kept bidirectionally synced during v6.x.`),
     MaxMessages: z.number().nullable().describe(`
         * * Field Name: MaxMessages
         * * Display Name: Max Messages
         * * SQL Data Type: int
-        * * Description: Maximum number of conversation messages to include when MessageMode is 'Latest' or 'Bookend'. NULL means no limit (ignored for 'None' and 'All' modes). Must be greater than 0 if specified. For 'Latest': keeps most recent N messages. For 'Bookend': keeps first 2 + most recent (N-2) messages.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.maxMessages. Kept bidirectionally synced during v6.x.`),
     AttachmentStorageProviderID: z.string().nullable().describe(`
         * * Field Name: AttachmentStorageProviderID
         * * Display Name: Attachment Storage Provider
@@ -4830,12 +5937,12 @@ if this limit is exceeded.`),
         * * Field Name: AttachmentRootPath
         * * Display Name: Attachment Root Path
         * * SQL Data Type: nvarchar(500)
-        * * Description: Base path within the storage provider for this agent's attachments. Agent run ID and sequence number are appended to create unique paths. Format: /folder/subfolder`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.rootPath. Kept bidirectionally synced during v6.x.`),
     InlineStorageThresholdBytes: z.number().nullable().describe(`
         * * Field Name: InlineStorageThresholdBytes
         * * Display Name: Inline Storage Threshold (Bytes)
         * * SQL Data Type: int
-        * * Description: File size threshold for inline storage. Files <= this size are stored as base64 inline, larger files use MJStorage. NULL uses system default (1MB). Set to 0 to always use MJStorage.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.inlineStorageThresholdBytes. Kept bidirectionally synced during v6.x.`),
     AgentTypePromptParams: z.string().nullable().describe(`
         * * Field Name: AgentTypePromptParams
         * * Display Name: Agent Type Prompt Params
@@ -4845,30 +5952,30 @@ if this limit is exceeded.`),
         * * Field Name: ScopeConfig
         * * Display Name: Scope Configuration
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON configuration defining scope dimensions for multi-tenant deployments. Example: {"dimensions":[{"name":"OrganizationID","entityId":"...","isPrimary":true,"required":true},{"name":"ContactID","entityId":"...","isPrimary":false,"required":false}],"inheritanceMode":"cascading"}`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.secondaryScopeConfig. Kept bidirectionally synced during v6.x.`),
     NoteRetentionDays: z.number().nullable().describe(`
         * * Field Name: NoteRetentionDays
         * * Display Name: Note Retention Days
         * * SQL Data Type: int
         * * Default Value: 90
-        * * Description: Number of days to retain notes before archiving due to inactivity. Default 90. NULL means use system default.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteRetentionDays. Kept bidirectionally synced during v6.x.`),
     ExampleRetentionDays: z.number().nullable().describe(`
         * * Field Name: ExampleRetentionDays
         * * Display Name: Example Retention Days
         * * SQL Data Type: int
         * * Default Value: 180
-        * * Description: Number of days to retain examples before archiving due to inactivity. Default 180. NULL means use system default.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleRetentionDays. Kept bidirectionally synced during v6.x.`),
     AutoArchiveEnabled: z.boolean().describe(`
         * * Field Name: AutoArchiveEnabled
         * * Display Name: Auto Archive Enabled
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: Whether automatic archival of stale notes/examples is enabled for this agent. Default true.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.autoArchiveEnabled. Kept bidirectionally synced during v6.x.`),
     RerankerConfiguration: z.string().nullable().describe(`
         * * Field Name: RerankerConfiguration
         * * Display Name: Reranker Configuration
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON configuration for optional reranking of retrieved memory items. Schema: { enabled: boolean, rerankerModelId: string, retrievalMultiplier: number (default 3), minRelevanceThreshold: number (default 0.5), rerankPromptId?: string, contextFields?: string[], fallbackOnError: boolean (default true) }. When null or disabled, vector search results are used directly without reranking.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.reranker. Kept bidirectionally synced during v6.x.`),
     CategoryID: z.string().nullable().describe(`
         * * Field Name: CategoryID
         * * Display Name: Category
@@ -4880,7 +5987,7 @@ if this limit is exceeded.`),
         * * Display Name: Allow Ephemeral Client Tools
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: When true (default), this agent accepts runtime-registered ephemeral client tools that are not defined in metadata. Set to false for agents that require strict tool governance.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.clientTools.allowEphemeral. Kept bidirectionally synced during v6.x.`),
     DefaultStorageAccountID: z.string().nullable().describe(`
         * * Field Name: DefaultStorageAccountID
         * * Display Name: Default Storage Account
@@ -4897,13 +6004,13 @@ if this limit is exceeded.`),
     *   * All
     *   * Assigned
     *   * None
-        * * Description: Controls the agent's search capability. All = may use any scope including Global; search action does not restrict. Assigned = may use ONLY scopes explicitly linked via AIAgentSearchScope; scoped search action enforces this. None = agent has no search capability; the scoped search action rejects all requests.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.searchScopeAccess. Kept bidirectionally synced during v6.x.`),
     AcceptUnregisteredFiles: z.boolean().describe(`
         * * Field Name: AcceptUnregisteredFiles
         * * Display Name: Accept Unregistered Files
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: Per-agent opt-in to a Generic Binary fallback for file uploads whose MIME type does not match any registered Artifact Type. When false (default), unrecognized uploads are rejected at upload time with an actionable error. When true, unrecognized uploads resolve to the Generic Binary artifact type, exposing only get_full and get_metadata tools. Scoped per agent — there is no system-wide global flag.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.acceptUnregisteredFiles. Kept bidirectionally synced during v6.x.`),
     DefaultCoAgentID: z.string().nullable().describe(`
         * * Field Name: DefaultCoAgentID
         * * Display Name: Default Co-Agent
@@ -4920,7 +6027,7 @@ if this limit is exceeded.`),
         * * Display Name: Allow Memory Write
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: When enabled, the agent may commit durable memories mid-run via the memoryWrites loop-response field. Writes are framework-guarded (type restriction, scope clamp, near-duplicate check, per-run cap) and land as Provisional notes pending Memory Manager hardening. On by default; disable for restricted or experimental agents.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.allowMemoryWrite. Kept bidirectionally synced during v6.x.`),
     RecordingDefault: z.union([z.literal('Audio'), z.literal('AudioVideo'), z.literal('None')]).nullable().describe(`
         * * Field Name: RecordingDefault
         * * Display Name: Recording Default
@@ -4930,7 +6037,7 @@ if this limit is exceeded.`),
     *   * Audio
     *   * AudioVideo
     *   * None
-        * * Description: Agent-level default recording media for realtime sessions: None, Audio, or AudioVideo. Overridden per session by a runtime parameter; if unset, recording is OFF. Capture only runs when a storage provider is resolvable (RecordingStorageProviderID, else the agent's AttachmentStorageProviderID) AND consent is satisfied.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.recording.defaultMode. Kept bidirectionally synced during v6.x.`),
     RecordingStorageProviderID: z.string().nullable().describe(`
         * * Field Name: RecordingStorageProviderID
         * * Display Name: Recording Storage Provider
@@ -4948,7 +6055,7 @@ if this limit is exceeded.`),
         * * Display Name: Supports Plan Mode
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: Whether this agent supports Plan Mode. Defaults ON (opt-out). Plan-mode instructions are only injected when this is on AND plan mode is enabled per-request, so default runtime behavior is unchanged. Realtime agents are seeded to 0 (they skip plan mode structurally); Remote Proxy agents will be seeded when that type ships.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.supportsPlanMode. Kept bidirectionally synced during v6.x.`),
     AcceptsSkills: z.union([z.literal('All'), z.literal('Limited'), z.literal('None')]).describe(`
         * * Field Name: AcceptsSkills
         * * Display Name: Accepts Skills
@@ -4969,28 +6076,28 @@ if this limit is exceeded.`),
     * * Possible Values 
     *   * Auto
     *   * RequestedOnly
-        * * Description: Controls whether this agent may ever self-activate skills from its prompt catalog. Auto: the agent sees its allowed skills whose own ActivationMode is Auto (double gate) and may activate them mid-run on its own judgment. RequestedOnly (default): the agent's prompt catalog is empty and skills only enter a run via an explicit user request (/skill mention). Orthogonal to AcceptsSkills, which governs which skills are available at all; this governs who may pull the activation trigger.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.skills.activationMode. Kept bidirectionally synced during v6.x.`),
     RequirePlanMode: z.boolean().describe(`
         * * Field Name: RequirePlanMode
         * * Display Name: Require Plan Mode
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: When 1, every root-level run of this agent executes in plan mode regardless of the per-request planMode flag — the agent must present a plan and receive human approval before any Actions or Sub-Agent steps execute. SupportsPlanMode is irrelevant when this is set. Use for high-consequence agents (e.g. ones with outbound-communication capabilities) where human-in-the-loop review is mandatory.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.requirePlanMode. Kept bidirectionally synced during v6.x.`),
     ContextWindowMaxTokens: z.number().nullable().describe(`
         * * Field Name: ContextWindowMaxTokens
         * * Display Name: Context Window Max Tokens
         * * SQL Data Type: int
-        * * Description: Per-agent override for the effective working-context budget, in tokens. Null inherits the agent type's value (which, if also null, falls back to the selected model's MaxInputTokens). The resolved value is clamped to the model's limit at runtime.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x.`),
     CompactionTriggerPercent: z.number().nullable().describe(`
         * * Field Name: CompactionTriggerPercent
         * * Display Name: Compaction Trigger Percent
         * * SQL Data Type: int
-        * * Description: Per-agent override for the cross-turn compaction trigger percentage. Null inherits the agent type's value.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x.`),
     CompactionTargetPercent: z.number().nullable().describe(`
         * * Field Name: CompactionTargetPercent
         * * Display Name: Compaction Target Percent
         * * SQL Data Type: int
-        * * Description: Per-agent override for the cross-turn compaction target percentage. Null inherits the agent type's value.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x.`),
     ConversationSummaryPromptID: z.string().nullable().describe(`
         * * Field Name: ConversationSummaryPromptID
         * * Display Name: Conversation Summary Prompt ID
@@ -5002,12 +6109,12 @@ if this limit is exceeded.`),
         * * Display Name: Declare Actions As Native Tools
         * * SQL Data Type: bit
         * * Default Value: 1
-        * * Description: When native tool calling is in effect for a run, whether this agent's Actions are declared as native tools (1, default) or withheld so the agent runs on the envelope path with the prose action catalog (0). Set 0 for coordinator agents whose prompt forbids doing work themselves. Controls supply only: capability and preference on the model and prompt still decide whether declared tools are used.`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.declareActionsAsNativeTools. Kept bidirectionally synced during v6.x.`),
     MaxSubAgentConsultRounds: z.number().nullable().describe(`
         * * Field Name: MaxSubAgentConsultRounds
         * * Display Name: Max Sub Agent Consult Rounds
         * * SQL Data Type: int
-        * * Description: Maximum number of Consult rounds this agent answers for a sub-agent before that sub-agent's question propagates to this agent's caller. NULL uses the framework default (3).`),
+        * * Description: DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxConsultRounds. Kept bidirectionally synced during v6.x.`),
     Isolation: z.union([z.literal('Container'), z.literal('InProcess'), z.literal('Process'), z.literal('Worker')]).describe(`
         * * Field Name: Isolation
         * * Display Name: Isolation
@@ -5048,6 +6155,18 @@ if this limit is exceeded.`),
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When true, marks this derived agent as the owner's primary instance among multiple instances sharing the same RootBaseAgentID for deterministic routing (e.g., inbound mailbox wakes, inter-agent requests, default dashboard selection).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentEntity_IAgentConfiguration
+        * * Description: Unified typed JSON configuration bag (IAgentConfiguration) consolidating operational agent settings across execution, contextWindow, memory, payload, subAgentExecution, attachments, artifacts, scope, skills, clientTools, recording, helperPlugins, instantiation, and promptDefaults. Cascades across Instance -> BaseAgent Chain -> Category -> Parent Categories -> AgentType -> System Default.`),
+    AllowInFlightMemorySearch: z.boolean().describe(`
+        * * Field Name: AllowInFlightMemorySearch
+        * * Display Name: Allow In-Flight Memory Search
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, permits the agent to invoke in-flight memory search tools during a run; off by default.`),
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
@@ -8695,10 +9814,39 @@ export const MJAISkillSchema = z.object({
     *   * Conversation
     *   * Run
         * * Description: How long an activation lasts. Run (default): the skill is active for the run that activated it and no longer — a one-shot capability. Conversation: once activated in a run that belongs to a conversation, the skill stays active for that conversation (an MJ: Conversation Skills row, Status Active) and is re-requested at the start of every later root run there until ended — a persona, or a mode whose menu is pressed on the next turn. Subject to every availability gate on each run; ActivationMode still decides who may trigger the FIRST activation.`),
+    IsCanonical: z.boolean().describe(`
+        * * Field Name: IsCanonical
+        * * Display Name: Is Canonical
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when this skill has been ratified as authoritative organizational procedural Canon.`),
+    CanonApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: CanonApprovedByUserID
+        * * Display Name: Canon Approved By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    CanonApprovedAt: z.date().nullable().describe(`
+        * * Field Name: CanonApprovedAt
+        * * Display Name: Canon Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this skill was approved into organizational Canon.`),
+    OriginProposalID: z.string().nullable().describe(`
+        * * Field Name: OriginProposalID
+        * * Display Name: Origin Proposal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
     CreatedByUser: z.string().nullable().describe(`
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+    CanonApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: CanonApprovedByUser
+        * * Display Name: Canon Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    OriginProposal: z.string().nullable().describe(`
+        * * Field Name: OriginProposal
+        * * Display Name: Origin Proposal
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAISkillEntityType = z.infer<typeof MJAISkillSchema>;
@@ -10552,6 +11700,121 @@ export const MJAgentChannelSchema = z.object({
 });
 
 export type MJAgentChannelEntityType = z.infer<typeof MJAgentChannelSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Agent Decision Logs
+ */
+export const MJAgentDecisionLogSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SessionRunID: z.string().describe(`
+        * * Field Name: SessionRunID
+        * * Display Name: Session Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+        * * Description: The session: the run that wrote its first decision row. A run continues its LastRunID run's session while that session's newest row is not terminal (report, decline-*).`),
+    AgentRunID: z.string().describe(`
+        * * Field Name: AgentRunID
+        * * Display Name: Agent Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+        * * Description: The run that took the decision.`),
+    AgentRunStepID: z.string().nullable().describe(`
+        * * Field Name: AgentRunStepID
+        * * Display Name: Agent Run Step
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)
+        * * Description: The run step the decision was taken in, when the run had stored one.`),
+    Step: z.number().describe(`
+        * * Field Name: Step
+        * * Display Name: Step
+        * * SQL Data Type: int
+        * * Description: 1-based order of the decision in its session, across every run of the session; unique with SessionRunID.`),
+    Decision: z.union([z.literal('decline-no-signal'), z.literal('decline-small-data'), z.literal('decline-unresolved-reference'), z.literal('draft-protocol'), z.literal('draft-unit'), z.literal('present-plan'), z.literal('profile'), z.literal('report'), z.literal('request-build')]).describe(`
+        * * Field Name: Decision
+        * * Display Name: Decision
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * decline-no-signal
+    *   * decline-small-data
+    *   * decline-unresolved-reference
+    *   * draft-protocol
+    *   * draft-unit
+    *   * present-plan
+    *   * profile
+    *   * report
+    *   * request-build
+        * * Description: The transition: profile, draft-unit, draft-protocol, present-plan, request-build, report, decline-no-signal, decline-small-data or decline-unresolved-reference.`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: The prompt run whose recorded output changed the plan since the previous row; NULL when no prompt changed it (a code-decided step on the previous row's plan).`),
+    ToolCalls: z.string().describe(`
+        * * Field Name: ToolCalls
+        * * Display Name: Tool Calls
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of the decision's tool calls: {action, paramsHash, result}, with the recorded results replay re-applies.`),
+    PayloadHash: z.string().describe(`
+        * * Field Name: PayloadHash
+        * * Display Name: Payload Hash
+        * * SQL Data Type: char(64)
+        * * Description: SHA-256 (hex) of the canonical plan before the decision: the previous row's ResultingPayloadHash (compare-and-append).`),
+    ResultingPayloadHash: z.string().describe(`
+        * * Field Name: ResultingPayloadHash
+        * * Display Name: Resulting Payload Hash
+        * * SQL Data Type: char(64)
+        * * Description: SHA-256 (hex) of the canonical plan after the decision (AgentControlPath.PlanHash); on present-plan, the presented plan's hash.`),
+    Rationale: z.string().describe(`
+        * * Field Name: Rationale
+        * * Display Name: Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: The code rule's message or the LLM's reasoning for the decision.`),
+    Replay: z.string().describe(`
+        * * Field Name: Replay
+        * * Display Name: Replay
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON {promptId, promptVersionHash, parameters}: the prompt and the vendor call parameters of the decision's prompt run (empty for a code step).`),
+    BuildApprovalRequestID: z.string().nullable().describe(`
+        * * Field Name: BuildApprovalRequestID
+        * * Display Name: Build Approval Request
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+        * * Description: The approved request a request-build decision claimed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SessionRun: z.string().nullable().describe(`
+        * * Field Name: SessionRun
+        * * Display Name: Session Run Text
+        * * SQL Data Type: nvarchar(255)`),
+    AgentRun: z.string().nullable().describe(`
+        * * Field Name: AgentRun
+        * * Display Name: Agent Run Text
+        * * SQL Data Type: nvarchar(255)`),
+    AgentRunStep: z.string().nullable().describe(`
+        * * Field Name: AgentRunStep
+        * * Display Name: Agent Run Step Text
+        * * SQL Data Type: nvarchar(255)`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run Text
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAgentDecisionLogEntityType = z.infer<typeof MJAgentDecisionLogSchema>;
 
 /**
  * zod schema definition for the entity MJ: Application Entities
@@ -13829,6 +15092,38 @@ export const MJCommunicationEndpointPrincipalSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    IsVerified: z.boolean().describe(`
+        * * Field Name: IsVerified
+        * * Display Name: Is Verified
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.`),
+    VerifiedAt: z.date().nullable().describe(`
+        * * Field Name: VerifiedAt
+        * * Display Name: Verified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when ownership of this endpoint was verified.`),
+    VerificationCodeHash: z.string().nullable().describe(`
+        * * Field Name: VerificationCodeHash
+        * * Display Name: Verification Code Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.`),
+    VerificationCodeExpiresAt: z.date().nullable().describe(`
+        * * Field Name: VerificationCodeExpiresAt
+        * * Display Name: Verification Code Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration timestamp for the active VerificationCodeHash.`),
+    VerificationMethod: z.union([z.literal('Admin'), z.literal('Email Code'), z.literal('SMS Code'), z.literal('SSO')]).nullable().describe(`
+        * * Field Name: VerificationMethod
+        * * Display Name: Verification Method
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Email Code
+    *   * SMS Code
+    *   * SSO
+        * * Description: Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity
@@ -14080,6 +15375,16 @@ export const MJCommunicationLogSchema = z.object({
         * * Display Name: Deferred Payload
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON of the rendered message (subject and bodies) for a send deferred to a later time. Written when the log is created Pending, read by the scheduled sweep, and cleared once the message is dispatched so the body is not kept.`),
+    SenderAddress: z.string().nullable().describe(`
+        * * Field Name: SenderAddress
+        * * Display Name: Sender Address
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries.`),
+    ExternalThreadKey: z.string().nullable().describe(`
+        * * Field Name: ExternalThreadKey
+        * * Display Name: External Thread Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.`),
     CommunicationProvider: z.string().nullable().describe(`
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
@@ -15199,6 +16504,119 @@ export const MJCommunicationSendingDomainSchema = z.object({
 });
 
 export type MJCommunicationSendingDomainEntityType = z.infer<typeof MJCommunicationSendingDomainSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Communication Subscriptions
+ */
+export const MJCommunicationSubscriptionSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    CommunicationProviderID: z.string().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+        * * Description: CommunicationProvider handling inbound delivery and subscription renewal.`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional Credential used to authenticate subscription creation, renewal, and webhook verification.`),
+    BaseMessageTypeID: z.string().describe(`
+        * * Field Name: BaseMessageTypeID
+        * * Display Name: Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+        * * Description: Base message type (e.g. Email, SMS) covered by this inbound subscription.`),
+    AddressOrMailbox: z.string().describe(`
+        * * Field Name: AddressOrMailbox
+        * * Display Name: Address Or Mailbox
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.`),
+    ProviderSubscriptionID: z.string().nullable().describe(`
+        * * Field Name: ProviderSubscriptionID
+        * * Display Name: Provider Subscription ID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: External subscription or watch identifier returned by the communication provider.`),
+    WebhookCallbackURL: z.string().nullable().describe(`
+        * * Field Name: WebhookCallbackURL
+        * * Display Name: Webhook Callback URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).`),
+    ClientStateHash: z.string().nullable().describe(`
+        * * Field Name: ClientStateHash
+        * * Display Name: Client State Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the external provider subscription expires and must be renewed.`),
+    LastRenewedAt: z.date().nullable().describe(`
+        * * Field Name: LastRenewedAt
+        * * Display Name: Last Renewed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent successful subscription renewal.`),
+    LastNotificationAt: z.date().nullable().describe(`
+        * * Field Name: LastNotificationAt
+        * * Display Name: Last Notification At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent authenticated inbound notification received for this subscription.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Error'), z.literal('Expired'), z.literal('Expiring'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Error
+    *   * Expired
+    *   * Expiring
+    *   * Pending
+        * * Description: Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Most recent error encountered when creating, renewing, or processing notifications for this subscription.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration
+        * * Description: Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+    BaseMessageType: z.string().nullable().describe(`
+        * * Field Name: BaseMessageType
+        * * Display Name: Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJCommunicationSubscriptionEntityType = z.infer<typeof MJCommunicationSubscriptionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Communication Suppression Policies
@@ -17294,6 +18712,42 @@ export const MJComponentSchema = z.object({
         * * Display Name: Approved Fingerprint
         * * SQL Data Type: nvarchar(100)
         * * Description: SHA-256 fingerprint of the definition that was approved: the component's specification for this version. The approval is current only while this matches the fingerprint of the current definition.`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+        * * Description: Optional owning MJ: Applications ID for app-categorized Part Gallery grouping and user application-access filtering. NULL indicates a global or custom component.`),
+    DriverClass: z.string().nullable().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Registered ClassFactory key (e.g., BaseDashboardPart @RegisterClass key) instantiated via GetRegistrationAsync when ExecutionMode is Compiled.`),
+    ExecutionMode: z.union([z.literal('Compiled'), z.literal('Runtime')]).describe(`
+        * * Field Name: ExecutionMode
+        * * Display Name: Execution Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Runtime
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Compiled
+    *   * Runtime
+        * * Description: Determines how the component is rendered: Runtime for interpreted ComponentSpec (JSX/TSX) or Compiled for native Angular BaseDashboardPart widgets registered in ClassFactory.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class (e.g., fa-solid fa-chart-line) displayed for this component in galleries and pickers.`),
+    Category: z.string().nullable().describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional domain category label (e.g., Operations, Financials, Analytics) displayed alongside application metadata in galleries.`),
+    SupportedSurfaces: z.string().nullable().describe(`
+        * * Field Name: SupportedSurfaces
+        * * Display Name: Supported Surfaces
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional comma-separated list of host surfaces supported by this component (e.g., home,dashboard,tray,companion,desktop-widget).`),
     SourceRegistry: z.string().nullable().describe(`
         * * Field Name: SourceRegistry
         * * Display Name: Source Registry
@@ -17301,6 +18755,10 @@ export const MJComponentSchema = z.object({
     ApprovedByUser: z.string().nullable().describe(`
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -19235,6 +20693,54 @@ export const MJConversationDetailRatingSchema = z.object({
 export type MJConversationDetailRatingEntityType = z.infer<typeof MJConversationDetailRatingSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Conversation Detail Source Types
+ */
+export const MJConversationDetailSourceTypeSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique human-readable name for the non-chat conversation detail source type (e.g. Routine, Wake, Email, SMS; NULL SourceTypeID represents an ordinary interactive chat turn).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Description of when this source type is stamped on a conversation turn.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.`),
+    CommunicationBaseMessageTypeID: z.string().nullable().describe(`
+        * * Field Name: CommunicationBaseMessageTypeID
+        * * Display Name: Communication Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+        * * Description: Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationBaseMessageType: z.string().nullable().describe(`
+        * * Field Name: CommunicationBaseMessageType
+        * * Display Name: Communication Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJConversationDetailSourceTypeEntityType = z.infer<typeof MJConversationDetailSourceTypeSchema>;
+
+/**
  * zod schema definition for the entity MJ: Conversation Details
  */
 export const MJConversationDetailSchema = z.object({
@@ -19442,6 +20948,23 @@ export const MJConversationDetailSchema = z.object({
         * * Display Name: Replaced At
         * * SQL Data Type: datetimeoffset
         * * Description: When a rerun of this message's turn replaced it (Regenerate or Save and resend while forking is off). A replaced row is kept for audit, is hidden from the user and is never sent to an agent. NULL means the row is live.`),
+    SourceTypeID: z.string().nullable().describe(`
+        * * Field Name: SourceTypeID
+        * * Display Name: Source Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Detail Source Types (vwConversationDetailSourceTypes.ID)
+        * * Description: Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.`),
     Conversation: z.string().nullable().describe(`
         * * Field Name: Conversation
         * * Display Name: Conversation
@@ -19473,6 +20996,14 @@ export const MJConversationDetailSchema = z.object({
     Branch: z.string().nullable().describe(`
         * * Field Name: Branch
         * * Display Name: Branch
+        * * SQL Data Type: nvarchar(255)`),
+    SourceType: z.string().nullable().describe(`
+        * * Field Name: SourceType
+        * * Display Name: Source Type
+        * * SQL Data Type: nvarchar(100)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
         * * SQL Data Type: nvarchar(255)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -24903,6 +26434,196 @@ export const MJEntityFormOverrideSchema = z.object({
 export type MJEntityFormOverrideEntityType = z.infer<typeof MJEntityFormOverrideSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Entity Index Fields
+ */
+export const MJEntityIndexFieldSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityIndexID: z.string().describe(`
+        * * Field Name: EntityIndexID
+        * * Display Name: Entity Index ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entity Indices (vwEntityIndices.ID)
+        * * Description: The parent EntityIndex row.`),
+    EntityFieldID: z.string().nullable().describe(`
+        * * Field Name: EntityFieldID
+        * * Display Name: Entity Field ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entity Fields (vwEntityFields.ID)
+        * * Description: The indexed entity field, or NULL when this key position is an expression.`),
+    Expression: z.string().nullable().describe(`
+        * * Field Name: Expression
+        * * Display Name: Expression
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Expression text for an expression key part when EntityFieldID is NULL (for example lower(email)).`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Description: 1-based ordinal position within the index (key parts first, followed by INCLUDE columns).`),
+    Role: z.union([z.literal('Include'), z.literal('Key')]).describe(`
+        * * Field Name: Role
+        * * Display Name: Role
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Key
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Include
+    *   * Key
+        * * Description: Whether this entry is a Key column/expression or a non-key Include column.`),
+    SortDirection: z.union([z.literal('ASC'), z.literal('DESC')]).describe(`
+        * * Field Name: SortDirection
+        * * Display Name: Sort Direction
+        * * SQL Data Type: nvarchar(10)
+        * * Default Value: ASC
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ASC
+    *   * DESC
+        * * Description: Sort direction of a Key column (ASC or DESC). INCLUDE columns default to ASC.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    EntityIndex: z.string().nullable().describe(`
+        * * Field Name: EntityIndex
+        * * Display Name: Entity Index
+        * * SQL Data Type: nvarchar(255)`),
+    EntityField: z.string().nullable().describe(`
+        * * Field Name: EntityField
+        * * Display Name: Entity Field
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJEntityIndexFieldEntityType = z.infer<typeof MJEntityIndexFieldSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Entity Indices
+ */
+export const MJEntityIndexSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: The entity whose base table owns this index.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: The index name in the database (or proposed index name when Status is Proposed/Rejected).`),
+    IndexType: z.union([z.literal('BRIN'), z.literal('BTree'), z.literal('Columnstore'), z.literal('FullText'), z.literal('GIN'), z.literal('GiST'), z.literal('Hash'), z.literal('Other'), z.literal('Spatial'), z.literal('XML')]).describe(`
+        * * Field Name: IndexType
+        * * Display Name: Index Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: BTree
+    * * Value List Type: List
+    * * Possible Values 
+    *   * BRIN
+    *   * BTree
+    *   * Columnstore
+    *   * FullText
+    *   * GIN
+    *   * GiST
+    *   * Hash
+    *   * Other
+    *   * Spatial
+    *   * XML
+        * * Description: Normalized cross-database index type: BTree, Hash, FullText, Columnstore, GIN, GiST, BRIN, Spatial, XML, or Other.`),
+    NativeType: z.string().describe(`
+        * * Field Name: NativeType
+        * * Display Name: Native Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Database-native index type or access method name (for example CLUSTERED, NONCLUSTERED, btree, gin).`),
+    IsUnique: z.boolean().describe(`
+        * * Field Name: IsUnique
+        * * Display Name: Is Unique
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when the index enforces uniqueness across its key columns.`),
+    IsPrimaryKey: z.boolean().describe(`
+        * * Field Name: IsPrimaryKey
+        * * Display Name: Is Primary Key
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when this index backs the table's primary key constraint.`),
+    IsClustered: z.boolean().describe(`
+        * * Field Name: IsClustered
+        * * Display Name: Is Clustered
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when the index is clustered (SQL Server CLUSTERED / CLUSTERED COLUMNSTORE or PostgreSQL indisclustered).`),
+    FilterDefinition: z.string().nullable().describe(`
+        * * Field Name: FilterDefinition
+        * * Display Name: Filter Definition
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Predicate expression for a filtered (SQL Server) or partial (PostgreSQL) index; NULL when unfiltered.`),
+    HasExpressions: z.boolean().describe(`
+        * * Field Name: HasExpressions
+        * * Display Name: Has Expressions
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when one or more key parts are expressions rather than plain base-table columns.`),
+    Source: z.union([z.literal('CodeGen'), z.literal('DBAutoDoc'), z.literal('Database')]).describe(`
+        * * Field Name: Source
+        * * Display Name: Source
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Database
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CodeGen
+    *   * DBAutoDoc
+    *   * Database
+        * * Description: Origin of the index record: Database (discovered in catalog), CodeGen (auto-generated IDX_AUTO_MJ_FKEY_* index), or DBAutoDoc (proposed by DBAutoDoc Index Advisor).`),
+    Status: z.union([z.literal('Active'), z.literal('Proposed'), z.literal('Rejected')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Proposed
+    *   * Rejected
+        * * Description: Lifecycle status of the index: Active (exists in database), Proposed (recommended but not yet created), or Rejected (proposal dismissed).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional human-readable description or advisor rationale for why this index exists or is proposed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJEntityIndexEntityType = z.infer<typeof MJEntityIndexSchema>;
+
+/**
  * zod schema definition for the entity MJ: Entity Organic Key Related Entities
  */
 export const MJEntityOrganicKeyRelatedEntitySchema = z.object({
@@ -26257,6 +27978,55 @@ export const MJExternalDataSourceSchema = z.object({
 export type MJExternalDataSourceEntityType = z.infer<typeof MJExternalDataSourceSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Feature Pipeline Rederivation Leases
+ */
+export const MJFeaturePipelineRederivationLeaseSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RecordProcessID: z.string().describe(`
+        * * Field Name: RecordProcessID
+        * * Display Name: Record Process
+        * * SQL Data Type: uniqueidentifier
+        * * Description: The Feature Pipeline (MJ: Record Processes) whose re-derivation slice this lease holds; unique.`),
+    ProcessRunID: z.string().describe(`
+        * * Field Name: ProcessRunID
+        * * Display Name: Process Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)
+        * * Description: The Process Run that holds (or last held) the lease.`),
+    AcquiredAt: z.date().describe(`
+        * * Field Name: AcquiredAt
+        * * Display Name: Acquired At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the holding run took the lease (database clock, DbNow of the lock Query).`),
+    RenewedAt: z.date().describe(`
+        * * Field Name: RenewedAt
+        * * Display Name: Renewed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the holding run last renewed the lease (database clock); 15 minutes after it the lease has expired.`),
+    ReleasedAt: z.date().nullable().describe(`
+        * * Field Name: ReleasedAt
+        * * Display Name: Released At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the holding run released the lease at its end (database clock); null while it is held.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJFeaturePipelineRederivationLeaseEntityType = z.infer<typeof MJFeaturePipelineRederivationLeaseSchema>;
+
+/**
  * zod schema definition for the entity MJ: Feature Pipeline Types
  */
 export const MJFeaturePipelineTypeSchema = z.object({
@@ -26809,6 +28579,17 @@ export const MJFeatureValueSchema = z.object({
         * * Display Name: In Training
         * * SQL Data Type: bit
         * * Description: Model rows: true when the record was in the model's training snapshot, so its score is optimistic.`),
+    EffectiveTo: z.date().nullable().describe(`
+        * * Field Name: EffectiveTo
+        * * Display Name: Effective To
+        * * SQL Data Type: datetimeoffset
+        * * Description: End of the instant range in which this value is the record's value of the feature (exclusive); NULL while it is the open (current) value. Set by the Feature Pipelines write path when a later value of the same identity is recorded, or when a Human value is retired. Maintained for Pipeline and Human rows only; Model rows are keyed by their scoring as-of instant and never closed.`),
+    SourceUserID: z.string().nullable().describe(`
+        * * Field Name: SourceUserID
+        * * Display Name: Source User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Human rows: the user who entered the value (the user of the record's newest Record Change when the entity tracks record changes); NULL when unknown and on every other row.`),
     RecordProcess: z.string().nullable().describe(`
         * * Field Name: RecordProcess
         * * Display Name: Record Process
@@ -26837,6 +28618,10 @@ export const MJFeatureValueSchema = z.object({
         * * Field Name: MLModelScoringBinding
         * * Display Name: ML Model Scoring Binding
         * * SQL Data Type: nvarchar(255)`),
+    SourceUser: z.string().nullable().describe(`
+        * * Field Name: SourceUser
+        * * Display Name: Source User Name
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJFeatureValueEntityType = z.infer<typeof MJFeatureValueSchema>;
@@ -26860,7 +28645,7 @@ export const MJFieldSuggestionSchema = z.object({
         * * Display Name: Confidence
         * * SQL Data Type: decimal(5, 4)
         * * Description: Optional confidence score between 0.0000 and 1.0000 reported by the model, agent, or integration that proposed the value.`),
-    Source: z.union([z.literal('Agent'), z.literal('Integration'), z.literal('LLM'), z.literal('Person')]).describe(`
+    Source: z.union([z.literal('Agent'), z.literal('Integration'), z.literal('LLM'), z.literal('Person'), z.literal('System')]).describe(`
         * * Field Name: Source
         * * Display Name: Source
         * * SQL Data Type: nvarchar(20)
@@ -26871,16 +28656,19 @@ export const MJFieldSuggestionSchema = z.object({
     *   * Integration
     *   * LLM
     *   * Person
+    *   * System
         * * Description: Origin category of the suggestion: LLM (prompt inference), Integration (external system sync), Agent (autonomous AI agent), or Person (human collaborator).`),
-    Outcome: z.union([z.literal('Accepted'), z.literal('Rejected'), z.literal('Superseded')]).nullable().describe(`
+    Outcome: z.union([z.literal('Accepted'), z.literal('Auto Applied'), z.literal('Rejected'), z.literal('Superseded'), z.literal('Undone')]).nullable().describe(`
         * * Field Name: Outcome
         * * Display Name: Outcome
         * * SQL Data Type: nvarchar(20)
     * * Value List Type: List
     * * Possible Values 
     *   * Accepted
+    *   * Auto Applied
     *   * Rejected
     *   * Superseded
+    *   * Undone
         * * Description: Terminal disposition of the suggestion: NULL while pending review, Accepted when applied to the record, Rejected when declined by a user, or Superseded when replaced by a newer suggestion or direct field edit. Who closed it and when live on Conversation.ResolvedByUserID and Conversation.ResolvedAt.`),
     AIPromptRunID: z.string().nullable().describe(`
         * * Field Name: AIPromptRunID
@@ -26898,6 +28686,54 @@ export const MJFieldSuggestionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    SuggestionGroupID: z.string().nullable().describe(`
+        * * Field Name: SuggestionGroupID
+        * * Display Name: Suggestion Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.`),
+    EvidenceEntityID: z.string().nullable().describe(`
+        * * Field Name: EvidenceEntityID
+        * * Display Name: Evidence Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.`),
+    EvidenceRecordID: z.string().nullable().describe(`
+        * * Field Name: EvidenceRecordID
+        * * Display Name: Evidence Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer's read permissions before rendering any supporting passage.`),
+    EvidencePassageRef: z.string().nullable().describe(`
+        * * Field Name: EvidencePassageRef
+        * * Display Name: Evidence Passage Ref
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.`),
+    PreviousValue: z.string().nullable().describe(`
+        * * Field Name: PreviousValue
+        * * Display Name: Previous Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field's Field-Level Security on read.`),
+    AppliedAt: z.date().nullable().describe(`
+        * * Field Name: AppliedAt
+        * * Display Name: Applied At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).`),
+    AppliedByUserID: z.string().nullable().describe(`
+        * * Field Name: AppliedByUserID
+        * * Display Name: Applied By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who accepted or whose auto-apply policy authorized applying this suggestion.`),
+    UndoneAt: z.date().nullable().describe(`
+        * * Field Name: UndoneAt
+        * * Display Name: Undone At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when a previously applied suggestion was undone and the previous field value restored.`),
+    UndoneByUserID: z.string().nullable().describe(`
+        * * Field Name: UndoneByUserID
+        * * Display Name: Undone By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who initiated undoing this previously applied suggestion.`),
     CommentTypeID: z.string().describe(`
         * * Field Name: CommentTypeID
         * * Display Name: Comment Type
@@ -27036,6 +28872,18 @@ export const MJFieldSuggestionSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details
         * * SQL Data Type: nvarchar(255)`),
+    EvidenceEntity: z.string().nullable().describe(`
+        * * Field Name: EvidenceEntity
+        * * Display Name: Evidence Entity
+        * * SQL Data Type: nvarchar(255)`),
+    AppliedByUser: z.string().nullable().describe(`
+        * * Field Name: AppliedByUser
+        * * Display Name: Applied By User
+        * * SQL Data Type: nvarchar(100)`),
+    UndoneByUser: z.string().nullable().describe(`
+        * * Field Name: UndoneByUser
+        * * Display Name: Undone By User
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJFieldSuggestionEntityType = z.infer<typeof MJFieldSuggestionSchema>;
@@ -27830,7 +29678,7 @@ export const MJGraphConceptSchema = z.object({
         * * Display Name: Synonyms
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON array of alternative names, acronyms, and surface forms that resolve to this concept.`),
-    Status: z.union([z.literal('Approved'), z.literal('Deprecated'), z.literal('Draft'), z.literal('Proposed')]).describe(`
+    Status: z.union([z.literal('Approved'), z.literal('Deprecated'), z.literal('Draft'), z.literal('Proposed'), z.literal('Provisional'), z.literal('Rejected')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
         * * SQL Data Type: nvarchar(20)
@@ -27841,7 +29689,9 @@ export const MJGraphConceptSchema = z.object({
     *   * Deprecated
     *   * Draft
     *   * Proposed
-        * * Description: Governance lifecycle status of the concept: Draft, Proposed, Approved, or Deprecated.`),
+    *   * Provisional
+    *   * Rejected
+        * * Description: Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, Deprecated, or Rejected.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -27862,6 +29712,37 @@ export const MJGraphConceptSchema = z.object({
     *   * Declared
     *   * Inferred
         * * Description: How the concept came to exist. Declared: authored by a person or seeded; visible to anyone who can read concepts. Inferred: synthesized by the Content Pipeline from document chunks; visible only to someone who can read its sources (SourcedFrom edges), unless it is Approved in a Canon graph.`),
+    EffectiveFrom: z.date().nullable().describe(`
+        * * Field Name: EffectiveFrom
+        * * Display Name: Effective From
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional inclusive start timestamp from which this concept takes effect for date-scoped Canon queries.`),
+    EffectiveTo: z.date().nullable().describe(`
+        * * Field Name: EffectiveTo
+        * * Display Name: Effective To
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional inclusive end timestamp after which this concept is superseded/expired for date-scoped Canon queries.`),
+    ApprovalMode: z.union([z.literal('AI Reviewer'), z.literal('Person'), z.literal('Policy')]).nullable().describe(`
+        * * Field Name: ApprovalMode
+        * * Display Name: Approval Mode
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AI Reviewer
+    *   * Person
+    *   * Policy
+        * * Description: Server-governed approval mechanism that ratified this concept: Person, Policy, or AI Reviewer.`),
+    ApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUserID
+        * * Display Name: Approved By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-governed user ID of the person who approved this concept; NULL when approved without a person or not yet approved.`),
+    ApprovedAt: z.date().nullable().describe(`
+        * * Field Name: ApprovedAt
+        * * Display Name: Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-governed timestamp when this concept entered Approved or Provisional status.`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
         * * Display Name: Graph
@@ -27878,9 +29759,77 @@ export const MJGraphConceptSchema = z.object({
         * * Field Name: AuthorityTier
         * * Display Name: Authority Tier
         * * SQL Data Type: nvarchar(100)`),
+    ApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUser
+        * * Display Name: Approved By User
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJGraphConceptEntityType = z.infer<typeof MJGraphConceptSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Decision Classes
+ */
+export const MJGraphDecisionClassSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Foreign key to the semantic graph whose decision class autonomy mode is configured by this row.`),
+    DecisionClass: z.string().describe(`
+        * * Field Name: DecisionClass
+        * * Display Name: Decision Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing.`),
+    Mode: z.union([z.literal('Auto'), z.literal('Auto With Audit'), z.literal('Review')]).describe(`
+        * * Field Name: Mode
+        * * Display Name: Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Review
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Auto
+    *   * Auto With Audit
+    *   * Review
+        * * Description: Autonomy mode for this decision class on this graph: Review, Auto With Audit, or Auto.`),
+    LastChangedByUserID: z.string().nullable().describe(`
+        * * Field Name: LastChangedByUserID
+        * * Display Name: Last Changed By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who last changed this decision class autonomy mode.`),
+    LastChangedAt: z.date().nullable().describe(`
+        * * Field Name: LastChangedAt
+        * * Display Name: Last Changed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this decision class autonomy mode was last changed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    LastChangedByUser: z.string().nullable().describe(`
+        * * Field Name: LastChangedByUser
+        * * Display Name: Last Changed By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJGraphDecisionClassEntityType = z.infer<typeof MJGraphDecisionClassSchema>;
 
 /**
  * zod schema definition for the entity MJ: Graph Edge Providers
@@ -28126,7 +30075,7 @@ export const MJGraphEdgeSchema = z.object({
     *   * Declared
     *   * Inferred
         * * Description: How this edge was created: Declared (explicitly authored by a human or seed metadata) or Inferred (proposed by an AI or content pipeline stage).`),
-    Status: z.union([z.literal('Approved'), z.literal('Proposed'), z.literal('Rejected')]).describe(`
+    Status: z.union([z.literal('Approved'), z.literal('Proposed'), z.literal('Provisional'), z.literal('Rejected')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
         * * SQL Data Type: nvarchar(20)
@@ -28135,8 +30084,9 @@ export const MJGraphEdgeSchema = z.object({
     * * Possible Values 
     *   * Approved
     *   * Proposed
+    *   * Provisional
     *   * Rejected
-        * * Description: Governance lifecycle status of the edge: Proposed, Approved, or Rejected. Default graph traversal includes Approved edges only.`),
+        * * Description: Governance lifecycle status of the edge: Proposed, Provisional, Approved, or Rejected. Default graph traversal includes Approved edges only.`),
     Confidence: z.number().nullable().describe(`
         * * Field Name: Confidence
         * * Display Name: Confidence
@@ -28152,6 +30102,33 @@ export const MJGraphEdgeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AuthorityTierID: z.string().nullable().describe(`
+        * * Field Name: AuthorityTierID
+        * * Display Name: Authority Tier
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Authority Tiers (vwGraphAuthorityTiers.ID)
+        * * Description: Optional foreign key to GraphAuthorityTier overriding the source authority tier for this specific edge.`),
+    ApprovalMode: z.union([z.literal('AI Reviewer'), z.literal('Person'), z.literal('Policy')]).nullable().describe(`
+        * * Field Name: ApprovalMode
+        * * Display Name: Approval Mode
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AI Reviewer
+    *   * Person
+    *   * Policy
+        * * Description: Server-governed approval mechanism that ratified this edge: Person, Policy, or AI Reviewer.`),
+    ApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUserID
+        * * Display Name: Approved By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-governed user ID of the person who approved this edge; NULL when approved without a person or not yet approved.`),
+    ApprovedAt: z.date().nullable().describe(`
+        * * Field Name: ApprovedAt
+        * * Display Name: Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-governed timestamp when this edge entered Approved or Provisional status.`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
         * * Display Name: Graph
@@ -28168,9 +30145,154 @@ export const MJGraphEdgeSchema = z.object({
         * * Field Name: TargetEntity
         * * Display Name: Target Entity
         * * SQL Data Type: nvarchar(255)`),
+    AuthorityTier: z.string().nullable().describe(`
+        * * Field Name: AuthorityTier
+        * * Display Name: Authority Tier Name
+        * * SQL Data Type: nvarchar(100)`),
+    ApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUser
+        * * Display Name: Approved By User Name
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJGraphEdgeEntityType = z.infer<typeof MJGraphEdgeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Links
+ */
+export const MJGraphLinkSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: The graph linked to the target record.`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: The entity of the linked record.`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(700)
+        * * Description: Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.`),
+    LinkType: z.union([z.literal('Other'), z.literal('Owns'), z.literal('References'), z.literal('Scope'), z.literal('Source')]).describe(`
+        * * Field Name: LinkType
+        * * Display Name: Link Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: References
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Other
+    *   * Owns
+    *   * References
+    *   * Scope
+    *   * Source
+        * * Description: Classification of the link between the record and the graph: Owns, Scope, References, Source, or Other.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional human-readable description explaining why the record is linked to this graph.`),
+    Sequence: z.number().nullable().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Description: Optional display or ordering sequence for links associated with a graph or record.`),
+    Metadata: z.string().nullable().describe(`
+        * * Field Name: Metadata
+        * * Display Name: Metadata
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON metadata payload associated with this graph link.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJGraphLinkEntityType = z.infer<typeof MJGraphLinkSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Permissions
+ */
+export const MJGraphPermissionSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)`),
+    UserID: z.string().nullable().describe(`
+        * * Field Name: UserID
+        * * Display Name: User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    RoleID: z.string().nullable().describe(`
+        * * Field Name: RoleID
+        * * Display Name: Role
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)`),
+    PermissionLevel: z.union([z.literal('Approve'), z.literal('None'), z.literal('Read'), z.literal('Use')]).describe(`
+        * * Field Name: PermissionLevel
+        * * Display Name: Permission Level
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * None
+    *   * Read
+    *   * Use
+        * * Description: Grant level on the graph: None, Read, Use, or Approve.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph Name
+        * * SQL Data Type: nvarchar(255)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User Name
+        * * SQL Data Type: nvarchar(100)`),
+    Role: z.string().nullable().describe(`
+        * * Field Name: Role
+        * * Display Name: Role Name
+        * * SQL Data Type: nvarchar(50)`),
+});
+
+export type MJGraphPermissionEntityType = z.infer<typeof MJGraphPermissionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Graph Types
@@ -28319,6 +30441,22 @@ export const MJGraphSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    StaleMemberPolicy: z.union([z.literal('Hide'), z.literal('Show With Warning')]).describe(`
+        * * Field Name: StaleMemberPolicy
+        * * Display Name: Stale Member Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Hide
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Hide
+    *   * Show With Warning
+        * * Description: Default handling and ceiling for stale fingerprinted Canon members on this graph: Hide (default) or Show With Warning.`),
+    PublishNonHumanApprovals: z.boolean().describe(`
+        * * Field Name: PublishNonHumanApprovals
+        * * Display Name: Publish Non-Human Approvals
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, permits concepts approved by policy or AI reviewer to publish to readers who cannot see underlying sources; off by default.`),
     GraphType: z.string().nullable().describe(`
         * * Field Name: GraphType
         * * Display Name: Graph Type
@@ -31152,6 +33290,72 @@ export const MJMLAlgorithmSchema = z.object({
 export type MJMLAlgorithmEntityType = z.infer<typeof MJMLAlgorithmSchema>;
 
 /**
+ * zod schema definition for the entity MJ: ML Build Approval Claims
+ */
+export const MJMLBuildApprovalClaimSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentRequestID: z.string().describe(`
+        * * Field Name: AgentRequestID
+        * * Display Name: Agent Request ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+        * * Description: The approved build request this claim consumes; unique, so a request is claimed once.`),
+    ClaimingAgentRunID: z.string().describe(`
+        * * Field Name: ClaimingAgentRunID
+        * * Display Name: Claiming Agent Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+        * * Description: The Model Development Agent run that took the claim and alone dispatches the build.`),
+    PlanHash: z.string().describe(`
+        * * Field Name: PlanHash
+        * * Display Name: Plan Hash
+        * * SQL Data Type: char(64)
+        * * Description: SHA-256 (hex) of the canonical plan payload the approval was for (AgentControlPath.PlanHash).`),
+    ClaimedAt: z.date().describe(`
+        * * Field Name: ClaimedAt
+        * * Display Name: Claimed At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: When the claim was taken (database clock).`),
+    Outcome: z.union([z.literal('built'), z.literal('claimed'), z.literal('failed')]).describe(`
+        * * Field Name: Outcome
+        * * Display Name: Outcome
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: claimed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * built
+    *   * claimed
+    *   * failed
+        * * Description: claimed (the build was dispatched or is about to be; still claimed after a crash), built (the build ran) or failed (the build failed).`),
+    MLTrainingPipelineID: z.string().nullable().describe(`
+        * * Field Name: MLTrainingPipelineID
+        * * Display Name: ML Training Pipeline ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: The ID of the training pipeline the build created, when it created one: a provenance record with no foreign key, kept when that pipeline is later deleted (the claim and its consumed approval outlive the build).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ClaimingAgentRun: z.string().nullable().describe(`
+        * * Field Name: ClaimingAgentRun
+        * * Display Name: Claiming Agent Run
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJMLBuildApprovalClaimEntityType = z.infer<typeof MJMLBuildApprovalClaimSchema>;
+
+/**
  * zod schema definition for the entity MJ: ML Evaluation Protocols
  */
 export const MJMLEvaluationProtocolSchema = z.object({
@@ -32357,6 +34561,81 @@ export const MJMLScoringRunSchema = z.object({
 });
 
 export type MJMLScoringRunEntityType = z.infer<typeof MJMLScoringRunSchema>;
+
+/**
+ * zod schema definition for the entity MJ: ML Search Strategy Comparisons
+ */
+export const MJMLSearchStrategyComparisonSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key of the search-strategy comparison record.`),
+    Method: z.union([z.literal('bayesian'), z.literal('successive-halving')]).describe(`
+        * * Field Name: Method
+        * * Display Name: Method
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * bayesian
+    *   * successive-halving
+        * * Description: Guided search method compared against seeded random search: bayesian or successive-halving.`),
+    ComputeBudgetSecondsPerArm: z.number().describe(`
+        * * Field Name: ComputeBudgetSecondsPerArm
+        * * Display Name: Compute Budget (Seconds/Arm)
+        * * SQL Data Type: decimal(18, 4)
+        * * Description: Equal-cost compute budget (seconds per arm) allocated to both the guided method and the seeded random baseline.`),
+    Datasets: z.string().describe(`
+        * * Field Name: Datasets
+        * * Display Name: Datasets
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of {Dataset, Seeds} entries documenting the datasets and random seeds evaluated (must include W1-signal and C1).`),
+    PairedDifference: z.string().describe(`
+        * * Field Name: PairedDifference
+        * * Display Name: Paired Difference
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON map from dataset name to PairedComparison ({value, ci, beats}) comparing the guided method against seeded random search.`),
+    LowerBoundMin: z.number().describe(`
+        * * Field Name: LowerBoundMin
+        * * Display Name: Lower Bound Min
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Minimum of the paired lower bounds (ci[0]) across W1-signal and C1; never an average.`),
+    Passed: z.boolean().describe(`
+        * * Field Name: Passed
+        * * Display Name: Passed
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Computed server-side as LowerBoundMin > 0; client writes supplying a different value are refused.`),
+    ComparedAt: z.date().describe(`
+        * * Field Name: ComparedAt
+        * * Display Name: Compared At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the paired comparison was recorded.`),
+    ComparedByUserID: z.string().describe(`
+        * * Field Name: ComparedByUserID
+        * * Display Name: Compared By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who recorded or initiated the search-strategy comparison.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ComparedByUser: z.string().nullable().describe(`
+        * * Field Name: ComparedByUser
+        * * Display Name: Compared By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJMLSearchStrategyComparisonEntityType = z.infer<typeof MJMLSearchStrategyComparisonSchema>;
 
 /**
  * zod schema definition for the entity MJ: ML Training Pipelines
@@ -33646,6 +35925,692 @@ export const MJMeetingSchema = z.object({
 });
 
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Notes
+ */
+export const MJNotetakerNoteSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotetakerSessionID: z.string().describe(`
+        * * Field Name: NotetakerSessionID
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
+        * * Description: Parent NotetakerSession. Written by the system or owning user.`),
+    TemplateID: z.string().nullable().describe(`
+        * * Field Name: TemplateID
+        * * Display Name: Template
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Templates (vwNotetakerTemplates.ID)
+        * * Description: NotetakerTemplate used to structure this note. Written by the system or owning user.`),
+    Kind: z.union([z.literal('ActionItems'), z.literal('Custom'), z.literal('Enhanced'), z.literal('FollowUpEmail'), z.literal('Summary')]).describe(`
+        * * Field Name: Kind
+        * * Display Name: Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Enhanced
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ActionItems
+    *   * Custom
+    *   * Enhanced
+    *   * FollowUpEmail
+    *   * Summary
+        * * Description: Note category (Enhanced, Summary, ActionItems, FollowUpEmail, or Custom). Written by the system or owning user.`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable note title. Written by the system enhancement pass or edited by the owning user.`),
+    MarkdownBody: z.string().describe(`
+        * * Field Name: MarkdownBody
+        * * Display Name: Markdown Body
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured Markdown body of the note. Written by the system enhancement pass and editable by the owning user.`),
+    CitationsJSON: z.any().nullable().describe(`
+        * * Field Name: CitationsJSON
+        * * Display Name: Citations JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerNoteEntity_INotetakerNoteCitation>
+        * * Description: JSON array of INotetakerNoteCitation positional references (TranscriptSegment IDs and offsets only; never duplicates transcript text). Written by the system enhancement pass.`),
+    AIPromptRunID: z.string().nullable().describe(`
+        * * Field Name: AIPromptRunID
+        * * Display Name: AI Prompt Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional foreign key to MJ: AI Prompt Runs that generated this note; authoritative source for executed model, latency, tokens, and cost. Written by the system.`),
+    ArtifactID: z.string().nullable().describe(`
+        * * Field Name: ArtifactID
+        * * Display Name: Artifact
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifacts (vwArtifacts.ID)
+        * * Description: Optional published MJ Doc Artifact ID protected by IArtifactPermissionDelegate. Written by the system when publishing notes.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonic 1-based regeneration version number within the session/kind. Computed and written by the system as MAX(VersionNumber) + 1.`),
+    IsCurrent: z.boolean().describe(`
+        * * Field Name: IsCurrent
+        * * Display Name: Is Current
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, marks the active version of this note kind for the session. Written by the system when saving a newer version.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotetakerSession: z.string().nullable().describe(`
+        * * Field Name: NotetakerSession
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: nvarchar(255)`),
+    Template: z.string().nullable().describe(`
+        * * Field Name: Template
+        * * Display Name: Template Details
+        * * SQL Data Type: nvarchar(200)`),
+    AIPromptRun: z.string().nullable().describe(`
+        * * Field Name: AIPromptRun
+        * * Display Name: AI Prompt Run Details
+        * * SQL Data Type: nvarchar(255)`),
+    Artifact: z.string().nullable().describe(`
+        * * Field Name: Artifact
+        * * Display Name: Artifact Details
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJNotetakerNoteEntityType = z.infer<typeof MJNotetakerNoteSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Recording Shards
+ */
+export const MJNotetakerRecordingShardSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotetakerSessionID: z.string().describe(`
+        * * Field Name: NotetakerSessionID
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
+        * * Description: Parent NotetakerSession (must be disclosed and past Preparing status before shards are accepted by MJNotetakerRecordingShardEntityServer). Written by the system capture ingestion endpoint.`),
+    AudioChannel: z.union([z.literal('Mic'), z.literal('Mixed'), z.literal('System')]).describe(`
+        * * Field Name: AudioChannel
+        * * Display Name: Audio Channel
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Mixed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Mic
+    *   * Mixed
+    *   * System
+        * * Description: Captured audio track (Mic for local owner, System for OS loopback, or Mixed). Written by the system capture ingestion endpoint.`),
+    ShardIndex: z.number().describe(`
+        * * Field Name: ShardIndex
+        * * Display Name: Shard Index
+        * * SQL Data Type: int
+        * * Description: Zero-based monotonic shard sequence number unique per (NotetakerSessionID, AudioChannel). Written by the system capture ingestion endpoint.`),
+    StartSample: z.number().describe(`
+        * * Field Name: StartSample
+        * * Display Name: Start Sample
+        * * SQL Data Type: bigint
+        * * Description: 48 kHz sample offset where this shard starts in the stream. Written by the system capture ingestion endpoint.`),
+    SampleCount: z.number().describe(`
+        * * Field Name: SampleCount
+        * * Display Name: Sample Count
+        * * SQL Data Type: int
+        * * Description: Number of 48 kHz audio samples contained in this shard. Written by the system capture ingestion endpoint.`),
+    Bytes: z.number().describe(`
+        * * Field Name: Bytes
+        * * Display Name: Bytes
+        * * SQL Data Type: int
+        * * Description: Payload byte length of Data (enforced > 0 and <= 2,097,152 bytes / 2 MiB by DB CHECK and server entity subclass). Computed and written by the system ingestion endpoint from Data length.`),
+    Sha256: z.string().describe(`
+        * * Field Name: Sha256
+        * * Display Name: SHA-256
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Lowercase hex SHA-256 digest of Data for idempotent retry vs conflict detection. Computed and written by the system ingestion endpoint.`),
+    Data: z.string().describe(`
+        * * Field Name: Data
+        * * Display Name: Data
+        * * SQL Data Type: varbinary(MAX)
+        * * Description: Raw MJOPUS1 encoded audio shard bytes staged ephemerally until transcription completes. Written by the system capture ingestion endpoint.`),
+    RecordedAt: z.date().describe(`
+        * * Field Name: RecordedAt
+        * * Display Name: Recorded At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Device/client UTC capture timestamp of this shard; MJNotetakerRecordingShardEntityServer verifies parent DisclosurePostedAt <= RecordedAt (covering offline mobile sync). Written by the capture surface and verified by the server.`),
+    ReceivedAt: z.date().describe(`
+        * * Field Name: ReceivedAt
+        * * Display Name: Received At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: UTC timestamp when the server persisted this shard. Written by the database default / system.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotetakerSession: z.string().nullable().describe(`
+        * * Field Name: NotetakerSession
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJNotetakerRecordingShardEntityType = z.infer<typeof MJNotetakerRecordingShardSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Session Participants
+ */
+export const MJNotetakerSessionParticipantSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotetakerSessionID: z.string().describe(`
+        * * Field Name: NotetakerSessionID
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
+        * * Description: Parent NotetakerSession. Written by the system or owning user.`),
+    UserID: z.string().nullable().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ User corresponding to this participant (matched directly by native DB RLS when CanRead = 1). Written by the system or owning user.`),
+    ParticipantEntityID: z.string().nullable().describe(`
+        * * Field Name: ParticipantEntityID
+        * * Display Name: Participant Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic Entity ID (e.g. bizapps-common Person); paired with ParticipantRecordID. Written by the system or owning user.`),
+    ParticipantRecordID: z.string().nullable().describe(`
+        * * Field Name: ParticipantRecordID
+        * * Display Name: Participant Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Optional primary key string of the polymorphic participant record identified by ParticipantEntityID. Written by the system or owning user.`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Participant display name. Written by the system from calendar/invite metadata or by the owning user.`),
+    Email: z.string().nullable().describe(`
+        * * Field Name: Email
+        * * Display Name: Email
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Optional participant email address for matching attendees to users/contacts. Written by the system or owning user.`),
+    Role: z.union([z.literal('Attendee'), z.literal('Guest'), z.literal('Organizer'), z.literal('Owner')]).describe(`
+        * * Field Name: Role
+        * * Display Name: Role
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Attendee
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Attendee
+    *   * Guest
+    *   * Organizer
+    *   * Owner
+        * * Description: Participant role (Owner, Organizer, Attendee, or Guest). Written by the system or owning user.`),
+    MappedSpeakerKey: z.string().nullable().describe(`
+        * * Field Name: MappedSpeakerKey
+        * * Display Name: Mapped Speaker Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: SpeakerKey in TranscriptSegment mapped to this participant for speaker attribution. Written by the system or owning user.`),
+    CanRead: z.boolean().describe(`
+        * * Field Name: CanRead
+        * * Display Name: Can Read
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1 and parent VisibilityScope is Participants or Shared, grants native DB RLS read access to UserID. Written strictly by the parent session owner (enforced by owner-only RLS).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotetakerSession: z.string().nullable().describe(`
+        * * Field Name: NotetakerSession
+        * * Display Name: Notetaker Session
+        * * SQL Data Type: nvarchar(255)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    ParticipantEntity: z.string().nullable().describe(`
+        * * Field Name: ParticipantEntity
+        * * Display Name: Participant Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJNotetakerSessionParticipantEntityType = z.infer<typeof MJNotetakerSessionParticipantSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Sessions
+ */
+export const MJNotetakerSessionSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Title of the session. Written by the owning user or initialized by the system from the linked CalendarEventLink or host record.`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MJ user who captured and controls this session. Written by the system from the creating user context.`),
+    NotetakerTypeID: z.string().describe(`
+        * * Field Name: NotetakerTypeID
+        * * Display Name: Notetaker Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Types (vwNotetakerTypes.ID)
+        * * Description: Pluggable NotetakerType driver governing enhancement and domain hooks. Written by the owning user or system at session start.`),
+    TemplateID: z.string().nullable().describe(`
+        * * Field Name: TemplateID
+        * * Display Name: Template ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Templates (vwNotetakerTemplates.ID)
+        * * Description: Optional NotetakerTemplate selected for scratchpad layout and AI enhancement. Written by the owning user.`),
+    CaptureSurface: z.union([z.literal('Desktop'), z.literal('Import'), z.literal('Mobile'), z.literal('Server'), z.literal('Web')]).describe(`
+        * * Field Name: CaptureSurface
+        * * Display Name: Capture Surface
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Desktop
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Desktop
+    *   * Import
+    *   * Mobile
+    *   * Server
+    *   * Web
+        * * Description: Originating client surface (Desktop, Mobile, Web, Server, or Import). Written by the system/client at session creation.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Enhancing'), z.literal('Failed'), z.literal('Paused'), z.literal('Preparing'), z.literal('Recording'), z.literal('Transcribing')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Preparing
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Enhancing
+    *   * Failed
+    *   * Paused
+    *   * Preparing
+    *   * Recording
+    *   * Transcribing
+        * * Description: Lifecycle state (Preparing, Recording, Paused, Transcribing, Enhancing, Completed, Failed, or Cancelled). Written by the system capture/enhancement pipeline; DB CHECK blocks leaving Preparing without disclosure.`),
+    HostEntityID: z.string().nullable().describe(`
+        * * Field Name: HostEntityID
+        * * Display Name: Host Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic Entity ID of the host domain record (e.g. Tasks Meeting); paired with HostRecordID. Written by the system or owning user.`),
+    HostRecordID: z.string().nullable().describe(`
+        * * Field Name: HostRecordID
+        * * Display Name: Host Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user.`),
+    CalendarEventLinkID: z.string().nullable().describe(`
+        * * Field Name: CalendarEventLinkID
+        * * Display Name: Calendar Event Link ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Calendar Event Links (vwCalendarEventLinks.ID)
+        * * Description: Optional CalendarEventLink associating this session with a scheduled calendar event. Written by the system or owning user.`),
+    TranscriptID: z.string().nullable().describe(`
+        * * Field Name: TranscriptID
+        * * Display Name: Transcript ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+        * * Description: Normalized Transcript produced by or attached to this session. Written by the system.`),
+    ScratchpadMarkdown: z.string().nullable().describe(`
+        * * Field Name: ScratchpadMarkdown
+        * * Display Name: Scratchpad Markdown
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-authored live scratchpad Markdown. Written strictly by the owning user; immutable to AI enhancement passes.`),
+    ScratchpadAnchorsJSON: z.any().nullable().describe(`
+        * * Field Name: ScratchpadAnchorsJSON
+        * * Display Name: Scratchpad Anchors
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerSessionEntity_INotetakerScratchpadAnchor>
+        * * Description: JSON array of INotetakerScratchpadAnchor timestamp anchors binding scratchpad lines to recording offsets. Written by the client scratchpad UI and enriched with transcriptSegmentId by the system.`),
+    DisclosureMethod: z.union([z.literal('Automated Call Announcement'), z.literal('Calendar Invite Notice'), z.literal('In-Person Written Notice'), z.literal('Posted To Meeting'), z.literal('Spoken Notice Confirmed By Owner')]).nullable().describe(`
+        * * Field Name: DisclosureMethod
+        * * Display Name: Disclosure Method
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Automated Call Announcement
+    *   * Calendar Invite Notice
+    *   * In-Person Written Notice
+    *   * Posted To Meeting
+    *   * Spoken Notice Confirmed By Owner
+        * * Description: Honest disclosure method recorded before capture begins (Posted To Meeting, Calendar Invite Notice, In-Person Written Notice, Spoken Notice Confirmed By Owner, or Automated Call Announcement). Written by the system upon confirmed user/meeting disclosure.`),
+    DisclosureNoticeText: z.string().nullable().describe(`
+        * * Field Name: DisclosureNoticeText
+        * * Display Name: Disclosure Notice Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Exact disclosure notice text posted or confirmed before recording began. Written by the system upon disclosure confirmation.`),
+    DisclosurePostedAt: z.date().nullable().describe(`
+        * * Field Name: DisclosurePostedAt
+        * * Display Name: Disclosure Posted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when disclosure was posted or confirmed; required by DB CHECK before leaving Preparing status and verified <= shard RecordedAt by MJNotetakerRecordingShardEntityServer. Written by the system (or offline mobile client and verified by server).`),
+    AudioRetentionPolicy: z.union([z.literal('Delete After Transcription'), z.literal('Retain Permanently'), z.literal('Retain Temporarily')]).describe(`
+        * * Field Name: AudioRetentionPolicy
+        * * Display Name: Audio Retention Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Delete After Transcription
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Delete After Transcription
+    *   * Retain Permanently
+    *   * Retain Temporarily
+        * * Description: Audio retention posture: Delete After Transcription (default, immediate shard purge), Retain Temporarily (requires AudioDeleteAfterAt), or Retain Permanently. Written by the owning user or organization default.`),
+    AudioFileID: z.string().nullable().describe(`
+        * * Field Name: AudioFileID
+        * * Display Name: Audio File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional MJ Storage File ID storing assembled audio when retention is Retain Temporarily or Retain Permanently; NULL under default Delete After Transcription. Written by the system.`),
+    AudioDeleteAfterAt: z.date().nullable().describe(`
+        * * Field Name: AudioDeleteAfterAt
+        * * Display Name: Audio Delete After At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Scheduled UTC expiration timestamp for temporary retained audio, enforced by the audio retention janitor. Written by the system or owning user.`),
+    ShardsPurgedAt: z.date().nullable().describe(`
+        * * Field Name: ShardsPurgedAt
+        * * Display Name: Shards Purged At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when all ephemeral NotetakerRecordingShard rows for this session were deleted. Written by the system after transcription purge or janitor cleanup.`),
+    FailedShardRetentionUntil: z.date().nullable().describe(`
+        * * Field Name: FailedShardRetentionUntil
+        * * Display Name: Failed Shard Retention Until
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration of the failure-path retry retention window (default 24 hours after transcription failure) after which shards are purged by the janitor. Written by the system on transcription failure.`),
+    VisibilityScope: z.union([z.literal('Participants'), z.literal('Private'), z.literal('Shared')]).describe(`
+        * * Field Name: VisibilityScope
+        * * Display Name: Visibility Scope
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Private
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Participants
+    *   * Private
+    *   * Shared
+        * * Description: Native-RLS visibility scope: Private (default, owner only), Participants (CanRead=1 participants), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when audio capture began. Written by the system.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when audio capture ended. Written by the system.`),
+    DurationMs: z.number().nullable().describe(`
+        * * Field Name: DurationMs
+        * * Display Name: Duration (ms)
+        * * SQL Data Type: int
+        * * Description: Total captured recording duration in milliseconds. Computed by the system from StartedAt/EndedAt or assembled shard sample counts; never set by hand.`),
+    ConfigurationJSON: z.any().nullable().describe(`
+        * * Field Name: ConfigurationJSON
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJNotetakerSessionEntity_INotetakerConfiguration
+        * * Description: Per-session non-secret configuration overrides conforming to INotetakerConfiguration. Written by the owning user or system.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error summary if capture, transcription, or enhancement failed. Written by the system.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    NotetakerType: z.string().nullable().describe(`
+        * * Field Name: NotetakerType
+        * * Display Name: Notetaker Type
+        * * SQL Data Type: nvarchar(200)`),
+    Template: z.string().nullable().describe(`
+        * * Field Name: Template
+        * * Display Name: Template
+        * * SQL Data Type: nvarchar(200)`),
+    HostEntity: z.string().nullable().describe(`
+        * * Field Name: HostEntity
+        * * Display Name: Host Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Transcript: z.string().nullable().describe(`
+        * * Field Name: Transcript
+        * * Display Name: Transcript
+        * * SQL Data Type: nvarchar(255)`),
+    AudioFile: z.string().nullable().describe(`
+        * * Field Name: AudioFile
+        * * Display Name: Audio File
+        * * SQL Data Type: nvarchar(500)`),
+});
+
+export type MJNotetakerSessionEntityType = z.infer<typeof MJNotetakerSessionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Templates
+ */
+export const MJNotetakerTemplateSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the note template. Written by metadata seed, administrator (System/Organization), or owning user (Personal).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Summary of when to use this note template. Written by metadata seed, administrator, or owning user.`),
+    Scope: z.union([z.literal('Organization'), z.literal('Personal'), z.literal('System')]).describe(`
+        * * Field Name: Scope
+        * * Display Name: Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Personal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Organization
+    *   * Personal
+    *   * System
+        * * Description: Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). System and Organization templates are readable by all UI users and may only be created, modified, or deleted by System / authorized administrators; UI role writes are restricted by RLS to Personal templates owned by the caller.`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MJ user for Personal templates; NULL for System or Organization templates. Written by the system from creating user context for Personal templates.`),
+    NotetakerTypeID: z.string().nullable().describe(`
+        * * Field Name: NotetakerTypeID
+        * * Display Name: Notetaker Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Notetaker Types (vwNotetakerTypes.ID)
+        * * Description: Optional NotetakerType this template is specialized for; NULL applies across all types. Written by metadata seed, administrator, or owning user.`),
+    SectionsJSON: z.any().nullable().describe(`
+        * * Field Name: SectionsJSON
+        * * Display Name: Sections JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerTemplateEntity_INotetakerTemplateSection>
+        * * Description: JSON array of INotetakerTemplateSection blueprints defining note headings and enhancement instructions. Written by metadata seed, administrator, or owning user.`),
+    ScratchpadPlaceholderMarkdown: z.string().nullable().describe(`
+        * * Field Name: ScratchpadPlaceholderMarkdown
+        * * Display Name: Scratchpad Placeholder Markdown
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Starter Markdown outline prefilled into the live scratchpad when a session uses this template. Written by metadata seed, administrator, or owning user.`),
+    PromptInstructions: z.string().nullable().describe(`
+        * * Field Name: PromptInstructions
+        * * Display Name: Prompt Instructions
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Additional prompt guidance appended during AI note enhancement. Written by metadata seed, administrator, or owning user.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, marks the default template within its scope/type. Written by metadata seed, administrator, or owning user.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, this template is available for selection in new sessions. Written by metadata seed, administrator, or owning user.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    NotetakerType: z.string().nullable().describe(`
+        * * Field Name: NotetakerType
+        * * Display Name: Notetaker Type
+        * * SQL Data Type: nvarchar(200)`),
+});
+
+export type MJNotetakerTemplateEntityType = z.infer<typeof MJNotetakerTemplateSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Types
+ */
+export const MJNotetakerTypeSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique stable machine identifier (e.g. Standard, TaskMeeting). Written by metadata seed or administrator.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique human-readable display name. Written by metadata seed or administrator.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable explanation of what capture workflow and domain hooks this notetaker type provides. Written by metadata seed or administrator.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory @RegisterClass key of the server subclass extending BaseNotetaker. Written by metadata seed or administrator.`),
+    TargetEntityID: z.string().nullable().describe(`
+        * * Field Name: TargetEntityID
+        * * Display Name: Target Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional default host Entity targeted by this notetaker type (e.g. Tasks Meetings). Written by metadata seed or administrator.`),
+    EnhancementPromptID: z.string().nullable().describe(`
+        * * Field Name: EnhancementPromptID
+        * * Display Name: Enhancement Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+        * * Description: Optional default AIPrompt used for scratchpad-anchored note enhancement. Written by metadata seed or administrator.`),
+    LiveAssistPromptID: z.string().nullable().describe(`
+        * * Field Name: LiveAssistPromptID
+        * * Display Name: Live Assist Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+        * * Description: Optional AIPrompt used for live in-meeting assistance. Written by metadata seed or administrator.`),
+    ConfigSchema: z.string().nullable().describe(`
+        * * Field Name: ConfigSchema
+        * * Display Name: Config Schema
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON Schema describing valid domainOptions keys for this notetaker type. Written by metadata seed or administrator.`),
+    DefaultConfiguration: z.any().nullable().describe(`
+        * * Field Name: DefaultConfiguration
+        * * Display Name: Default Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJNotetakerTypeEntity_INotetakerConfiguration
+        * * Description: Default non-secret configuration JSON conforming to INotetakerConfiguration (including optional allowedDisclosureMethods org policy). Written by metadata seed or administrator.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, this notetaker type is enabled for new sessions. Written by metadata seed or administrator.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    TargetEntity: z.string().nullable().describe(`
+        * * Field Name: TargetEntity
+        * * Display Name: Target Entity
+        * * SQL Data Type: nvarchar(255)`),
+    EnhancementPrompt: z.string().nullable().describe(`
+        * * Field Name: EnhancementPrompt
+        * * Display Name: Enhancement Prompt
+        * * SQL Data Type: nvarchar(255)`),
+    LiveAssistPrompt: z.string().nullable().describe(`
+        * * Field Name: LiveAssistPrompt
+        * * Display Name: Live Assist Prompt
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJNotetakerTypeEntityType = z.infer<typeof MJNotetakerTypeSchema>;
 
 /**
  * zod schema definition for the entity MJ: Number Pools
@@ -35302,6 +38267,13 @@ export const MJQuerySchema = z.object({
         * * Display Name: Definition Fingerprint
         * * SQL Data Type: nvarchar(100)
         * * Description: Hash of this query's current definition: its SQL, template flag, external source, dialect SQL and parameter contract. Stamped on every save. A list linked to this query compares it with List.SourceFingerprint before each refresh. NULL until the query is next saved or checked.`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Default Value: ECAFCCEC-6A37-EF11-86D4-000D3A4E707E
+        * * Description: The user who owns this query: who created it, unless a holder of the Queries: Approve authorization reassigned it. Set by the server on create. A user whose only query grant is the UI role updates and deletes only queries they own. Queries that existed before this column got their creator from Record Changes, or the system user when none was recorded.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -35321,6 +38293,10 @@ export const MJQuerySchema = z.object({
     ApprovedByUser: z.string().nullable().describe(`
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -36355,6 +39331,91 @@ export const MJRecommendationSchema = z.object({
 });
 
 export type MJRecommendationEntityType = z.infer<typeof MJRecommendationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Artifacts
+ */
+export const MJRecordArtifactSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Foreign key to Entity identifying the type of host record linked to the artifact.`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(700)
+        * * Description: Serialized primary key (compact URL segment for single or composite keys) of the host record in EntityID.`),
+    ArtifactID: z.string().describe(`
+        * * Field Name: ArtifactID
+        * * Display Name: Artifact ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifacts (vwArtifacts.ID)
+        * * Description: Foreign key to Artifact identifying the linked MJ Docs artifact.`),
+    PinnedArtifactVersionID: z.string().nullable().describe(`
+        * * Field Name: PinnedArtifactVersionID
+        * * Display Name: Pinned Artifact Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+        * * Description: Optional foreign key to ArtifactVersion pinning this record link to a specific immutable version instead of floating to latest.`),
+    Role: z.string().describe(`
+        * * Field Name: Role
+        * * Display Name: Role
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: General
+        * * Description: Semantic role of the linked artifact on the host record (for example General, Brief, Spec, Proposal, MeetingNotes, Reference). Non-null with default General for identical SQL Server and PostgreSQL uniqueness semantics.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Display sort order for artifacts linked to the same host record (lower numbers appear first).`),
+    ContextDescription: z.string().nullable().describe(`
+        * * Field Name: ContextDescription
+        * * Display Name: Context Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional human-readable context note explaining why this artifact is linked to the host record.`),
+    LinkedByUserID: z.string().nullable().describe(`
+        * * Field Name: LinkedByUserID
+        * * Display Name: Linked By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional foreign key to User identifying who linked this artifact to the host record.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Artifact: z.string().nullable().describe(`
+        * * Field Name: Artifact
+        * * Display Name: Artifact
+        * * SQL Data Type: nvarchar(255)`),
+    PinnedArtifactVersion: z.string().nullable().describe(`
+        * * Field Name: PinnedArtifactVersion
+        * * Display Name: Pinned Artifact Version
+        * * SQL Data Type: nvarchar(255)`),
+    LinkedByUser: z.string().nullable().describe(`
+        * * Field Name: LinkedByUser
+        * * Display Name: Linked By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJRecordArtifactEntityType = z.infer<typeof MJRecordArtifactSchema>;
 
 /**
  * zod schema definition for the entity MJ: Record Change Replay Runs
@@ -38055,6 +41116,26 @@ export const MJRowLevelSecurityFilterSchema = z.object({
         * * Display Name: Platform Variants
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON object mapping SQL field names (FilterText) to database-platform overrides (for example {"FilterText":{"postgresql":"..."}}) resolved by RowLevelSecurityFilterInfo.GetPlatformFilterText.`),
+    EnforcementAnalysis: z.string().nullable().describe(`
+        * * Field Name: EnforcementAnalysis
+        * * Display Name: Enforcement Analysis
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON document (IRowLevelSecurityEnforcementAnalysis) recording per-platform classification results from the deterministic SQL parser: enforcement layer, reasons, referenced objects and columns, tokens, required indexes, and classifier version.`),
+    EnforcementLayer: z.union([z.literal('Application'), z.literal('Native'), z.literal('View')]).nullable().describe(`
+        * * Field Name: EnforcementLayer
+        * * Display Name: Enforcement Layer
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Application
+    *   * Native
+    *   * View
+        * * Description: Effective enforcement layer for this install platform: Native (database-level RLS predicate/policy), View (CodeGen view wrapper), or Application (application-layer only, shown with a warning in UI).`),
+    EnforcementAnalyzedAt: z.date().nullable().describe(`
+        * * Field Name: EnforcementAnalyzedAt
+        * * Display Name: Enforcement Analyzed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.`),
 });
 
 export type MJRowLevelSecurityFilterEntityType = z.infer<typeof MJRowLevelSecurityFilterSchema>;
@@ -40434,6 +43515,58 @@ export const MJSearchScopeExternalIndexSchema = z.object({
 });
 
 export type MJSearchScopeExternalIndexEntityType = z.infer<typeof MJSearchScopeExternalIndexSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Search Scope Graphs
+ */
+export const MJSearchScopeGraphSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SearchScopeID: z.string().describe(`
+        * * Field Name: SearchScopeID
+        * * Display Name: Search Scope ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Search Scopes (vwSearchScopes.ID)`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Relative retrieval priority across graphs bound to the same SearchScope; lower values are queried first.`),
+    MaxResults: z.number().nullable().describe(`
+        * * Field Name: MaxResults
+        * * Display Name: Max Results
+        * * SQL Data Type: int
+        * * Description: Optional per-graph result cap within the SearchScope retrieval lane.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SearchScope: z.string().nullable().describe(`
+        * * Field Name: SearchScope
+        * * Display Name: Search Scope
+        * * SQL Data Type: nvarchar(200)`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJSearchScopeGraphEntityType = z.infer<typeof MJSearchScopeGraphSchema>;
 
 /**
  * zod schema definition for the entity MJ: Search Scope Permissions
@@ -43713,6 +46846,397 @@ export const MJThemeSchema = z.object({
 });
 
 export type MJThemeEntityType = z.infer<typeof MJThemeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Transcript Segments
+ */
+export const MJTranscriptSegmentSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    TranscriptID: z.string().describe(`
+        * * Field Name: TranscriptID
+        * * Display Name: Transcript
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+        * * Description: Denormalized parent Transcript ID for indexed parent-following RLS seeks. Written by the system (must match TranscriptionRun.TranscriptID).`),
+    TranscriptionRunID: z.string().describe(`
+        * * Field Name: TranscriptionRunID
+        * * Display Name: Transcription Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcription Runs (vwTranscriptionRuns.ID)
+        * * Description: Specific TranscriptionRun that produced this utterance. Written by the system.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Description: Zero-based monotonic ordering of this utterance within its TranscriptionRun. Written by the system.`),
+    StartMs: z.number().describe(`
+        * * Field Name: StartMs
+        * * Display Name: Start (ms)
+        * * SQL Data Type: int
+        * * Description: Start offset in milliseconds from the beginning of the recording. Written by the system STT/diarization engine.`),
+    EndMs: z.number().describe(`
+        * * Field Name: EndMs
+        * * Display Name: End (ms)
+        * * SQL Data Type: int
+        * * Description: End offset in milliseconds from the beginning of the recording (enforced >= StartMs). Written by the system STT/diarization engine.`),
+    AudioChannel: z.union([z.literal('External'), z.literal('Mic'), z.literal('Mixed'), z.literal('System')]).describe(`
+        * * Field Name: AudioChannel
+        * * Display Name: Audio Channel
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Mixed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * External
+    *   * Mic
+    *   * Mixed
+    *   * System
+        * * Description: Captured source track (Mic for local owner microphone, System for OS loopback, Mixed, or External). Written by the system capture/transcription pipeline.`),
+    SpeakerKey: z.string().nullable().describe(`
+        * * Field Name: SpeakerKey
+        * * Display Name: Speaker Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Stable machine speaker identifier emitted by diarization or dual-track attribution (e.g. MIC_OWNER, SPEAKER_01). Written by the system.`),
+    SpeakerLabel: z.string().nullable().describe(`
+        * * Field Name: SpeakerLabel
+        * * Display Name: Speaker Label
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable speaker display name. Initialized by the system and editable by the parent transcript owner.`),
+    SpeakerUserID: z.string().nullable().describe(`
+        * * Field Name: SpeakerUserID
+        * * Display Name: Speaker User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ User resolved as the speaker of this utterance (deterministically set to OwnerUserID on Mic track). Written by the system or parent transcript owner.`),
+    SpeakerEntityID: z.string().nullable().describe(`
+        * * Field Name: SpeakerEntityID
+        * * Display Name: Speaker Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic Entity ID of the resolved external speaker (e.g. bizapps-common Person); paired with SpeakerRecordID. Written by the system or parent transcript owner.`),
+    SpeakerRecordID: z.string().nullable().describe(`
+        * * Field Name: SpeakerRecordID
+        * * Display Name: Speaker Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Optional primary key string of the polymorphic speaker record identified by SpeakerEntityID. Written by the system or parent transcript owner.`),
+    Text: z.string().describe(`
+        * * Field Name: Text
+        * * Display Name: Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Transcribed utterance text. Written by the system STT engine (or corrected by the parent transcript owner).`),
+    Confidence: z.number().nullable().describe(`
+        * * Field Name: Confidence
+        * * Display Name: Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Optional STT confidence score between 0.0000 and 1.0000. Written by the system STT engine.`),
+    WordsJSON: z.any().nullable().describe(`
+        * * Field Name: WordsJSON
+        * * Display Name: Words JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJTranscriptSegmentEntity_ITranscriptSegmentWord>
+        * * Description: Optional JSON array of word-level timestamps conforming to ITranscriptSegmentWord. Written by the system STT engine.`),
+    IsFinal: z.boolean().describe(`
+        * * Field Name: IsFinal
+        * * Display Name: Is Final
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, marks a finalized utterance rather than a provisional streaming hypothesis. Written by the system STT engine.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Transcript: z.string().nullable().describe(`
+        * * Field Name: Transcript
+        * * Display Name: Transcript
+        * * SQL Data Type: nvarchar(255)`),
+    SpeakerUser: z.string().nullable().describe(`
+        * * Field Name: SpeakerUser
+        * * Display Name: Speaker User
+        * * SQL Data Type: nvarchar(100)`),
+    SpeakerEntity: z.string().nullable().describe(`
+        * * Field Name: SpeakerEntity
+        * * Display Name: Speaker Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJTranscriptSegmentEntityType = z.infer<typeof MJTranscriptSegmentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Transcription Runs
+ */
+export const MJTranscriptionRunSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    TranscriptID: z.string().describe(`
+        * * Field Name: TranscriptID
+        * * Display Name: Transcript
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+        * * Description: Parent Transcript to which this run belongs. Written by the system when creating the run.`),
+    RunNumber: z.number().describe(`
+        * * Field Name: RunNumber
+        * * Display Name: Run Number
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonic 1-based pass number unique within the parent Transcript. Computed and written by the system as MAX(RunNumber) + 1 for the transcript.`),
+    RunKind: z.union([z.literal('DiarizationRelabel'), z.literal('Import'), z.literal('Initial'), z.literal('Retranscription')]).describe(`
+        * * Field Name: RunKind
+        * * Display Name: Run Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Initial
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DiarizationRelabel
+    *   * Import
+    *   * Initial
+    *   * Retranscription
+        * * Description: Purpose of this pass (Initial, Retranscription, DiarizationRelabel, or Import). Written by the system when starting the pass.`),
+    ExecutionLocation: z.union([z.literal('Cloud'), z.literal('ExternalProvider'), z.literal('LocalDevice'), z.literal('LocalServer')]).describe(`
+        * * Field Name: ExecutionLocation
+        * * Display Name: Execution Location
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Cloud
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cloud
+    *   * ExternalProvider
+    *   * LocalDevice
+    *   * LocalServer
+        * * Description: Where transcription executed (Cloud, LocalDevice, LocalServer, or ExternalProvider). Written by the system STT runner.`),
+    ProviderName: z.string().nullable().describe(`
+        * * Field Name: ProviderName
+        * * Display Name: Provider Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable name of the STT engine or external conferencing provider (e.g. Whisper Local, Deepgram, Teams). Written by the system STT runner.`),
+    AIModelID: z.string().nullable().describe(`
+        * * Field Name: AIModelID
+        * * Display Name: AI Model ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
+        * * Description: Optional requested STT or diarization AIModel configured for this run (used by non-prompt STT/local Whisper drivers that do not execute through an AIPromptRun; executed model, tokens, and cost for MJ AI runs live on AIPromptRunID). Written by the system or owning user request.`),
+    AIPromptRunID: z.string().nullable().describe(`
+        * * Field Name: AIPromptRunID
+        * * Display Name: AI Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional foreign key to MJ: AI Prompt Runs when transcription or diarization executed via MJ AI; authoritative source for executed model, latency, tokens, and cost. Written by the system.`),
+    DiarizationMethod: z.union([z.literal('CloudDiarization'), z.literal('DualTrack'), z.literal('LocalDiarization'), z.literal('None'), z.literal('ProviderLabels'), z.literal('SingleSpeaker')]).nullable().describe(`
+        * * Field Name: DiarizationMethod
+        * * Display Name: Diarization Method
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CloudDiarization
+    *   * DualTrack
+    *   * LocalDiarization
+    *   * None
+    *   * ProviderLabels
+    *   * SingleSpeaker
+        * * Description: Speaker attribution strategy used for this pass (DualTrack, CloudDiarization, LocalDiarization, ProviderLabels, SingleSpeaker, or None). Written by the system.`),
+    Status: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Pending'), z.literal('Running'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Pending
+    *   * Running
+    *   * Superseded
+        * * Description: Lifecycle state of this pass (Pending, Running, Completed, Failed, or Superseded). Written by the system.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this transcription pass began executing. Written by the system.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this transcription pass finished (Completed or Failed). Written by the system.`),
+    SegmentCount: z.number().describe(`
+        * * Field Name: SegmentCount
+        * * Display Name: Segment Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of TranscriptSegment rows produced by this run. Computed by the system from TranscriptSegment rows with this TranscriptionRunID; never set by hand.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error summary if this pass failed. Written by the system.`),
+    ConfigurationJSON: z.any().nullable().describe(`
+        * * Field Name: ConfigurationJSON
+        * * Display Name: Configuration JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTranscriptionRunEntity_ITranscriptionRunConfiguration
+        * * Description: Requested non-secret run configuration conforming to ITranscriptionRunConfiguration (diarize flag, speakerCountHint, languageHint). Written by the system when starting the run.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Transcript: z.string().nullable().describe(`
+        * * Field Name: Transcript
+        * * Display Name: Transcript
+        * * SQL Data Type: nvarchar(255)`),
+    AIModel: z.string().nullable().describe(`
+        * * Field Name: AIModel
+        * * Display Name: AI Model
+        * * SQL Data Type: nvarchar(50)`),
+    AIPromptRun: z.string().nullable().describe(`
+        * * Field Name: AIPromptRun
+        * * Display Name: AI Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJTranscriptionRunEntityType = z.infer<typeof MJTranscriptionRunSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Transcripts
+ */
+export const MJTranscriptSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable title of the transcript. Written by the owning user or initialized by the system from the linked session, meeting, or file name.`),
+    SourceKind: z.union([z.literal('AgentSession'), z.literal('ExternalImport'), z.literal('FileUpload'), z.literal('LiveKit'), z.literal('Notetaker'), z.literal('Other'), z.literal('Telephony')]).describe(`
+        * * Field Name: SourceKind
+        * * Display Name: Source Kind
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Notetaker
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentSession
+    *   * ExternalImport
+    *   * FileUpload
+    *   * LiveKit
+    *   * Notetaker
+    *   * Other
+    *   * Telephony
+        * * Description: Originating capture source (Notetaker, Telephony, LiveKit, AgentSession, ExternalImport, FileUpload, or Other). Written by the system when the transcript is created.`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MJ user who controls visibility, sharing, and re-transcription of this transcript. Written by the system from the creating user context.`),
+    VisibilityScope: z.union([z.literal('Participants'), z.literal('Private'), z.literal('Shared')]).describe(`
+        * * Field Name: VisibilityScope
+        * * Display Name: Visibility Scope
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Private
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Participants
+    *   * Private
+    *   * Shared
+        * * Description: Native-RLS visibility scope: Private (owner only, default), Participants (owner plus CanRead=1 NotetakerSessionParticipant users), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user or system.`),
+    HostEntityID: z.string().nullable().describe(`
+        * * Field Name: HostEntityID
+        * * Display Name: Host Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic Entity ID of the domain host record (e.g. Tasks Meeting or Sales Call); paired with HostRecordID by CHECK. Written by the system or owning user when linking to a host record.`),
+    HostRecordID: z.string().nullable().describe(`
+        * * Field Name: HostRecordID
+        * * Display Name: Host Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user when linking to a host record.`),
+    LanguageCode: z.string().nullable().describe(`
+        * * Field Name: LanguageCode
+        * * Display Name: Language Code
+        * * SQL Data Type: nvarchar(20)
+        * * Description: Primary BCP-47 language code of the transcript (e.g. en-US). Written by the system from the active TranscriptionRun or set by the user during import.`),
+    DurationMs: z.number().nullable().describe(`
+        * * Field Name: DurationMs
+        * * Display Name: Duration (ms)
+        * * SQL Data Type: int
+        * * Description: Total audio duration in milliseconds. Computed by the system from assembled recording duration or max EndMs across active TranscriptSegment rows; never set by hand.`),
+    SegmentCount: z.number().describe(`
+        * * Field Name: SegmentCount
+        * * Display Name: Segment Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of finalized segments in the active TranscriptionRun. Computed by the system from TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.`),
+    WordCount: z.number().describe(`
+        * * Field Name: WordCount
+        * * Display Name: Word Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Approximate word count across the active TranscriptionRun. Computed by the system by summing tokenized words across TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.`),
+    Status: z.union([z.literal('Archived'), z.literal('Failed'), z.literal('Pending'), z.literal('Processing'), z.literal('Ready'), z.literal('Streaming')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Ready
+    *   * Streaming
+        * * Description: Processing lifecycle state (Pending, Streaming, Processing, Ready, Failed, or Archived). Written by the system transcription pipeline (or Archived by the owning user).`),
+    ActiveTranscriptionRunID: z.string().nullable().describe(`
+        * * Field Name: ActiveTranscriptionRunID
+        * * Display Name: Active Transcription Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcription Runs (vwTranscriptionRuns.ID)
+        * * Description: Foreign key to the currently active TranscriptionRun. Written by the system upon run completion or re-transcription; prior runs and their TranscriptSegment rows remain intact non-destructively.`),
+    MetadataJSON: z.any().nullable().describe(`
+        * * Field Name: MetadataJSON
+        * * Display Name: Metadata JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTranscriptEntity_ITranscriptMetadata
+        * * Description: Non-secret source provider metadata conforming to ITranscriptMetadata (external recording ID, detected languages). Written by the system ingestion/transcription driver.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    HostEntity: z.string().nullable().describe(`
+        * * Field Name: HostEntity
+        * * Display Name: Host Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJTranscriptEntityType = z.infer<typeof MJTranscriptSchema>;
 
 /**
  * zod schema definition for the entity MJ: User Application Entities

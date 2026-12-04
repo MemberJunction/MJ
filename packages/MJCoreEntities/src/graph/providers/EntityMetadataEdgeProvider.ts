@@ -1,4 +1,5 @@
-import { RegisterClass, UUIDSet } from '@memberjunction/global';
+import type { EntityFieldInfo, EntityIndexFieldInfo, EntityIndexInfo, EntityInfo } from '@memberjunction/core';
+import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     BaseGraphEdgeProvider,
     FormatGraphNodeKey,
@@ -16,9 +17,227 @@ export interface EntityMetadataEdgeProviderConfig {
     Include?: Array<'References' | 'IsA' | 'FieldOf'>;
 }
 
+/** Normalized physical access path classification for a column lookup (MJ #6956). */
+export type EntityReferenceAccessPath =
+    | 'PrimaryKey'
+    | 'UniqueIndex'
+    | 'IndexSeek'
+    | 'FilteredIndex'
+    | 'TableScan'
+    | 'Unknown';
+
+/** Directional physical index access facts attached to `References` edges (MJ #6956). */
+export interface EntityReferenceAccessInfo {
+    AccessPath: EntityReferenceAccessPath;
+    IndexName: string | null;
+    IndexType: string | null;
+    IsUnique: boolean;
+    HasFilter: boolean;
+    FilterDefinition: string | null;
+    IncludeColumns: string[];
+}
+
+/** Typed attributes bag attached to derived `References` edges by {@link EntityMetadataEdgeProvider}. */
+export interface EntityReferenceEdgeAttributes extends Record<string, unknown> {
+    FieldName: string;
+    FieldID: string;
+    TargetFieldName: string | null;
+    SourceRowCount: number | null;
+    TargetRowCount: number | null;
+    SourceStatus: string;
+    TargetStatus: string | null;
+    EstimatedCardinality: 'OneToOne' | 'ManyToOne';
+    ForwardAccess: EntityReferenceAccessInfo;
+    ReverseAccess: EntityReferenceAccessInfo;
+}
+
+const ACCESS_PATH_RANK: Record<EntityReferenceAccessPath, number> = {
+    PrimaryKey: 0,
+    UniqueIndex: 1,
+    IndexSeek: 2,
+    FilteredIndex: 3,
+    TableScan: 4,
+    Unknown: 5,
+};
+
+function resolveIndexFieldName(
+    field: EntityIndexFieldInfo,
+    fieldNameById: UUIDMap<string>,
+): string | null {
+    if (typeof field.EntityField === 'string' && field.EntityField.trim().length > 0) {
+        return field.EntityField.trim();
+    }
+    if (field.EntityFieldID) {
+        return fieldNameById.Get(field.EntityFieldID) ?? null;
+    }
+    return null;
+}
+
+function buildEntityFieldNameMap(entity: EntityInfo): UUIDMap<string> {
+    const map = new UUIDMap<string>();
+    for (const f of entity.Fields ?? []) {
+        if (f.ID && f.Name) {
+            map.Set(f.ID, f.Name);
+        }
+    }
+    return map;
+}
+
+/**
+ * Evaluates the best physical access path for looking up `columnName` on `entity` using loaded
+ * `EntityInfo.ActiveIndexes` metadata (from MJ #6932), with fallback to `PrimaryKeys` and
+ * `UniqueKeySets` when index catalog rows are absent. When an entity has no active index rows
+ * and the column is neither a primary key nor a unique key set, reports `'Unknown'` (never
+ * fabricating a `'TableScan'`). Zero database queries.
+ */
+export function EvaluateEntityColumnAccess(
+    entity: EntityInfo | null | undefined,
+    columnName: string | null | undefined,
+): EntityReferenceAccessInfo {
+    const unknownAccess: EntityReferenceAccessInfo = {
+        AccessPath: 'Unknown',
+        IndexName: null,
+        IndexType: null,
+        IsUnique: false,
+        HasFilter: false,
+        FilterDefinition: null,
+        IncludeColumns: [],
+    };
+    const tableScan: EntityReferenceAccessInfo = {
+        AccessPath: 'TableScan',
+        IndexName: null,
+        IndexType: null,
+        IsUnique: false,
+        HasFilter: false,
+        FilterDefinition: null,
+        IncludeColumns: [],
+    };
+    if (!entity || !columnName || columnName.trim().length === 0) {
+        return unknownAccess;
+    }
+    const targetCol = columnName.trim().toLowerCase();
+    const activeIndexes: readonly EntityIndexInfo[] = Array.isArray(entity.ActiveIndexes) ? entity.ActiveIndexes : [];
+    const fieldNameById = buildEntityFieldNameMap(entity);
+    let best: EntityReferenceAccessInfo | null = null;
+
+    for (const idx of activeIndexes) {
+        const keyFields = idx.KeyFields ?? [];
+        const leadingKey = keyFields[0];
+        const leadingName = leadingKey ? resolveIndexFieldName(leadingKey, fieldNameById)?.toLowerCase() : undefined;
+        if (!leadingName || leadingName !== targetCol) {
+            continue;
+        }
+        const hasFilter = typeof idx.FilterDefinition === 'string' && idx.FilterDefinition.trim().length > 0;
+        const isSingleColumnKey = keyFields.length === 1;
+        let accessPath: EntityReferenceAccessPath;
+        if (hasFilter) {
+            accessPath = 'FilteredIndex';
+        } else if (idx.IsPrimaryKey && isSingleColumnKey) {
+            accessPath = 'PrimaryKey';
+        } else if (idx.IsUnique && isSingleColumnKey) {
+            accessPath = 'UniqueIndex';
+        } else {
+            accessPath = 'IndexSeek';
+        }
+        const includeColumns = (idx.IncludeFields ?? [])
+            .map((f) => resolveIndexFieldName(f, fieldNameById))
+            .filter((n): n is string => typeof n === 'string' && n.length > 0);
+        const candidate: EntityReferenceAccessInfo = {
+            AccessPath: accessPath,
+            IndexName: idx.Name || null,
+            IndexType: idx.IndexType || null,
+            IsUnique: idx.IsUnique === true,
+            HasFilter: hasFilter,
+            FilterDefinition: hasFilter ? idx.FilterDefinition : null,
+            IncludeColumns: includeColumns,
+        };
+        if (
+            !best ||
+            ACCESS_PATH_RANK[candidate.AccessPath] < ACCESS_PATH_RANK[best.AccessPath] ||
+            (ACCESS_PATH_RANK[candidate.AccessPath] === ACCESS_PATH_RANK[best.AccessPath] &&
+                candidate.IncludeColumns.length > best.IncludeColumns.length)
+        ) {
+            best = candidate;
+        }
+    }
+
+    if (best) {
+        return best;
+    }
+
+    // Fallback to PrimaryKeys / UniqueKeySets when ActiveIndexes is empty (e.g. synthetic test metadata)
+    const pks = Array.isArray(entity.PrimaryKeys) ? entity.PrimaryKeys : [];
+    if (pks.length > 0 && pks[0]?.Name?.trim().toLowerCase() === targetCol) {
+        return {
+            AccessPath: 'PrimaryKey',
+            IndexName: null,
+            IndexType: 'BTree',
+            IsUnique: true,
+            HasFilter: false,
+            FilterDefinition: null,
+            IncludeColumns: [],
+        };
+    }
+    if (typeof entity.IsUniqueFieldSet === 'function' && entity.IsUniqueFieldSet([columnName])) {
+        return {
+            AccessPath: 'UniqueIndex',
+            IndexName: null,
+            IndexType: 'BTree',
+            IsUnique: true,
+            HasFilter: false,
+            FilterDefinition: null,
+            IncludeColumns: [],
+        };
+    }
+    // Without active index catalog rows, we do not know whether an index exists on this column.
+    return activeIndexes.length === 0 ? unknownAccess : tableScan;
+}
+
+function estimateReferenceCardinality(entity: EntityInfo, field: EntityFieldInfo): 'OneToOne' | 'ManyToOne' {
+    const targetCol = field.Name.trim().toLowerCase();
+    const pks = Array.isArray(entity.PrimaryKeys) ? entity.PrimaryKeys : [];
+    if (pks.length === 1 && pks[0]?.Name?.trim().toLowerCase() === targetCol) {
+        return 'OneToOne';
+    }
+    const activeIndexes: readonly EntityIndexInfo[] = Array.isArray(entity.ActiveIndexes) ? entity.ActiveIndexes : [];
+    if (activeIndexes.length > 0) {
+        // When catalog indexes are loaded, trust them over legacy EntityField.IsUnique (which on
+        // PostgreSQL marks every column participating in a composite UNIQUE constraint).
+        const fieldNameById = buildEntityFieldNameMap(entity);
+        for (const idx of activeIndexes) {
+            const hasFilter = typeof idx.FilterDefinition === 'string' && idx.FilterDefinition.trim().length > 0;
+            if (!idx.IsUnique || hasFilter) {
+                continue;
+            }
+            const keys = idx.KeyFields ?? [];
+            const keyName = keys[0] ? resolveIndexFieldName(keys[0], fieldNameById)?.toLowerCase() : undefined;
+            if (keys.length === 1 && keyName === targetCol) {
+                return 'OneToOne';
+            }
+        }
+        return 'ManyToOne';
+    }
+    if (typeof entity.IsUniqueFieldSet === 'function' && entity.IsUniqueFieldSet([field.Name])) {
+        return 'OneToOne';
+    }
+    return 'ManyToOne';
+}
+
+function finiteRowCount(entity: EntityInfo | null | undefined): number | null {
+    if (!entity) {
+        return null;
+    }
+    const rc = entity.RowCount;
+    return typeof rc === 'number' && Number.isFinite(rc) && rc >= 0 ? rc : null;
+}
+
 /**
  * Metadata-scale derived edge provider that projects `References` (FK), `Is A` (IS-A parent),
  * and `Field Of` edges directly from loaded `ctx.Provider.Entities` metadata with zero database queries.
+ *
+ * `References` edges carry directional physical index & cardinality attributes (`ForwardAccess`,
+ * `ReverseAccess`, `EstimatedCardinality`, row counts, and entity statuses) for weighted schema
+ * path ranking (MJ #6956) without introducing any new edge type.
  */
 @RegisterClass(BaseGraphEdgeProvider, 'EntityMetadataEdgeProvider')
 export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMetadataEdgeProviderConfig> {
@@ -28,6 +247,9 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
     ): Promise<GraphEdgeView[]> {
         const includeList = ctx.Config?.Include ?? ['References', 'IsA', 'FieldOf'];
         const includeSet = new Set(includeList);
+        if (includeSet.has('References') && typeof ctx.Provider.EnsureEntityIndexesLoaded === 'function') {
+            await ctx.Provider.EnsureEntityIndexesLoaded(ctx.User);
+        }
         const entities = ctx.Provider.Entities ?? [];
         const entitiesMetaEntity = ctx.Provider.EntityByName('MJ: Entities');
         const fieldsMetaEntity = ctx.Provider.EntityByName('MJ: Entity Fields');
@@ -99,6 +321,11 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
                         (wantOut && frontierEntityIds.Has(entity.ID)) ||
                         (wantIn && frontierEntityIds.Has(field.RelatedEntityID));
                     if (matchFrontier) {
+                        const targetEntity = ctx.Provider.EntityByID(field.RelatedEntityID);
+                        const targetFieldName =
+                            field.RelatedEntityFieldName ||
+                            (targetEntity && targetEntity.PrimaryKeys.length === 1 ? targetEntity.FirstPrimaryKey?.Name : null) || // first-pk-ok: single-column FK target fallback when RelatedEntityFieldName is unset
+                            null;
                         const targetNode: GraphNodeRef = {
                             EntityName: 'MJ: Entities',
                             EntityID: entitiesMetaEntity?.ID,
@@ -112,6 +339,18 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
                             targetNode.EntityID ?? targetNode.EntityName,
                             targetNode.RecordID,
                         );
+                        const attributes: EntityReferenceEdgeAttributes = {
+                            FieldName: field.Name,
+                            FieldID: field.ID,
+                            TargetFieldName: targetFieldName,
+                            SourceRowCount: finiteRowCount(entity),
+                            TargetRowCount: finiteRowCount(targetEntity),
+                            SourceStatus: entity.Status ?? 'Active',
+                            TargetStatus: targetEntity?.Status ?? null,
+                            EstimatedCardinality: estimateReferenceCardinality(entity, field),
+                            ForwardAccess: EvaluateEntityColumnAccess(targetEntity, targetFieldName),
+                            ReverseAccess: EvaluateEntityColumnAccess(entity, field.Name),
+                        };
                         edges.push({
                             ID: `derived:EntityMetadataEdgeProvider:References:${sKey}:${tKey}:${field.Name}`,
                             GraphName: ctx.Graph.Name,
@@ -122,7 +361,7 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
                             IsDirected: true,
                             Weight: 0.6,
                             Description: `${entity.Name}.${field.Name} references ${field.RelatedEntity ?? field.RelatedEntityID}`,
-                            Attributes: { FieldName: field.Name, FieldID: field.ID },
+                            Attributes: attributes,
                             Origin: 'Derived',
                             Status: 'Approved',
                             Confidence: null,

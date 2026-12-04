@@ -6,6 +6,7 @@ import ora from 'ora-classic';
 import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, ResolvePostgresMigrationSecurity, type MJConfig } from '../../config';
 import { FetchMigrationSlice, ResolveGitRef, type MigrationFetchResult } from '../../lib/migration-fetch';
 import { VerifyDatabaseConnection } from '../../lib/db-preflight';
+import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
@@ -58,6 +59,12 @@ export default class Migrate extends Command {
     // cryptic error mid-migration. `--check-connection` runs only this and exits.
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
+
+    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    const rlsExemption = await CheckCLILoginRLSExemption(config);
+    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+      this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
+    }
 
     // For a remote ref we read what the DB has applied, then fetch only the slice needed
     // to reach the target — the versioned migrations it has not applied (above its baseline
@@ -436,7 +443,7 @@ export default class Migrate extends Command {
           Port: config.dbPort,
           Database: config.dbDatabase,
           User: config.codeGenLogin,
-          Password: pgSecurity?.Password ?? config.codeGenPassword,
+          Password: config.codeGenPassword,
           Encrypt: config.dbEncrypt,
           TrustServerCertificate: config.dbTrustServerCertificate,
           ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),

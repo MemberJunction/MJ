@@ -24,6 +24,15 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJSurfaceComponent,
+} from '@memberjunction/ui-primitives-core/angular';
 import { RenderComponentFixture, UseFakeGlobalProvider, StubLoadingComponent, Click, HasClass, Query, QueryAll, Text } from '@memberjunction/ng-test-utils';
 import { EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
 import type { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
@@ -245,6 +254,13 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
         MJAccordionModule,
         MJEmptyStateComponent,
         MJButtonDirective,
+        MJSurfaceComponent,
+        MJCardComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
         StubLoadingComponent,
         NavigationPanelStub,
         ViewWorkspaceStub,

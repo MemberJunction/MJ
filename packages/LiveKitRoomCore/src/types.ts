@@ -132,9 +132,9 @@ export interface LiveKitDataMessage {
 export interface LiveKitRoomError {
   /**
    * A stable category for programmatic handling. `'agent-vision'`: the server could not record whether the user lets
-   * agents see their camera and shared screen.
+   * agents see their camera and shared screen. `'end-meeting'`: "End meeting for everyone" could not end the meeting.
    */
-  Kind: 'connect' | 'device' | 'publish' | 'data' | 'disconnect' | 'agent-vision' | 'unknown';
+  Kind: 'connect' | 'device' | 'publish' | 'data' | 'disconnect' | 'agent-vision' | 'end-meeting' | 'unknown';
   /** A human-readable message. */
   Message: string;
   /** The original error, when available. */
