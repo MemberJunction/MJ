@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (587 classes)
+// @memberjunction/core-entities (588 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -581,6 +581,7 @@ import {
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserEntity,
+    MJUserExternalIdentityEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
@@ -872,7 +873,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (134 classes)
+// @memberjunction/ng-dashboards (135 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -956,6 +957,7 @@ import {
     MappingWorkspaceComponent,
     ModelManagementComponent,
     OverviewComponent,
+    PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
@@ -1602,6 +1604,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserEntity,
+    MJUserExternalIdentityEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
@@ -1645,11 +1648,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
-    TagEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
@@ -1849,11 +1852,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClusterVisualizationResourceComponent,
     CodeManagementComponent,
     CommunicationComplianceAdminResourceComponent,
-    CommunicationDashboardComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
     CommunicationMonitorResourceComponent,
     CommunicationProvidersResourceComponent,
@@ -1905,6 +1908,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MappingWorkspaceComponent,
     ModelManagementComponent,
     OverviewComponent,
+    PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
@@ -1987,7 +1991,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 918;
+export const CLASS_REGISTRATIONS_COUNT = 920;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -47339,6 +47339,59 @@ export const MJUserApplicationSchema = z.object({
 export type MJUserApplicationEntityType = z.infer<typeof MJUserApplicationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User External Identities
+ */
+export const MJUserExternalIdentitySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: The User this provider account signs in as.`),
+    Issuer: z.string().describe(`
+        * * Field Name: Issuer
+        * * Display Name: Issuer
+        * * SQL Data Type: nvarchar(400)
+        * * Description: The token's iss claim: the identity provider that issued the login.`),
+    Subject: z.string().describe(`
+        * * Field Name: Subject
+        * * Display Name: Subject
+        * * SQL Data Type: nvarchar(400)
+        * * Description: The provider's stable account ID: the sub claim, or tenant ID and object ID (tid:oid) for Microsoft Entra, whose sub differs per app registration.`),
+    ProviderName: z.string().nullable().describe(`
+        * * Field Name: ProviderName
+        * * Display Name: Provider Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: The name of the configured auth provider that verified the login. Informational; matching uses Issuer and Subject.`),
+    LastLoginAt: z.date().nullable().describe(`
+        * * Field Name: LastLoginAt
+        * * Display Name: Last Login At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When this binding last established a session. Written at most once a day, so it is accurate to the day.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJUserExternalIdentityEntityType = z.infer<typeof MJUserExternalIdentitySchema>;
+
+/**
  * zod schema definition for the entity MJ: User Favorites
  */
 export const MJUserFavoriteSchema = z.object({

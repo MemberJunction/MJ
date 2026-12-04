@@ -157,6 +157,10 @@ export const ExtractUserInfoFromPayload = (payload: JwtPayload): {
   lastName?: string;
   fullName?: string;
   preferredUsername?: string;
+  /** The provider's stable account ID; see `IAuthProvider.ExtractSubject`. Unset without a known provider. */
+  subject?: string;
+  /** The configured provider's name; unset without a known provider. */
+  providerName?: string;
 } => {
   const factory = AuthProviderFactory.Instance;
   const issuer = payload.iss;
@@ -188,7 +192,7 @@ export const ExtractUserInfoFromPayload = (payload: JwtPayload): {
     };
   }
 
-  return provider.extractUserInfo(payload);
+  return { ...provider.extractUserInfo(payload), subject: provider.ExtractSubject?.(payload), providerName: provider.name };
 };
 
 /** @deprecated Use {@link ExtractUserInfoFromPayload}. */
@@ -235,6 +239,53 @@ const extractEmailDomain = (email: string): string => {
 const isDomainAuthorized = (domain: string): boolean =>
   configInfo.userHandling.newUserAuthorizedDomains.some((pattern) => DomainMatchesPattern(domain, pattern));
 
+/** Cached users whose email matches, case-insensitively and trimmed. */
+const findCachedByEmail = (email: string): readonly UserInfo[] => {
+  const cacheInstance = UserCache.Instance;
+  if (cacheInstance && typeof cacheInstance.UsersByEmail === 'function') {
+    for (const blankId of cacheInstance.BlankEmailUserIDs) {
+      console.error(`SYSTEM METADATA ISSUE: User ${blankId} has no email address`);
+    }
+    return cacheInstance.UsersByEmail(email);
+  }
+  // Fallback for unit-test mocks that stub only UserCache.Users / UserCache.Instance.Users
+  const fallbackUsers = cacheInstance?.Users ?? UserCache.Users ?? [];
+  const normalizedTarget = email.trim().toLowerCase();
+  const mutableMatches: UserInfo[] = [];
+  for (const candidate of fallbackUsers) {
+    if (!candidate.Email || candidate.Email.trim() === '') {
+      // DB requires non-null, but a blank string is possible in theory
+      console.error(`SYSTEM METADATA ISSUE: User ${candidate.ID} has no email address`);
+      continue;
+    }
+    if (candidate.Email.trim().toLowerCase() === normalizedTarget) {
+      mutableMatches.push(candidate);
+    }
+  }
+  return mutableMatches;
+};
+
+const countEmailMatches = (email: string): number => findCachedByEmail(email).length;
+
+/**
+ * Several User records share this email, and an email alone cannot say which one the login
+ * belongs to. Picking one (the lowest ID, as this path used to) is an unproven link between a
+ * verified identity and someone's data, so the login is refused until an operator merges the
+ * records. A login already bound to its provider account never reaches here; see
+ * `loginIdentityBinding.ts`.
+ */
+const refuseAmbiguousLogin = (email: string, totalCount?: number): undefined => {
+  const matches = findCachedByEmail(email);
+  const count = Math.max(matches.length, totalCount ?? 0);
+  LogError(
+    `AMBIGUOUS LOGIN REFUSED: ${count} User records share the email '${email}' ` +
+      `(case-insensitively): ${matches.map((u) => `${u.ID} (${u.Email})`).join(', ')}. ` +
+      `The login is refused until the duplicates are merged. Find every affected user ` +
+      `with: SELECT LOWER(Email), COUNT(*) FROM __mj.[User] GROUP BY LOWER(Email) HAVING COUNT(*) > 1`
+  );
+  return undefined;
+};
+
 /**
  * Resolves a verified identity to an MJ `UserInfo`, optionally auto-provisioning a new user.
  *
@@ -253,52 +304,30 @@ export const VerifyUserRecord = async (
 ): Promise<UserInfo | undefined> => {
   if (!email) return undefined;
 
-  let emailMatches: readonly UserInfo[];
-  const cacheInstance = UserCache.Instance;
-  if (cacheInstance && typeof cacheInstance.UsersByEmail === 'function') {
-    for (const blankId of cacheInstance.BlankEmailUserIDs) {
-      console.error(`SYSTEM METADATA ISSUE: User ${blankId} has no email address`);
-    }
-    // O(1) lookup via pre-indexed, ID-sorted email buckets on UserCache so resolution never depends
-    // on database row order (see production duplicate-email incident 2026-09-15).
-    emailMatches = cacheInstance.UsersByEmail(email);
-  } else {
-    // Fallback for unit-test mocks that stub only UserCache.Users / UserCache.Instance.Users
-    const fallbackUsers = cacheInstance?.Users ?? UserCache.Users ?? [];
-    const normalizedTarget = email.trim().toLowerCase();
-    const mutableMatches: UserInfo[] = [];
-    for (const candidate of fallbackUsers) {
-      if (!candidate.Email) {
-        console.error(`SYSTEM METADATA ISSUE: User ${candidate.ID} has no email address`);
-        continue;
-      }
-      if (candidate.Email.trim().toLowerCase() === normalizedTarget) {
-        mutableMatches.push(candidate);
-      }
-    }
-    if (mutableMatches.length > 1) {
-      mutableMatches.sort((a, b) => a.ID.localeCompare(b.ID));
-    }
-    emailMatches = mutableMatches;
-  }
-
-  if (emailMatches.length > 1) {
-    // Deterministic tie-break by ID so every process and every restart agrees, and a LOUD error
-    // because this is a data problem an operator has to resolve — silently picking a row is what
-    // made it look like data loss to the customer. Sorting by ID is arbitrary but stable; the point
-    // is that it never changes, not that it picks the "right" one.
-    LogError(
-      `AMBIGUOUS LOGIN: ${emailMatches.length} User records share the email '${email}' ` +
-        `(case-insensitively): ${emailMatches.map((u) => `${u.ID} (${u.Email})`).join(', ')}. ` +
-        `Resolving to ${emailMatches[0].ID} by stable ID order. Until the duplicates are merged, ` +
-        `content owned by the other records is invisible to this login. Find every affected user ` +
-        `with: SELECT LOWER(Email), COUNT(*) FROM __mj.[User] GROUP BY LOWER(Email) HAVING COUNT(*) > 1`
-    );
+  // Collect ALL matches rather than taking .find()'s first hit. Two User rows can share an email
+  // case-insensitively (see the duplicate-provisioning path below), and .find() then resolved to
+  // whichever row happened to sit earlier in UserCache.Instance.Users — i.e. database row order.
+  // That order changes when the cache is rebuilt, so an MJAPI restart silently moved a user onto a
+  // different record. Observed in production 2026-09-15.
+  if (countEmailMatches(email) > 1) {
+    return refuseAmbiguousLogin(email);
   }
 
   // Nothing cached: ask FindUser, which reads the database for a user this process has not loaded
-  // yet (created seconds ago on another server) instead of treating them as nonexistent.
-  let user = emailMatches[0] ?? (await UserCache.Instance.FindUser({ Email: email }));
+  // yet (created seconds ago on another server) instead of treating them as nonexistent. Then
+  // verify the database count as well: a second row with the same email may exist in the database
+  // even when one row was already cached (e.g. created on another server since the last refresh).
+  let user = findCachedByEmail(email)[0] ?? (await UserCache.Instance.FindUser({ Email: email }));
+  if (user) {
+    const cacheInstance = UserCache.Instance;
+    const totalMatches =
+      typeof cacheInstance?.CountUsersByEmail === 'function'
+        ? await cacheInstance.CountUsersByEmail(email)
+        : countEmailMatches(email);
+    if (Math.max(countEmailMatches(email), totalMatches) > 1) {
+      return refuseAmbiguousLogin(email, totalMatches);
+    }
+  }
 
   if (!user) {
     // REFRESH THE CACHE BEFORE PROVISIONING. This block used to sit AFTER the auto-create below,
