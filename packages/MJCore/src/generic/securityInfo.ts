@@ -648,6 +648,9 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
     /**
      * Replaces user-specific tokens in the filter text with actual user values.
      * Tokens are in the format {{UserFieldName}} where FieldName is any property of the UserInfo object.
+     * When `options.platform` is given, the platform's `PlatformVariants` text is marked up instead of
+     * the base `FilterText` (see {@link GetPlatformFilterText}); a row with no variant for that
+     * platform marks up the base text, exactly as without a platform.
      * @param {UserInfo} user - The user whose properties will be substituted into the filter text
      * @returns {string} The filter text with all user tokens replaced with actual values
      */

@@ -29,6 +29,7 @@ import {
     EntityFieldTSType,
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
+    RecordIDAsKeyType,
     FieldSecurityError,
     FieldSecuritySQLGate,
     ProviderBase,
@@ -4651,7 +4652,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ? [...params.Fields].map(f => f.trim().toLowerCase()).sort().join(',')
                 : '*';
             const rlsClause = entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
-                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')
+                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, this.PlatformKey)
                 : `user:${user.ID ?? ''}`;
             const roleKey = user.UserRoles && user.UserRoles.length > 0
                 ? user.UserRoles.map(r => (r.RoleID ?? '').trim().toLowerCase()).sort().join(',')
@@ -5048,25 +5049,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // For a composite key a one-column NOT IN would silently drop every row that shares the
                 // first column's value with a prior run — refuse rather than return the wrong rows.
                 this.assertSingleColumnPrimaryKey(entityInfo, 'ExcludeUserViewRunID / ExcludeDataFromAllPriorViewRuns');
-                let sExcludeSQL = `${this.QuoteIdentifier(entityInfo.FirstPrimaryKey.Name)} NOT IN (SELECT RecordID FROM ${this.QuoteSchemaAndView(this.MJCoreSchemaName, 'vwUserViewRunDetails')} WHERE EntityID='${viewEntity?.EntityID}' AND`; // first-pk-ok: guarded above — view-run RecordID is a single bare key value, PrimaryKeys.length === 1 enforced
-                if (params.ExcludeDataFromAllPriorViewRuns === true) {
-                    // SECURITY: the view ID is interpolated; a loaded view's ID is always a GUID.
-                    if (!IsValidUUID(String(viewEntity?.ID ?? '')))
-                        throw new Error(`ExcludeDataFromAllPriorViewRuns requires a saved view with a GUID ID`);
-                    sExcludeSQL += ` UserViewID='${viewEntity?.ID}')`;
-                }
-                else {
-                    // SECURITY: excludeUserViewRunID is user-supplied (GraphQL input) and is
-                    // interpolated directly into SQL here. Unlike ExtraFilter/OrderBy/
-                    // OverrideExcludeFilter (all passed through ValidateUserProvidedSQLClause —
-                    // UserSearchString is free text and is escaped into a literal instead, #4392),
-                    // this value historically had NO validation — allowing SQL injection into the
-                    // view WHERE clause. It is only ever a UserViewRun.ID (a GUID), so reject
-                    // anything that is not a well-formed GUID before it reaches the query.
-                    if (!/^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(excludeUserViewRunID))
-                        throw new Error(`Invalid ExcludeUserViewRunID: must be a GUID`);
-                    sExcludeSQL += ` UserViewRunID='${excludeUserViewRunID}')`;
-                }
+                // SECURITY: the view-run / view IDs are interpolated as literals, so both are
+                // validated as GUIDs inside the builder before they reach the query.
+                let sExcludeSQL = this.BuildUserViewRunExclusionSQL(
+                    entityInfo,
+                    params.ExcludeDataFromAllPriorViewRuns === true
+                        ? { UserViewID: String(viewEntity?.ID ?? '') }
+                        : { UserViewRunID: excludeUserViewRunID }
+                );
 
                 if (overrideExcludeFilter.length > 0) {
                     if (!this.ValidateUserProvidedSQLClause(overrideExcludeFilter))
@@ -5097,7 +5087,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 EntityPermissionType.Read,
                 '',
                 rlsBinder ?? undefined,
-                undefined,
+                this.PlatformKey,
                 skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
             );
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
@@ -5901,7 +5891,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const sParam = this.buildPerFieldSearchPredicate(field, escapedTerm, field.UserSearchParamFormatAPI ? safeUserSearchString : phraseTerm);
                 if (!sParam) continue;
                 if (sUserSearchSQL.length > 0) sUserSearchSQL += ' OR ';
-                sUserSearchSQL += `(${this.QuoteIdentifier(field.Name)} ${sParam})`;
+                sUserSearchSQL += `(${this.buildUserSearchColumnExpression(field)} ${sParam})`;
             }
             if (sUserSearchSQL.length > 0) {
                 sUserSearchSQL = '(' + sUserSearchSQL + ')';
@@ -5932,6 +5922,45 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected buildPrimaryKeyOrderBy(entityInfo: EntityInfo): string {
         return entityInfo.PrimaryKeys.map(pk => this.QuoteIdentifier(pk.Name)).join(', ');
+    }
+
+    /**
+     * The `<pk> NOT IN (SELECT RecordID FROM vwUserViewRunDetails WHERE ...)` predicate that drops
+     * rows a prior run of a view already returned — either one run (`UserViewRunID`) or every run
+     * of the view (`UserViewID`). The caller has already checked the key is a single column.
+     *
+     * Runs on SQL Server and PostgreSQL: every identifier is quoted for the dialect, the IDs are
+     * quoted string literals (a bare GUID is a syntax error on both), and `RecordID` (text) is cast
+     * to the key's type, since PostgreSQL has no `uuid = text` operator.
+     *
+     * SECURITY: `UserViewRunID` arrives from GraphQL input and both IDs are interpolated, so each
+     * must be a well-formed GUID; anything else throws before it reaches the query.
+     */
+    protected BuildUserViewRunExclusionSQL(
+        entityInfo: EntityInfo,
+        scope: { UserViewID: string } | { UserViewRunID: string }
+    ): string {
+        const pk = entityInfo.FirstPrimaryKey; // first-pk-ok: callers enforce PrimaryKeys.length === 1 — view-run RecordID is a single bare key value
+        let scopeSQL: string;
+        if ('UserViewID' in scope) {
+            if (!IsValidUUID(scope.UserViewID))
+                throw new Error(`ExcludeDataFromAllPriorViewRuns requires a saved view with a GUID ID`);
+            scopeSQL = `${this.QuoteIdentifier('UserViewID')}='${scope.UserViewID.trim()}'`;
+        }
+        else {
+            if (!IsValidUUID(scope.UserViewRunID))
+                throw new Error(`Invalid ExcludeUserViewRunID: must be a GUID`);
+            scopeSQL = `${this.QuoteIdentifier('UserViewRunID')}='${scope.UserViewRunID.trim()}'`;
+        }
+        // The run details are keyed by the entity being run — the view's own entity. Its ID comes
+        // from metadata, not the caller, but it is still escaped as the literal it becomes.
+        const entityID = EscapeSQLString(entityInfo.ID ?? '');
+        // Metadata types are SQL Server's vocabulary on every platform (a PostgreSQL uuid key is
+        // `uniqueidentifier`), so the cast type goes through the dialect, as in renderRLSProjectionValue.
+        const keyType = pk.Type ? (this.getDialect()?.MapDataTypeToString(pk.Type) ?? pk.Type) : pk.Type;
+        const recordID = RecordIDAsKeyType({ Name: pk.Name, Type: keyType }, this.QuoteIdentifier('RecordID'));
+        const runDetails = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'vwUserViewRunDetails');
+        return `${this.QuoteIdentifier(pk.Name)} NOT IN (SELECT ${recordID} FROM ${runDetails} WHERE ${this.QuoteIdentifier('EntityID')}='${entityID}' AND ${scopeSQL})`;
     }
 
     /**
@@ -6051,6 +6080,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected escapeLikeTerm(safeTerm: string): string {
         return safeTerm.replace(/[\\%_\[\]]/g, m => '\\' + m);
+    }
+
+    /**
+     * Left-hand side of a user-search predicate: the quoted column. A provider whose
+     * comparisons are case-sensitive overrides this (with {@link buildPerFieldSearchPredicate})
+     * to compare a case-folded column, e.g. PostgreSQL's `LOWER("Name")`.
+     */
+    protected buildUserSearchColumnExpression(field: EntityFieldInfo): string {
+        return this.QuoteIdentifier(field.Name);
     }
 
     /**
@@ -6882,7 +6920,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
+        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, this.PlatformKey);
         if (rlsWhereClause && rlsWhereClause.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
             bHasWhere = true;
@@ -7089,7 +7127,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * MJ-DB entity either. Called from the external RunView and Load dispatch points.
      */
     protected assertExternalReadAllowedUnderRLS(entityInfo: EntityInfo, user: UserInfo): void {
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
+        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, this.PlatformKey);
         if (rlsWhereClause && rlsWhereClause.length > 0) {
             throw new Error(
                 `Entity '${entityInfo.Name}' is backed by an external data source and has Row-Level Security that applies ` +
@@ -10204,6 +10242,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**************************************************************************/
 
     /**
+     * The prefix a quoted key value takes in SQL this provider builds: the field's
+     * {@link EntityFieldInfo.UnicodePrefix} (`N` for an nchar/nvarchar key). Metadata reports text
+     * columns as `nvarchar` on PostgreSQL too, where `N'…'` is `bpchar` and costs a varchar key its
+     * index, so the PostgreSQL provider returns an empty prefix.
+     */
+    protected KeyLiteralUnicodePrefix(field: EntityFieldInfo): string {
+        return field.UnicodePrefix ?? '';
+    }
+
+    /**
      * The `WHERE` predicate that selects one record by its composite key, using dialect-neutral
      * quoting. Quoted key values have embedded single quotes escaped: a key value can contain
      * apostrophes (an object-valued soft key whose JSON carries free text), and an unescaped quote
@@ -10218,12 +10266,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * A primary key value as a SQL literal: quoted with embedded quotes escaped, or a plain number
-     * for a key that takes no quotes. These statements are built as text, and a key value can come
-     * from the client, so an unquoted value that isn't a number throws.
+     * A primary key value as a SQL literal: quoted with embedded quotes escaped (and `N` prefix
+     * for Unicode string keys on SQL Server via {@link KeyLiteralUnicodePrefix}, #5664), or a
+     * plain number for a key that takes no quotes. These statements are built as text, and a key
+     * value can come from the client, so an unquoted value that isn't a number throws.
      */
     protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
-        return this.RenderKeyLiteral(value, field?.NeedsQuotes ?? false, field?.Name, entityName);
+        const prefix = field?.NeedsQuotes ? this.KeyLiteralUnicodePrefix(field) : '';
+        return `${prefix}${this.RenderKeyLiteral(value, field?.NeedsQuotes ?? false, field?.Name, entityName)}`;
     }
 
     /**
@@ -10304,7 +10354,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         let rlsParameters: RowFilterBoundParameter[] = [];
         if (user) {
             const rlsBinder = this.CreateRowFilterParameterBinder();
-            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined);
+            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined, this.PlatformKey);
             if (rlsBinder?.Parameters?.length) {
                 rlsParameters = rlsBinder.Parameters;
             }
@@ -10428,7 +10478,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, '', rlsBinder ?? undefined);
+        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, '', rlsBinder ?? undefined, this.PlatformKey);
         if (!rlsWhereClause || rlsWhereClause.length === 0) {
             return true;
         }
@@ -10462,7 +10512,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Create, '', rlsBinder ?? undefined);
+        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Create, '', rlsBinder ?? undefined, this.PlatformKey);
         if (!rlsWhereClause || rlsWhereClause.length === 0) {
             return true;
         }
@@ -10502,7 +10552,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '', rlsBinder ?? undefined);
+        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '', rlsBinder ?? undefined, this.PlatformKey);
         if (!rlsWhereClause || rlsWhereClause.length === 0) {
             return true;
         }
@@ -10871,7 +10921,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (fieldSecurityRefusal) {
             return { Filter: filter, RowFilter: '', Refusal: fieldSecurityRefusal };
         }
-        return { Filter: filter, RowFilter: entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, ''), Refusal: null };
+        return { Filter: filter, RowFilter: entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '', undefined, this.PlatformKey), Refusal: null };
     }
 
     /**

@@ -22,7 +22,6 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
 vi.mock('../../util.js', () => ({ GetReadOnlyDataSource: vi.fn(), GetReadOnlyProvider: vi.fn() }));
 vi.mock('../../auth/index.js', () => ({ GetSystemUser: vi.fn(),
     get getSystemUser() { return this.GetSystemUser; } }));
-vi.mock('mssql', () => ({ default: { Request: vi.fn() } }));
 
 import {
   GetDataResolver,
@@ -37,8 +36,7 @@ import {
   MAX_TOKEN_USES_PER_TOKEN,
   GetTokenUsesForTest,
 } from '../GetDataResolver.js';
-import { GetReadOnlyDataSource } from '../../util.js';
-import sql from 'mssql';
+import { GetReadOnlyProvider } from '../../util.js';
 import type { AppContext } from '../../types.js';
 
 // ---------------------------------------------------------------------------
@@ -201,16 +199,10 @@ describe('GetDataResolver access-token lifecycle', () => {
     RegisterAccessToken(token, 60_000);
 
     const fakeDataSource = {};
-    const mockGetReadOnlyDataSource = vi.mocked(GetReadOnlyDataSource);
-    mockGetReadOnlyDataSource.mockReturnValue(fakeDataSource as never);
-
-    const mockQuery = vi.fn().mockResolvedValue({
-      recordset: [{ ID: '1', Payload: 'x'.repeat(100_000) }],
-    });
-    const mockRequest = vi.mocked(sql.Request);
-    mockRequest.mockImplementation(function (this: { query: typeof mockQuery }) {
-      this.query = mockQuery;
-    } as never);
+    const mockExecuteSQL = vi.fn().mockResolvedValue([
+      { ID: '1', Payload: 'x'.repeat(100_000) },
+    ]);
+    vi.mocked(GetReadOnlyProvider).mockReturnValue({ ExecuteSQL: mockExecuteSQL } as never);
 
     const resolver = new GetDataResolver();
     const input = new GetDataInputType();
