@@ -1,7 +1,11 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
+    FormatRLSOperationRoleSummary,
+    IndentSQLBlock,
+    RLS_RULE_HASH_MARKER_PREFIX,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
@@ -28,7 +32,8 @@ const POSTGRESQL_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze<RLSDialect
     },
     RenderSingleRoleMatch: (roleId: string): string =>
         `'${escapePGString(roleId.toLowerCase())}' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))`,
-    RenderNullSafeAllow: (expr: string): string => `COALESCE((${expr}), FALSE)`,
+    RenderNullSafeAllow: (expr: string): string =>
+        `COALESCE((\n${IndentSQLBlock(expr, 4)}\n), FALSE)`,
     QuoteIdent: quotePGIdent,
     RenderInlineParentJoin: (parentJoins, pkExpr, innerFilterSQL): string => {
         const joinTables = parentJoins.map(
@@ -83,8 +88,12 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         const tableQ = quotePGIdent(rules.BaseTable);
         const qualifiedTable = `${schemaQ}.${tableQ}`;
 
+        const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRoleRaw);
         const statements: string[] = [];
-        statements.push(`-- Native PostgreSQL RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${[...targetOps].join(', ')}]`);
+        statements.push(
+            `-- Native PostgreSQL RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${[...targetOps].join(', ')}]\n` +
+            `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`
+        );
         statements.push(`ALTER TABLE ${qualifiedTable} ENABLE ROW LEVEL SECURITY;`);
         statements.push(`ALTER TABLE ${qualifiedTable} FORCE ROW LEVEL SECURITY;`);
 
@@ -104,10 +113,14 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         ? `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR UPDATE USING (TRUE) WITH CHECK (TRUE);`
                         : `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR ${spec.Command} USING (TRUE);`;
                 statements.push(passThrough);
+                statements.push(
+                    `COMMENT ON POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | PassThrough (${spec.Op})`)}';`
+                );
                 continue;
             }
 
             const opRule = rules.Operations[spec.Op];
+            const roleSummary = FormatRLSOperationRoleSummary(opRule);
             let policyExpr: string;
 
             if (opRule.RequiresSelfReferenceHelper) {
@@ -124,9 +137,10 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 // S1: The helper runs SECURITY DEFINER and is transferred to `bypassRole` (e.g.
                 // `mj_rls_bypass`, which does NOT require superuser or BYPASSRLS). Inside the
                 // helper, `current_user` becomes `bypassRole`, so any inner read against the
-                // FORCE ROW LEVEL SECURITY table immediately matches `pg_has_role(current_user,
-                // '<bypassRole>', 'MEMBER')` on the outer policy and short-circuits with ZERO
-                // infinite recursion even when the table owner is a non-bypass service login!
+                // Emit a single LANGUAGE sql STABLE SECURITY DEFINER function rather than PL/pgSQL:
+                // PostgreSQL caches the SQL function's plan once per statement without PL/pgSQL SPI
+                // re-planning overhead (W4 benchmark: 12ms vs 685ms on owner pagination, 6.6ms vs 198ms
+                // on openConversation).
                 const helperAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
                     Entity: entity,
                     Rules: rules,
@@ -146,22 +160,43 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `SECURITY DEFINER`,
                         `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
                         `AS $$`,
-                        `    SELECT ${POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(helperAllowed)};`,
+                        `    -- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+                        `    -- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}`,
+                        `    SELECT`,
+                        IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(helperAllowed), 4) + `;`,
                         `$$;`,
                     ].join('\n')
                 );
+                const referencedSchemas = new Set<string>([rules.SchemaName]);
+                for (const clause of opRule.FilteredRoles) {
+                    for (const obj of clause.Classification.ReferencedObjects) {
+                        if (obj.Schema && obj.Schema.trim().length > 0) {
+                            referencedSchemas.add(obj.Schema.trim());
+                        }
+                    }
+                }
+                const grantLines = [...referencedSchemas]
+                    .sort((a, b) => a.localeCompare(b))
+                    .flatMap(sch => {
+                        const schQ = quotePGIdent(sch);
+                        return [
+                            `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                            `        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                        ];
+                    });
                 statements.push(
                     [
                         `DO $$`,
                         `BEGIN`,
                         `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${bypassRole}') THEN`,
+                        ...grantLines,
                         `        EXECUTE 'ALTER FUNCTION ${escapePGString(fnQ)}(${escapePGString(paramTypes)}) OWNER TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
                         `    END IF;`,
                         `END $$;`,
                     ].join('\n')
                 );
                 const argList = helperCols.map(col => `${tableQ}.${quotePGIdent(col)}`).join(', ');
-                policyExpr = `(${buildPGBypassBranch(bypassRole)} OR ${fnQ}(${argList}))`;
+                policyExpr = `(\n    ${buildPGBypassBranch(bypassRole)} /* Bypass role: ${bypassRole} */\n    OR ${fnQ}(${argList})\n)`;
             } else {
                 const allowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
                     Entity: entity,
@@ -176,17 +211,23 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
 
             if (spec.Command === 'SELECT' || spec.Command === 'DELETE') {
                 statements.push(
-                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR ${spec.Command} USING (${policyExpr});`
+                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR ${spec.Command}\nUSING (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             } else if (spec.Command === 'INSERT') {
                 statements.push(
-                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR INSERT WITH CHECK (${policyExpr});`
+                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR INSERT\nWITH CHECK (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             } else {
                 statements.push(
-                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR UPDATE USING (${policyExpr}) WITH CHECK (${policyExpr});`
+                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR UPDATE\nUSING (\n${IndentSQLBlock(policyExpr, 4)}\n)\nWITH CHECK (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             }
+            statements.push(
+                `COMMENT ON POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${roleSummary}`)}';`
+            );
         }
 
         // B3: Switch EVERY dependent view (own BaseView, usable AlternateBaseViews, metadata-discovered
@@ -217,6 +258,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         options?: RLSEnforcementDDLOptions
     ): string {
         const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
+        const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRole);
         const schemaQ = quotePGIdent(rules.SchemaName);
         const qualifiedTable = `${schemaQ}.${quotePGIdent(rules.BaseTable)}`;
         const unfilteredViewQ = `${schemaQ}.${quotePGIdent(`${rules.BaseView}_Unfiltered`)}`;
@@ -232,9 +274,11 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             BypassRoleName: bypassRole,
             PreserveViews: true,
         });
+        const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
 
         const statements: string[] = [
-            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})`,
+            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})\n` +
+            `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
         ];
         if (!options?.KeepNativeWritePolicies) {
             statements.push(
@@ -244,8 +288,56 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         }
         statements.push(
             `CREATE OR REPLACE VIEW ${unfilteredViewQ} AS\n${innerSelect};`,
-            `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS\nSELECT *\nFROM ${unfilteredViewQ}\nWHERE ${POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed)};`,
+            [
+                `-- Entity: ${rules.EntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
+                `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS`,
+                `SELECT *`,
+                `FROM ${unfilteredViewQ}`,
+                `WHERE`,
+                IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
+            ].join('\n'),
+            `COMMENT ON VIEW ${publicViewQ} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${roleSummary}`)}';`,
         );
+        return statements.join('\n\n');
+    }
+
+    public GenerateDropEnforcement(
+        entity: EntityInfo,
+        rules?: Pick<RLSEntityEnforcementRules, 'SchemaName' | 'BaseTable' | 'BaseView'>,
+        options?: Pick<RLSEnforcementDDLOptions, 'BaseViewSelectSQL'>
+    ): string {
+        const schemaName = rules?.SchemaName ?? entity.SchemaName;
+        const baseTable = rules?.BaseTable ?? entity.BaseTable;
+        const baseView = rules?.BaseView ?? entity.BaseView;
+        const schemaQ = quotePGIdent(schemaName);
+        const qualifiedTable = `${schemaQ}.${quotePGIdent(baseTable)}`;
+        const ident = sanitizePGIdent(baseTable);
+        const statements: string[] = [
+            `-- Drop PostgreSQL RLS enforcement for ${entity.Name} (${schemaName}.${baseTable})`,
+        ];
+        for (const spec of POSTGRESQL_OP_SPECS) {
+            const policyName = `pol_rls_${ident}_${spec.PolicySuffix}`;
+            statements.push(`DROP POLICY IF EXISTS ${quotePGIdent(policyName)} ON ${qualifiedTable};`);
+        }
+        statements.push(
+            `ALTER TABLE IF EXISTS ${qualifiedTable} NO FORCE ROW LEVEL SECURITY;`,
+            `ALTER TABLE IF EXISTS ${qualifiedTable} DISABLE ROW LEVEL SECURITY;`
+        );
+        for (const spec of POSTGRESQL_OP_SPECS) {
+            const fnName = `fn_rls_${ident}_${spec.PolicySuffix}_check`;
+            statements.push(
+                `DO $$ DECLARE r record; BEGIN FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '${escapePGString(schemaName)}' AND p.proname = '${escapePGString(fnName)}' LOOP EXECUTE 'DROP FUNCTION IF EXISTS ' || r.sig; END LOOP; END $$;`
+            );
+        }
+        if (options?.BaseViewSelectSQL?.trim() && baseView) {
+            const publicViewQ = `${schemaQ}.${quotePGIdent(baseView)}`;
+            const unfilteredViewQ = `${schemaQ}.${quotePGIdent(`${baseView}_Unfiltered`)}`;
+            statements.push(
+                `CREATE OR REPLACE VIEW ${publicViewQ} AS\n${options.BaseViewSelectSQL.trim()};`,
+                `COMMENT ON VIEW ${publicViewQ} IS NULL;`,
+                `DROP VIEW IF EXISTS ${unfilteredViewQ};`
+            );
+        }
         return statements.join('\n\n');
     }
 
@@ -401,6 +493,8 @@ function resolvePGColumnType(
         case 'varchar':
         case 'nchar':
         case 'char':
+        case 'character varying':
+        case 'character':
         case 'ntext':
         case 'xml':
         case 'text':
@@ -425,7 +519,18 @@ function sanitizePGIdent(name: string): string {
     return name.toLowerCase().replace(/[^a-z0-9_]/g, '_');
 }
 
+function fnv1aHex8(input: string): string {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+}
+
 function buildPGIndexName(tableName: string, columns: readonly string[]): string {
     const raw = `idx_rls_${sanitizePGIdent(tableName)}_${columns.map(sanitizePGIdent).join('_')}`;
-    return raw.length <= 63 ? raw : raw.slice(0, 63); // PostgreSQL NAMEDATALEN limit is 63 bytes
+    // PostgreSQL NAMEDATALEN limit is 63 bytes: append an 8-char hash suffix when truncating
+    // so two distinct long composite column lists never collide on the same 63-byte prefix.
+    return raw.length <= 63 ? raw : `${raw.slice(0, 54)}_${fnv1aHex8(raw)}`;
 }
