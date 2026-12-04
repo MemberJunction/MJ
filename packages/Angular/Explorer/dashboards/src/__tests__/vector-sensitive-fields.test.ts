@@ -368,9 +368,13 @@ describe('calibration against MJ core entity field names', () => {
         // canonicalized claim, for deduplication) and `ProposalType` (matches `salt` inside
         // `Propo-salt-ype`: a value-list of proposal kinds). Neither holds a credential; they
         // are counted, not exempted.
+        //
+        // Raised to 75 for Chief of Staff inbound comms security hashes (`VerificationCodeHash` on
+        // CommunicationEndpointPrincipal and `ClientStateHash` on CommunicationSubscription), both
+        // of which genuinely MUST be refused from vector embeddings.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(73);
+        expect(refused.length).toBeLessThanOrEqual(75);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);
