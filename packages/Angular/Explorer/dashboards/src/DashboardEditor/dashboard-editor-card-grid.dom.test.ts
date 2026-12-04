@@ -698,7 +698,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         fixture.detectChanges();
         Click(fixture, '.layer-reset-btn');
         fixture.detectChanges();
-        expect(Query(fixture, '.layer-reset-dialog')).not.toBeNull();
+        expect(Query(fixture, 'mj-dashboard-layer-bar .mj-dialog-container[role="alertdialog"]')).not.toBeNull();
 
         Click(fixture, '.layer-reset-confirm-btn');
         await flushMicrotasks();
