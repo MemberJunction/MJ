@@ -4839,6 +4839,9 @@ importers:
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.3
         version: link:../../Rubrics/Base
+      '@memberjunction/tag-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Knowledge/TagEngineBase
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -7051,6 +7054,9 @@ importers:
       '@memberjunction/ng-file-storage':
         specifier: 6.3.0-edge.3
         version: link:../file-storage
+      '@memberjunction/ng-filter-builder':
+        specifier: 6.3.0-edge.3
+        version: link:../filter-builder
       '@memberjunction/ng-html-editor':
         specifier: 6.3.0-edge.3
         version: link:../html-editor
@@ -9017,6 +9023,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.3
         version: link:../ui-components
+      '@memberjunction/tag-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../../../AI/Knowledge/TagEngineBase
       diff:
         specifier: 8.0.3
         version: 8.0.3
