@@ -18,8 +18,8 @@ One epic that makes a person's Chief of Staff (Amith's is Pepper) feel ambient:
 2. **A meeting notes library.** Transcripts from Zoom, Teams and MJ's own capture become private notes kept as MJ Docs, browsable and searchable through scoped search.
 3. **Self-maintaining tasks.** The Chief of Staff proposes new tasks, completions and date changes from meetings, email and chat. The owner of each task sees and accepts them, or a per-person policy applies them.
 4. **A first, basic notetaker** in MJ's own apps, so transcripts do not depend on Zoom or Teams.
-6. **Following a person across their work surfaces (sponsor direction, 2026-12-04; section 8A).** The Chief of Staff keeps up, in the background, with the person's own mailbox, calendar, Slack, Microsoft Teams and meetings (Zoom, Teams, Google Meet), and with their spaces in bizapps-collaboration, and brings what matters into the home thread. Each surface is switched on by the person.
 5. **Row-level security enforced by the database**, on every read and write path, for every entity whose filters the database can express (section 4). This is a framework change, built once with a driver per database.
+6. **Following a person across their work surfaces (sponsor direction, 2026-12-04; section 8A).** The Chief of Staff keeps up, in the background, with the person's own mailbox, calendar, Slack, Microsoft Teams and meetings (Zoom, Teams, Google Meet), and with their spaces in bizapps-collaboration, and brings what matters into the home thread. Each surface is switched on by the person.
 
 **Security is the first acceptance criterion for every part.** Nothing ships until its security tests pass, and every new behaviour ships switched off until its owner turns it on.
 
