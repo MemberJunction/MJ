@@ -62,8 +62,25 @@ import {
   RecordChangePayload,
   EntityDeleteOptions,
   GetDiagnosticContext,
+  EMPTY_RLS_SESSION_STAMP,
+  GetInternalRLSSessionStampSkipMode,
+  MarkInternalRLSSessionStampSkip,
+  RLSSessionStamp,
+  type RLSStampAttachment,
+  type RLSStampScope,
+  type RLSStampSQLParts,
+  type RLSStatementClassification,
 } from '@memberjunction/core';
 import { NodeFileSystemProvider } from './NodeFileSystemProvider';
+import {
+  ApplySQLServerSessionStamp,
+  ApplySQLServerSessionStampForSkipMode,
+  BindSQLServerSessionStampParameters,
+  BuildSQLServerSessionStampPrefix,
+  IsSQLServerBatchFirstDDL,
+  IsSQLServerTransactionControlSQL,
+  MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
+} from './rlsSessionStamping';
 
 import { EntityAIActionParams } from '@memberjunction/aiengine';
 import { QueueManager } from '@memberjunction/queue';
@@ -84,8 +101,15 @@ import {
   RowFilterParameterCollector,
   type RowFilterBoundParameter,
   RecordChangeSnapshotColumnKindOf,
+  ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import type {
+  DatabasePoolStats,
+  DescribeStatementResult,
+  RLSIntrospectionQueryRunner,
+  RLSLiveEnforcementState,
+  RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
 import { BindTypedParameters } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
@@ -325,9 +349,28 @@ async function executeSQLCore(
 
   try {
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+    let finalQuery = processedQuery;
+    if (context.PrepareSameBatchRLSStamp) {
+      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options);
+      if (prepared.Stamped) {
+        BindSQLServerSessionStampParameters(request, prepared.Parameters);
+        finalQuery = prepared.SQL;
+      }
+    } else if (context.EnableRLSSessionStamping) {
+      const skipMode = GetInternalRLSSessionStampSkipMode(options);
+      finalQuery = skipMode !== null
+        ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
+        : ApplySQLServerSessionStamp(
+            request,
+            processedQuery,
+            context.ResolveRLSSessionStamp
+              ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
+              : EMPTY_RLS_SESSION_STAMP
+          );
+    }
     const queryPromise = options?.timeoutMs
-      ? QueryWithTimeout<SQLCoreResult>(request, processedQuery, options.timeoutMs)
-      : request.query(processedQuery);
+      ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
+      : request.query(finalQuery);
 
     let result: sql.IResult<any>;
     if (options && !options.ignoreLogging && context.logSqlStatement) {
@@ -794,6 +837,7 @@ export class SQLServerDataProvider
     cfg.ConcurrencyCheck = this.ConcurrencyCheck;
     cfg.DeltaUpdates = this.DeltaUpdates;
     cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
+    child.CopyRLSSessionStampingConfigFrom(this);
     await child.Config(cfg, this);
     return child;
   }
@@ -841,7 +885,184 @@ export class SQLServerDataProvider
       return false;
     }
     this._viewColumnOrderCache = resolvedCache;
+    // Inherit native RLS session-stamping configuration from the process-wide global provider so
+    // per-request GraphQL providers never silently run unstamped on the same shared pool.
+    const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
+    if (globalProvider instanceof GenericDatabaseProvider) {
+      this.CopyRLSSessionStampingConfigFrom(globalProvider);
+    }
     return true;
+  }
+
+  public override get RLSStampAttachment(): RLSStampAttachment {
+    return 'same-batch';
+  }
+
+  public override get MaxRLSSessionValueLength(): number | null {
+    return MAX_SQLSERVER_SESSION_CONTEXT_CHARS;
+  }
+
+  public override ClassifyStatementForRLSStamp(sqlText: string): RLSStatementClassification {
+    if (IsSQLServerTransactionControlSQL(sqlText)) {
+      return 'tx-control';
+    }
+    if (IsSQLServerBatchFirstDDL(sqlText)) {
+      return 'non-wrappable-ddl';
+    }
+    return 'normal';
+  }
+
+  public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
+    return BuildSQLServerSessionStampPrefix(stamp);
+  }
+
+  /**
+   * Canonical SQL Server live RLS catalog & login-exemption introspection routine shared by
+   * `SQLServerDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+   * preflight guards (single source of truth for SQL Server catalog queries).
+   */
+  public static async IntrospectLiveRLSEnforcementStateWithRunner(
+    queryRunner: RLSIntrospectionQueryRunner,
+    bypassRoleName: string = 'mj_rls_bypass',
+    coreSchemaName: string = '__mj',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    const escapedRole = bypassRoleName.replace(/'/g, "''");
+    const escapedSchema = coreSchemaName.replace(/'/g, "''");
+    const policyHashes = new Map<string, string | null>();
+    const viewHashes = new Map<string, string | null>();
+    const indexSigs = new Set<string>();
+
+    const loginRows = await queryRunner<{
+      current_user_name?: string;
+      is_exempt?: number;
+      can_view_def?: number;
+      active_policy_count?: number;
+    }>(
+      `SELECT
+          USER_NAME() AS current_user_name,
+          CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
+          ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def,
+          (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
+    );
+    const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+    const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
+    const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+
+    const polRows = await queryRunner<{
+      schema_name: string;
+      table_name: string;
+      fn_definition: string | null;
+    }>(
+      `SELECT DISTINCT
+          s.name AS schema_name,
+          t.name AS table_name,
+          m.definition AS fn_definition
+       FROM sys.security_policies sp
+       INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+       INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+       INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+       LEFT JOIN sys.objects fn ON fn.schema_id = s.schema_id AND fn.name = N'fn_rls_' + t.name + N'_read'
+       LEFT JOIN sys.sql_modules m ON m.object_id = fn.object_id
+       WHERE sp.name LIKE N'sp_rls_%' AND sp.is_enabled = 1`
+    );
+    for (const row of polRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+      const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
+      if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+        policyHashes.set(key, hash);
+      }
+    }
+
+    const viewRows = await queryRunner<{
+      schema_name: string;
+      view_name: string;
+      view_definition: string | null;
+    }>(
+      `SELECT
+          s.name AS schema_name,
+          v.name AS view_name,
+          m.definition AS view_definition
+       FROM sys.views v
+       INNER JOIN sys.schemas s ON s.schema_id = v.schema_id
+       LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id
+       WHERE EXISTS (
+           SELECT 1 FROM sys.views u
+           WHERE u.schema_id = v.schema_id
+             AND u.name = v.name + N'_Unfiltered'
+       )`
+    );
+    for (const row of viewRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+      viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
+    }
+
+    if (options?.IncludeIndexSignatures) {
+      const idxRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        cols: string | null;
+      }>(
+        `SELECT
+            s.name AS schema_name,
+            t.name AS table_name,
+            STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS cols
+         FROM sys.indexes i
+         INNER JOIN sys.tables t ON t.object_id = i.object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0
+         INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+         WHERE i.name IS NOT NULL
+         GROUP BY s.name, t.name, i.index_id`
+      );
+      for (const row of idxRows ?? []) {
+        if (row.cols) {
+          indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+        }
+      }
+    }
+
+    const catalogWarning =
+      !canViewDef && policyHashes.size === 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${coreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchemaName}] TO [${loginName}]\` so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+        : undefined;
+
+    const grantBypassHint =
+      loginName.toLowerCase() === 'dbo'
+        ? `On SQL Server, 'dbo' (including 'sa' and db_owner logins mapped to dbo) is NOT a member of user-defined roles and cannot be added to [${bypassRoleName}]; create a dedicated non-dbo CodeGen/migration database user, grant it DDL/DML permissions, and run ALTER ROLE [${bypassRoleName}] ADD MEMBER [<user>].`
+        : `Run ALTER ROLE [${bypassRoleName}] ADD MEMBER [${loginName}].`;
+
+    return {
+      LoginName: loginName,
+      LoginExempt: loginExempt,
+      ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
+      PolicyHashes: policyHashes,
+      ViewHashes: viewHashes,
+      ExistingIndexSignatures: indexSigs,
+      GrantBypassHint: grantBypassHint,
+      ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+    };
+  }
+
+  public override async IntrospectLiveRLSEnforcementState(
+    bypassRoleName: string = 'mj_rls_bypass',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    return SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+      async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+        const rows = (await this.ExecuteSQL(
+          sql,
+          undefined,
+          MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
+          this.CurrentUser
+        )) as T[] | undefined;
+        return rows ?? [];
+      },
+      bypassRoleName,
+      this.MJCoreSchemaName,
+      options
+    );
   }
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
@@ -923,10 +1144,17 @@ export class SQLServerDataProvider
                    INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
                  WHERE o.type = 'V'
                  ORDER BY s.name, o.name, c.column_id`;
-    const rows: Array<{ SchemaName: string; ViewName: string; ColumnName: string }> = await this.ExecuteSQL(viewOrderSQL, null, {
-      ignoreLogging: true,
-      description: 'load view column order for save-capture @ResultTable alignment',
-    });
+    const rows: Array<{ SchemaName: string; ViewName: string; ColumnName: string }> = await this.ExecuteSQL(
+      viewOrderSQL,
+      null,
+      MarkInternalRLSSessionStampSkip(
+        {
+          ignoreLogging: true,
+          description: 'load view column order for save-capture @ResultTable alignment',
+        },
+        'clear-only'
+      )
+    );
     const cache = new Map<string, string[]>();
     for (const r of rows ?? []) {
       const key = `${r.SchemaName}.${r.ViewName}`.toLowerCase();
@@ -2897,6 +3125,18 @@ export class SQLServerDataProvider
 
   private _boundLogSqlStatement?: SQLExecutionContext['logSqlStatement'];
   private _boundClearTransaction?: () => void;
+  private _boundPrepareSameBatchRLSStamp?: SQLExecutionContext['PrepareSameBatchRLSStamp'];
+
+  private getBoundPrepareSameBatchRLSStamp(): NonNullable<SQLExecutionContext['PrepareSameBatchRLSStamp']> {
+    if (!this._boundPrepareSameBatchRLSStamp) {
+      this._boundPrepareSameBatchRLSStamp = (
+        sqlText: string,
+        contextUser: UserInfo | null | undefined,
+        options?: object & { description?: string }
+      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options);
+    }
+    return this._boundPrepareSameBatchRLSStamp;
+  }
 
   /**
    * Internal centralized method for executing SQL queries with consistent transaction and connection handling.
@@ -2968,10 +3208,13 @@ export class SQLServerDataProvider
       pool: this._pool,
       transaction: transaction,
       logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
-      clearTransaction: this._boundClearTransaction
+      clearTransaction: this._boundClearTransaction,
+      EnableRLSSessionStamping: this.EnableRLSSessionStamping,
+      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
     };
     
     // Convert logging options to internal format
+    const internalSkipMode = GetInternalRLSSessionStampSkipMode(loggingOptions);
     const options: InternalSQLOptions | undefined = loggingOptions ? {
       description: loggingOptions.description,
       ignoreLogging: loggingOptions.ignoreLogging,
@@ -2984,8 +3227,11 @@ export class SQLServerDataProvider
       },
       contextUser: loggingOptions.contextUser,
       // A statement inside a transaction follows the transaction's limits (see ExecuteSQLOptions).
-      timeoutMs: transaction ? undefined : loggingOptions.timeoutMs
+      timeoutMs: transaction ? undefined : loggingOptions.timeoutMs,
     } : undefined;
+    if (options && internalSkipMode !== null) {
+      MarkInternalRLSSessionStampSkip(options, internalSkipMode);
+    }
     
     // Delegate to instance method
     return this._internalExecuteSQLInstance(query, parameters, context, options);
@@ -3010,7 +3256,7 @@ export class SQLServerDataProvider
     try {
       // Use internal method with logging options
       // Pass connectionSource if provided (used by IS-A chain orchestration for shared transactions)
-      const result = await this._internalExecuteSQL(query, parameters, options?.connectionSource, {
+      const execOpts = {
         description: options?.description,
         ignoreLogging: options?.ignoreLogging,
         isMutation: options?.isMutation,
@@ -3023,7 +3269,12 @@ export class SQLServerDataProvider
         contextUser: contextUser,
         ignoreAmbientTransaction: options?.ignoreAmbientTransaction,
         timeoutMs: options?.timeoutMs,
-      });
+      };
+      const skipMode = GetInternalRLSSessionStampSkipMode(options);
+      if (skipMode !== null) {
+        MarkInternalRLSSessionStampSkip(execOpts, skipMode);
+      }
+      const result = await this._internalExecuteSQL(query, parameters, options?.connectionSource, execOpts);
       
       // Return recordset for consistency with TypeORM behavior
       // If multiple recordsets, return recordsets array
@@ -3090,6 +3341,14 @@ export class SQLServerDataProvider
    */
   public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
     try {
+      // Inherit native RLS session stamping from the process-wide SQLServerDataProvider when active
+      // so legacy static ExecuteSQLWithPool callers never bypass stamping or inherit stale SESSION_CONTEXT.
+      const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool reads process-wide RLS stamping configuration
+      const activeSqlProvider =
+        globalProvider instanceof SQLServerDataProvider && globalProvider.EnableRLSSessionStamping
+          ? globalProvider
+          : null;
+
       // Create the execution context for static method
       const context: SQLExecutionContext = {
         pool: pool,
@@ -3097,7 +3356,11 @@ export class SQLServerDataProvider
         logSqlStatement: async (q, p, d, i, m, s, u) => {
           // Use static logging method
           await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'ExecuteSQLWithPool', m || false, s, u);
-        }
+        },
+        EnableRLSSessionStamping: activeSqlProvider !== null,
+        PrepareSameBatchRLSStamp: activeSqlProvider
+          ? (sqlText, user, opts) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts)
+          : undefined,
       };
       
       // Create options
@@ -3426,16 +3689,23 @@ export class SQLServerDataProvider
       logSqlStatement: this._logSqlStatement.bind(this),
       clearTransaction: () => {
         this._transaction = null;
-      }
+      },
+      EnableRLSSessionStamping: this.EnableRLSSessionStamping,
+      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
     };
 
-    // Execute using instance method (which handles queue for transactions)
-    const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, {
+    const batchExecOpts: InternalSQLOptions = {
       description: options?.description || 'Batch execution',
       ignoreLogging: options?.ignoreLogging || false,
       isMutation: options?.isMutation || false,
-      contextUser: contextUser
-    });
+      contextUser: contextUser,
+    };
+    const batchSkipMode = GetInternalRLSSessionStampSkipMode(options);
+    if (batchSkipMode !== null) {
+      MarkInternalRLSSessionStampSkip(batchExecOpts, batchSkipMode);
+    }
+    // Execute using instance method (which handles queue for transactions)
+    const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, batchExecOpts);
 
     // Return array of recordsets - one for each query
     // Handle both single and multiple recordsets
@@ -3511,7 +3781,11 @@ export class SQLServerDataProvider
         SELECT TestDateTime FROM @TestTable;
       `;
 
-      const result = await this.ExecuteSQL(testQuery, null, { description: 'DatetimeOffset handling test' });
+      const result = await this.ExecuteSQL(
+        testQuery,
+        null,
+        MarkInternalRLSSessionStampSkip({ description: 'DatetimeOffset handling test' }, 'clear-only')
+      );
       if (result && result.length > 0) {
         const testDate = result[0].TestDateTime;
 

@@ -35,6 +35,14 @@ export interface DeclarationGeneratorOptions {
   entityMetadataResolver?: EntityMetadataResolver;
   /** Resolver for registry child components missing inline `properties`/`events`. */
   componentResolver?: ComponentSpecResolver;
+  /**
+   * Real ambient typings for third-party libraries the spec loads through `spec.libraries`,
+   * keyed by library `name` or `globalVariable`. Each value is ambient (script) declaration
+   * text that declares the library's global, e.g. `declare const dayjs: (date?: string) => DayjsLike;`.
+   * A library without an entry here is declared with a deliberately loose type, so checking
+   * stops at that library's boundary (the generator reports a warning for it).
+   */
+  libraryDeclarations?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -57,12 +65,50 @@ export interface GeneratedDeclarationsResult {
   operationKeys: string[];
   /** Non-fatal normalization warnings (e.g., missing field metadata, property/event collisions). */
   warnings: string[];
+  /**
+   * Per entity row interface, the fields entity metadata knows about but the spec does not declare
+   * in `displayFields`/`filterFields`/`sortFields`. Accessing one is reported as `medium`, not
+   * `critical`: the field is real, the spec is just incomplete.
+   */
+  undeclaredEntityFields: Readonly<Record<string, readonly string[]>>;
+  /** Global variable names declared for `spec.libraries` entries. */
+  libraryGlobals: string[];
+}
+
+/**
+ * Extra ambient source the caller adds to the type-check program, for code the component never
+ * sees but runs alongside (shared helpers, a host-supplied brand block, extra globals).
+ * Diagnostics located inside it are reported as `contract` defects, never as component errors.
+ */
+export interface TsxAmbientSource {
+  /** Short identifier used to name the virtual file (and to label diagnostics). */
+  name: string;
+  /** TypeScript source text. */
+  content: string;
+  /**
+   * True (default) for ambient `.d.ts` text, false for `.ts` code. A `.d.ts` source is not itself
+   * type-checked (`skipLibCheck`); a `.ts` source is, and its errors surface as `contract` defects.
+   */
+  isDeclarationFile?: boolean;
+}
+
+/**
+ * Caller extension points for {@link TypeCheckTsxComponentSpec}, also forwarded from
+ * `LinterOptions.tsxTypeCheck` by `ComponentLinter.LintComponent`.
+ */
+export interface TsxTypeCheckExtensions extends Pick<DeclarationGeneratorOptions, 'libraryDeclarations'> {
+  /** Extra ambient or checked sources added to the program. */
+  ambientSources?: readonly TsxAmbientSource[];
+  /** Return false to drop a diagnostic. Runs after severity is assigned. */
+  diagnosticFilter?: (diagnostic: TsxDiagnostic) => boolean;
+  /** Return a severity to replace the default one, or undefined to keep it. */
+  severityOverride?: (diagnostic: TsxDiagnostic) => TsxDiagnosticSeverity | undefined;
 }
 
 /**
  * Options for {@link TypeCheckTsxComponentSpec} (Gate G8).
  */
-export interface TsxTypeCheckOptions extends DeclarationGeneratorOptions {
+export interface TsxTypeCheckOptions extends DeclarationGeneratorOptions, TsxTypeCheckExtensions {
   /** Override `erasableSyntaxOnly` enforcement (defaults to `ResolveErasableSyntaxOnly(spec)`). */
   erasableSyntaxOnly?: boolean;
   /** Override JSX emit transform (`'react'` or `'react-jsx'`). */
@@ -114,4 +160,6 @@ export interface TsxTypeCheckResult {
   erasableSyntaxOnly: boolean;
   /** Wall-clock verification duration in milliseconds. */
   durationMs: number;
+  /** Non-fatal declaration-generator warnings (missing metadata, untyped libraries, collisions). */
+  warnings: string[];
 }

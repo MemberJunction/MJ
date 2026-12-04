@@ -167,7 +167,11 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphEdges', sectionName: 'Graph Edges', isExpanded: false },
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
             { sectionKey: 'mJGraphDecisionClasses', sectionName: 'Graph Decision Classes', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
+            { sectionKey: 'mJMLSearchStrategyComparisons', sectionName: 'ML Search Strategy Comparisons', isExpanded: false },
+            { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
+            { sectionKey: 'mJFieldSuggestionsAppliedByUserID', sectionName: 'Field Suggestions (Applied By User ID)', isExpanded: false },
+            { sectionKey: 'mJFieldSuggestionsUndoneByUserID', sectionName: 'Field Suggestions (Undone By User ID)', isExpanded: false }
         ]);
     }
 }

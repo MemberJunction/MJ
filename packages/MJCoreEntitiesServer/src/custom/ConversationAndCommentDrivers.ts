@@ -33,6 +33,13 @@ import { EscapeSQLString, NormalizeUUID, RegisterClass, RequiresSubclass, UUIDsE
 const IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS = new Map<string, number>();
 
 /**
+ * Suggestion IDs currently mid-disposition (`OnReject` / `OnSupersede` + IS-A `Save()`),
+ * used by `MJConversationEntityServer` so a non-author reviewer with target-record write
+ * permissions can resolve the parent conversation without opening arbitrary anchored edits.
+ */
+const IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS = new Map<string, number>();
+
+/**
  * Suggestion IDs currently being marked `'Superseded'` to prevent re-entrant loops.
  */
 const IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS = new Set<string>();
@@ -59,6 +66,32 @@ export function EndSuggestionAcceptInFlight(suggestionId: string | null | undefi
             IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.delete(key);
         } else {
             IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.set(key, next);
+        }
+    }
+}
+
+export function IsSuggestionDispositionInFlight(suggestionId: string | null | undefined): boolean {
+    if (!suggestionId) {
+        return false;
+    }
+    return (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(NormalizeUUID(suggestionId)) ?? 0) > 0;
+}
+
+export function BeginSuggestionDispositionInFlight(suggestionId: string | null | undefined): void {
+    if (suggestionId) {
+        const key = NormalizeUUID(suggestionId);
+        IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.set(key, (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(key) ?? 0) + 1);
+    }
+}
+
+export function EndSuggestionDispositionInFlight(suggestionId: string | null | undefined): void {
+    if (suggestionId) {
+        const key = NormalizeUUID(suggestionId);
+        const next = (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(key) ?? 0) - 1;
+        if (next <= 0) {
+            IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.delete(key);
+        } else {
+            IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.set(key, next);
         }
     }
 }

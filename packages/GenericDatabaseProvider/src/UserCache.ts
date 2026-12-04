@@ -1,5 +1,6 @@
 import {
-    BaseEntity, CacheCategory, CacheChangedEvent, LocalCacheManager, LogError, LogStatusEx, LogWarning, UserInfo,
+    BaseEntity, CacheCategory, CacheChangedEvent, LocalCacheManager, LogError, LogStatusEx, LogWarning,
+    RLSSessionContext, UserInfo, WellKnownUserSource,
     type BaseEntityEvent, type DatabaseProviderBase,
 } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GroupByUUID, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -261,23 +262,64 @@ export class UserCache extends BaseSingleton<UserCache> {
      * @param whereClause - optional predicate on `vwUsers` (already quoted and escaped), for
      *                      {@link FindUser}'s single-row read.
      */
-    protected async LoadUsers(provider: DatabaseProviderBase, whereClause?: string): Promise<UserInfo[] | undefined> {
-      const where = whereClause ? ` WHERE ${whereClause}` : '';
-      const users = await provider.ExecuteSQL<UserRow>(`SELECT * FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')}${where}`);
-      if (!users) {
-        return undefined;
+    /**
+     * Resolves an explicit System user stamp for shared-cache reads so lazy refreshes triggered
+     * inside an end-user's HTTP request NEVER inherit that user's ambient RLS identity and poison
+     * the process-global UserCache.
+     */
+    private async resolveSystemUserForCacheLoad(provider: DatabaseProviderBase): Promise<UserInfo> {
+      const cached = this.GetSystemUser();
+      if (cached) {
+        return cached;
       }
-      // A single-user read must not scan the whole role table: FindUser runs this on every miss,
-      // and a login attempt with an unknown address is a miss.
-      const rolesWhere = whereClause ? this.rolesForUsersPredicate(provider, users) : '';
-      const roles = rolesWhere === null
-        ? []
-        : await provider.ExecuteSQL<UserRoleRow>(`SELECT * FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}${rolesWhere}`);
+      // On cold boot with native RLS session stamping enabled, resolve the System user's actual
+      // assigned roles via WellKnownUserSource so role-based System exemption predicates succeed
+      // on the very first UserCache load (IsSystemUser is never a DB bypass flag).
+      const stampingEnabled = (provider as { EnableRLSSessionStamping?: boolean }).EnableRLSSessionStamping === true;
+      if (stampingEnabled && WellKnownUserSource?.Instance) {
+        const resolved = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (resolved) {
+          return resolved;
+        }
+      }
+      return new UserInfo(provider, {
+        ID: SystemUserID,
+        Email: 'system@memberjunction.org',
+        Name: 'System',
+        UserRoles: [],
+      });
+    }
 
-      const rolesByUser = GroupByUUID(roles ?? [], (role) => role.UserID);
-      return users.map((user) => {
-        user.UserRoles = rolesByUser.Get(user.ID) ?? [];
-        return new UserInfo(provider, user);
+    protected async LoadUsers(provider: DatabaseProviderBase, whereClause?: string): Promise<UserInfo[] | undefined> {
+      const systemUser = await this.resolveSystemUserForCacheLoad(provider);
+      return RLSSessionContext.Instance.RunWithUser(systemUser, async () => {
+        const where = whereClause ? ` WHERE ${whereClause}` : '';
+        const users = await provider.ExecuteSQL<UserRow>(
+          `SELECT * FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')}${where}`,
+          undefined,
+          { description: 'UserCache.LoadUsers(vwUsers)', ignoreLogging: true },
+          systemUser
+        );
+        if (!users) {
+          return undefined;
+        }
+        // A single-user read must not scan the whole role table: FindUser runs this on every miss,
+        // and a login attempt with an unknown address is a miss.
+        const rolesWhere = whereClause ? this.rolesForUsersPredicate(provider, users) : '';
+        const roles = rolesWhere === null
+          ? []
+          : await provider.ExecuteSQL<UserRoleRow>(
+              `SELECT * FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}${rolesWhere}`,
+              undefined,
+              { description: 'UserCache.LoadUsers(vwUserRoles)', ignoreLogging: true },
+              systemUser
+            );
+
+        const rolesByUser = GroupByUUID(roles ?? [], (role) => role.UserID);
+        return users.map((user) => {
+          user.UserRoles = rolesByUser.Get(user.ID) ?? [];
+          return new UserInfo(provider, user);
+        });
       });
     }
 
@@ -849,30 +891,37 @@ export class UserCache extends BaseSingleton<UserCache> {
      * `__mj_UpdatedAt` covers edits and deactivations; the counts cover creates and deletes.
      */
     private async readDatabaseStamp(provider: DatabaseProviderBase): Promise<UserDatabaseStamp | null> {
-      try {
-        const updatedAt = provider.QuoteIdentifier('__mj_UpdatedAt');
-        const count = provider.QuoteIdentifier('RowCount');
-        const newest = provider.QuoteIdentifier('MaxUpdatedAt');
-        const scope = provider.QuoteIdentifier('Scope');
-        // One round trip for both views.
-        const rows = await provider.ExecuteSQL<{ Scope: string; RowCount: number; MaxUpdatedAt: Date | string | null }>(
-          `SELECT 'users' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')}` +
-          ` UNION ALL ` +
-          `SELECT 'roles' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}`);
-        const users = rows?.find(r => r.Scope === 'users');
-        const roles = rows?.find(r => r.Scope === 'roles');
-        if (!users || !roles) {
+      const systemUser = await this.resolveSystemUserForCacheLoad(provider);
+      return RLSSessionContext.Instance.RunWithUser(systemUser, async () => {
+        try {
+          const updatedAt = provider.QuoteIdentifier('__mj_UpdatedAt');
+          const count = provider.QuoteIdentifier('RowCount');
+          const newest = provider.QuoteIdentifier('MaxUpdatedAt');
+          const scope = provider.QuoteIdentifier('Scope');
+          // One round trip for both views.
+          const rows = await provider.ExecuteSQL<{ Scope: string; RowCount: number; MaxUpdatedAt: Date | string | null }>(
+            `SELECT 'users' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')}` +
+            ` UNION ALL ` +
+            `SELECT 'roles' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}`,
+            undefined,
+            { description: 'UserCache.readDatabaseStamp', ignoreLogging: true },
+            systemUser
+          );
+          const users = rows?.find(r => r.Scope === 'users');
+          const roles = rows?.find(r => r.Scope === 'roles');
+          if (!users || !roles) {
+            return null;
+          }
+          const latest = [users.MaxUpdatedAt, roles.MaxUpdatedAt]
+            .map(v => (v instanceof Date ? v.toISOString() : v ? new Date(v).toISOString() : ''))
+            .sort()
+            .at(-1) ?? '';
+          return { UserCount: Number(users.RowCount), RoleCount: Number(roles.RowCount), MaxUpdatedAt: latest };
+        } catch (e) {
+          LogError(`UserCache could not read the user/role stamp: ${e instanceof Error ? e.message : String(e)}`);
           return null;
         }
-        const latest = [users.MaxUpdatedAt, roles.MaxUpdatedAt]
-          .map(v => (v instanceof Date ? v.toISOString() : v ? new Date(v).toISOString() : ''))
-          .sort()
-          .at(-1) ?? '';
-        return { UserCount: Number(users.RowCount), RoleCount: Number(roles.RowCount), MaxUpdatedAt: latest };
-      } catch (e) {
-        LogError(`UserCache could not read the user/role stamp: ${e instanceof Error ? e.message : String(e)}`);
-        return null;
-      }
+      });
     }
 
     /** Stops the timers and event subscriptions this cache owns. For tests and clean shutdown. */

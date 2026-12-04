@@ -301,7 +301,9 @@ export async function RenderCanonDocumentMarkdown(
         sections.push(queriesSection);
     }
 
-    EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, provider);
+    if (!options.AuditCollector) {
+        EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, provider);
+    }
 
     let document = sections.join('\n\n');
     if (options.MaxChars && options.MaxChars > 0 && document.length > options.MaxChars) {

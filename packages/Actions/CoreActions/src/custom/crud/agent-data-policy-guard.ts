@@ -391,6 +391,7 @@ export class AgentDataPolicyGuard {
             }
         }
 
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(input.params.Provider ?? Metadata.Provider);
         const subqueryEntities = new Map<string, EntityInfo>();
         for (const [label, clause] of [
             ['Filter', input.filter],
@@ -398,7 +399,14 @@ export class AgentDataPolicyGuard {
         ] as const) {
             if (!clause?.trim()) continue;
             try {
-                const refs = ClientClauseScreen.ScreenAgentClause(clause, label, entities, dialect, contextUser);
+                const refs = ClientClauseScreen.ScreenAgentClause(
+                    clause,
+                    label,
+                    entities,
+                    dialect,
+                    contextUser,
+                    protectedBaseTables
+                );
                 for (const ref of refs) {
                     subqueryEntities.set(ref.ID || ref.Name, ref);
                 }
@@ -800,12 +808,18 @@ export class AgentDataPolicyGuard {
             : (params.Provider ?? Metadata.Provider)?.Entities ?? [];
         const dialect = ClientClauseScreen.DialectFor(readOnlyProvider);
 
+        const protectedBaseTables =
+            ClientClauseScreen.ProtectedBaseTablesOf(readOnlyProvider) ??
+            ClientClauseScreen.ProtectedBaseTablesOf(params.Provider ?? Metadata.Provider);
+
         let renderedSql = normalizedSql;
         try {
             const rendered = RenderPipeline.Run(normalizedSql, {
                 Platform: readOnlyProvider.PlatformKey,
                 ContextUser: contextUser,
                 RequireReadStatement: true,
+                ProtectedBaseTables: protectedBaseTables,
+                Entities: entities,
             });
             renderedSql = rendered.Trace.AfterTemplates;
         } catch (err) {
@@ -826,7 +840,8 @@ export class AgentDataPolicyGuard {
                 renderedSql,
                 entities,
                 dialect,
-                'ad-hoc SQL'
+                'ad-hoc SQL',
+                protectedBaseTables
             );
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1043,6 +1058,7 @@ export class AgentDataPolicyGuard {
             md && 'PlatformKey' in md && (md.PlatformKey === 'postgresql' || md.PlatformKey === 'sqlserver')
                 ? (md.PlatformKey as DatabasePlatform)
                 : 'sqlserver';
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(md);
         try {
             const rendered = RenderPipeline.Run(rawSql, {
                 Platform: platform,
@@ -1052,6 +1068,8 @@ export class AgentDataPolicyGuard {
                 Parameters: queryParameters,
                 UsesTemplate: Boolean(queryInfo.UsesTemplate),
                 RequireReadStatement: true,
+                ProtectedBaseTables: queryInfo.ExternalDataSourceID ? undefined : protectedBaseTables,
+                Entities: md?.Entities,
                 QueryInfo: {
                     SQL: rawSql,
                     UsesTemplate: Boolean(queryInfo.UsesTemplate),
@@ -1092,11 +1110,15 @@ export class AgentDataPolicyGuard {
             if (entities.length > 0) {
                 try {
                     const dialect = ClientClauseScreen.DialectFor(md);
+                    const protectedBaseTables = queryInfo.ExternalDataSourceID
+                        ? undefined
+                        : ClientClauseScreen.ProtectedBaseTablesOf(md);
                     const parsedEntities = ClientClauseScreen.ResolveStatementEntities(
                         renderedSql,
                         entities,
                         dialect,
-                        `stored query "${ queryInfo.Name }"`
+                        `stored query "${ queryInfo.Name }"`,
+                        protectedBaseTables
                     );
                     for (const pe of parsedEntities) {
                         resolved.set(pe.ID || pe.Name, pe);

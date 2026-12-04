@@ -4,9 +4,66 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatRLSLoginExemptionError,
 } from './GenericDatabaseProvider.js';
-export type { SqlParameterSummary, SqlObservation, ISqlObserver } from './GenericDatabaseProvider.js';
+export type {
+    SqlParameterSummary,
+    SqlObservation,
+    ISqlObserver,
+    RLSEnforcementHealthReport,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+    RLSIntrospectionQueryRunner,
+} from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
+export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';
+export {
+    PrepareSameBatchRLSStampForProvider,
+    ExecuteWithTransactionLocalRLSStampForProvider,
+    type IRLSStampableProvider,
+    type SameBatchRLSStampResult,
+    type TransactionLocalRLSExecutionParams,
+} from './rlsStampingTemplate.js';
+export {
+    DEFAULT_RLS_BYPASS_ROLE,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEWS,
+    SENSITIVE_RLS_ENTITY_NAMES,
+    RLS_RULE_HASH_MARKER_PREFIX,
+    SanitizeSQLBlockComment,
+    ExtractRLSRuleHashFromSQL,
+    ComputeRLSEntityRuleHash,
+    IndentSQLBlock,
+    FormatRLSOperationRoleSummary,
+    AuditBaseEngineConfigsForSensitiveEntities,
+    BuildRLSAllowedExpression,
+    BuildProtectedRLSBaseTableSet,
+    FindDependentViewsForEntity,
+    MapFieldTypeToRLSColumnValueKind,
+    BuildRLSFilterEntitySchema,
+    BuildRLSFilterCatalogFromMetadata,
+    GetEffectiveRLSFilterTextForPlatform,
+    ClassifyRLSFilterForDriver,
+    RewriteRLSFilterWithOuterColumnMap,
+    ClassifyRLSFilterRecord,
+    EvaluateRLSEntityRollout,
+    ValidateRLSRolloutAtStartup,
+    CompileRLSEntityEnforcementRules,
+    GenerateEntityRLSEnforcementPlan,
+    type RLSOperationType,
+    type RLSDependentViewRef,
+    type RLSDialectPrimitives,
+    type BuildRLSAllowedExpressionOptions,
+    type RLSEnforcementDriverCapabilities,
+    type RLSRoleRef,
+    type RLSRoleFilterClause,
+    type RLSOperationEnforcementRule,
+    type RLSEntityEnforcementRules,
+    type RLSEnforcementDDLOptions,
+    type IRowLevelSecurityEnforcementDriver,
+    type RLSEntityDDLPlan,
+    type RLSEntityRolloutDecision,
+} from './rlsEnforcementDriver.js';
 export { RecordChangeSnapshotColumnKindOf } from './recordChangeSnapshot.js';
 export type { RecordChangeSnapshotColumnKind, RecordChangeSnapshotPlatform } from './recordChangeSnapshot.js';
 // Side-effect import: registers DatabaseWellKnownUserSource with the class factory so any

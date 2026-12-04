@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, Input, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
-import { RunView } from '@memberjunction/core';
-import { GraphQLDataProvider, GraphQLLiveKitClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
+import { LogError, RunView } from '@memberjunction/core';
+import { GraphQLDataProvider, GraphQLLiveKitClient, GraphQLMeetingClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { LIVEKIT_ROOM_CONTROLLER_FACTORY, LiveKitRoomComponent, LiveKitTurnStateComponent, SummarizeFloor, type LiveKitRoomLayout } from '@memberjunction/ng-livekit-room';
 import { AgentVisionText, AvatarNoticeText, LOCAL_MEDIA_CONTROLLER_FACTORY, type AvatarNoticeOverrides } from '@memberjunction/ng-realtime-media';
 import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
@@ -599,6 +599,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * when this client only *joined*). Set `false` for contexts where only the local user should ever leave.
    */
   @Input() public EnableEndForAll = true;
+  /**
+   * The scheduled meeting this room belongs to, when there is one. "End meeting for everyone" then ends the meeting
+   * (`EndMeeting`: status `Ended`, agents stopped, Interaction closed), not only the LiveKit room. The server lets only
+   * the meeting's host or a co-host end it.
+   */
+  @Input() public MeetingID: string | null = null;
   /** Target agents the user can ADD in-room (id + name). The host (e.g. the Explorer resource) supplies these. */
   @Input() public AvailableAgents: { ID: string; Name: string }[] = [];
 
@@ -1336,6 +1342,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * other menu item → {@link LiveKitRoomComponent.Leave}), which only disconnects YOU and lets the meeting
    * continue; the server then auto-leaves the agents once the last human is gone, so neither path strands
    * billable agent sessions in an empty room.
+   *
+   * When the room belongs to a meeting ({@link MeetingID}), ending ends the meeting itself. A failed end is reported
+   * through {@link ErrorOccurred}; the local user still leaves, as they asked to.
    */
   public async EndMeeting(): Promise<void> {
     if (this.EndingMeeting) {
@@ -1344,19 +1353,43 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.EndingMeeting = true;
     this.cdr.markForCheck();
     try {
-      if (this.ResolvedRoomName) {
-        const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
-        await client.EndRoom(this.ResolvedRoomName);
-      }
+      await this.endMeetingOnServer();
       this.AgentsInRoom = [];
       this.syncTurnPolling();
-    } catch {
-      /* best-effort — fall through and still disconnect the local user */
+    } catch (error) {
+      const message = `Couldn't end the meeting: ${error instanceof Error ? error.message : String(error)}`;
+      LogError(`MJLiveKitRoomComponent: ${message} (room ${this.ResolvedRoomName ?? '(none)'}, meeting ${this.MeetingID ?? '(none)'})`);
+      this.ErrorOccurred.emit({ Kind: 'end-meeting', Message: message, Cause: error });
     } finally {
       await this.roomComponent?.Leave();
       this.EndingMeeting = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /**
+   * Ends the meeting on the server: `EndMeeting` for a scheduled meeting (which also stops its agents), else
+   * `EndRoom` for the bare room. When `EndMeeting` refuses, the room's agents are still stopped with `EndRoom`, so they
+   * do not keep running in a room everyone is leaving; then it throws with the server's reason.
+   */
+  private async endMeetingOnServer(): Promise<void> {
+    const provider = this.ProviderToUse as unknown as GraphQLDataProvider;
+    if (this.MeetingID) {
+      const result = await new GraphQLMeetingClient(provider).EndMeeting(this.MeetingID);
+      if (result.Success) {
+        return;
+      }
+      await this.endRoomOnServer(provider);
+      throw new Error(result.ErrorMessage || 'the server did not say why');
+    }
+    if (!(await this.endRoomOnServer(provider))) {
+      throw new Error('the server could not stop the agents in the room');
+    }
+  }
+
+  /** Stops every agent in the resolved room (`EndRoom`). `true` when there is no room or the server stopped them. */
+  private async endRoomOnServer(provider: GraphQLDataProvider): Promise<boolean> {
+    return !this.ResolvedRoomName || (await new GraphQLLiveKitClient(provider).EndRoom(this.ResolvedRoomName));
   }
 
   /** Enables or disables the local user's microphone (e.g., when placing a contact-center call on hold). */

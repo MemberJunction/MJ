@@ -1,4 +1,5 @@
 import type { AutoDocPluginConfigEntry } from '../plugins/types.js';
+import type { IncrementalConfig } from './incremental.js';
 import type { DataQualityCheck } from './data-quality.js';
 
 /**
@@ -283,6 +284,10 @@ export interface AnalysisConfig {
    * important columns (default true). Indexes often exist where no PK/FK is declared.
    */
   useExistingIndexes?: boolean;
+  /**
+   * Options for incremental schema-change runs (`--incremental <state.json>`).
+   */
+  incremental?: IncrementalConfig; // case-violation-ok-legacy-back-compat: DBAutoDoc config.json uses camelCase across AnalysisConfig
   /**
    * Data quality findings from the statistics already collected plus one consolidated probe per
    * table. Omitted means "use the defaults" (on); set `dataQuality.enabled: false` to skip it.
