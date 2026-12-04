@@ -40,8 +40,15 @@ import {
     MJConversationDetailRatingEntity,
     MJConversationEntity,
     MJFieldSuggestionEntity,
+    MJNotetakerSessionEntity,
+    MJNotetakerSessionParticipantEntity,
+    MJNotetakerTemplateEntity,
+    MJNotetakerTypeEntity,
     MJProjectEntity,
     MJResourcePermissionEntity,
+    MJTranscriptEntity,
+    MJTranscriptionRunEntity,
+    MJTranscriptSegmentEntity,
     MJUserEntity,
     MJUserRoleEntity,
     QueryEngine,
@@ -1017,7 +1024,7 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
         }
 
         const pairs = new Map<string, SeededEntityPair>();
-        for (const entityName of [...SENSITIVE_RLS_ENTITY_NAMES].sort()) {
+        for (const entityName of Object.keys(idsA).sort()) {
             const extra: string[] = [];
             if (entityName === 'MJ: Conversations') {
                 extra.push(guestConv.ID, viewSharedConv.ID, expiredSharedConv.ID, pubFolderConv.ID, structChildConv.ID, unratedPrivateConvB.ID);
@@ -1127,7 +1134,7 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
             ResultType: 'simple' as const,
         }));
         const batchResults = await svc.RunViews(batchParams, f.UserB);
-        AssertEqual(batchResults.length, 14, 'PS1: RunViews batch must return 14 results');
+        AssertEqual(batchResults.length, f.Pairs.size, `PS1: RunViews batch must return ${f.Pairs.size} results`);
 
         let batchIdx = 0;
         for (const pair of f.Pairs.values()) {
@@ -1979,6 +1986,373 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
     });
 }
 
+/**
+ * PS7: Live dual-DB verification for Transcript & Notetaker RLS invariants (B1, S4, S5, S6):
+ * - B1 end 1: Non-owner cannot create or update a NotetakerSession pointing TranscriptID to another user's Transcript.
+ * - B1 end 2: Even if a session owned by UserB is linked to UserA's Participants transcript with UserB CanRead=1,
+ *   UserB reads 0 rows from Transcript, TranscriptionRun, and TranscriptSegment (requires ns.OwnerUserID = t.OwnerUserID),
+ *   whereas a participant grant on UserA's own session DOES grant read access.
+ * - S5 DB constraints: composite FK blocks cross-transcript segment/run attachment, filtered unique index blocks duplicate
+ *   (NotetakerSessionID, UserID) participants, and CHECK blocks Bytes != Data byte length on NotetakerRecordingShard.
+ * - S6 Template scope governance: UI role reads Organization templates and writes Personal templates owned by caller,
+ *   but cannot create Organization or System templates.
+ * - S4 SQL Server live catalog digest: flags disabled policy + digest drift and returns to 0 violations when restored.
+ */
+export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationCheckContext): Promise<void> {
+    await withSharedFixture(ctx, async (f) => {
+        const svc = f.ServiceProvider;
+        const byp = f.BypassProvider;
+        const idCol = svc.QuoteIdentifier('ID');
+        const tag = randomBytes(4).toString('hex');
+
+        const createdTypeIds: string[] = [];
+        const createdTemplateIds: string[] = [];
+        const createdParticipantIds: string[] = [];
+        const createdSessionIds: string[] = [];
+        const createdSegmentIds: string[] = [];
+        const createdRunIds: string[] = [];
+        const createdTranscriptIds: string[] = [];
+
+        const execBypassSQL = async (stmt: string): Promise<void> => {
+            if (isSQLServer(f.AdminProvider)) {
+                await f.AdminProvider.ExecuteSQL(
+                    stmt,
+                    undefined,
+                    MarkInternalRLSSessionStampSkip({ description: 'PS7 admin SQL', ignoreLogging: true }, 'ddl-or-non-tx'),
+                    undefined
+                );
+            } else if (isPostgreSQL(f.AdminProvider)) {
+                await f.AdminProvider.DatabaseConnection.query(stmt);
+            }
+        };
+
+        try {
+            // Seed a NotetakerType owned by System
+            const ntType = await byp.GetEntityObject<MJNotetakerTypeEntity>('MJ: Notetaker Types', f.SystemUser);
+            ntType.NewRecord();
+            ntType.Code = `PS7Test_${tag}`;
+            ntType.Name = `PS7 Test Type ${tag}`;
+            ntType.DriverClass = 'StandardNotetaker';
+            ntType.IsActive = true;
+            Assert(await ntType.Save(), `PS7: seed NotetakerType failed: ${ntType.LatestResult?.CompleteMessage ?? ''}`);
+            createdTypeIds.push(ntType.ID);
+
+            // Seed two Participants-scoped transcripts owned by UserA (txA1 and txA2) + runs + segments
+            const seedTranscriptWithRunAndSegment = async (label: string) => {
+                const tx = await byp.GetEntityObject<MJTranscriptEntity>('MJ: Transcripts', f.SystemUser);
+                tx.NewRecord();
+                tx.OwnerUserID = f.UserA.ID;
+                tx.SourceKind = 'Notetaker';
+                tx.VisibilityScope = 'Participants';
+                tx.Status = 'Ready';
+                tx.Title = `PS7 ${label} ${tag}`;
+                Assert(await tx.Save(), `PS7: seed ${label} transcript failed: ${tx.LatestResult?.CompleteMessage ?? ''}`);
+                createdTranscriptIds.push(tx.ID);
+
+                const run = await byp.GetEntityObject<MJTranscriptionRunEntity>('MJ: Transcription Runs', f.SystemUser);
+                run.NewRecord();
+                run.TranscriptID = tx.ID;
+                run.RunNumber = 1;
+                run.RunKind = 'Initial';
+                run.ExecutionLocation = 'Cloud';
+                run.Status = 'Completed';
+                Assert(await run.Save(), `PS7: seed ${label} run failed: ${run.LatestResult?.CompleteMessage ?? ''}`);
+                createdRunIds.push(run.ID);
+
+                tx.ActiveTranscriptionRunID = run.ID;
+                Assert(await tx.Save(), `PS7: set ActiveTranscriptionRunID on ${label} failed: ${tx.LatestResult?.CompleteMessage ?? ''}`);
+
+                const seg = await byp.GetEntityObject<MJTranscriptSegmentEntity>('MJ: Transcript Segments', f.SystemUser);
+                seg.NewRecord();
+                seg.TranscriptID = tx.ID;
+                seg.TranscriptionRunID = run.ID;
+                seg.Sequence = 0;
+                seg.StartMs = 0;
+                seg.EndMs = 1500;
+                seg.AudioChannel = 'Mixed';
+                seg.Text = `Confidential ${label} utterance ${tag}`;
+                seg.IsFinal = true;
+                Assert(await seg.Save(), `PS7: seed ${label} segment failed: ${seg.LatestResult?.CompleteMessage ?? ''}`);
+                createdSegmentIds.push(seg.ID);
+
+                return { tx, run, seg };
+            };
+
+            const a1 = await seedTranscriptWithRunAndSegment('A1');
+            const a2 = await seedTranscriptWithRunAndSegment('A2');
+
+            // ── B1 End 1: UserB CANNOT create or update a NotetakerSession pointing TranscriptID to UserA's transcript ──
+            const hijackCreate = await svc.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.UserB);
+            hijackCreate.NewRecord();
+            hijackCreate.OwnerUserID = f.UserB.ID;
+            hijackCreate.NotetakerTypeID = ntType.ID;
+            hijackCreate.TranscriptID = a1.tx.ID;
+            hijackCreate.Status = 'Preparing';
+            hijackCreate.VisibilityScope = 'Participants';
+            hijackCreate.AudioRetentionPolicy = 'Delete After Transcription';
+            hijackCreate.Title = `PS7 Hijack Create ${tag}`;
+            const hijackCreateOk = await hijackCreate.Save();
+            if (hijackCreateOk && hijackCreate.ID) {
+                createdSessionIds.push(hijackCreate.ID);
+            }
+            Assert(
+                !hijackCreateOk,
+                'PS7 (B1): UserB was able to create a NotetakerSession pointing TranscriptID at UserA transcript!'
+            );
+
+            // UserB creates an unlinked own session (allowed), then tries to UPDATE TranscriptID to UserA's transcript (must fail!)
+            const userBSess = await svc.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.UserB);
+            userBSess.NewRecord();
+            userBSess.OwnerUserID = f.UserB.ID;
+            userBSess.NotetakerTypeID = ntType.ID;
+            userBSess.TranscriptID = null;
+            userBSess.Status = 'Preparing';
+            userBSess.VisibilityScope = 'Participants';
+            userBSess.AudioRetentionPolicy = 'Delete After Transcription';
+            userBSess.Title = `PS7 UserB Unlinked ${tag}`;
+            Assert(await userBSess.Save(), `PS7 (B1): UserB creating own unlinked session should succeed: ${userBSess.LatestResult?.CompleteMessage ?? ''}`);
+            createdSessionIds.push(userBSess.ID);
+
+            userBSess.TranscriptID = a1.tx.ID;
+            const hijackUpdateOk = await userBSess.Save();
+            Assert(
+                !hijackUpdateOk,
+                'PS7 (B1): UserB was able to update own NotetakerSession.TranscriptID to point at UserA transcript!'
+            );
+
+            // ── B1 End 2: Even if a mismatched-owner session (OwnerUserID=UserB, TranscriptID=a2.tx.ID) exists with UserB CanRead=1,
+            //    UserB MUST still read 0 rows from Transcript, TranscriptionRun, and TranscriptSegment! ──
+            const mismatchedSess = await byp.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.SystemUser);
+            mismatchedSess.NewRecord();
+            mismatchedSess.OwnerUserID = f.UserB.ID;
+            mismatchedSess.NotetakerTypeID = ntType.ID;
+            mismatchedSess.TranscriptID = a2.tx.ID;
+            mismatchedSess.Status = 'Preparing';
+            mismatchedSess.VisibilityScope = 'Participants';
+            mismatchedSess.AudioRetentionPolicy = 'Delete After Transcription';
+            mismatchedSess.Title = `PS7 Mismatched Owner ${tag}`;
+            Assert(await mismatchedSess.Save(), `PS7 (B1): admin seed mismatched session failed: ${mismatchedSess.LatestResult?.CompleteMessage ?? ''}`);
+            createdSessionIds.push(mismatchedSess.ID);
+
+            const mismatchPart = await byp.GetEntityObject<MJNotetakerSessionParticipantEntity>(
+                'MJ: Notetaker Session Participants',
+                f.SystemUser
+            );
+            mismatchPart.NewRecord();
+            mismatchPart.NotetakerSessionID = mismatchedSess.ID;
+            mismatchPart.UserID = f.UserB.ID;
+            mismatchPart.DisplayName = 'User B Self-Grant';
+            mismatchPart.Role = 'Attendee';
+            mismatchPart.CanRead = true;
+            Assert(await mismatchPart.Save(), `PS7 (B1): admin seed mismatched participant failed: ${mismatchPart.LatestResult?.CompleteMessage ?? ''}`);
+            createdParticipantIds.push(mismatchPart.ID);
+
+            const leakedTx = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwTranscripts')} WHERE ${idCol} = '${EscapeSQLString(a2.tx.ID)}'`,
+                undefined,
+                { description: 'PS7 B1 mismatched transcript check', ignoreLogging: true },
+                f.UserB
+            );
+            AssertEqual(leakedTx.length, 0, 'PS7 (B1): UserB read UserA transcript via mismatched-owner session!');
+
+            const leakedRuns = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwTranscriptionRuns')} WHERE ${idCol} = '${EscapeSQLString(a2.run.ID)}'`,
+                undefined,
+                { description: 'PS7 B1 mismatched run check', ignoreLogging: true },
+                f.UserB
+            );
+            AssertEqual(leakedRuns.length, 0, 'PS7 (B1): UserB read UserA transcription run via mismatched-owner session!');
+
+            const leakedSegs = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwTranscriptSegments')} WHERE ${idCol} = '${EscapeSQLString(a2.seg.ID)}'`,
+                undefined,
+                { description: 'PS7 B1 mismatched segment check', ignoreLogging: true },
+                f.UserB
+            );
+            AssertEqual(leakedSegs.length, 0, 'PS7 (B1): UserB read UserA transcript segment via mismatched-owner session!');
+
+            // Positive control: UserA's OWN session linked to a1.tx.ID with UserB CanRead=1 DOES allow UserB to read a1
+            const legitSess = await byp.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.SystemUser);
+            legitSess.NewRecord();
+            legitSess.OwnerUserID = f.UserA.ID;
+            legitSess.NotetakerTypeID = ntType.ID;
+            legitSess.TranscriptID = a1.tx.ID;
+            legitSess.Status = 'Preparing';
+            legitSess.VisibilityScope = 'Participants';
+            legitSess.AudioRetentionPolicy = 'Delete After Transcription';
+            legitSess.Title = `PS7 Legit Owner ${tag}`;
+            Assert(await legitSess.Save(), `PS7 (B1): seed legit session failed: ${legitSess.LatestResult?.CompleteMessage ?? ''}`);
+            createdSessionIds.push(legitSess.ID);
+
+            const legitPart = await byp.GetEntityObject<MJNotetakerSessionParticipantEntity>(
+                'MJ: Notetaker Session Participants',
+                f.SystemUser
+            );
+            legitPart.NewRecord();
+            legitPart.NotetakerSessionID = legitSess.ID;
+            legitPart.UserID = f.UserB.ID;
+            legitPart.DisplayName = 'User B Legit Attendee';
+            legitPart.Role = 'Attendee';
+            legitPart.CanRead = true;
+            Assert(await legitPart.Save(), `PS7 (B1): seed legit participant failed: ${legitPart.LatestResult?.CompleteMessage ?? ''}`);
+            createdParticipantIds.push(legitPart.ID);
+
+            const legitTx = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwTranscripts')} WHERE ${idCol} = '${EscapeSQLString(a1.tx.ID)}'`,
+                undefined,
+                { description: 'PS7 B1 positive transcript check', ignoreLogging: true },
+                f.UserB
+            );
+            AssertEqual(legitTx.length, 1, 'PS7 (B1): UserB should read UserA Participants transcript when authorized on UserA own session');
+
+            // ── S5 DB constraints: composite FK, filtered unique index, Data length CHECK ──
+            let crossRunRejected = false;
+            try {
+                if (isSQLServer(f.AdminProvider)) {
+                    await execBypassSQL(
+                        `INSERT INTO [__mj].[TranscriptSegment] ([TranscriptID], [TranscriptionRunID], [Sequence], [StartMs], [EndMs], [AudioChannel], [Text]) ` +
+                        `VALUES ('${EscapeSQLString(a2.tx.ID)}', '${EscapeSQLString(a1.run.ID)}', 99, 0, 100, N'Mixed', N'cross-transcript')`
+                    );
+                } else {
+                    await execBypassSQL(
+                        `INSERT INTO __mj."TranscriptSegment" ("TranscriptID", "TranscriptionRunID", "Sequence", "StartMs", "EndMs", "AudioChannel", "Text") ` +
+                        `VALUES ('${EscapeSQLString(a2.tx.ID)}', '${EscapeSQLString(a1.run.ID)}', 99, 0, 100, 'Mixed', 'cross-transcript')`
+                    );
+                }
+            } catch {
+                crossRunRejected = true;
+            }
+            Assert(crossRunRejected, 'PS7 (S5): Composite FK FK_TranscriptSegment_TranscriptionRun must reject cross-transcript run attachment');
+
+            let dupPartRejected = false;
+            try {
+                if (isSQLServer(f.AdminProvider)) {
+                    await execBypassSQL(
+                        `INSERT INTO [__mj].[NotetakerSessionParticipant] ([NotetakerSessionID], [UserID], [DisplayName], [Role], [CanRead]) ` +
+                        `VALUES ('${EscapeSQLString(legitSess.ID)}', '${EscapeSQLString(f.UserB.ID)}', N'Dup', N'Attendee', 0)`
+                    );
+                } else {
+                    await execBypassSQL(
+                        `INSERT INTO __mj."NotetakerSessionParticipant" ("NotetakerSessionID", "UserID", "DisplayName", "Role", "CanRead") ` +
+                        `VALUES ('${EscapeSQLString(legitSess.ID)}', '${EscapeSQLString(f.UserB.ID)}', 'Dup', 'Attendee', FALSE)`
+                    );
+                }
+            } catch {
+                dupPartRejected = true;
+            }
+            Assert(dupPartRejected, 'PS7 (S5): Filtered unique index UX_NotetakerSessionParticipant_Session_User must reject duplicate (Session, User)');
+
+            let badLenRejected = false;
+            try {
+                if (isSQLServer(f.AdminProvider)) {
+                    await execBypassSQL(
+                        `INSERT INTO [__mj].[NotetakerRecordingShard] ([NotetakerSessionID], [AudioChannel], [ShardIndex], [StartSample], [SampleCount], [Bytes], [Sha256], [Data], [RecordedAt]) ` +
+                        `VALUES ('${EscapeSQLString(legitSess.ID)}', N'Mic', 0, 0, 100, 999, REPLICATE(N'a', 64), 0x01020304, SYSUTCDATETIME())`
+                    );
+                } else {
+                    await execBypassSQL(
+                        `INSERT INTO __mj."NotetakerRecordingShard" ("NotetakerSessionID", "AudioChannel", "ShardIndex", "StartSample", "SampleCount", "Bytes", "Sha256", "Data", "RecordedAt") ` +
+                        `VALUES ('${EscapeSQLString(legitSess.ID)}', 'Mic', 0, 0, 100, 999, repeat('a', 64), decode('01020304', 'hex'), NOW())`
+                    );
+                }
+            } catch {
+                badLenRejected = true;
+            }
+            Assert(badLenRejected, 'PS7 (S5): CK_NotetakerRecordingShard_DataLength must reject Bytes != Data length');
+
+            // ── S6 Template Scope governance: UI can read Organization & create Personal, cannot create Organization/System ──
+            const orgTpl = await byp.GetEntityObject<MJNotetakerTemplateEntity>('MJ: Notetaker Templates', f.SystemUser);
+            orgTpl.NewRecord();
+            orgTpl.Name = `PS7 Org Template ${tag}`;
+            orgTpl.Scope = 'Organization';
+            orgTpl.OwnerUserID = null;
+            orgTpl.SectionsJSON = '[]';
+            orgTpl.IsDefault = false;
+            Assert(await orgTpl.Save(), `PS7 (S6): System seed org template failed: ${orgTpl.LatestResult?.CompleteMessage ?? ''}`);
+            createdTemplateIds.push(orgTpl.ID);
+
+            const readableOrg = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwNotetakerTemplates')} WHERE ${idCol} = '${EscapeSQLString(orgTpl.ID)}'`,
+                undefined,
+                { description: 'PS7 S6 org template read check', ignoreLogging: true },
+                f.UserA
+            );
+            AssertEqual(readableOrg.length, 1, 'PS7 (S6): UI role must be able to read Organization templates');
+
+            const uiPersonalTpl = await svc.GetEntityObject<MJNotetakerTemplateEntity>('MJ: Notetaker Templates', f.UserA);
+            uiPersonalTpl.NewRecord();
+            uiPersonalTpl.Name = `PS7 UserA Personal ${tag}`;
+            uiPersonalTpl.Scope = 'Personal';
+            uiPersonalTpl.OwnerUserID = f.UserA.ID;
+            uiPersonalTpl.SectionsJSON = '[]';
+            uiPersonalTpl.IsDefault = false;
+            Assert(await uiPersonalTpl.Save(), `PS7 (S6): UI creating Personal template should succeed: ${uiPersonalTpl.LatestResult?.CompleteMessage ?? ''}`);
+            createdTemplateIds.push(uiPersonalTpl.ID);
+
+            const uiOrgAttempt = await svc.GetEntityObject<MJNotetakerTemplateEntity>('MJ: Notetaker Templates', f.UserA);
+            uiOrgAttempt.NewRecord();
+            uiOrgAttempt.Name = `PS7 Unauthorized Org ${tag}`;
+            uiOrgAttempt.Scope = 'Organization';
+            uiOrgAttempt.OwnerUserID = null;
+            uiOrgAttempt.SectionsJSON = '[]';
+            uiOrgAttempt.IsDefault = false;
+            const uiOrgOk = await uiOrgAttempt.Save();
+            if (uiOrgOk && uiOrgAttempt.ID) {
+                createdTemplateIds.push(uiOrgAttempt.ID);
+            }
+            Assert(!uiOrgOk, 'PS7 (S6): UI role must NOT be able to create Organization-scope NotetakerTemplate');
+
+            // ── S4 SQL Server live catalog digest tamper detection ──
+            if (isSQLServer(f.AdminProvider)) {
+                const cleanState = await f.AdminProvider.IntrospectLiveRLSEnforcementState();
+                AssertEqual(
+                    (cleanState.IntegrityViolationsByTable?.get('__mj.transcript') ?? []).length,
+                    0,
+                    `PS7 (S4): Expected 0 SQL Server integrity violations on __mj.transcript before tamper, got: ${JSON.stringify(cleanState.IntegrityViolationsByTable?.get('__mj.transcript'))}`
+                );
+                try {
+                    await execBypassSQL(`ALTER SECURITY POLICY [__mj].[sp_rls_Transcript] WITH (STATE = OFF);`);
+                    const tamperedState = await f.AdminProvider.IntrospectLiveRLSEnforcementState();
+                    const violations = tamperedState.IntegrityViolationsByTable?.get('__mj.transcript') ?? [];
+                    Assert(
+                        violations.some(v => v.includes('is disabled')) && violations.some(v => v.includes('drifted from compiled digest')),
+                        `PS7 (S4): Expected SQL Server introspection to catch disabled policy + digest drift on __mj.transcript, got: ${JSON.stringify(violations)}`
+                    );
+                } finally {
+                    await execBypassSQL(`ALTER SECURITY POLICY [__mj].[sp_rls_Transcript] WITH (STATE = ON);`);
+                }
+                const restoredState = await f.AdminProvider.IntrospectLiveRLSEnforcementState();
+                AssertEqual(
+                    (restoredState.IntegrityViolationsByTable?.get('__mj.transcript') ?? []).length,
+                    0,
+                    'PS7 (S4): Expected 0 SQL Server integrity violations after restoring sp_rls_Transcript STATE = ON'
+                );
+            }
+        } finally {
+            // Reverse-FK cleanup using admin bypass SQL so nothing lingers on either dialect
+            const delById = async (table: string, ids: readonly string[]): Promise<void> => {
+                if (ids.length === 0) return;
+                const list = ids.map(id => `'${EscapeSQLString(id)}'`).join(',');
+                await execBypassSQL(`DELETE FROM ${quoteObj(f.AdminProvider, '__mj', table)} WHERE ${idCol} IN (${list})`).catch(() => undefined);
+            };
+            await delById('NotetakerSessionParticipant', createdParticipantIds);
+            await delById('NotetakerSession', createdSessionIds);
+            await delById('TranscriptSegment', createdSegmentIds);
+            if (createdTranscriptIds.length > 0) {
+                const txList = createdTranscriptIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+                const activeCol = f.AdminProvider.QuoteIdentifier('ActiveTranscriptionRunID');
+                await execBypassSQL(
+                    `UPDATE ${quoteObj(f.AdminProvider, '__mj', 'Transcript')} SET ${activeCol} = NULL WHERE ${idCol} IN (${txList})`
+                ).catch(() => undefined);
+            }
+            await delById('TranscriptionRun', createdRunIds);
+            await delById('Transcript', createdTranscriptIds);
+            await delById('NotetakerTemplate', createdTemplateIds);
+            await delById('NotetakerType', createdTypeIds);
+        }
+    });
+}
+
 export const Phase1bSensitiveRLSChecks: readonly NamedCheck[] = [
     {
         Id: 'phase1b-sensitive-rls.PS1',
@@ -2015,6 +2389,12 @@ export const Phase1bSensitiveRLSChecks: readonly NamedCheck[] = [
         Name: 'PS6: (deterministic) System role exemption on non-bypass login & forbidden RLS object caller-SQL refusal',
         RequiresMutation: true,
         Fn: CheckPS6SystemRoleAndCallerSqlHardening,
+    },
+    {
+        Id: 'phase1b-sensitive-rls.PS7',
+        Name: 'PS7: (deterministic) Transcript & Notetaker dual-DB RLS isolation, cross-owner session link refusal, S5 constraints & S6 template scope',
+        RequiresMutation: true,
+        Fn: CheckPS7TranscriptAndNotetakerSecurity,
     },
 ];
 

@@ -159,6 +159,8 @@ export * from './custom/MJContentSourceEntityServer.server';
 export * from './custom/MJContentSourceTypeEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
+export * from './custom/MJNotetakerRecordingShardEntityServer.server';
+export * from './custom/MJNotetakerSessionEntityServer.server';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
