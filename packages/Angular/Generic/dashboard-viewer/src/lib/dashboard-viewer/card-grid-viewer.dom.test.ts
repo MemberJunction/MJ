@@ -2081,4 +2081,107 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             window.dispatchEvent(new Event('resize'));
         }
     });
+
+    it('announces the same resolved placement title across all card-row controls and resize handles', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const dashboard = createDashboardEntity(
+                'dash-aria-label-consistency',
+                'Aria Label Consistency',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                {
+                                    placementId: 'p-titled',
+                                    title: 'Revenue',
+                                    widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' },
+                                    colSpan: 4,
+                                    rowSpan: 1,
+                                    order: 1,
+                                },
+                                {
+                                    placementId: 'uuid-untitled-open',
+                                    widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' },
+                                    colSpan: 4,
+                                    rowSpan: 1,
+                                    order: 2,
+                                },
+                                {
+                                    placementId: 'uuid-untitled-locked',
+                                    title: '   ',
+                                    widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' },
+                                    colSpan: 4,
+                                    rowSpan: 1,
+                                    order: 3,
+                                    locked: true,
+                                },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const fixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    EditingLayerScope: 'global',
+                    CanToggleLock: true,
+                    Dashboard: dashboard,
+                },
+            });
+
+            await settle();
+            fixture.detectChanges();
+
+            const assertCardControlLabels = (
+                placementId: string,
+                expectedName: string,
+                expectedLockVerb: 'Lock' | 'Unlock',
+            ): void => {
+                const card = fixture.nativeElement.querySelector(
+                    `.card-grid-item[data-placement-id="${placementId}"]`,
+                ) as HTMLElement;
+                expect(card).not.toBeNull();
+
+                expect((card.querySelector('[data-move-up]') as HTMLElement).getAttribute('aria-label')).toBe(`Move ${expectedName} up`);
+                expect((card.querySelector('[data-move-down]') as HTMLElement).getAttribute('aria-label')).toBe(`Move ${expectedName} down`);
+                expect((card.querySelector('[data-lock-toggle]') as HTMLElement).getAttribute('aria-label')).toBe(`${expectedLockVerb} ${expectedName}`);
+                expect((card.querySelector('[data-configure-part]') as HTMLElement).getAttribute('aria-label')).toBe(`Configure ${expectedName}`);
+                expect((card.querySelector('.card-grid-remove-pill') as HTMLElement).getAttribute('aria-label')).toBe(`Remove ${expectedName}`);
+                expect((card.querySelector('[data-resize-handle="right"]') as HTMLElement).getAttribute('aria-label')).toBe(`Resize ${expectedName} width`);
+                expect((card.querySelector('[data-resize-handle="bottom"]') as HTMLElement).getAttribute('aria-label')).toBe(`Resize ${expectedName} height`);
+                expect((card.querySelector('[data-resize-handle="corner"]') as HTMLElement).getAttribute('aria-label')).toBe(`Resize ${expectedName} width and height`);
+            };
+
+            assertCardControlLabels('p-titled', 'Revenue', 'Lock');
+            assertCardControlLabels('uuid-untitled-open', 'CardGridCompiledWidget', 'Lock');
+            assertCardControlLabels('uuid-untitled-locked', 'CardGridCompiledWidget', 'Unlock');
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
 });

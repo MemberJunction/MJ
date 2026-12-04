@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration: V202612031515__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
+-- Migration: V202612040615__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
 -- Version:   v6.3.x
 -- Target:    MemberJunction Core (${flyway:defaultSchema})
 -- Purpose:
@@ -214,7 +214,8 @@ BEGIN TRY
       (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InteractionLink.EntityID'),
       (N'List.EntityID'), (N'MaterializedResult.GeneratedEntityID'),
       (N'MaterializedResult.SourceEntityID'), (N'MLModelScoringBinding.TargetEntityID'),
-      (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
+      (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'),
+      (N'NotetakerSession.HostEntityID'), (N'NotetakerSessionParticipant.ParticipantEntityID'), (N'NotetakerType.TargetEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
       (N'QueryEntity.EntityID'), (N'QueryField.SourceEntityID'),
       (N'RecommendationItem.DestinationEntityID'), (N'Recommendation.SourceEntityID'),
       (N'RecordArtifact.EntityID'),
@@ -227,6 +228,7 @@ BEGIN TRY
       (N'ScopedPromptPart.PrimaryScopeEntityID'), (N'SearchScopeEntity.EntityID'),
       (N'SignatureRequest.EntityID'), (N'SystemEvent.EntityID'), (N'TaggedItem.EntityID'),
       (N'TagScope.ScopeEntityID'), (N'TemplateParam.EntityID'), (N'TestRun.TargetLogEntityID'),
+      (N'Transcript.HostEntityID'), (N'TranscriptSegment.SpeakerEntityID'),
       (N'UserApplicationEntity.EntityID'), (N'UserFavorite.EntityID'), (N'User.LinkedEntityID'),
       (N'UserRecordLog.EntityID'), (N'UserViewCategory.EntityID'), (N'UserView.EntityID'),
       (N'VersionLabel.EntityID'), (N'VersionLabelItem.EntityID'),
@@ -407,6 +409,11 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[EntityField] SET [RelatedEntityID] = NULL WHERE [RelatedEntityID] = @EntityID;
     -- CK_FieldSuggestion_EvidencePair: clear EvidenceRecordID and EvidencePassageRef with EvidenceEntityID
     UPDATE [${flyway:defaultSchema}].[FieldSuggestion] SET [EvidenceEntityID] = NULL, [EvidenceRecordID] = NULL, [EvidencePassageRef] = NULL WHERE [EvidenceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [HostEntityID] = NULL, [HostRecordID] = NULL WHERE [HostEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[NotetakerSessionParticipant] SET [ParticipantEntityID] = NULL, [ParticipantRecordID] = NULL WHERE [ParticipantEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[NotetakerType] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[Transcript] SET [HostEntityID] = NULL, [HostRecordID] = NULL WHERE [HostEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[TranscriptSegment] SET [SpeakerEntityID] = NULL, [SpeakerRecordID] = NULL WHERE [SpeakerEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[GeneratedCode] SET [LinkedEntityID] = NULL WHERE [LinkedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[IdentityClaim] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [GeneratedEntityID] = NULL WHERE [GeneratedEntityID] = @EntityID;
@@ -625,6 +632,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ArchiveConfigurationEntity] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ArchiveRunDetail] WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [CalendarEventLinkID] = NULL WHERE [CalendarEventLinkID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[CalendarEventLink] WHERE [EntityID] = @EntityID);
     DELETE FROM [${flyway:defaultSchema}].[CalendarEventLink] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[EntityAIAction] WHERE [EntityID] = @EntityID OR [OutputEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[EntityAlternateBaseView] WHERE [EntityID] = @EntityID;
@@ -810,8 +818,6 @@ GO
 -- spCreate / spUpdate / spDelete procs, update triggers, and role grants).
 -- If the hand-written DDL above changes, re-run `mj codegen` and replace this
 -- entire generated section rather than editing it by hand.
--- =============================================================================
-
 /* SQL generated to create new entity MJ: AI Agent Proposal Blind Reviews */
 
       INSERT INTO [${flyway:defaultSchema}].[Entity] (
@@ -838,7 +844,7 @@ GO
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '7a6f7ae2-f7b2-4034-a021-e15049dca5a2',
+         '0ba75706-ff99-498a-8050-d652fabb0474',
          'MJ: AI Agent Proposal Blind Reviews',
          'AI Agent Proposal Blind Reviews',
          'Server-only D41 blind-sample AI review holdout store (Decision A50). Holds the AI reviewer decision, rationale, confidence, and brief recommendation off the client-readable proposal ledger row until human settlement copies them onto AIAgentLearningCycleProposal inside the settlement transaction.',
@@ -864,33 +870,33 @@ GO
 /* SQL generated to add entity MJ: AI Agent Proposal Blind Reviews to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '7a6f7ae2-f7b2-4034-a021-e15049dca5a2', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '0ba75706-ff99-498a-8050-d652fabb0474', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: AI Agent Proposal Blind Reviews for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: AI Agent Proposal Blind Reviews for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: AI Agent Proposal Blind Reviews for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7a6f7ae2-f7b2-4034-a021-e15049dca5a2' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0ba75706-ff99-498a-8050-d652fabb0474' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.AIAgentProposalBlindReview */
@@ -927,7 +933,7 @@ GO
 
 /* SQL text to insert 12 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6bba917b-3840-4bf5-b771-c82fc882cb32' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewAttemptCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9fa837e7-7139-409d-840d-4e92ce9bda61' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewAttemptCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -960,7 +966,7 @@ GO
          )
          VALUES
          (
-            '6bba917b-3840-4bf5-b771-c82fc882cb32',
+            '9fa837e7-7139-409d-840d-4e92ce9bda61',
             'F967CB64-3229-46C8-93BB-C46296A199EF', -- Entity: MJ: AI Agent Learning Cycle Proposals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'),
             'AIReviewAttemptCount',
@@ -990,7 +996,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e0a4d108-3403-4e92-b6a7-05b35ce34182' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewState')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e1625652-059c-465a-acee-3bee72b25381' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewState')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1023,7 +1029,7 @@ GO
          )
          VALUES
          (
-            'e0a4d108-3403-4e92-b6a7-05b35ce34182',
+            'e1625652-059c-465a-acee-3bee72b25381',
             'F967CB64-3229-46C8-93BB-C46296A199EF', -- Entity: MJ: AI Agent Learning Cycle Proposals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'),
             'AIReviewState',
@@ -1053,7 +1059,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bcd37104-0ab4-404b-806c-b6783c5eba61' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewLastError')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd0e554e2-0ef2-400b-8782-9720d430046b' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'AIReviewLastError')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1086,7 +1092,7 @@ GO
          )
          VALUES
          (
-            'bcd37104-0ab4-404b-806c-b6783c5eba61',
+            'd0e554e2-0ef2-400b-8782-9720d430046b',
             'F967CB64-3229-46C8-93BB-C46296A199EF', -- Entity: MJ: AI Agent Learning Cycle Proposals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'),
             'AIReviewLastError',
@@ -1116,7 +1122,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '97b1b7bc-07b0-46b2-bdc5-846fc4832cd9' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8834809f-3387-49a2-a2b0-c426e88732b3' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1149,9 +1155,9 @@ GO
          )
          VALUES
          (
-            '97b1b7bc-07b0-46b2-bdc5-846fc4832cd9',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '8834809f-3387-49a2-a2b0-c426e88732b3',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'ID',
             'ID',
             'Primary key of the server-only blind-sample AI review record.',
@@ -1179,7 +1185,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '95525a25-8116-4326-92b6-0dd2826ef519' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'ProposalID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '63dc47c7-5934-4dc1-a51c-a21ac76599a7' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'ProposalID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1212,9 +1218,9 @@ GO
          )
          VALUES
          (
-            '95525a25-8116-4326-92b6-0dd2826ef519',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '63dc47c7-5934-4dc1-a51c-a21ac76599a7',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'ProposalID',
             'Proposal ID',
             'Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.',
@@ -1242,7 +1248,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '56a86fa3-9ed6-41e6-91aa-f0d9f664aa74' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'AIReviewerDecision')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd2fbdb26-ce48-488d-8445-863e2e2cf858' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'AIReviewerDecision')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1275,9 +1281,9 @@ GO
          )
          VALUES
          (
-            '56a86fa3-9ed6-41e6-91aa-f0d9f664aa74',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            'd2fbdb26-ce48-488d-8445-863e2e2cf858',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'AIReviewerDecision',
             'AI Reviewer Decision',
             'Withheld AI reviewer decision (Approve, Reject, Needs Revision) copied onto AIAgentLearningCycleProposal upon settlement.',
@@ -1305,7 +1311,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e19f2279-a264-4f63-9ca4-7ebfedf2a630' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'AIReviewerRationale')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e4905b45-c854-43b8-bb02-cc0069efe5a4' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'AIReviewerRationale')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1338,9 +1344,9 @@ GO
          )
          VALUES
          (
-            'e19f2279-a264-4f63-9ca4-7ebfedf2a630',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            'e4905b45-c854-43b8-bb02-cc0069efe5a4',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'AIReviewerRationale',
             'AI Reviewer Rationale',
             'Withheld AI reviewer rationale copied onto AIAgentLearningCycleProposal upon settlement.',
@@ -1368,7 +1374,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9d1d0f99-439d-48df-82d6-6c0431f10aa4' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'AIReviewerConfidence')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '81ea6889-3408-431e-bf09-c2a96e452690' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'AIReviewerConfidence')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1401,9 +1407,9 @@ GO
          )
          VALUES
          (
-            '9d1d0f99-439d-48df-82d6-6c0431f10aa4',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '81ea6889-3408-431e-bf09-c2a96e452690',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'AIReviewerConfidence',
             'AI Reviewer Confidence',
             'Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.',
@@ -1431,7 +1437,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9c027463-b403-4154-bf2c-fc9ab736afc7' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'RecommendationJSON')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7918c4c1-3b2b-43cb-8533-19e3f8185c1a' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'RecommendationJSON')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1464,9 +1470,9 @@ GO
          )
          VALUES
          (
-            '9c027463-b403-4154-bf2c-fc9ab736afc7',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '7918c4c1-3b2b-43cb-8533-19e3f8185c1a',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'RecommendationJSON',
             'Recommendation JSON',
             'Serialized CanonReviewBriefRecommendation JSON spliced back into AIAgentLearningCycleProposal.ReviewBrief upon settlement.',
@@ -1494,7 +1500,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3709fe68-f005-41cc-9d9d-69730ea7286b' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'RevealedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '314d60b2-9c6f-497a-ac28-3c330fe040ab' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'RevealedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1527,9 +1533,9 @@ GO
          )
          VALUES
          (
-            '3709fe68-f005-41cc-9d9d-69730ea7286b',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '314d60b2-9c6f-497a-ac28-3c330fe040ab',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'RevealedAt',
             'Revealed At',
             'UTC timestamp when this blind review was revealed and copied onto AIAgentLearningCycleProposal inside the settlement transaction.',
@@ -1557,7 +1563,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '63e9c1e9-99cc-4f50-9f58-520a86396f6f' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc89ea89-719d-4ca9-a403-597cc7385e68' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1590,9 +1596,9 @@ GO
          )
          VALUES
          (
-            '63e9c1e9-99cc-4f50-9f58-520a86396f6f',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            'bc89ea89-719d-4ca9-a403-597cc7385e68',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -1620,7 +1626,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a3591950-778f-43f2-8036-2c3dadf5cc35' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '15e6182b-71e7-4ec8-8015-b797ab700d37' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1653,9 +1659,9 @@ GO
          )
          VALUES
          (
-            'a3591950-778f-43f2-8036-2c3dadf5cc35',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '15e6182b-71e7-4ec8-8015-b797ab700d37',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -1684,64 +1690,60 @@ GO
       END;
 
 /* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('6ff9bf3c-760f-480b-ada2-8090d7dbcca5', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'UQ_AIAgentProposalBlindReview_ProposalID', 'ProposalID', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('fc516bca-814b-4ec1-9edc-8da243027104', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'ApprovalRequestID', '([ApprovalRequestID] IS NOT NULL)');
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('5fee3650-a3cd-4e15-b9bf-6e9ebf0e7f6f', '0BA75706-FF99-498A-8050-D652FABB0474', 'UQ_AIAgentProposalBlindReview_ProposalID', 'ProposalID', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('0151bd39-c1d0-4f32-b61f-41130186b5fb', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'ApprovalRequestID', '([ApprovalRequestID] IS NOT NULL)');
 
-/* SQL text to sync entity indexes (5 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '02f096cd-f6ce-4821-9638-98f2e9ca6a38', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'PK_AIAgentProposalBlindReview', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND existing.[Name] = 'PK_AIAgentProposalBlindReview');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'bf02a3e6-a690-4ed1-be8a-5a63c32f7c28', ei.[ID], '97B1B7BC-07B0-46B2-BDC5-846FC4832CD9', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND ei.[Name] = 'PK_AIAgentProposalBlindReview' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'd04a55bc-4338-4f1d-ad37-1739225336f1', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'UQ_AIAgentProposalBlindReview_ProposalID', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND existing.[Name] = 'UQ_AIAgentProposalBlindReview_ProposalID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3c4fa094-e658-4102-aa7e-3e0f8d13380d', ei.[ID], '95525A25-8116-4326-92B6-0DD2826EF519', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND ei.[Name] = 'UQ_AIAgentProposalBlindReview_ProposalID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '919944fb-781b-44cd-8819-5ce91249ba15', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([ApprovalRequestID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4088ca8c-fc01-4d72-ace6-a400b0a0d132', ei.[ID], '916FDBFC-E213-4AA4-B994-D3F8CB20B32C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '59737f43-c572-4d34-b02d-4e0e78cec54f', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c2c49503-e875-4a1f-9f55-48c353d64839', ei.[ID], '3034353B-BC92-48F7-926C-2BC1FCBD19F1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fa3d96f2-a4b8-40f5-a15b-af35a8db5caf', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '99cb3aab-9ccc-430d-b357-66d90696820f', ei.[ID], '4D6544BA-6064-4795-B639-C1BAA143C6F3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+/* SQL text to sync entity indexes (3 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fcb9a1fa-6240-462d-b966-f351c8380ceb', '0BA75706-FF99-498A-8050-D652FABB0474', 'PK_AIAgentProposalBlindReview', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474' AND existing.[Name] = 'PK_AIAgentProposalBlindReview');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4b64bf3a-e06b-4aa2-b8dc-80015c1a9e37', ei.[ID], '8834809F-3387-49A2-A2B0-C426E88732B3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474' AND ei.[Name] = 'PK_AIAgentProposalBlindReview' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '308968e0-f31b-4806-8e7c-2bb6c0af16fd', '0BA75706-FF99-498A-8050-D652FABB0474', 'UQ_AIAgentProposalBlindReview_ProposalID', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474' AND existing.[Name] = 'UQ_AIAgentProposalBlindReview_ProposalID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8c293b12-f1db-4c87-a84e-72e7b2439c4b', ei.[ID], '63DC47C7-5934-4DC1-A51C-A21AC76599A7', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474' AND ei.[Name] = 'UQ_AIAgentProposalBlindReview_ProposalID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '54a547a3-b990-41fa-b805-aebe73b05eb0', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([ApprovalRequestID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2fae3270-0e5c-48ef-b658-0ee101d3cc13', ei.[ID], '916FDBFC-E213-4AA4-B994-D3F8CB20B32C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 56A86FA3-9ED6-41E6-91AA-F0D9F664AA74 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID D2FBDB26-CE48-488D-8445-863E2E2CF858 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('c167e6f8-5e76-49d5-a461-0dfbd2cca905', '56A86FA3-9ED6-41E6-91AA-F0D9F664AA74', 1, 'Approve', 'Approve', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('ee15f6dd-da1b-4be5-8c36-7a8a0558a481', 'D2FBDB26-CE48-488D-8445-863E2E2CF858', 1, 'Approve', 'Approve', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('d4c38241-8d02-487f-b19c-9fb4841468a9', '56A86FA3-9ED6-41E6-91AA-F0D9F664AA74', 2, 'Needs Revision', 'Needs Revision', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('af3071a6-3321-4a9e-b09c-e84bc6baa2a1', 'D2FBDB26-CE48-488D-8445-863E2E2CF858', 2, 'Needs Revision', 'Needs Revision', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('f41b4705-f51d-4aaa-b1f4-28171608f2e6', '56A86FA3-9ED6-41E6-91AA-F0D9F664AA74', 3, 'Reject', 'Reject', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('bcc809e2-5f4f-4cea-87f2-6595e42c4c6b', 'D2FBDB26-CE48-488D-8445-863E2E2CF858', 3, 'Reject', 'Reject', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 56A86FA3-9ED6-41E6-91AA-F0D9F664AA74 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='56A86FA3-9ED6-41E6-91AA-F0D9F664AA74';
+/* SQL text to update ValueListType for entity field ID D2FBDB26-CE48-488D-8445-863E2E2CF858 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='D2FBDB26-CE48-488D-8445-863E2E2CF858';
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID E0A4D108-3403-4E92-B6A7-05B35CE34182 */
+/* SQL text to sync 4 entity field value row(s) for entity field ID E1625652-059C-465A-ACEE-3BEE72B25381 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('f94d9f66-5d83-47ce-b755-356160014956', 'E0A4D108-3403-4E92-B6A7-05B35CE34182', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('ddb3958b-68ef-48a9-8499-f04700d621f6', 'E1625652-059C-465A-ACEE-3BEE72B25381', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('4ef47f37-3068-4111-9643-d9c3981b6afd', 'E0A4D108-3403-4E92-B6A7-05B35CE34182', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('c930bf6b-bbed-40ce-add0-e891ade503eb', 'E1625652-059C-465A-ACEE-3BEE72B25381', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('9f83842d-bb0d-4eba-89d8-8e2f005b5807', 'E0A4D108-3403-4E92-B6A7-05B35CE34182', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('56bf1ea2-f6e3-4798-a0cb-a964d8ed2e4d', 'E1625652-059C-465A-ACEE-3BEE72B25381', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('121b8972-666e-4a45-9d46-bd99188750ae', 'E0A4D108-3403-4E92-B6A7-05B35CE34182', 4, 'Retrying', 'Retrying', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('9eb85d10-36c4-4914-97e5-141fa01eb3b5', 'E1625652-059C-465A-ACEE-3BEE72B25381', 4, 'Retrying', 'Retrying', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID E0A4D108-3403-4E92-B6A7-05B35CE34182 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E0A4D108-3403-4E92-B6A7-05B35CE34182';
+/* SQL text to update ValueListType for entity field ID E1625652-059C-465A-ACEE-3BEE72B25381 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E1625652-059C-465A-ACEE-3BEE72B25381';
 
 /* SQL text to sync 5 entity field value row(s) for entity field ID 1180080E-EF40-4D9C-8FAC-F2E7A9010AB2 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('a28df89d-3f67-4557-973f-579719310ce2', '1180080E-EF40-4D9C-8FAC-F2E7A9010AB2', 11, 'Ratify Provisional Item', 'Ratify Provisional Item', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('0467143a-0a1f-4543-a7dc-6dc516f598c0', '1180080E-EF40-4D9C-8FAC-F2E7A9010AB2', 11, 'Ratify Provisional Item', 'Ratify Provisional Item', 'Check', GETUTCDATE(), GETUTCDATE());
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=12 WHERE ID='49F3B68C-89C9-4159-A01C-08EAB86A4FFF';
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=13 WHERE ID='EC3F1784-DF98-4CBE-9C2D-A5EFC22BE22E';
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=14 WHERE ID='26D097E8-1BC5-451F-B689-B514A4BD50E6';
@@ -1751,7 +1753,7 @@ UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=15 WHERE ID='82
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('1001c6ef-5902-418d-a0e8-abd6be724e4b', '766EF22C-A30B-4220-8381-007535068614', 11, 'Provisional Expiry', 'Provisional Expiry', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('8e33fb3a-66ea-42b2-b175-b92a85cbc494', '766EF22C-A30B-4220-8381-007535068614', 11, 'Provisional Expiry', 'Provisional Expiry', 'Check', GETUTCDATE(), GETUTCDATE());
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=12 WHERE ID='226990AA-3FAD-423E-8D4B-BD899EAE7202';
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=13 WHERE ID='669DE79C-CC6E-4F86-8592-F00D37659B77';
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=14 WHERE ID='7121542F-2F87-449B-953F-D60174DE3D14';
@@ -1781,22 +1783,12 @@ UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=17 WHERE ID='AF
 
 /* Create Entity Relationship: MJ: AI Agent Learning Cycle Proposals -> MJ: AI Agent Proposal Blind Reviews (One To Many via ProposalID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'e068f8c2-44a9-4970-8c23-95347d88e3b5' OR ([EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND [RelatedEntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND [RelatedEntityJoinField] = 'ProposalID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a44de4ab-279a-40f7-90a1-a000649463cf' OR ([EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND [RelatedEntityID] = '0BA75706-FF99-498A-8050-D652FABB0474' AND [RelatedEntityJoinField] = 'ProposalID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('e068f8c2-44a9-4970-8c23-95347d88e3b5', 'F967CB64-3229-46C8-93BB-C46296A199EF', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'ProposalID', 'One To Many', 1, 1, 5, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('a44de4ab-279a-40f7-90a1-a000649463cf', 'F967CB64-3229-46C8-93BB-C46296A199EF', '0BA75706-FF99-498A-8050-D652FABB0474', 'ProposalID', 'One To Many', 1, 1, 5, GETUTCDATE(), GETUTCDATE())
    END;
-
-/* Update attributes on "MJ: Conversations" from additionalSchemaInfo */
-UPDATE [${flyway:defaultSchema}].[Entity]
-                              SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "TypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "TypeID.DriverClass", "BaseClass": "ConversationTypeDriver"}}'
-                              WHERE [ID] = '13248F34-2837-EF11-86D4-6045BDEE16E6';
-
-/* Update attributes on "MJ: Comments" from additionalSchemaInfo */
-UPDATE [${flyway:defaultSchema}].[Entity]
-                              SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "CommentTypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "CommentTypeID.DriverClass", "BaseClass": "CommentTypeDriver"}, "UIDriver": {"Path": "CommentTypeID.UIDriverClass"}}'
-                              WHERE [ID] = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
 
 /* Index for Foreign Keys for AIAgentLearningCycleProposal */
 -----------------------------------------------------------------
@@ -3038,8 +3030,8 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentLearningCycleProposa
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentLearningCycleProposal] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentLearningCycleProposal] TO [cdp_Developer], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID 95525A25-8116-4326-92B6-0DD2826EF519 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='95525A25-8116-4326-92B6-0DD2826EF519', @RelatedEntityNameFieldMap='Proposal';
+/* SQL text to update entity field related entity name field map for entity field ID 63DC47C7-5934-4DC1-A51C-A21AC76599A7 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='63DC47C7-5934-4DC1-A51C-A21AC76599A7', @RelatedEntityNameFieldMap='Proposal';
 
 /* Index for Foreign Keys for AIAgentProposalBlindReview */
 -----------------------------------------------------------------
@@ -5165,7 +5157,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
 
 /* SQL text to insert 1 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '972c46a8-6eda-4256-9502-7d6ab4cd62fb' OR (EntityID = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND Name = 'Proposal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6058d9dc-4fbf-47e9-9770-c24c83c38c10' OR (EntityID = '0BA75706-FF99-498A-8050-D652FABB0474' AND Name = 'Proposal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5198,9 +5190,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            '972c46a8-6eda-4256-9502-7d6ab4cd62fb',
-            '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', -- Entity: MJ: AI Agent Proposal Blind Reviews
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'),
+            '6058d9dc-4fbf-47e9-9770-c24c83c38c10',
+            '0BA75706-FF99-498A-8050-D652FABB0474', -- Entity: MJ: AI Agent Proposal Blind Reviews
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0BA75706-FF99-498A-8050-D652FABB0474'),
             'Proposal',
             'Proposal',
             NULL,
@@ -5228,180 +5220,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-/* Set field properties for entity */
+/* SQL text to sync entity indexes (2 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9201fd2d-b93b-488c-a167-2bba99677e92', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'db81f45c-e536-438a-9aa4-d64600b23ed1', ei.[ID], '3034353B-BC92-48F7-926C-2BC1FCBD19F1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'f6fbdbc8-1df4-43fe-b63e-d63661238c4f', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f55c82eb-6b63-4ca6-a063-56faae197941', ei.[ID], '4D6544BA-6064-4795-B639-C1BAA143C6F3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 
-               UPDATE [${flyway:defaultSchema}].[EntityField]
-               SET IsNameField = 1
-               WHERE ID = '56A86FA3-9ED6-41E6-91AA-F0D9F664AA74'
-               AND AutoUpdateIsNameField = 1;
-
-               UPDATE [${flyway:defaultSchema}].[EntityField]
-               SET DefaultInView = 1
-               WHERE ID = '3709FE68-F005-41CC-9D9D-69730EA7286B'
-               AND AutoUpdateDefaultInView = 1;
-
-/* Set categories for 10 fields */
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.ID 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'System Metadata',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '97B1B7BC-07B0-46B2-BDC5-846FC4832CD9';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.ProposalID 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Proposal Details',
-   GeneratedFormSection = 'Category',
-   DisplayName = 'Proposal'
-WHERE 
-   ID = '95525A25-8116-4326-92B6-0DD2826EF519';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.Proposal 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Proposal Details',
-   GeneratedFormSection = 'Category',
-   DisplayName = 'Proposal Content'
-WHERE 
-   ID = '972C46A8-6EDA-4256-9502-7D6AB4CD62FB';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.AIReviewerDecision 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'AI Review Decision',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '56A86FA3-9ED6-41E6-91AA-F0D9F664AA74';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.AIReviewerRationale 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'AI Review Decision',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = 'E19F2279-A264-4F63-9CA4-7EBFEDF2A630';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.AIReviewerConfidence 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'AI Review Decision',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.RecommendationJSON 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'AI Review Decision',
-   GeneratedFormSection = 'Category',
-   ExtendedType = 'JSON'
-WHERE 
-   ID = '9C027463-B403-4154-BF2C-FC9AB736AFC7';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.RevealedAt 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Settlement Information',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '3709FE68-F005-41CC-9D9D-69730EA7286B';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.__mj_CreatedAt 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'System Metadata',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '63E9C1E9-99CC-4F50-9F58-520A86396F6F';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.__mj_UpdatedAt 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'System Metadata',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = 'A3591950-778F-43F2-8036-2C3DADF5CC35';
-
-/* Set entity icon to fa fa-shield-alt */
-
-               UPDATE [${flyway:defaultSchema}].[Entity]
-               SET [Icon] = 'fa fa-shield-alt', [__mj_UpdatedAt] = GETUTCDATE()
-               WHERE [ID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2';
-
-/* Insert FieldCategoryInfo setting for entity */
-IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND [Name] = 'FieldCategoryInfo'
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
-               VALUES ('ef03e8ef-fdab-53e1-8ee1-2a21caa4a9d0', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'FieldCategoryInfo', '{
-  "AI Reviewer Decision": {
-    "description": "Withheld AI decision, confidence, rationale, and recommendation data",
-    "icon": "fa fa-robot"
-  },
-  "Proposal Details": {
-    "description": "Information linking the blind review to its corresponding proposal record",
-    "icon": "fa fa-file-alt"
-  },
-  "Settlement Information": {
-    "description": "Timing and status of when the review is revealed or settled",
-    "icon": "fa fa-calendar-check"
-  }
-}', GETUTCDATE(), GETUTCDATE())
-   END;
-
-/* Insert FieldCategoryIcons setting (legacy) */
-IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND [Name] = 'FieldCategoryIcons'
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
-               VALUES ('ff127c13-14ac-55bc-8006-664f710df401', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2', 'FieldCategoryIcons', '{
-  "AI Reviewer Decision": "fa fa-robot",
-  "Proposal Details": "fa fa-file-alt",
-  "Settlement Information": "fa fa-calendar-check"
-}', GETUTCDATE(), GETUTCDATE())
-   END;
-
-/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
-
-         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
-         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
-         WHERE [EntityID] = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2';
-
-/* Set categories for 4 fields */
-
--- UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.AIReviewAttemptCount 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Promotion & Review',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '6BBA917B-3840-4BF5-B771-C82FC882CB32';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.AIReviewState 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Promotion & Review',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = 'E0A4D108-3403-4E92-B6A7-05B35CE34182';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.AIReviewLastError 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Promotion & Review',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = 'BCD37104-0AB4-404B-806C-B6783C5EBA61';
-
--- UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.SupersedesProposal 
-UPDATE [${flyway:defaultSchema}].[EntityField]
-SET 
-   Category = 'Promotion & Review',
-   GeneratedFormSection = 'Category'
-WHERE 
-   ID = '0650E2C8-D5E7-4BAA-AAF8-9AAF5C6630F4';

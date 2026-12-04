@@ -15,10 +15,7 @@ export class MJAIAgentProposalBlindReviewFormComponent extends BaseFormComponent
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'proposalDetails', sectionName: 'Proposal Details', isExpanded: true },
-            { sectionKey: 'aIReviewDecision', sectionName: 'AI Review Decision', isExpanded: true },
-            { sectionKey: 'settlementInformation', sectionName: 'Settlement Information', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

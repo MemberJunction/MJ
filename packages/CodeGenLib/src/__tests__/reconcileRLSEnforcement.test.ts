@@ -655,4 +655,179 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(dropped.PoliciesDropped).toEqual(['MJ: Conversations']);
         expect(explicitDrop.txCommit).toHaveBeenCalledTimes(1);
     });
+
+    it('never skips PostgreSQL reconcile when policy hash matches but dependent view lost security_invoker or table RLS was disabled', async () => {
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'Own Conversations',
+            FilterText: "\"UserID\" = '{{UserID}}'",
+        });
+        const convEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        const pgProvider = {
+            PlatformKey: 'postgresql',
+            Entities: [convEntity],
+            RowLevelSecurityFilters: [filterInfo],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        // First dry-run plan to learn the exact RuleHash
+        const dry = await ReconcileRLSEnforcement(pgProvider, mockUser, { mode: 'sensitive', classifyFilters: false });
+        const expectedHash = dry.PlansGenerated[0].RuleHash;
+        const fakeDigest = '0123456789abcdef0123456789abcdef';
+
+        const txQuery = vi.fn(async () => ({ recordset: [] }));
+        const txCommit = vi.fn(async () => undefined);
+        const pgConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: txQuery,
+                commit: txCommit,
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('current_user::text')) {
+                    return { recordset: [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 4 }] };
+                }
+                if (sql.includes('pg_catalog.pg_get_expr')) {
+                    return {
+                        recordset: ['r', 'a', 'w', 'd'].map(cmd => ({
+                            schema_name: '__mj',
+                            table_name: 'Conversation',
+                            rls_enabled: true,
+                            rls_forced: true,
+                            policy_name: `pol_rls_conversation_${cmd}`,
+                            policy_cmd: cmd,
+                            qual_expr: '("UserID")::text = current_setting(\'mj.user_id\', true)',
+                            with_check_expr: '',
+                            live_expr_md5: fakeDigest,
+                            comment: `@mj-rls-rule-hash: ${expectedHash} | @mj-rls-expr-md5: ${fakeDigest} | Filtered: UI`,
+                        })),
+                    };
+                }
+                if (sql.includes('WITH RECURSIVE rls_tables')) {
+                    // Simulate CREATE OR REPLACE VIEW having stripped security_invoker/security_barrier
+                    return {
+                        recordset: [{
+                            src_schema: '__mj',
+                            src_table: 'Conversation',
+                            view_schema: '__mj',
+                            view_name: 'vwConversations',
+                            reloptions: [],
+                        }],
+                    };
+                }
+                if (sql.includes('pg_catalog.pg_index')) {
+                    return { recordset: [{ schema_name: '__mj', table_name: 'Conversation', cols: 'userid' }] };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const reconciled = await ReconcileRLSEnforcement(
+            pgProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            pgConn
+        );
+        expect(reconciled.Success).toBe(true);
+        expect(reconciled.PoliciesSkippedUnchanged).toEqual([]);
+        expect(reconciled.PoliciesApplied).toEqual(['MJ: Conversations']);
+        expect(txCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('separates SQL Server View-wrapper EnforcementDDL and IndexDDL with GO batches at apply time', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-rls-ss-view-go-'));
+        try {
+            const schemaDir = path.join(tmpDir, '__mj');
+            fs.mkdirSync(schemaDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(schemaDir, 'vwConversations.view.generated.sql'),
+                `CREATE VIEW [__mj].[vwConversations] AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                'utf8'
+            );
+
+            const viewFilter = new RowLevelSecurityFilterInfo({
+                ID: FILTER_ID,
+                Name: 'View Filter With Base Col',
+                FilterText: "[UserID] = '{{UserID}}' OR [User] = '{{UserEmail}}'",
+            });
+            const viewConvEntity = makeEntity({
+                ID: CONV_ID,
+                Name: 'MJ: Conversations',
+                SchemaName: '__mj',
+                BaseTable: 'Conversation',
+                BaseView: 'vwConversations',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                    { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
+                ],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: CONV_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        ReadRLSFilterID: FILTER_ID,
+                    }),
+                ],
+            });
+            const mockProvider = {
+                Entities: [viewConvEntity],
+                RowLevelSecurityFilters: [viewFilter],
+                GetEntityObject: vi.fn(),
+            } as unknown as IMetadataProvider;
+
+            const executedBatches: string[] = [];
+            const mockConn = {
+                beginTransaction: vi.fn(async () => ({
+                    query: vi.fn(async (sql: string) => {
+                        executedBatches.push(sql);
+                        return { recordset: [] };
+                    }),
+                    commit: vi.fn(async () => undefined),
+                    rollback: vi.fn(async () => undefined),
+                })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('USER_NAME()')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
+            } as unknown as CodeGenConnection;
+
+            const result = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive', classifyFilters: false },
+                tmpDir,
+                mockConn
+            );
+            expect(result.Success).toBe(true);
+            expect(result.PoliciesApplied).toEqual(['MJ: Conversations']);
+            // Ensure NO batch combines CREATE OR ALTER VIEW with IF NOT EXISTS index creation
+            for (const batch of executedBatches) {
+                if (/CREATE\s+OR\s+ALTER\s+VIEW/i.test(batch)) {
+                    expect(batch).not.toMatch(/IF\s+NOT\s+EXISTS/i);
+                }
+            }
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

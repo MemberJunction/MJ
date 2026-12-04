@@ -1719,5 +1719,97 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Links"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcripts: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcripts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcripts&Name=HostRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcripts"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcript Segments: SpeakerRecordID pairs with SpeakerEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcript Segments"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SpeakerEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcript Segments&Name=SpeakerRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcript Segments"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Sessions: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=HostRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Session Participants: ParticipantRecordID pairs with ParticipantEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Session Participants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "ParticipantEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants&Name=ParticipantRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants"
+    }
   }
 ]
