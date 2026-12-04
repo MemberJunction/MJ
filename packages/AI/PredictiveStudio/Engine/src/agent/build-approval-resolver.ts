@@ -37,6 +37,7 @@ import { JsonParse, type BuildApproval, type BuildApprovalPermissionEntity, type
 
 import { PreSaveHookRegistration } from '../registry/pre-save-hook-registration';
 import { BuildApprovalClaims } from './build-approval-claims';
+import { ChatPlanAnswer } from './chat-plan-answer';
 import { PlanApprovalAnswer } from './plan-approval-answer';
 import type { AgentBuildApprovalRefusal } from './control-path';
 
@@ -68,9 +69,9 @@ let registered = false;
 /** The approval rule (D-090 rules 1–5 and consumption), as statics. */
 export class BuildApprovalResolver {
   /** The orchestrator agent whose Plan-step requests the rule reads (and the hook guards). */
-  public static readonly ORCHESTRATOR_AGENT_NAME = 'Model Development Agent';
+  public static readonly ORCHESTRATOR_AGENT_NAME = ChatPlanAnswer.ORCHESTRATOR_AGENT_NAME;
   /** The run step `BaseAgent.executePlanStep` writes for a presented plan. */
-  public static readonly PLAN_STEP_NAME = 'Plan Presented for Approval';
+  public static readonly PLAN_STEP_NAME = ChatPlanAnswer.PLAN_STEP_NAME;
   /** The global mark of the answering-save hook. */
   public static readonly HookMark: symbol = Symbol.for('@memberjunction/predictive-studio:agent-request-answer-guard');
   /** The entities a responder must be able to create rows of (D-090 rule 4). */
@@ -221,7 +222,7 @@ export class BuildApprovalResolver {
     if (editedPlan === null) return null;
     const stepInput = BuildApprovalResolver.jsonObject(step?.InputData ?? null);
     const presentedText = stepInput ? JsonParse.JsonString(stepInput, 'plan') : null;
-    return BuildApprovalResolver.sameText(editedPlan, presentedText) ? null : { kind: 'plan-edited', requestId };
+    return ChatPlanAnswer.SameText(editedPlan, presentedText) ? null : { kind: 'plan-edited', requestId };
   }
 
   /** Consumption: the ID of the request's claim, or null when it is unclaimed. */
@@ -317,9 +318,4 @@ export class BuildApprovalResolver {
     return parsed.Ok && JsonParse.IsJsonObject(parsed.Value) ? parsed.Value : null;
   }
 
-  /** Two plan texts are the same when they differ only in line endings and surrounding whitespace. */
-  private static sameText(a: string, b: string | null): boolean {
-    const norm = (s: string): string => s.replace(/\r\n/g, '\n').trim();
-    return b !== null && norm(a) === norm(b);
-  }
 }
