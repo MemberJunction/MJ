@@ -60,7 +60,18 @@ BEGIN
 
     IF OLD."AnchorType" = 'Field' THEN
         v_caller_uid := LOWER(COALESCE(current_setting('mj.user_id', true), ''));
-        IF LOWER(COALESCE(OLD."UserID"::text, '')) <> v_caller_uid THEN
+        IF (
+            v_caller_uid <> ''
+            OR EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_policy p
+                JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = '__mj'
+                  AND c.relname = 'Conversation'
+                  AND p.polname LIKE 'pol_rls_%'
+            )
+        ) AND LOWER(COALESCE(OLD."UserID"::text, '')) <> v_caller_uid THEN
             IF NEW."Name" IS DISTINCT FROM OLD."Name"
                OR NEW."Description" IS DISTINCT FROM OLD."Description"
                OR NEW."ExternalID" IS DISTINCT FROM OLD."ExternalID"
@@ -513,3 +524,26 @@ CREATE TRIGGER "trgNotetakerNote_ImmutableOwnership"
 BEFORE UPDATE ON __mj."NotetakerNote"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgNotetakerNote_ImmutableOwnership_func"();
+
+-- Revoke PUBLIC EXECUTE on any pre-existing RLS SECURITY DEFINER helpers immediately on upgrade
+-- (pairs with RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl' in ReconcileRLSEnforcement).
+DO $mj_rls_revoke$
+DECLARE
+    fn_rec RECORD;
+BEGIN
+    FOR fn_rec IN
+        SELECT n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS args
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname LIKE 'fn_rls_%_check'
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL ON FUNCTION %I.%I(%s) FROM PUBLIC',
+            fn_rec.nspname,
+            fn_rec.proname,
+            fn_rec.args
+        );
+    END LOOP;
+END;
+$mj_rls_revoke$;

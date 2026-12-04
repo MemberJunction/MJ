@@ -32,11 +32,11 @@ BEGIN
         SELECT 1
         FROM inserted i
         INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
-           OR NOT ((i.[TypeID] = d.[TypeID]) OR (i.[TypeID] IS NULL AND d.[TypeID] IS NULL))
-           OR NOT ((i.[AnchorType] = d.[AnchorType]) OR (i.[AnchorType] IS NULL AND d.[AnchorType] IS NULL))
-           OR NOT ((i.[LinkedEntityID] = d.[LinkedEntityID]) OR (i.[LinkedEntityID] IS NULL AND d.[LinkedEntityID] IS NULL))
-           OR NOT ((i.[LinkedRecordID] = d.[LinkedRecordID]) OR (i.[LinkedRecordID] IS NULL AND d.[LinkedRecordID] IS NULL))
+        WHERE (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
+           OR (i.[TypeID] <> d.[TypeID] OR (i.[TypeID] IS NULL AND d.[TypeID] IS NOT NULL) OR (i.[TypeID] IS NOT NULL AND d.[TypeID] IS NULL))
+           OR (i.[AnchorType] <> d.[AnchorType] OR (i.[AnchorType] IS NULL AND d.[AnchorType] IS NOT NULL) OR (i.[AnchorType] IS NOT NULL AND d.[AnchorType] IS NULL))
+           OR (i.[LinkedEntityID] <> d.[LinkedEntityID] OR (i.[LinkedEntityID] IS NULL AND d.[LinkedEntityID] IS NOT NULL) OR (i.[LinkedEntityID] IS NOT NULL AND d.[LinkedEntityID] IS NULL))
+           OR (i.[LinkedRecordID] <> d.[LinkedRecordID] OR (i.[LinkedRecordID] IS NULL AND d.[LinkedRecordID] IS NOT NULL) OR (i.[LinkedRecordID] IS NOT NULL AND d.[LinkedRecordID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or anchor columns on Conversation cannot be modified.', 1;
@@ -49,28 +49,29 @@ BEGIN
         FROM inserted i
         INNER JOIN deleted d ON i.[ID] = d.[ID]
         WHERE d.[AnchorType] = N'Field'
+          AND (@callerUserId <> N'' OR EXISTS (SELECT 1 FROM sys.security_policies WHERE name = N'sp_rls_conversation' AND is_enabled = 1))
           AND LOWER(CONVERT(NVARCHAR(36), d.[UserID])) <> @callerUserId
           AND (
-              NOT ((i.[Name] = d.[Name]) OR (i.[Name] IS NULL AND d.[Name] IS NULL))
-              OR NOT ((i.[Description] = d.[Description]) OR (i.[Description] IS NULL AND d.[Description] IS NULL))
-              OR NOT ((i.[ExternalID] = d.[ExternalID]) OR (i.[ExternalID] IS NULL AND d.[ExternalID] IS NULL))
-              OR NOT ((i.[IsArchived] = d.[IsArchived]) OR (i.[IsArchived] IS NULL AND d.[IsArchived] IS NULL))
-              OR NOT ((i.[IsPinned] = d.[IsPinned]) OR (i.[IsPinned] IS NULL AND d.[IsPinned] IS NULL))
-              OR NOT ((i.[ProjectID] = d.[ProjectID]) OR (i.[ProjectID] IS NULL AND d.[ProjectID] IS NULL))
-              OR NOT ((i.[ParentID] = d.[ParentID]) OR (i.[ParentID] IS NULL AND d.[ParentID] IS NULL))
-              OR NOT ((i.[EnvironmentID] = d.[EnvironmentID]) OR (i.[EnvironmentID] IS NULL AND d.[EnvironmentID] IS NULL))
-              OR NOT ((i.[DataContextID] = d.[DataContextID]) OR (i.[DataContextID] IS NULL AND d.[DataContextID] IS NULL))
-              OR NOT ((i.[ApplicationScope] = d.[ApplicationScope]) OR (i.[ApplicationScope] IS NULL AND d.[ApplicationScope] IS NULL))
-              OR NOT ((i.[ApplicationID] = d.[ApplicationID]) OR (i.[ApplicationID] IS NULL AND d.[ApplicationID] IS NULL))
-              OR NOT ((i.[DefaultAgentID] = d.[DefaultAgentID]) OR (i.[DefaultAgentID] IS NULL AND d.[DefaultAgentID] IS NULL))
-              OR NOT ((i.[AdditionalData] = d.[AdditionalData]) OR (i.[AdditionalData] IS NULL AND d.[AdditionalData] IS NULL))
-              OR NOT ((i.[RecordingFileID] = d.[RecordingFileID]) OR (i.[RecordingFileID] IS NULL AND d.[RecordingFileID] IS NULL))
-              OR NOT ((i.[EgressID] = d.[EgressID]) OR (i.[EgressID] IS NULL AND d.[EgressID] IS NULL))
-              OR NOT ((i.[VisitorKey] = d.[VisitorKey]) OR (i.[VisitorKey] IS NULL AND d.[VisitorKey] IS NULL))
-              OR NOT ((i.[LastConversationID] = d.[LastConversationID]) OR (i.[LastConversationID] IS NULL AND d.[LastConversationID] IS NULL))
-              OR NOT ((i.[AnchorKey] = d.[AnchorKey]) OR (i.[AnchorKey] IS NULL AND d.[AnchorKey] IS NULL))
-              OR NOT ((i.[AnchorMetadata] = d.[AnchorMetadata]) OR (i.[AnchorMetadata] IS NULL AND d.[AnchorMetadata] IS NULL))
-              OR NOT ((i.[TestRunID] = d.[TestRunID]) OR (i.[TestRunID] IS NULL AND d.[TestRunID] IS NULL))
+              (i.[Name] <> d.[Name] OR (i.[Name] IS NULL AND d.[Name] IS NOT NULL) OR (i.[Name] IS NOT NULL AND d.[Name] IS NULL))
+              OR (i.[Description] <> d.[Description] OR (i.[Description] IS NULL AND d.[Description] IS NOT NULL) OR (i.[Description] IS NOT NULL AND d.[Description] IS NULL))
+              OR (i.[ExternalID] <> d.[ExternalID] OR (i.[ExternalID] IS NULL AND d.[ExternalID] IS NOT NULL) OR (i.[ExternalID] IS NOT NULL AND d.[ExternalID] IS NULL))
+              OR (i.[IsArchived] <> d.[IsArchived] OR (i.[IsArchived] IS NULL AND d.[IsArchived] IS NOT NULL) OR (i.[IsArchived] IS NOT NULL AND d.[IsArchived] IS NULL))
+              OR (i.[IsPinned] <> d.[IsPinned] OR (i.[IsPinned] IS NULL AND d.[IsPinned] IS NOT NULL) OR (i.[IsPinned] IS NOT NULL AND d.[IsPinned] IS NULL))
+              OR (i.[ProjectID] <> d.[ProjectID] OR (i.[ProjectID] IS NULL AND d.[ProjectID] IS NOT NULL) OR (i.[ProjectID] IS NOT NULL AND d.[ProjectID] IS NULL))
+              OR (i.[ParentID] <> d.[ParentID] OR (i.[ParentID] IS NULL AND d.[ParentID] IS NOT NULL) OR (i.[ParentID] IS NOT NULL AND d.[ParentID] IS NULL))
+              OR (i.[EnvironmentID] <> d.[EnvironmentID] OR (i.[EnvironmentID] IS NULL AND d.[EnvironmentID] IS NOT NULL) OR (i.[EnvironmentID] IS NOT NULL AND d.[EnvironmentID] IS NULL))
+              OR (i.[DataContextID] <> d.[DataContextID] OR (i.[DataContextID] IS NULL AND d.[DataContextID] IS NOT NULL) OR (i.[DataContextID] IS NOT NULL AND d.[DataContextID] IS NULL))
+              OR (i.[ApplicationScope] <> d.[ApplicationScope] OR (i.[ApplicationScope] IS NULL AND d.[ApplicationScope] IS NOT NULL) OR (i.[ApplicationScope] IS NOT NULL AND d.[ApplicationScope] IS NULL))
+              OR (i.[ApplicationID] <> d.[ApplicationID] OR (i.[ApplicationID] IS NULL AND d.[ApplicationID] IS NOT NULL) OR (i.[ApplicationID] IS NOT NULL AND d.[ApplicationID] IS NULL))
+              OR (i.[DefaultAgentID] <> d.[DefaultAgentID] OR (i.[DefaultAgentID] IS NULL AND d.[DefaultAgentID] IS NOT NULL) OR (i.[DefaultAgentID] IS NOT NULL AND d.[DefaultAgentID] IS NULL))
+              OR (i.[AdditionalData] <> d.[AdditionalData] OR (i.[AdditionalData] IS NULL AND d.[AdditionalData] IS NOT NULL) OR (i.[AdditionalData] IS NOT NULL AND d.[AdditionalData] IS NULL))
+              OR (i.[RecordingFileID] <> d.[RecordingFileID] OR (i.[RecordingFileID] IS NULL AND d.[RecordingFileID] IS NOT NULL) OR (i.[RecordingFileID] IS NOT NULL AND d.[RecordingFileID] IS NULL))
+              OR (i.[EgressID] <> d.[EgressID] OR (i.[EgressID] IS NULL AND d.[EgressID] IS NOT NULL) OR (i.[EgressID] IS NOT NULL AND d.[EgressID] IS NULL))
+              OR (i.[VisitorKey] <> d.[VisitorKey] OR (i.[VisitorKey] IS NULL AND d.[VisitorKey] IS NOT NULL) OR (i.[VisitorKey] IS NOT NULL AND d.[VisitorKey] IS NULL))
+              OR (i.[LastConversationID] <> d.[LastConversationID] OR (i.[LastConversationID] IS NULL AND d.[LastConversationID] IS NOT NULL) OR (i.[LastConversationID] IS NOT NULL AND d.[LastConversationID] IS NULL))
+              OR (i.[AnchorKey] <> d.[AnchorKey] OR (i.[AnchorKey] IS NULL AND d.[AnchorKey] IS NOT NULL) OR (i.[AnchorKey] IS NOT NULL AND d.[AnchorKey] IS NULL))
+              OR (i.[AnchorMetadata] <> d.[AnchorMetadata] OR (i.[AnchorMetadata] IS NULL AND d.[AnchorMetadata] IS NOT NULL) OR (i.[AnchorMetadata] IS NOT NULL AND d.[AnchorMetadata] IS NULL))
+              OR (i.[TestRunID] <> d.[TestRunID] OR (i.[TestRunID] IS NULL AND d.[TestRunID] IS NOT NULL) OR (i.[TestRunID] IS NOT NULL AND d.[TestRunID] IS NULL))
           )
     )
     BEGIN
@@ -96,8 +97,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationID] = d.[ConversationID]) OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NULL))
-           OR NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[ConversationID] <> d.[ConversationID] OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NOT NULL) OR (i.[ConversationID] IS NOT NULL AND d.[ConversationID] IS NULL))
+           OR (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on ConversationDetail cannot be modified.', 1;
@@ -122,8 +123,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationID] = d.[ConversationID]) OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NULL))
-           OR NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[ConversationID] <> d.[ConversationID] OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NOT NULL) OR (i.[ConversationID] IS NOT NULL AND d.[ConversationID] IS NULL))
+           OR (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on ConversationBranch cannot be modified.', 1;
@@ -148,7 +149,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationID] = d.[ConversationID]) OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NULL))
+        WHERE (i.[ConversationID] <> d.[ConversationID] OR (i.[ConversationID] IS NULL AND d.[ConversationID] IS NOT NULL) OR (i.[ConversationID] IS NOT NULL AND d.[ConversationID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column ConversationID on ConversationArtifact cannot be modified.', 1;
@@ -173,7 +174,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationDetailID] = d.[ConversationDetailID]) OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NULL))
+        WHERE (i.[ConversationDetailID] <> d.[ConversationDetailID] OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NOT NULL) OR (i.[ConversationDetailID] IS NOT NULL AND d.[ConversationDetailID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column ConversationDetailID on ConversationDetailAttachment cannot be modified.', 1;
@@ -198,7 +199,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationDetailID] = d.[ConversationDetailID]) OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NULL))
+        WHERE (i.[ConversationDetailID] <> d.[ConversationDetailID] OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NOT NULL) OR (i.[ConversationDetailID] IS NOT NULL AND d.[ConversationDetailID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column ConversationDetailID on ConversationDetailArtifact cannot be modified.', 1;
@@ -223,8 +224,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[ConversationDetailID] = d.[ConversationDetailID]) OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NULL))
-           OR NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[ConversationDetailID] <> d.[ConversationDetailID] OR (i.[ConversationDetailID] IS NULL AND d.[ConversationDetailID] IS NOT NULL) OR (i.[ConversationDetailID] IS NOT NULL AND d.[ConversationDetailID] IS NULL))
+           OR (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on ConversationDetailRating cannot be modified.', 1;
@@ -249,8 +250,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
-           OR (d.[ConversationID] IS NOT NULL AND NOT (i.[ConversationID] = d.[ConversationID]))
+        WHERE (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
+           OR (d.[ConversationID] IS NOT NULL AND (i.[ConversationID] IS NULL OR i.[ConversationID] <> d.[ConversationID]))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on AIAgentRun cannot be modified.', 1;
@@ -275,7 +276,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[AgentRunID] = d.[AgentRunID]) OR (i.[AgentRunID] IS NULL AND d.[AgentRunID] IS NULL))
+        WHERE (i.[AgentRunID] <> d.[AgentRunID] OR (i.[AgentRunID] IS NULL AND d.[AgentRunID] IS NOT NULL) OR (i.[AgentRunID] IS NOT NULL AND d.[AgentRunID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column AgentRunID on AIAgentRunStep cannot be modified.', 1;
@@ -300,7 +301,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership column UserID on AIPromptRun cannot be modified.', 1;
@@ -325,8 +326,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[AgentChannelID] = d.[AgentChannelID]) OR (i.[AgentChannelID] IS NULL AND d.[AgentChannelID] IS NULL))
-           OR NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[AgentChannelID] <> d.[AgentChannelID] OR (i.[AgentChannelID] IS NULL AND d.[AgentChannelID] IS NOT NULL) OR (i.[AgentChannelID] IS NOT NULL AND d.[AgentChannelID] IS NULL))
+           OR (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on AgentChannelParticipant cannot be modified.', 1;
@@ -351,7 +352,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[OwnerUserID] = d.[OwnerUserID]) OR (i.[OwnerUserID] IS NULL AND d.[OwnerUserID] IS NULL))
+        WHERE (i.[OwnerUserID] <> d.[OwnerUserID] OR (i.[OwnerUserID] IS NULL AND d.[OwnerUserID] IS NOT NULL) OR (i.[OwnerUserID] IS NOT NULL AND d.[OwnerUserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership column OwnerUserID on Transcript cannot be modified.', 1;
@@ -376,7 +377,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[TranscriptID] = d.[TranscriptID]) OR (i.[TranscriptID] IS NULL AND d.[TranscriptID] IS NULL))
+        WHERE (i.[TranscriptID] <> d.[TranscriptID] OR (i.[TranscriptID] IS NULL AND d.[TranscriptID] IS NOT NULL) OR (i.[TranscriptID] IS NOT NULL AND d.[TranscriptID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column TranscriptID on TranscriptionRun cannot be modified.', 1;
@@ -401,8 +402,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[TranscriptID] = d.[TranscriptID]) OR (i.[TranscriptID] IS NULL AND d.[TranscriptID] IS NULL))
-           OR NOT ((i.[TranscriptionRunID] = d.[TranscriptionRunID]) OR (i.[TranscriptionRunID] IS NULL AND d.[TranscriptionRunID] IS NULL))
+        WHERE (i.[TranscriptID] <> d.[TranscriptID] OR (i.[TranscriptID] IS NULL AND d.[TranscriptID] IS NOT NULL) OR (i.[TranscriptID] IS NOT NULL AND d.[TranscriptID] IS NULL))
+           OR (i.[TranscriptionRunID] <> d.[TranscriptionRunID] OR (i.[TranscriptionRunID] IS NULL AND d.[TranscriptionRunID] IS NOT NULL) OR (i.[TranscriptionRunID] IS NOT NULL AND d.[TranscriptionRunID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent columns on TranscriptSegment cannot be modified.', 1;
@@ -427,8 +428,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[OwnerUserID] = d.[OwnerUserID]) OR (i.[OwnerUserID] IS NULL AND d.[OwnerUserID] IS NULL))
-           OR (d.[TranscriptID] IS NOT NULL AND NOT (i.[TranscriptID] = d.[TranscriptID]))
+        WHERE (i.[OwnerUserID] <> d.[OwnerUserID] OR (i.[OwnerUserID] IS NULL AND d.[OwnerUserID] IS NOT NULL) OR (i.[OwnerUserID] IS NOT NULL AND d.[OwnerUserID] IS NULL))
+           OR (d.[TranscriptID] IS NOT NULL AND (i.[TranscriptID] IS NULL OR i.[TranscriptID] <> d.[TranscriptID]))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or transcript binding on NotetakerSession cannot be modified.', 1;
@@ -453,8 +454,8 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[NotetakerSessionID] = d.[NotetakerSessionID]) OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NULL))
-           OR NOT ((i.[UserID] = d.[UserID]) OR (i.[UserID] IS NULL AND d.[UserID] IS NULL))
+        WHERE (i.[NotetakerSessionID] <> d.[NotetakerSessionID] OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NOT NULL) OR (i.[NotetakerSessionID] IS NOT NULL AND d.[NotetakerSessionID] IS NULL))
+           OR (i.[UserID] <> d.[UserID] OR (i.[UserID] IS NULL AND d.[UserID] IS NOT NULL) OR (i.[UserID] IS NOT NULL AND d.[UserID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable ownership or parent columns on NotetakerSessionParticipant cannot be modified.', 1;
@@ -479,7 +480,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[NotetakerSessionID] = d.[NotetakerSessionID]) OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NULL))
+        WHERE (i.[NotetakerSessionID] <> d.[NotetakerSessionID] OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NOT NULL) OR (i.[NotetakerSessionID] IS NOT NULL AND d.[NotetakerSessionID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column NotetakerSessionID on NotetakerRecordingShard cannot be modified.', 1;
@@ -504,7 +505,7 @@ BEGIN
 
     IF EXISTS (
         SELECT 1 FROM inserted i INNER JOIN deleted d ON i.[ID] = d.[ID]
-        WHERE NOT ((i.[NotetakerSessionID] = d.[NotetakerSessionID]) OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NULL))
+        WHERE (i.[NotetakerSessionID] <> d.[NotetakerSessionID] OR (i.[NotetakerSessionID] IS NULL AND d.[NotetakerSessionID] IS NOT NULL) OR (i.[NotetakerSessionID] IS NOT NULL AND d.[NotetakerSessionID] IS NULL))
     )
     BEGIN
         THROW 51002, N'Immutable parent column NotetakerSessionID on NotetakerNote cannot be modified.', 1;

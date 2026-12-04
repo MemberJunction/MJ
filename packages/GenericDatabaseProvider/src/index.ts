@@ -31,6 +31,7 @@ export {
     SENSITIVE_RLS_ENTITY_NAMES,
     RLS_RULE_HASH_MARKER_PREFIX,
     RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_FORMAT_VERSION,
     SanitizeSQLBlockComment,
     SanitizeSQLLineComment,
     ExtractRLSRuleHashFromSQL,

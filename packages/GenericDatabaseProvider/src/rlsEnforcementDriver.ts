@@ -180,7 +180,13 @@ export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
  */
 export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
 
-const RLS_RULE_HASH_FORMAT_VERSION = 'v3-integrity-digests';
+/**
+ * Format version salt mixed into {@link ComputeRLSEntityRuleHash}. Bump whenever generated RLS
+ * DDL changes security semantics without changing the underlying metadata rules (for example,
+ * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
+ * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
+ */
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,

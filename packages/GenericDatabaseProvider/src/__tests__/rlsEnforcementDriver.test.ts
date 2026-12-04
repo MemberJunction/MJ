@@ -10,9 +10,11 @@ import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
     CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
     EvaluateRLSEntityRollout,
     FindDependentViewsForEntity,
     GenerateEntityRLSEnforcementPlan,
+    RLS_RULE_HASH_FORMAT_VERSION,
     SanitizeSQLBlockComment,
     SanitizeSQLLineComment,
     ValidateRLSRolloutAtStartup,
@@ -792,5 +794,44 @@ describe('Generic RLS Enforcement Orchestrator', () => {
             // Nested/constructed breakout patterns must also converge to fixed point
             expect(fn('/*/ *//* $$$ $a$$b$')).not.toMatch(/\/\*|\*\/|--|\$[A-Za-z0-9_]*\$/);
         }
+    });
+
+    it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening', () => {
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v4-helper-acl');
+        const convEntity = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Own Conversations',
+            FilterText: "UserID = '{{UserID}}'",
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: convEntity.ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: filter.ID,
+        });
+        const catalog = BuildRLSFilterCatalogFromMetadata([convEntity]);
+        const rules = CompileRLSEntityEnforcementRules(
+            convEntity,
+            [perm],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'postgresql',
+            [convEntity]
+        );
+        const hash = ComputeRLSEntityRuleHash(rules);
+        expect(hash).toMatch(/^[a-f0-9]{16,}$/);
+        // Deterministic on repeat calls
+        expect(ComputeRLSEntityRuleHash(rules)).toBe(hash);
     });
 });

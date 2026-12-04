@@ -883,7 +883,7 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
                 if (sql.includes('sys.sql_modules') && sql.includes('vwConversations')) {
                     return {
                         recordset: [{
-                            def: `CREATE VIEW [__mj].[vwConversations] AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                            def: `/* View header comment mentioning AS keyword */\nCREATE VIEW [__mj].[vwConversations] WITH SCHEMABINDING AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
                         }],
                     };
                 }
