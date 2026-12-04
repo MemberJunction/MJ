@@ -36,7 +36,7 @@
  * If the entity is ALREADY FLS-enabled (a real administrator configured it), the fixture
  * refuses to mutate and the bundle skips-as-pass with a loud note.
  */
-import { RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey } from '@memberjunction/core';
+import { RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey, BaseEntity } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, RunViewParams, EntityFieldInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
@@ -993,6 +993,116 @@ export async function CheckFls21_RefreshCostVisibility(ctx: IntegrationCheckCont
     Assert(second < 60_000, `a full metadata refresh took ${second.toFixed(0)}ms — over the 60s sanity ceiling, something is structurally wrong`);
 }
 
+/**
+ * FLS25 — related rows loaded with a record get the same column narrowing as the record. The
+ * reader (denied Email) loads a Company with its Employees relationship; every related Employee
+ * row must come back without Email, and an unrestricted load of the same relationship keeps it.
+ * The provider Load is called directly: the reader has no read on Companies, and the parent row's
+ * own entity check is not what this check is about.
+ */
+export async function CheckFls25_RelatedRowsNarrowed(ctx: IntegrationCheckContext): Promise<void> {
+    if (!skipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS25')) return;
+    const fx = ctx.FlsFixture!;
+    const company = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Companies', ctx.User);
+    const relationship = company.EntityInfo.RelatedEntities.find(r =>
+        r.RelatedEntity === SEEDED_FLS_ENTITY && r.RelatedEntityJoinField.trim().toLowerCase() === 'companyid');
+    if (!relationship) {
+        console.warn(`  ⚠ fls-enforcement.FLS25 SKIPPED — 'MJ: Companies' has no relationship to '${SEEDED_FLS_ENTITY}' on CompanyID in this database.`);
+        return;
+    }
+    const key = new CompositeKey([{ FieldName: company.EntityInfo.FirstPrimaryKey.Name, Value: fx.CompanyID! }]);
+
+    const load = async (user: UserInfo): Promise<Record<string, unknown>[]> => {
+        const row = await company.ProviderToUse.Load(company, key, [relationship!.RelatedEntity], user) as Record<string, unknown> | null;
+        Assert(row != null, 'the fixture company must load');
+        const related = row![relationship!.RelatedEntity];
+        return Array.isArray(related) ? related as Record<string, unknown>[] : [];
+    };
+
+    const asReader = await load(fx.Reader!);
+    Assert(asReader.some(r => UUIDsEqual(String(r['ID']), fx.FixtureEmployeeID!)), 'the reader must get the fixture employee among the related rows');
+    for (const row of asReader) {
+        Assert(!(FLS_READER_DENIED_FIELD in row), `a related row loaded for the reader must not carry ${FLS_READER_DENIED_FIELD}`);
+    }
+    const asSystem = await load(ctx.User);
+    Assert(asSystem.length > 0 && FLS_READER_DENIED_FIELD in asSystem[0], `an unrestricted load must still return ${FLS_READER_DENIED_FIELD} on related rows`);
+}
+
+/**
+ * FLS26 — a duplicate-key error does not return a denied value. A unique index over
+ * (FirstName, Title), filtered to two probe rows that share a Title: multi (read-denied on Title)
+ * changes one row's FirstName to the other's, the database reports the duplicate key, and the
+ * message multi gets names the index but not the stored Title.
+ */
+export async function CheckFls26_ConstraintErrorRedacted(ctx: IntegrationCheckContext): Promise<void> {
+    if (!skipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS26')) return;
+    const fx = ctx.FlsFixture!;
+    const schema = schemaOf(ctx);
+    const stamp = Date.now();
+    const secretTitle = `UQ-Probe-Title-${stamp}`;
+    const indexName = `IX_IT_FLS_UQProbe_${stamp}`;
+    const probeLastName = 'UQ probe (mj-integration-test)';
+
+    const seed = async (firstName: string): Promise<string> => {
+        const rows = await q<{ ID: string }>(ctx,
+            `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID ` +
+            `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}')`);
+        fx.CreatedEmployeeIds.push(rows[0].ID);
+        return rows[0].ID;
+    };
+    const idA = await seed('UQProbeA');
+    await seed('UQProbeB');
+    await q(ctx, `CREATE UNIQUE INDEX [${indexName}] ON [${schema}].Employee (FirstName, Title) WHERE LastName = '${probeLastName}'`);
+    try {
+        const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, fx.Multi!);
+        Assert(await emp.Load(idA), 'multi must be able to load the probe employee');
+        emp.FirstName = 'UQProbeB';
+        Assert(!(await emp.Save()), 'the save must fail on the unique index');
+        const message = emp.LatestResult?.Message ?? '';
+        Assert(message.includes(indexName), `the failure must come from the probe index (got: ${message})`);
+        Assert(!message.includes(secretTitle), `the error returned to a caller denied ${FLS_DENY_READ_FIELD} must not contain its stored value (got: ${message})`);
+    } finally {
+        await q(ctx, `DROP INDEX [${indexName}] ON [${schema}].Employee`).catch(() => undefined);
+    }
+}
+
+/**
+ * FLS27 — turning field security on after rows were deleted out of band recreates them. Field
+ * security is turned off through the entity path, one permission row is deleted with raw SQL
+ * (this process's metadata still lists it), and turning it back on must write that row again
+ * instead of trusting metadata and leaving the field with no row. A tightened row survives.
+ */
+export async function CheckFls27_ReEnableAfterOutOfBandDelete(ctx: IntegrationCheckContext): Promise<void> {
+    if (!skipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS27')) return;
+    const fx = ctx.FlsFixture!;
+    const schema = schemaOf(ctx);
+    const entity = flsEntity(ctx);
+    const fieldId = fieldOf(entity, 'FirstName').ID;
+    const writerRole = fx.RoleIDs!.Writer;
+
+    const setFlag = async (on: boolean): Promise<void> => {
+        const ent = await ctx.Provider.GetEntityObject<MJEntityEntity>('MJ: Entities', ctx.User);
+        Assert(await ent.Load(entity.ID), `failed to load '${SEEDED_FLS_ENTITY}' entity record`);
+        ent.EnableFieldLevelSecurity = on;
+        Assert(await ent.Save(), `turning field security ${on ? 'on' : 'off'} must save: ${ent.LatestResult?.CompleteMessage ?? ''}`);
+    };
+    const rowCount = async (roleId: string, fId: string): Promise<number> => (await q<{ n: number }>(ctx,
+        `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${fId}' AND RoleID = '${roleId}'`))[0].n;
+
+    await setFlag(false);
+    await ctx.Provider.Refresh();
+    Assert(flsEntity(ctx).FieldByName('FirstName')!.FieldPermissions.some(p => UUIDsEqual(p.RoleID, writerRole)),
+        'precondition: metadata lists the Writer row for FirstName');
+    await q(ctx, `DELETE FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${fieldId}' AND RoleID = '${writerRole}'`);
+
+    await setFlag(true);
+    AssertEqual(await rowCount(writerRole, fieldId), 1, 'enabling must recreate the row deleted out of band');
+    const titleRule = await q<{ ReadAccess: string }>(ctx,
+        `SELECT ReadAccess FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${fieldOf(entity, FLS_DENY_READ_FIELD).ID}' AND RoleID = '${fx.RoleIDs!.Denier}'`);
+    AssertEqual(titleRule[0]?.ReadAccess, 'Deny', 'a tightened rule must survive re-enabling');
+    await ctx.Provider.Refresh();
+}
+
 /** The 'fls-enforcement' bundle (server transport). Order is load-bearing: FLS3 applies the tightenings. */
 export const FlsEnforcementChecks: NamedCheck[] = [
     { Id: 'fls-enforcement.FLS1', Name: 'FLS1: enabling field security via the real entity path succeeds; the snapshot covers (restrictable fields × read-holding roles) and never targets PKs or __mj_ columns', Fn: CheckFls1_EnableSnapshotShape },
@@ -1018,6 +1128,9 @@ export const FlsEnforcementChecks: NamedCheck[] = [
     { Id: 'fls-enforcement.FLS22', Name: 'FLS22: the Record Changes payload is projected against the entity each row is ABOUT — denied keys dropped from ChangesJSON/FullRecordJSON, ChangesDescription withheld, and an unrestricted caller still gets everything', Fn: CheckFls22_RecordChangePayloadProjected },
     { Id: 'fls-enforcement.FLS23', Name: 'FLS23: the Record Changes projection holds on the SHARED cache slot — the reader is served from the writer-warmed slot and still gets a narrowed payload', Fn: CheckFls23_RecordChangeCacheSlotStillProjects },
     { Id: 'fls-enforcement.FLS24', Name: 'FLS24: a read-denied name field withholds the record name from the provider lookups and search enrichment, including after an unrestricted user looked it up', Fn: CheckFls24_RecordNameWithheldFromEveryLookup },
+    { Id: 'fls-enforcement.FLS25', Name: 'FLS25: related rows loaded with a record omit the columns the user may not read', Fn: CheckFls25_RelatedRowsNarrowed },
+    { Id: 'fls-enforcement.FLS26', Name: 'FLS26: a duplicate-key error returned to a caller denied a column of the unique index does not contain its stored value', Fn: CheckFls26_ConstraintErrorRedacted },
+    { Id: 'fls-enforcement.FLS27', Name: 'FLS27: turning field security on after an out-of-band delete recreates the deleted rule and keeps tightened ones', Fn: CheckFls27_ReEnableAfterOutOfBandDelete },
     { Id: 'fls-enforcement.FLS21', Name: 'FLS21: full-metadata-refresh cost is measured and recorded (the per-debounced-burst price of a permission change)', Fn: CheckFls21_RefreshCostVisibility }
 ];
 
