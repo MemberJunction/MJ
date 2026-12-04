@@ -47,7 +47,7 @@ let nextConnectionID = 0;
           <div class="bp-field bp-grow">
             <label class="bp-label" [for]="Id('AppID')">Microsoft App ID</label>
             <input #appIDInput class="mj-input bp-input bp-mono" type="text" autocomplete="off" spellcheck="false" [id]="Id('AppID')"
-              [(ngModel)]="Values.AppID" (ngModelChange)="OnConnectionInput()" [disabled]="Disabled"
+              [(ngModel)]="Values.AppID" (ngModelChange)="OnConnectionInput('AppID')" [disabled]="Disabled"
               [attr.aria-invalid]="FieldError('AppID') ? true : null" [attr.aria-describedby]="FieldError('AppID') ? Id('AppID') + '-error' : null" />
             @if (FieldError('AppID'); as error) { <span class="bp-error" [id]="Id('AppID') + '-error'">{{ error }}</span> }
           </div>
@@ -68,11 +68,11 @@ let nextConnectionID = 0;
               <div class="bp-row cn-field-row">
                 @if (item.Field === 'ClientSecret') {
                   <input #secretInput class="mj-input bp-input bp-grow" type="password" autocomplete="off" [id]="Id(item.Field)"
-                    [(ngModel)]="Values.ClientSecret" (ngModelChange)="OnConnectionInput()" [disabled]="Disabled"
+                    [(ngModel)]="Values.ClientSecret" (ngModelChange)="OnConnectionInput('ClientSecret')" [disabled]="Disabled"
                     [attr.aria-invalid]="FieldError(item.Field) ? true : null" [attr.aria-describedby]="SavedFieldDescribedBy(item.Field)" />
                 } @else {
                   <input #tenantInput class="mj-input bp-input bp-mono bp-grow" type="text" autocomplete="off" spellcheck="false" [id]="Id(item.Field)"
-                    [placeholder]="item.Placeholder" [(ngModel)]="Values.TenantID" (ngModelChange)="OnConnectionInput()" [disabled]="Disabled"
+                    [placeholder]="item.Placeholder" [(ngModel)]="Values.TenantID" (ngModelChange)="OnConnectionInput('TenantID')" [disabled]="Disabled"
                     [attr.aria-invalid]="FieldError(item.Field) ? true : null" [attr.aria-describedby]="SavedFieldDescribedBy(item.Field)" />
                 }
                 <button mjButton variant="flat" size="sm" [disabled]="Disabled" (click)="KeepSaved(item.Field)">Keep saved</button>
@@ -141,8 +141,8 @@ export class MessagingBotConnectionComponent extends BaseAngularComponent implem
     /** Starts with the secret field open and focused. */
     @Input() OpenSecret = false;
     @Input() Disabled = false;
-    /** Emits after each edit. */
-    @Output() ValuesChange = new EventEmitter<void>();
+    /** Emits the name of the edited field. */
+    @Output() ValuesChange = new EventEmitter<ConnectionField>();
 
     @ViewChild('appIDInput') private appIDInput?: ElementRef<HTMLInputElement>;
     @ViewChild('tenantInput') private tenantInput?: ElementRef<HTMLInputElement>;
@@ -187,9 +187,9 @@ export class MessagingBotConnectionComponent extends BaseAngularComponent implem
         return this.FieldError(field) ? `${hint} ${this.Id(field)}-error` : hint;
     }
 
-    public OnConnectionInput(): void {
+    public OnConnectionInput(field: ConnectionField): void {
         this.CheckResult = null;
-        this.ValuesChange.emit();
+        this.ValuesChange.emit(field);
         this.cdr.markForCheck();
     }
 
@@ -212,7 +212,7 @@ export class MessagingBotConnectionComponent extends BaseAngularComponent implem
             this.Values.ClientSecret = '';
         }
         this.Open = { ...this.Open, [field]: false };
-        this.OnConnectionInput();
+        this.OnConnectionInput(field);
     }
 
     /** Checks the login with the saved values and any typed values. */

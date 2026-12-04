@@ -77,6 +77,17 @@ export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | nu
     };
 }
 
+/** A bot name that no taken name matches (trimmed, case ignored). A taken name gets " 2", " 3", … until it is free. */
+export function FreeBotName(name: string, takenNames: Iterable<string>): string {
+    const base = name.trim();
+    const taken = new Set([...takenNames].map((taken) => taken.trim().toLowerCase()));
+    let candidate = base;
+    for (let suffix = 2; taken.has(candidate.toLowerCase()); suffix++) {
+        candidate = `${base} ${suffix}`;
+    }
+    return candidate;
+}
+
 /** The values of an existing bot. The tenant and secret stay empty, so the saved values are kept. */
 export function EditBotForm(bot: FormBot): MessagingBotFormValues {
     const settings = bot.AppSettingsObject ?? {};

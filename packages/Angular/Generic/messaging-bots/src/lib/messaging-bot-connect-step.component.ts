@@ -19,7 +19,7 @@ let nextConnectStepID = 0;
 
 /**
  * Step 2 of the publish panel: the Azure steps with the messaging endpoint, the App ID, tenant and
- * client secret fields, and a login check. Edits `Values` in place and emits `ValuesChange` after each edit.
+ * client secret fields, and a login check. Edits `Values` in place and emits `ValuesChange` with the field name after each edit.
  */
 @Component({
     selector: 'mj-messaging-bot-connect-step',
@@ -64,14 +64,14 @@ let nextConnectStepID = 0;
       <div class="bp-field">
         <label class="bp-label" [for]="Id('AppID')">Microsoft App ID</label>
         <input class="mj-input bp-input bp-mono" type="text" autocomplete="off" spellcheck="false" [id]="Id('AppID')"
-          [(ngModel)]="Values.AppID" (ngModelChange)="OnLoginInput()"
+          [(ngModel)]="Values.AppID" (ngModelChange)="OnLoginInput('AppID')"
           [attr.aria-invalid]="LoginError('AppID') ? true : null" [attr.aria-describedby]="LoginError('AppID') ? Id('AppID') + '-error' : null" />
         @if (LoginError('AppID'); as error) { <span class="bp-error" [id]="Id('AppID') + '-error'">{{ error }}</span> }
       </div>
       <div class="bp-field">
         <label class="bp-label" [for]="Id('TenantID')">Tenant ID</label>
         <input class="mj-input bp-input bp-mono" type="text" autocomplete="off" spellcheck="false" [id]="Id('TenantID')"
-          [(ngModel)]="Values.TenantID" (ngModelChange)="OnLoginInput()"
+          [(ngModel)]="Values.TenantID" (ngModelChange)="OnLoginInput('TenantID')"
           [attr.aria-invalid]="LoginError('TenantID') ? true : null" [attr.aria-describedby]="DescribedBy('TenantID')" />
         <span class="bp-hint" [id]="Id('TenantID') + '-hint'">{{ TenantHint }}</span>
         @if (LoginError('TenantID'); as error) { <span class="bp-error" [id]="Id('TenantID') + '-error'">{{ error }}</span> }
@@ -79,7 +79,7 @@ let nextConnectStepID = 0;
       <div class="bp-field">
         <label class="bp-label" [for]="Id('ClientSecret')">Client secret</label>
         <input class="mj-input bp-input" type="password" autocomplete="off" [id]="Id('ClientSecret')"
-          [(ngModel)]="Values.ClientSecret" (ngModelChange)="OnLoginInput()"
+          [(ngModel)]="Values.ClientSecret" (ngModelChange)="OnLoginInput('ClientSecret')"
           [attr.aria-invalid]="LoginError('ClientSecret') ? true : null" [attr.aria-describedby]="DescribedBy('ClientSecret')" />
         <span class="bp-hint" [id]="Id('ClientSecret') + '-hint'">Saved as an encrypted credential. MJ never shows it again.</span>
         @if (LoginError('ClientSecret'); as error) { <span class="bp-error" [id]="Id('ClientSecret') + '-error'">{{ error }}</span> }
@@ -134,8 +134,8 @@ export class MessagingBotConnectStepComponent extends BaseAngularComponent {
     @Input() TenantHint = '';
     /** Asks the parent to go back to the agent choice. */
     @Output() ChangeAgent = new EventEmitter<void>();
-    /** Emits after each edit. */
-    @Output() ValuesChange = new EventEmitter<void>();
+    /** Emits the name of the edited field. */
+    @Output() ValuesChange = new EventEmitter<LoginField>();
 
     public readonly AzureBotURL = AZURE_BOT_CREATE_URL;
     public Checking = false;
@@ -166,9 +166,9 @@ export class MessagingBotConnectStepComponent extends BaseAngularComponent {
         return this.LoginError(field) ? `${this.Id(field)}-error ${hint}` : hint;
     }
 
-    public OnLoginInput(): void {
+    public OnLoginInput(field: LoginField): void {
         this.CheckResult = null;
-        this.ValuesChange.emit();
+        this.ValuesChange.emit(field);
         this.cdr.markForCheck();
     }
 

@@ -24,7 +24,7 @@ import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.compo
 import { MessagingBotConnectStepComponent } from './messaging-bot-connect-step.component';
 import { MessagingBotInstallStepComponent } from './messaging-bot-install-step.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
-import { CheckBotForm, EndpointPreview, NewBotForm, ToSaveInput, type MessagingBotFormValues } from './messaging-bot-form';
+import { CheckBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, type MessagingBotFormValues } from './messaging-bot-form';
 import { CanContinue, FirstPublishStep, StepForField, type PublishChoice, type PublishStep } from './publish-steps';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 
@@ -85,6 +85,9 @@ let nextPanelID = 0;
           @if (LoadError; as error) {
             <mj-alert Variant="error" [Message]="error"></mj-alert>
           }
+          @if (Notice; as notice) {
+            <mj-alert Variant="warning" [Message]="notice"></mj-alert>
+          }
           @if (Setup && !Setup.TeamsEnabled) {
             <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
           }
@@ -105,7 +108,7 @@ let nextPanelID = 0;
                 @if (Values) {
                   <mj-messaging-bot-connect-step [Provider]="Provider" [Values]="Values" [Errors]="Errors" [Name]="ChosenName"
                     [View]="ChosenView" [MJIconSrc]="MJIconSrc" [EndpointURL]="EndpointURL" [TenantHint]="TenantHint"
-                    (ChangeAgent)="GoToStep(1)" (ValuesChange)="OnInput()"></mj-messaging-bot-connect-step>
+                    (ChangeAgent)="GoToStep(1)" (ValuesChange)="OnInput($event)"></mj-messaging-bot-connect-step>
                 }
               }
               @case (3) {
@@ -130,7 +133,7 @@ let nextPanelID = 0;
                   }
 
                   <mj-messaging-bot-app-fields [Values]="Values" [Errors]="Errors" [Disabled]="Saving"
-                    (ValuesChange)="OnInput()"></mj-messaging-bot-app-fields>
+                    (ValuesChange)="OnInput($event)"></mj-messaging-bot-app-fields>
 
                   <section class="bp-card bp-switch-row">
                     <div class="bp-grow">
@@ -184,9 +187,6 @@ let nextPanelID = 0;
 
     <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
       (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
-
-
-
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -200,8 +200,6 @@ let nextPanelID = 0;
       .pp-done .pp-bar { background: var(--mj-status-success); }
       .pp-current .pp-bar { background: var(--mj-brand-primary); }
       .pp-current .pp-step-label, .pp-done .pp-step-label { color: var(--mj-text-primary); }
-
-
 
       .pp-strong { font-weight: var(--mj-font-semibold); }
       .pp-preview { flex-direction: row; align-items: center; gap: var(--mj-space-3-5); }
@@ -266,6 +264,8 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     public AgentChoices: AgentChoice[] = [];
     public Loading = false;
     public LoadError: string | null = null;
+    /** A warning that does not stop the steps, such as a given agent that was not found. */
+    public Notice: string | null = null;
     public Saving = false;
     public SaveMessage: string | null = null;
     public SaveResult: MessagingBotsSaveOutput | null = null;
@@ -363,6 +363,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
 
     public OnChoice(choice: PublishChoice): void {
         this.Choice = choice;
+        this.Notice = null;
         this.cdr.markForCheck();
     }
 
@@ -393,7 +394,9 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         this.cdr.markForCheck();
     }
 
-    public OnInput(): void {
+    /** Clears the error of the edited field. */
+    public OnInput(field: string): void {
+        this.Errors = this.Errors.filter((error) => error.Field !== field);
         this.cdr.markForCheck();
     }
 
@@ -479,6 +482,8 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         this.SaveMessage = null;
         this.SaveResult = null;
         this.PreviewIconSrc = null;
+        this.Notice = null;
+        this.iconCounter++;
     }
 
     /** Loads the bots, the agents and the setup, then starts at the first step. A newer load wins. */
@@ -559,7 +564,9 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         this.Choice = { Kind: 'Agent', AgentID: agentID };
         this.applyChoice();
         if (!this.Values) {
-            this.LoadError = 'The agent was not found.';
+            this.Choice = null;
+            this.Step = 1;
+            this.Notice = 'The agent was not found. Choose an agent.';
         }
     }
 
@@ -572,12 +579,20 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         const tenant = this.Setup?.PublisherDetails?.DefaultTenantID;
         this.Errors = [];
         this.PreviewIconSrc = null;
-        if (choice.Kind === 'Main') {
-            this.Values = NewBotForm(null, tenant);
+        this.iconCounter++;
+        const agent = choice.Kind === 'Agent' ? this.agentEngine.Agents.find((item) => UUIDsEqual(item.ID, choice.AgentID)) : undefined;
+        if (choice.Kind === 'Agent' && !agent) {
+            this.Values = null;
             return;
         }
-        const agent = this.agentEngine.Agents.find((item) => UUIDsEqual(item.ID, choice.AgentID));
-        this.Values = agent ? NewBotForm({ ID: agent.ID, Name: agent.Name, Description: agent.Description }, tenant) : null;
+        const values = NewBotForm(agent ? { ID: agent.ID, Name: agent.Name, Description: agent.Description } : null, tenant);
+        values.Name = FreeBotName(values.Name, this.takenBotNames());
+        this.Values = values;
+    }
+
+    /** The names of the current Teams bots. */
+    private takenBotNames(): string[] {
+        return this.botEngine.Bots.filter((bot) => bot.Platform === 'Teams').map((bot) => bot.Name);
     }
 
     private sameChoice(choice: PublishChoice, values: MessagingBotFormValues): boolean {
@@ -590,16 +605,23 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         if (!choice || choice.Kind === 'Main' || this.PreviewIconSrc) {
             return;
         }
+        const agentID = choice.AgentID;
         const request = ++this.iconCounter;
         try {
-            const result = await new MessagingBotsGetIconOperation().Execute({ AgentID: choice.AgentID }, { provider: this.ProviderToUse });
-            if (request === this.iconCounter && result.Success && result.Output) {
+            const result = await new MessagingBotsGetIconOperation().Execute({ AgentID: agentID }, { provider: this.ProviderToUse });
+            if (request === this.iconCounter && this.isChosenAgent(agentID) && result.Success && result.Output) {
                 this.PreviewIconSrc = `data:image/png;base64,${result.Output.PngBase64}`;
             }
         } catch (error) {
             LogError('The agent icon could not be loaded.', null, error);
         }
         this.cdr.markForCheck();
+    }
+
+    /** True when the agent is the current choice. */
+    private isChosenAgent(agentID: string): boolean {
+        const choice = this.Choice;
+        return choice?.Kind === 'Agent' && UUIDsEqual(choice.AgentID, agentID);
     }
 
     /** Puts the server's errors at their fields and goes to the step of the first one. */

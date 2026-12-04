@@ -16,7 +16,7 @@ let nextFieldsID = 0;
 
 /**
  * The Teams app texts and scopes of a bot: short name, short description, full description and
- * where people can use the app. Edits `Values` in place and emits `ValuesChange` after each edit.
+ * where people can use the app. Edits `Values` in place and emits `ValuesChange` with the error field name after each edit.
  */
 @Component({
     selector: 'mj-messaging-bot-app-fields',
@@ -35,13 +35,13 @@ let nextFieldsID = 0;
         </span>
         @if (field.Name === 'FullDescription') {
           <textarea class="mj-textarea bp-input" rows="3" [id]="Id(field.Name)" [name]="field.Name"
-            [(ngModel)]="Values[field.Name]" (ngModelChange)="ValuesChange.emit()" [disabled]="Disabled"
+            [(ngModel)]="Values[field.Name]" (ngModelChange)="ValuesChange.emit('AppSettings.' + field.Name)" [disabled]="Disabled"
             [class.bp-changed]="IsChanged(field.Name)"
             [attr.aria-invalid]="FieldError(field.Name) ? true : null"
             [attr.aria-describedby]="DescribedBy(field.Name)"></textarea>
         } @else {
           <input class="mj-input bp-input" type="text" [id]="Id(field.Name)" [name]="field.Name"
-            [(ngModel)]="Values[field.Name]" (ngModelChange)="ValuesChange.emit()" [disabled]="Disabled"
+            [(ngModel)]="Values[field.Name]" (ngModelChange)="ValuesChange.emit('AppSettings.' + field.Name)" [disabled]="Disabled"
             [class.bp-changed]="IsChanged(field.Name)"
             [attr.aria-invalid]="FieldError(field.Name) ? true : null"
             [attr.aria-describedby]="DescribedBy(field.Name)" />
@@ -93,8 +93,8 @@ export class MessagingBotAppFieldsComponent {
     @Input() Initial: MessagingBotFormValues | null = null;
     @Input() Errors: readonly MessagingBotFieldError[] = [];
     @Input() Disabled = false;
-    /** Emits after each edit. */
-    @Output() ValuesChange = new EventEmitter<void>();
+    /** Emits the error field name of the edited field, for example `AppSettings.ShortName`. */
+    @Output() ValuesChange = new EventEmitter<string>();
 
     public readonly TextFields: readonly { Name: AppTextField; Label: string; Limit: number }[] = [
         { Name: 'ShortName', Label: 'Short name', Limit: TEAMS_APP_TEXT_LIMITS.ShortName },
@@ -147,6 +147,6 @@ export class MessagingBotAppFieldsComponent {
     public ToggleScope(scope: TeamsAppScope): void {
         const others = this.Values.Scopes.filter((value) => value !== scope);
         this.Values.Scopes = this.HasScope(scope) ? others : [...others, scope];
-        this.ValuesChange.emit();
+        this.ValuesChange.emit('AppSettings.Scopes');
     }
 }

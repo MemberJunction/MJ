@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { ChangedFieldCount, CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
+import { ChangedFieldCount, CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
@@ -100,5 +100,19 @@ describe('ChangedFieldCount', () => {
         expect(ChangedFieldCount(initial, { ...initial, ShortName: 'MJ 2', ClientSecret: 's' })).toBe(2);
         expect(ChangedFieldCount(initial, { ...initial, Scopes: ['personal'] })).toBe(1);
         expect(ChangedFieldCount(initial, { ...initial, SendArtifactFiles: true })).toBe(1);
+    });
+});
+
+describe('FreeBotName', () => {
+    it('returns the trimmed name when no taken name matches it', () => {
+        expect(FreeBotName('  Sage ', ['Research Agent'])).toBe('Sage');
+    });
+
+    it('adds " 2" when the name is taken, with the case and spaces ignored', () => {
+        expect(FreeBotName('Sage', [' sage '])).toBe('Sage 2');
+    });
+
+    it('adds the first free number', () => {
+        expect(FreeBotName('Sage', ['Sage', 'SAGE 2', 'Sage 3'])).toBe('Sage 4');
     });
 });

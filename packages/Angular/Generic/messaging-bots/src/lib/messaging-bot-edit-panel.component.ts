@@ -31,6 +31,7 @@ import { MessagingBotConnectionComponent } from './messaging-bot-connection.comp
 import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, type BotRowState } from './bot-row-view';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
+import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 import {
     ChangedFieldCount,
     CheckBotForm,
@@ -60,6 +61,7 @@ let nextPanelID = 0;
         MessagingBotIconComponent,
         MessagingBotAppFieldsComponent,
         MessagingBotConnectionComponent,
+        TeamsPublisherDialogComponent,
     ],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
@@ -98,7 +100,9 @@ let nextPanelID = 0;
             <mj-alert Variant="error" Title="The bot is not running" [Message]="reason"></mj-alert>
           }
           @if (PublisherMissing && Bot) {
-            <mj-alert Variant="warning" Message="The publisher details are not set, so the app package cannot be built yet. Set them on the Chat Apps page."></mj-alert>
+            <mj-alert Variant="warning" Message="The publisher details are not set, so the app package cannot be built yet.">
+              <button mjButton variant="secondary" size="sm" actions (click)="PublisherDialogVisible = true">Set publisher details</button>
+            </mj-alert>
           }
           @if (ActionMessage; as message) {
             <mj-alert Variant="error" [Message]="message"></mj-alert>
@@ -110,7 +114,7 @@ let nextPanelID = 0;
           @if (Bot && Values && Initial) {
             <mj-messaging-bot-connection [Provider]="Provider" [BotID]="BotID" [Values]="Values" [Errors]="Errors"
               [EndpointURL]="EndpointURL" [OpenSecret]="OpenSecret" [Disabled]="Saving"
-              (ValuesChange)="OnInput()"></mj-messaging-bot-connection>
+              (ValuesChange)="OnInput($event)"></mj-messaging-bot-connection>
 
             <section class="bp-card ep-section">
               <h3 class="bp-h2">Teams app</h3>
@@ -126,7 +130,7 @@ let nextPanelID = 0;
                 </div>
               </div>
               <mj-messaging-bot-app-fields [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
-                (ValuesChange)="OnInput()"></mj-messaging-bot-app-fields>
+                (ValuesChange)="OnInput($event)"></mj-messaging-bot-app-fields>
               <mj-alert Variant="warning" Size="sm" Role=""
                 Message="Teams shows these texts and the icon from the app package. After you save, download the package again and upload it to Teams."></mj-alert>
             </section>
@@ -143,7 +147,7 @@ let nextPanelID = 0;
                 </p>
               </div>
               <mj-switch [AriaLabelledBy]="Id('files')" [AriaDescribedBy]="Id('files') + '-text'" [Disabled]="Saving"
-                [(ngModel)]="Values.SendArtifactFiles" (ngModelChange)="OnInput()"></mj-switch>
+                [(ngModel)]="Values.SendArtifactFiles" (ngModelChange)="OnInput('AppSettings.SendArtifactFiles')"></mj-switch>
             </section>
 
             <section class="bp-card bp-card-danger ep-delete">
@@ -164,6 +168,8 @@ let nextPanelID = 0;
       </div>
     </mj-slide-panel>
 
+    <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
+      (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -239,8 +245,9 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public Toggling = false;
     public Deleting = false;
     public ActionMessage: string | null = null;
-    /** The slide panel asks this before it closes. It refuses while a save runs or the delete question is open. */
-    public readonly CanClose = (): boolean => !this.Saving && !this.confirming;
+    public PublisherDialogVisible = false;
+    /** The slide panel asks this before it closes. It refuses while a save runs, the delete question is open or the publisher dialog is open. */
+    public readonly CanClose = (): boolean => !this.Saving && !this.confirming && !this.PublisherDialogVisible;
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly confirm = inject(MJConfirmService);
@@ -263,7 +270,6 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public Id(name: string): string {
         return `${this.idPrefix}-${name}`;
     }
-
 
     /** True while an action on the bot runs. */
     public get Busy(): boolean {
@@ -331,7 +337,9 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         return !!this.Initial && !!this.Values && this.Initial.SendArtifactFiles !== this.Values.SendArtifactFiles;
     }
 
-    public OnInput(): void {
+    /** Clears the error of the edited field. */
+    public OnInput(field: string): void {
+        this.Errors = this.Errors.filter((error) => error.Field !== field);
         this.SavedText = '';
         this.cdr.markForCheck();
     }
@@ -410,17 +418,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         if (!bot || this.Busy) {
             return;
         }
-        this.confirming = true;
-        const confirmed = await this.confirm
-            .ConfirmDelete({
-                title: `Delete ${bot.Name}?`,
-                message: `Delete the bot ${bot.Name} and its login?`,
-                detail: 'The Azure Bot and the Teams app stay. You cannot undo this.',
-            })
-            .finally(() => {
-                this.confirming = false;
-            });
-        if (!confirmed) {
+        if (!(await this.askDelete(bot.Name))) {
             return;
         }
         let deleted = false;
@@ -434,6 +432,12 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             this.Changed.emit();
             this.Close();
         }
+    }
+
+    /** Loads the setup again after the publisher details are saved. */
+    public async OnPublisherSaved(): Promise<void> {
+        await this.refreshSetupInfo();
+        this.cdr.markForCheck();
     }
 
     public Close(): void {
@@ -550,10 +554,43 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
 
     /** Loads the bots again and shows the new copy of this bot. The form values stay. */
     private async reloadBot(): Promise<void> {
-        await this.botEngine.Config(true, undefined, this.ProviderToUse);
+        if (!(await this.reloadBots())) {
+            return;
+        }
         const bot = this.findBot();
         if (bot) {
             this.Bot = bot;
+        }
+    }
+
+    /**
+     * Loads the bots again. A failure is logged and does not fail the action that came before it.
+     * @returns true when the bots loaded.
+     */
+    private async reloadBots(): Promise<boolean> {
+        try {
+            await this.botEngine.Config(true, undefined, this.ProviderToUse);
+            return true;
+        } catch (error) {
+            LogError('The Teams bots could not be loaded again.', null, error);
+            return false;
+        }
+    }
+
+    /** Asks the user to confirm the delete. A failed question counts as no. */
+    private async askDelete(name: string): Promise<boolean> {
+        this.confirming = true;
+        try {
+            return await this.confirm.ConfirmDelete({
+                title: `Delete ${name}?`,
+                message: `Delete the bot ${name} and its login?`,
+                detail: 'The Azure Bot and the Teams app stay. You cannot undo this.',
+            });
+        } catch (error) {
+            LogError('The delete question could not be shown.', null, error);
+            return false;
+        } finally {
+            this.confirming = false;
         }
     }
 
@@ -578,10 +615,27 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     private async afterSave(): Promise<void> {
         this.Changed.emit();
         this.Errors = [];
-        await this.botEngine.Config(true, undefined, this.ProviderToUse);
-        this.applyBot(this.findBot());
+        if (await this.reloadBots()) {
+            const bot = this.findBot();
+            this.applyBot(bot);
+            if (!bot) {
+                this.LoadError = 'This bot no longer exists.';
+                return;
+            }
+        } else {
+            this.keepSavedValues();
+        }
         await this.refreshSetupInfo();
         this.SavedText = 'Saved.';
+    }
+
+    /** Makes the current values the start values, with the typed tenant and secret cleared. */
+    private keepSavedValues(): void {
+        if (!this.Values) {
+            return;
+        }
+        this.Values = { ...structuredClone(this.Values), TenantID: '', ClientSecret: '' };
+        this.Initial = structuredClone(this.Values);
     }
 
     /** Runs one bot action with its busy flag on. The action returns an error message or null. */
