@@ -1,5 +1,16 @@
 # @memberjunction/open-app-engine
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-cloning@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

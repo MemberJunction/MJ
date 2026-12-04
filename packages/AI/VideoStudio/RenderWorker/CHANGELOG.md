@@ -1,5 +1,11 @@
 # @memberjunction/video-studio-render-worker
 
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/video-studio-core@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

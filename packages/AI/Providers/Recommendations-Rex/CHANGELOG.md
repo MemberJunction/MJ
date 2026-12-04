@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/ai-recommendations-rex
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-recommendations@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/network-utils@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

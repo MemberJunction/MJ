@@ -1,5 +1,41 @@
 # @memberjunction/core-entities-server
 
+## 6.2.5
+
+### Patch Changes
+
+- 47312fb: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/tag-engine@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-vectordb@6.2.5
+  - @memberjunction/ai-vector-dupe@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/communication-engine@6.2.5
+  - @memberjunction/doc-utils@6.2.5
+  - @memberjunction/integration-engine@6.2.5
+  - @memberjunction/integration-pk-classifier@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/scheduling-engine@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/ai-provider-bundle@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-converter@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+  - @memberjunction/sql-parser@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,33 @@
 # @memberjunction/ai-mcp-server
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agent-manager@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/auth-providers@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/ai-provider-bundle@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/config@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @memberjunction/ng-realtime-channel-examples
 
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.5
+- @memberjunction/ng-realtime-channels@6.2.5
+- @memberjunction/realtime-runtime@6.2.5
+- @memberjunction/ai@6.2.5
+- @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,25 @@
 # @memberjunction/generic-database-provider
 
+## 6.2.5
+
+### Patch Changes
+
+- 47312fb: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/queue@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/geo-core@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+  - @memberjunction/sql-parser@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @memberjunction/work-queue-aws
 
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/work-queue-core@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,39 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/external-data-sources@6.2.5
+  - @memberjunction/external-data-source-databricks@6.2.5
+  - @memberjunction/external-data-source-mongodb@6.2.5
+  - @memberjunction/external-data-source-mysql@6.2.5
+  - @memberjunction/external-data-source-oracle@6.2.5
+  - @memberjunction/external-data-source-postgres@6.2.5
+  - @memberjunction/external-data-source-sqlserver@6.2.5
+  - @memberjunction/external-data-source-snowflake@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/postgresql-dataprovider@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/ai-provider-bundle@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/cli-core@6.2.5
+  - @memberjunction/config@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+  - @memberjunction/sql-parser@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

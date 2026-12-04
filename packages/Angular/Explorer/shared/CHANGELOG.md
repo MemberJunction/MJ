@@ -1,5 +1,22 @@
 # Change Log - @memberjunction/ng-shared
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ng-base-application@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/entity-communications-base@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

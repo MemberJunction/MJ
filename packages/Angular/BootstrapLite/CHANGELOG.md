@@ -1,5 +1,33 @@
 # @memberjunction/ng-bootstrap-lite
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-auth-services@6.2.5
+  - @memberjunction/ng-core-entity-forms@6.2.5
+  - @memberjunction/ng-explorer-core@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-conversations@6.2.5
+  - @memberjunction/ng-dashboard-viewer@6.2.5
+  - @memberjunction/ng-entity-action-ux@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/ng-file-storage@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/entity-communications-base@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/ai-realtime-client@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

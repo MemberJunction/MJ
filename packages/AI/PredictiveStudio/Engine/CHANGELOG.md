@@ -1,5 +1,23 @@
 # @memberjunction/predictive-studio
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/record-set-processor@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/predictive-studio-sidecar@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,7 @@
 # @memberjunction/export-engine
 
+## 6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

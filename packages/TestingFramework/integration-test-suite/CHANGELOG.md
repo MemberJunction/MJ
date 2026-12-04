@@ -1,5 +1,93 @@
 # @memberjunction/integration-test-suite
 
+## 6.2.5
+
+### Patch Changes
+
+- 47312fb: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agent-harness@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/feature-pipelines-engine@6.2.5
+  - @memberjunction/predictive-studio@6.2.5
+  - @memberjunction/predictive-studio-truth-suite@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-bridge-base@6.2.5
+  - @memberjunction/ai-bridge-server@6.2.5
+  - @memberjunction/ai-vectordb@6.2.5
+  - @memberjunction/ai-vector-dupe@6.2.5
+  - @memberjunction/video-studio@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/archiving-engine@6.2.5
+  - @memberjunction/auth-providers@6.2.5
+  - @memberjunction/codegen-lib@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/communication-engine@6.2.5
+  - @memberjunction/notifications@6.2.5
+  - @memberjunction/communication-ms-graph@6.2.5
+  - @memberjunction/communication-expo-push@6.2.5
+  - @memberjunction/communication-gmail@6.2.5
+  - @memberjunction/communication-sendgrid@6.2.5
+  - @memberjunction/communication-twilio@6.2.5
+  - @memberjunction/content-autotagging@6.2.5
+  - @memberjunction/content-pipeline-base@6.2.5
+  - @memberjunction/content-pipeline@6.2.5
+  - @memberjunction/conversations-runtime@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/diagnostics-server@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/external-data-sources@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/livekit-room-server@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/queue@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/metadata-sync@6.2.5
+  - @memberjunction/open-app-engine@6.2.5
+  - @memberjunction/postgresql-dataprovider@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/record-set-processor@6.2.5
+  - @memberjunction/redis-provider@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/rubrics@6.2.5
+  - @memberjunction/scheduling-engine@6.2.5
+  - @memberjunction/search-engine@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/task-graph@6.2.5
+  - @memberjunction/telephony-adapters@6.2.5
+  - @memberjunction/templates-base-types@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/testing-engine@6.2.5
+  - @memberjunction/testing-engine-base@6.2.5
+  - @memberjunction/testing-integration@6.2.5
+  - @memberjunction/unit-testing@6.2.5
+  - @memberjunction/work-queue-engine@6.2.5
+  - @memberjunction/work-queue-server@6.2.5
+  - @memberjunction/ai-anthropic@6.2.5
+  - @memberjunction/ai-gemini@6.2.5
+  - @memberjunction/ai-openai@6.2.5
+  - @memberjunction/ai-openrouter@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/ai-cloudflare@6.2.5
+  - @memberjunction/ai-inception@6.2.5
+  - @memberjunction/ai-systemone@6.2.5
+  - @memberjunction/video-studio-core@6.2.5
+  - @memberjunction/diagnostics@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

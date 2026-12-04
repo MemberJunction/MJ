@@ -1,5 +1,18 @@
 # @memberjunction/work-queue-server
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/server-extensions-core@6.2.5
+  - @memberjunction/work-queue-engine@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

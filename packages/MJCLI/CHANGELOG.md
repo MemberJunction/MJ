@@ -1,5 +1,38 @@
 # Change Log - @memberjunction/cli
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-cli@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/codegen-lib@6.2.5
+  - @memberjunction/db-auto-doc@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/metadata-sync@6.2.5
+  - @memberjunction/open-app-engine@6.2.5
+  - @memberjunction/query-gen@6.2.5
+  - @memberjunction/record-cloning@6.2.5
+  - @memberjunction/redis-provider@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/testing-cli@6.2.5
+  - @memberjunction/work-queue-engine@6.2.5
+  - @memberjunction/cli-core@6.2.5
+  - @memberjunction/config@6.2.5
+  - @memberjunction/diagnostics@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/installer@6.2.5
+  - @memberjunction/sql-converter@6.2.5
+  - @memberjunction/sqlglot-ts@6.2.5
+  - @memberjunction/standards@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

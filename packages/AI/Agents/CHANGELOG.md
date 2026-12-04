@@ -1,5 +1,30 @@
 # @memberjunction/ai-agents
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-reranker@6.2.5
+  - @memberjunction/ai-vector-dupe@6.2.5
+  - @memberjunction/ai-vector-sync@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/rubrics@6.2.5
+  - @memberjunction/search-engine@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/context-crush@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

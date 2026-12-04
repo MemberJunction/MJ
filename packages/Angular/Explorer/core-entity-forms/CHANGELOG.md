@@ -1,5 +1,59 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-base-application@6.2.5
+  - @memberjunction/ng-link-directives@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-testing@6.2.5
+  - @memberjunction/ng-action-gallery@6.2.5
+  - @memberjunction/ng-actions@6.2.5
+  - @memberjunction/ng-agents@6.2.5
+  - @memberjunction/ng-ai-test-harness@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-base-forms@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-brand-kits@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-deep-diff@6.2.5
+  - @memberjunction/ng-entity-relationship-diagram@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/ng-flow-editor@6.2.5
+  - @memberjunction/ng-hierarchy-tree@6.2.5
+  - @memberjunction/ng-join-grid@6.2.5
+  - @memberjunction/ng-list-management@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-query-viewer@6.2.5
+  - @memberjunction/ng-record-clone@6.2.5
+  - @memberjunction/ng-record-process-studio@6.2.5
+  - @memberjunction/ng-resource-permissions@6.2.5
+  - @memberjunction/ng-rubrics@6.2.5
+  - @memberjunction/ng-search@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-task-graph-editor@6.2.5
+  - @memberjunction/ng-timeline@6.2.5
+  - @memberjunction/ng-trees@6.2.5
+  - @memberjunction/ng-versions@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-cloning-base@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/templates-base-types@6.2.5
+  - @memberjunction/ng-tabstrip@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,31 @@
 # @memberjunction/ng-artifacts
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ng-base-forms@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-export-service@6.2.5
+  - @memberjunction/ng-media-player@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-query-viewer@6.2.5
+  - @memberjunction/ng-react@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-trees@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/interactive-component-types@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ai-diagrams@6.2.5
+  - @memberjunction/video-studio-core@6.2.5
+  - @memberjunction/ng-pagination@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

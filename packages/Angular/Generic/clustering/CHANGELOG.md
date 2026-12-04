@@ -1,5 +1,21 @@
 # @memberjunction/ng-clustering
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-entity-card@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @memberjunction/realtime-widget
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/conversations-runtime@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/ai-realtime-client@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

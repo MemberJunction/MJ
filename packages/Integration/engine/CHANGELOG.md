@@ -1,5 +1,17 @@
 # @memberjunction/integration-engine
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/integration-engine-base@6.2.5
+  - @memberjunction/integration-pk-classifier@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/integration-progress-artifacts@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

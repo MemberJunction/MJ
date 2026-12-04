@@ -1,5 +1,12 @@
 # Change Log - @memberjunction/ng-tabstrip
 
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ng-container-directives@6.2.5
+- @memberjunction/ng-ui-components@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @memberjunction/ng-flow-editor
 
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/global@6.2.5
+
 ## 6.2.4
 
 ### Patch Changes
