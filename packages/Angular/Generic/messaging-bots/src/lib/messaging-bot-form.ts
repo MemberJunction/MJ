@@ -1,10 +1,7 @@
 import {
-    Base64ToBytes,
     CheckMessagingBotInput,
     MakeBotPath,
-    ReadPngImageSize,
     TEAMS_APP_TEXT_LIMITS,
-    TEAMS_COLOR_ICON_SIZE,
     type MessagingBotAppSettings,
     type MessagingBotFieldError,
     type MessagingBotRow,
@@ -30,7 +27,6 @@ export interface MessagingBotFormValues {
     ShortName: string;
     ShortDescription: string;
     FullDescription: string;
-    ColorIconPngBase64: string | null;
     Scopes: TeamsAppScope[];
     /** Puts file buttons on answers that have an artifact. */
     SendArtifactFiles: boolean;
@@ -43,7 +39,6 @@ export interface FormAgent {
     ID: string;
     Name: string | null;
     Description: string | null;
-    LogoURL: string | null;
 }
 
 /** The bot fields the dialog uses. */
@@ -61,9 +56,7 @@ export const DEFAULT_FORM_SCOPES: readonly TeamsAppScope[] = ['personal', 'team'
 /** Name of a new main bot. */
 export const DEFAULT_MAIN_BOT_NAME = 'MJ Bot';
 
-const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
-
-/** The values of a new bot. An agent bot gets its texts and icon from the agent; the main bot leaves them to the server defaults. */
+/** The values of a new bot. An agent bot gets its texts from the agent; the main bot leaves them to the server defaults. */
 export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | null | undefined): MessagingBotFormValues {
     const description = (agent?.Description ?? '').replace(/\s+/g, ' ').trim();
     const firstSentence = description.split(/(?<=[.!?])\s/)[0] ?? '';
@@ -78,7 +71,6 @@ export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | nu
         ShortName: agent ? name.slice(0, TEAMS_APP_TEXT_LIMITS.ShortName) : '',
         ShortDescription: agent ? firstSentence.slice(0, TEAMS_APP_TEXT_LIMITS.ShortDescription) : '',
         FullDescription: agent ? description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription) : '',
-        ColorIconPngBase64: agent ? IconFromLogoURL(agent.LogoURL) : null,
         Scopes: [...DEFAULT_FORM_SCOPES],
         SendArtifactFiles: false,
         SavedAppSettings: {},
@@ -98,22 +90,10 @@ export function EditBotForm(bot: FormBot): MessagingBotFormValues {
         ShortName: settings.ShortName ?? '',
         ShortDescription: settings.ShortDescription ?? '',
         FullDescription: settings.FullDescription ?? '',
-        ColorIconPngBase64: settings.ColorIconPngBase64 ?? null,
         Scopes: settings.Scopes?.length ? [...settings.Scopes] : [...DEFAULT_FORM_SCOPES],
         SendArtifactFiles: settings.SendArtifactFiles === true,
         SavedAppSettings: { ...settings },
     };
-}
-
-/** The base64 of an agent logo that is a 192×192 PNG data URL, else null. The browser never fetches a URL for this. */
-export function IconFromLogoURL(logoURL: string | null): string | null {
-    if (!logoURL?.startsWith(PNG_DATA_URL_PREFIX)) {
-        return null;
-    }
-    const base64 = logoURL.slice(PNG_DATA_URL_PREFIX.length);
-    const bytes = Base64ToBytes(base64);
-    const size = bytes ? ReadPngImageSize(bytes) : null;
-    return size?.Width === TEAMS_COLOR_ICON_SIZE && size.Height === TEAMS_COLOR_ICON_SIZE ? base64 : null;
 }
 
 /** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the dialog does not show are kept. */
@@ -130,7 +110,6 @@ export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveIn
             ShortName: values.ShortName.trim() || null,
             ShortDescription: values.ShortDescription.trim() || null,
             FullDescription: values.FullDescription.trim() || null,
-            ColorIconPngBase64: values.ColorIconPngBase64,
             Scopes: [...values.Scopes],
             SendArtifactFiles: values.SendArtifactFiles,
         },
@@ -172,7 +151,6 @@ export const DIALOG_FIELD_NAMES: readonly string[] = [
     'AppSettings.ShortName',
     'AppSettings.ShortDescription',
     'AppSettings.FullDescription',
-    'AppSettings.ColorIconPngBase64',
     'AppSettings.Scopes',
 ];
 

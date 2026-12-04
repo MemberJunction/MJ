@@ -113,5 +113,28 @@
     "primaryKey": {
       "ID": "680ECBE3-6F62-4EFC-86CA-BF19272E6A65"
     }
+  },
+  {
+    "fields": {
+      "Name": "Get Messaging Bot Icon",
+      "OperationKey": "MessagingBots.GetIcon",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns the 192x192 color icon that Teams and Slack get for an agent, and its source (Logo, FontAwesome or MJ). An empty AgentID gives the MJ icon. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetIconServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsGetIconInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsGetIconOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "C62278B7-4465-4E52-A067-0E2E417A8651"
+    }
   }
 ]

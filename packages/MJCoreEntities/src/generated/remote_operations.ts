@@ -598,14 +598,21 @@ export interface MessagingBotsPublisherDetails {
   AccentColor?: string | null;
 }
 
+/** The live state of one Teams bot in the server that answers. */
+export interface MessagingBotsBotState {
+  /** Null for the main bot. */
+  Path: string | null;
+  State: 'Running' | 'Disabled' | 'Failed';
+  /** Why the bot is not running. */
+  Reason?: string | null;
+}
+
 /** Teams app fields of a bot. Empty fields use the defaults from the agent and the publisher details. */
 export interface MessagingBotsAppSettings {
   ShortName?: string | null;
   FullName?: string | null;
   ShortDescription?: string | null;
   FullDescription?: string | null;
-  /** A 192×192 PNG as base64, without a data: prefix. */
-  ColorIconPngBase64?: string | null;
   Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
   RequestFileUploadPermission?: boolean | null;
   /** Puts file buttons on answers that have an artifact. The file goes to the 1:1 chat of the person who selects a button. */
@@ -624,6 +631,8 @@ export interface MessagingBotsGetSetupInfoOutput {
   PublisherDetails: MessagingBotsPublisherDetails | null;
   /** The required publisher fields that are empty. */
   MissingPublisherFields: string[];
+  /** The live state of each bot. Empty when Teams is off or its state cannot be read. */
+  BotStates: MessagingBotsBotState[];
 }
 
 /** Input of `MessagingBots.CheckLogin`. With `BotID`, empty values use the bot's stored values. */
@@ -689,6 +698,19 @@ export interface MessagingBotsDeleteInput {
 export interface MessagingBotsDeleteOutput {
   /** False when the bot was not found. */
   Deleted: boolean;
+}
+
+/** Input of `MessagingBots.GetIcon`. */
+export interface MessagingBotsGetIconInput {
+  /** Empty gives the MJ icon. */
+  AgentID?: string | null;
+}
+
+/** Output of `MessagingBots.GetIcon`: the 192×192 color icon that Teams and Slack get. */
+export interface MessagingBotsGetIconOutput {
+  PngBase64: string;
+  /** Where the icon comes from: the agent's logo, its Font Awesome icon, or the MJ icon. */
+  Source: 'Logo' | 'FontAwesome' | 'MJ';
 }
 
 /** Input of `Notifications.ListChatApps`. The operation takes no values. */
@@ -2943,7 +2965,7 @@ export class MessagingBotsBuildAppPackageOperation extends BaseRemotableOperatio
     public readonly OperationKey = "MessagingBots.BuildAppPackage";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_2294c080300bb6ad";
+    public readonly ContractFingerprint = "ro_fp_21f9e576e1ab03ea";
 }
 
 // ============================================================
@@ -2959,7 +2981,7 @@ export class MessagingBotsCheckLoginOperation extends BaseRemotableOperation<Mes
     public readonly OperationKey = "MessagingBots.CheckLogin";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_2f3200ba6c70377a";
+    public readonly ContractFingerprint = "ro_fp_ea99901a5485880f";
 }
 
 // ============================================================
@@ -2975,7 +2997,23 @@ export class MessagingBotsDeleteOperation extends BaseRemotableOperation<Messagi
     public readonly OperationKey = "MessagingBots.Delete";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_2913d9282b02955a";
+    public readonly ContractFingerprint = "ro_fp_99a96324d93c7cef";
+}
+
+// ============================================================
+// MessagingBots.GetIcon — Get Messaging Bot Icon
+// ============================================================
+/**
+ * Get Messaging Bot Icon
+ * Returns the 192x192 color icon that Teams and Slack get for an agent, and its source (Logo, FontAwesome or MJ). An empty AgentID gives the MJ icon. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetIconServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.GetIcon'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsGetIconOperation extends BaseRemotableOperation<MessagingBotsGetIconInput, MessagingBotsGetIconOutput> {
+    public readonly OperationKey = "MessagingBots.GetIcon";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_705033f2428717f2";
 }
 
 // ============================================================
@@ -2991,7 +3029,7 @@ export class MessagingBotsGetSetupInfoOperation extends BaseRemotableOperation<M
     public readonly OperationKey = "MessagingBots.GetSetupInfo";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_5954b482ddb3b4f1";
+    public readonly ContractFingerprint = "ro_fp_9ce87cce648c14cc";
 }
 
 // ============================================================
@@ -3007,7 +3045,7 @@ export class MessagingBotsSaveOperation extends BaseRemotableOperation<Messaging
     public readonly OperationKey = "MessagingBots.Save";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_0d9ae826ea2fd1cb";
+    public readonly ContractFingerprint = "ro_fp_675262122219cbbe";
 }
 
 // ============================================================

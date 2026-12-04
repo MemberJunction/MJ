@@ -6,7 +6,6 @@ import {
     IsValidBotTenant,
     TEAMS_APP_SCOPES,
     TEAMS_APP_TEXT_LIMITS,
-    TEAMS_COLOR_ICON_SIZE,
     type MessagingBotAppSettings,
     type MessagingBotFieldError,
     type MessagingBotPlatform,
@@ -144,14 +143,5 @@ function checkAppSettings(settings: MessagingBotAppSettings | null): MessagingBo
     if (settings.Scopes && (settings.Scopes.length === 0 || settings.Scopes.some((scope) => !TEAMS_APP_SCOPES.includes(scope)))) {
         errors.push({ Field: 'AppSettings.Scopes', Message: 'Select at least one place where people can use the app.' });
     }
-    if (settings.ColorIconPngBase64 && !isColorIcon(settings.ColorIconPngBase64)) {
-        errors.push({ Field: 'AppSettings.ColorIconPngBase64', Message: `The color icon must be a ${TEAMS_COLOR_ICON_SIZE}×${TEAMS_COLOR_ICON_SIZE} PNG.` });
-    }
     return errors;
-}
-
-function isColorIcon(base64: string): boolean {
-    const bytes = Base64ToBytes(base64);
-    const size = bytes ? ReadPngImageSize(bytes) : null;
-    return size?.Width === TEAMS_COLOR_ICON_SIZE && size.Height === TEAMS_COLOR_ICON_SIZE;
 }

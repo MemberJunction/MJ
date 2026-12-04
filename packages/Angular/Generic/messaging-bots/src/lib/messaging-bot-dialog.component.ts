@@ -7,8 +7,6 @@ import {
     MessagingBotsCheckLoginOperation,
     MessagingBotsGetSetupInfoOperation,
     MessagingBotsSaveOperation,
-    ReadPngImageSize,
-    TEAMS_COLOR_ICON_SIZE,
     type MessagingBotFieldError,
     type MessagingBotsCheckLoginOutput,
     type MessagingBotsGetSetupInfoOutput,
@@ -108,17 +106,6 @@ interface ScopeOption {
         <textarea name="FullDescription" rows="4" [(ngModel)]="Values.FullDescription"></textarea>
         @if (FieldError('AppSettings.FullDescription'); as error) { <span class="mb-field-error">{{ error }}</span> }
       </label>
-      <div class="mb-field">Color icon (192×192 PNG)
-        <div class="mb-row">
-          @if (Values.ColorIconPngBase64) {
-            <img class="mb-icon" [src]="'data:image/png;base64,' + Values.ColorIconPngBase64" alt="Color icon" />
-          } @else {
-            <span class="mb-muted">The MemberJunction icon</span>
-          }
-          <input type="file" accept="image/png" (change)="OnIconSelected($event)" />
-        </div>
-        @if (FieldError('AppSettings.ColorIconPngBase64'); as error) { <span class="mb-field-error">{{ error }}</span> }
-      </div>
       <div class="mb-field">Where people can use the app
         @for (scope of ScopeOptions; track scope.Value) {
           <label class="mb-check">
@@ -163,7 +150,6 @@ interface ScopeOption {
       .mb-row { display: flex; align-items: center; gap: var(--mj-space-2); flex-wrap: wrap; }
       .mb-check { display: flex; align-items: center; gap: var(--mj-space-2); }
       .mb-endpoint { padding: var(--mj-space-2); background: var(--mj-bg-surface-sunken); border-radius: var(--mj-radius-sm); word-break: break-all; }
-      .mb-icon { width: 48px; height: 48px; border-radius: var(--mj-radius-sm); }
       .mb-muted { color: var(--mj-text-muted); }
       .mb-ok { color: var(--mj-status-success); }
       .mb-error-text, .mb-field-error { color: var(--mj-status-error); }
@@ -256,23 +242,6 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
         this.Values.Scopes = on ? [...this.Values.Scopes.filter((value) => value !== scope), scope] : this.Values.Scopes.filter((value) => value !== scope);
     }
 
-    public async OnIconSelected(event: Event): Promise<void> {
-        const file = (event.target as HTMLInputElement).files?.[0];
-        if (!file) {
-            return;
-        }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const size = ReadPngImageSize(bytes);
-        if (size?.Width !== TEAMS_COLOR_ICON_SIZE || size.Height !== TEAMS_COLOR_ICON_SIZE) {
-            this.Errors = [...this.Errors.filter((error) => error.Field !== 'AppSettings.ColorIconPngBase64'),
-                { Field: 'AppSettings.ColorIconPngBase64', Message: `The color icon must be a ${TEAMS_COLOR_ICON_SIZE}×${TEAMS_COLOR_ICON_SIZE} PNG.` }];
-        } else {
-            this.Values.ColorIconPngBase64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
-            this.Errors = this.Errors.filter((error) => error.Field !== 'AppSettings.ColorIconPngBase64');
-        }
-        this.cdr.markForCheck();
-    }
-
     public async Check(): Promise<void> {
         await this.run(async () => {
             const result = await new MessagingBotsCheckLoginOperation().Execute(
@@ -357,7 +326,7 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
             this.AgentName = agent?.Name ?? null;
             this.Values = bot
                 ? EditBotForm(bot)
-                : NewBotForm(agent ? { ID: agent.ID, Name: agent.Name, Description: agent.Description, LogoURL: agent.LogoURL } : null, this.SetupInfo?.PublisherDetails?.DefaultTenantID);
+                : NewBotForm(agent ? { ID: agent.ID, Name: agent.Name, Description: agent.Description } : null, this.SetupInfo?.PublisherDetails?.DefaultTenantID);
         });
     }
 

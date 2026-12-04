@@ -6,7 +6,6 @@
 import { readFile } from 'node:fs/promises';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
-    Base64ToBytes,
     MESSAGING_BOTS_ENTITY,
     MessagingBotEngine,
     MissingPublisherFields,
@@ -134,7 +133,7 @@ export function BuildMessagingBotPackageContent(input: MessagingBotPackageInput)
         Agents: input.Bot.AgentID ? [] : input.MainBotAgents,
         RequestFileUploadPermission: input.Overrides.RequestFileUploadPermission ?? settings.RequestFileUploadPermission ?? false,
     });
-    const colorIcon = input.Overrides.ColorIcon ?? uploadedIcon(settings.ColorIconPngBase64) ?? input.DefaultIcons.Color;
+    const colorIcon = input.Overrides.ColorIcon ?? input.DefaultIcons.Color;
     const outlineIcon = input.Overrides.OutlineIcon ?? input.DefaultIcons.Outline;
     return {
         Manifest: manifest,
@@ -214,10 +213,6 @@ function publisherWithOverrides(details: ITeamsPublisherDetails | null, override
         TermsURL: overrides.TermsOfUseUrl ?? details?.TermsURL ?? '',
         AccentColor: details?.AccentColor ?? null,
     };
-}
-
-function uploadedIcon(base64: string | null | undefined): Uint8Array | null {
-    return base64 ? Base64ToBytes(base64) : null;
 }
 
 function findAgent(agentID: string | null): MessagingBotPackageInput['Agent'] {

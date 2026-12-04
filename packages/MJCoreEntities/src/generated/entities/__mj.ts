@@ -95328,8 +95328,6 @@ export interface MJMessagingBotEntity_IMessagingBotAppSettings {
     ShortDescription?: string | null;
     /** Full description, at most 4000 characters. */
     FullDescription?: string | null;
-    /** Color icon: a 192×192 PNG as base64, without a data: prefix. Default: the MJ icon. */
-    ColorIconPngBase64?: string | null;
     /** Where people can use the app. Default: personal and team. */
     Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
     /** Asks Teams for permission to read files that people attach. Default: false. */

@@ -83,6 +83,7 @@ export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSe
       EndpointBaseURL: endpointURL(teams, null),
       PublisherDetails: details,
       MissingPublisherFields: MissingPublisherFields(details),
+      BotStates: [],
     };
   }
 }

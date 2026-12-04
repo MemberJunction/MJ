@@ -227,7 +227,7 @@ The operations are declared in `metadata/remote-operations/`, with types in `met
 | `MessagingBots.Save` | `BotID` (empty = new), `AgentID` (empty = main bot), `Name`, `AppID`, `TenantID`, `ClientSecret` (empty on update = keep), `AppSettings` | `BotID`, `Path`, `EndpointURL` | Checks the input, makes the path, and saves the credential and the bot in one transaction |
 | `MessagingBots.BuildAppPackage` | `BotID` | `FileName`, `ZipBase64`, `AppVersion` | Runs the shared package step |
 | `MessagingBots.Delete` | `BotID` | `Deleted` | Deletes the bot and its credential in one transaction |
-| `MessagingBots.GetIcon` | `AgentID` | `PngBase64`, `Source` (`Logo`, `FontAwesome` or `MJ`) | Makes the agent's 192×192 color icon with the icon function (see "Bot icons") |
+| `MessagingBots.GetIcon` | `AgentID` (empty = the MJ icon) | `PngBase64`, `Source` (`Logo`, `FontAwesome` or `MJ`) | Makes the agent's 192×192 color icon with the icon function (see "Bot icons") |
 
 `Save` checks:
 - `AppID` is a GUID.

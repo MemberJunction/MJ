@@ -58,17 +58,14 @@ describe('BuildMessagingBotPackageContent', () => {
         expect(content.FileName).toBe('sage-1.0.4.zip');
     });
 
-    it('uses the AppSettings texts, scopes and uploaded color icon', () => {
-        const icon = png(192);
-        icon[32] = 7;
-        const base64 = Buffer.from(icon).toString('base64');
+    it('uses the AppSettings texts and scopes, and the default color icon', () => {
         const content = BuildMessagingBotPackageContent(input({
-            Bot: { AppID: APP_ID, AgentID: AGENT_ID, AppVersion: '1.0.0', AppSettings: { ShortName: 'Sage AI', ShortDescription: 'Ask Sage.', ColorIconPngBase64: base64, Scopes: ['personal'] } },
+            Bot: { AppID: APP_ID, AgentID: AGENT_ID, AppVersion: '1.0.0', AppSettings: { ShortName: 'Sage AI', ShortDescription: 'Ask Sage.', Scopes: ['personal'] } },
         }));
         expect(content.Manifest.name.short).toBe('Sage AI');
         expect(content.Manifest.description.short).toBe('Ask Sage.');
         expect(content.Manifest.bots[0].scopes).toEqual(['personal']);
-        expect(content.ColorIcon[32]).toBe(7);
+        expect(content.ColorIcon).toBe(DEFAULT_ICONS.Color);
         expect(ReadPngSize(content.OutlineIcon)).toEqual({ Width: 32, Height: 32 });
     });
 

@@ -93,6 +93,7 @@ describe('MessagingBots.GetSetupInfo', () => {
             EndpointBaseURL: 'https://api.example.org/api/webhook/teams',
             PublisherDetails: null,
             MissingPublisherFields: ['PublisherName', 'WebsiteURL', 'PrivacyURL', 'TermsURL'],
+            BotStates: [],
         });
     });
 

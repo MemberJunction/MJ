@@ -1,21 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, IconFromLogoURL, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
+import { CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
 const SAGE_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
 const BASE = 'https://api.example.org/webhook/teams';
 
-function pngBase64(size: number): string {
-    const bytes = new Uint8Array(33);
-    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-    new DataView(bytes.buffer).setUint32(16, size);
-    new DataView(bytes.buffer).setUint32(20, size);
-    return btoa(String.fromCharCode(...bytes));
-}
-
-const sage = { ID: SAGE_ID, Name: 'Sage', Description: 'Answers questions about your data. It also builds queries.', LogoURL: null };
+const sage = { ID: SAGE_ID, Name: 'Sage', Description: 'Answers questions about your data. It also builds queries.' };
 
 describe('NewBotForm', () => {
     it('fills the Teams app fields from the agent and the tenant from the publisher details', () => {
@@ -28,17 +20,6 @@ describe('NewBotForm', () => {
     });
     it('leaves the main bot texts empty so the server defaults apply', () => {
         expect(NewBotForm(null, null)).toMatchObject({ AgentID: null, Name: 'MJ Bot', ShortName: '', ShortDescription: '', TenantID: '' });
-    });
-});
-
-describe('IconFromLogoURL', () => {
-    it('uses a 192x192 PNG data URL as the color icon', () => {
-        expect(IconFromLogoURL(`data:image/png;base64,${pngBase64(192)}`)).toBe(pngBase64(192));
-    });
-    it('ignores other logos', () => {
-        expect(IconFromLogoURL(`data:image/png;base64,${pngBase64(64)}`)).toBeNull();
-        expect(IconFromLogoURL('https://example.org/logo.png')).toBeNull();
-        expect(IconFromLogoURL(null)).toBeNull();
     });
 });
 

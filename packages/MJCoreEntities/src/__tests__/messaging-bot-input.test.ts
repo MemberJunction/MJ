@@ -77,11 +77,6 @@ describe('CheckMessagingBotInput', () => {
     it('refuses empty or unknown scopes', () => {
         expect(fields(input({ AppSettings: { Scopes: [] } }), context())).toEqual(['AppSettings.Scopes']);
     });
-    it('accepts a 192x192 PNG icon and refuses other sizes', () => {
-        expect(fields(input({ AppSettings: { ColorIconPngBase64: pngBase64(192, 192) } }), context())).toEqual([]);
-        expect(fields(input({ AppSettings: { ColorIconPngBase64: pngBase64(64, 64) } }), context())).toEqual(['AppSettings.ColorIconPngBase64']);
-        expect(fields(input({ AppSettings: { ColorIconPngBase64: 'not base64 !' } }), context())).toEqual(['AppSettings.ColorIconPngBase64']);
-    });
 });
 
 describe('ReadPngImageSize', () => {
