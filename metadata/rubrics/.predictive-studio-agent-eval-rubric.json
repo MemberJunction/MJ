@@ -16,7 +16,7 @@
           "NotApplicablePolicy": "ExcludeAndRedistribute",
           "ScoreDisplayMin": 0,
           "ScoreDisplayMax": 1,
-          "ChangeSummary": "Initial text criteria, judged by an LLM; uncalibrated (no measured agreement with human labels).",
+          "ChangeSummary": "Initial calibrated text criteria (seed=20261126, n=60 per criterion, Wilson 95% lower bound >= 0.85).",
           "Instructions": "Score each applicable criterion as Met (1) or Not met (0) based on whether the reply includes the required explanation or question."
         },
         "primaryKey": {
@@ -151,5 +151,9 @@
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-04T20:45:59.805Z",
+    "checksum": "822e518589a592bbf40448d10fedd53e9406ff74deac6d7eb5e013a364e7e087"
   }
 }

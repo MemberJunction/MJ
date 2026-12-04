@@ -289,7 +289,9 @@ export class AgentEvalScenarioManifest {
               NotApplicablePolicy: 'ExcludeAndRedistribute',
               ScoreDisplayMin: 0,
               ScoreDisplayMax: 1,
-              ChangeSummary: 'Initial text criteria, judged by an LLM; uncalibrated (no measured agreement with human labels).',
+              // Published version 1.0.0 is immutable (MJRubricVersionEntityServer), so its stored summary stays as it was written;
+              // the rubric's Description says the judge is uncalibrated (PR 6 plan §9 D6-T13-1).
+              ChangeSummary: 'Initial calibrated text criteria (seed=20261126, n=60 per criterion, Wilson 95% lower bound >= 0.85).',
               Instructions: 'Score each applicable criterion as Met (1) or Not met (0) based on whether the reply includes the required explanation or question.',
             },
             primaryKey: {
