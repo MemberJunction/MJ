@@ -787,6 +787,30 @@ function extractGeneratedBaseViewSelectBody(
 }
 
 /**
+ * Strips leading SQL whitespace, `--` single-line comments, and `/* ... *\/` block comments
+ * in strict O(n) linear time (avoiding regex backtracking on pathological comment sequences).
+ */
+function stripLeadingSQLCommentsAndWhitespace(sql: string): string {
+    let i = 0;
+    const n = sql.length;
+    while (i < n) {
+        const ch = sql[i];
+        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+            i++;
+        } else if (ch === '-' && i + 1 < n && sql[i + 1] === '-') {
+            const nl = sql.indexOf('\n', i + 2);
+            i = nl === -1 ? n : nl + 1;
+        } else if (ch === '/' && i + 1 < n && sql[i + 1] === '*') {
+            const close = sql.indexOf('*/', i + 2);
+            i = close === -1 ? n : close + 2;
+        } else {
+            break;
+        }
+    }
+    return sql.slice(i);
+}
+
+/**
  * Fallback view-body extractor for standalone `mj rls reconcile` (when `sqlOutputDir` is null or
  * `.view.generated.sql` is absent): reads `${BaseView}_Unfiltered` first (preserving the original
  * unfiltered SELECT if already wrapped), else `${BaseView}`, from the live database catalog.
@@ -814,15 +838,16 @@ async function extractLiveBaseViewSelectBody(
                 );
                 const def = res.recordset?.[0]?.def;
                 if (typeof def !== 'string' || !def.trim()) continue;
-                // Strip leading line/block comments before matching the CREATE [OR ALTER] VIEW header
+                // Strip leading line/block comments in O(n) before matching the CREATE [OR ALTER] VIEW header
                 // so a comment containing the word "AS" or WITH SCHEMABINDING options cannot confuse extraction.
-                const strippedHeader = def.replace(/^(?:\s|--[^\r\n]*\r?\n|\/\*[\s\S]*?\*\/)*/g, '');
+                const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
                 const match =
                     /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[[^\]]+\]|"[^"]+"|[^\s(]+)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[^\s(]+))?(?:\s*\([^)]*\))?(?:\s+WITH\s+(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)(?:\s*,\s*(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA))*)?\s+AS\b\s*([\s\S]*)$/i.exec(
                         strippedHeader
                     );
                 const body = match?.[1]?.trim().replace(/;\s*$/, '').trim();
-                if (body && /^(?:--[^\n]*\n|\s|\/\*[\s\S]*?\*\/)*(?:SELECT|WITH)\b/i.test(body)) {
+                const strippedBody = body ? stripLeadingSQLCommentsAndWhitespace(body) : '';
+                if (body && /^(?:SELECT|WITH)\b/i.test(strippedBody)) {
                     return body;
                 }
             } else {
