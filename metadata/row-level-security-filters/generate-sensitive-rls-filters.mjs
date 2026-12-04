@@ -435,11 +435,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     console.log('OK: .sensitive-entity-rls-filters.json matches generate-sensitive-rls-filters.mjs.');
   } else {
     const existingSyncById = new Map();
-    if (fs.existsSync(TARGET_FILE)) {
-      for (const rec of JSON.parse(fs.readFileSync(TARGET_FILE, 'utf8'))) {
+    try {
+      const existingRaw = fs.readFileSync(TARGET_FILE, 'utf8');
+      for (const rec of JSON.parse(existingRaw)) {
         if (rec?.primaryKey?.ID && rec?.sync) {
           existingSyncById.set(String(rec.primaryKey.ID).toUpperCase(), rec.sync);
         }
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        throw err;
       }
     }
     const merged = generated.map((rec) => {

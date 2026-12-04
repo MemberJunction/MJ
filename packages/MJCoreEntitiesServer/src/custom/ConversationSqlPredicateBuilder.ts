@@ -84,6 +84,8 @@ const MAX_INLINE_ANCHORED_IDS = 10000;
 const ANCHORED_RESOLUTION_CACHE_NAMESPACE = 'conversation-anchored-resolution';
 const ANCHORED_OVERFLOW_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_OVERFLOW_LOGGED___';
 const ANCHORED_COUNT_CEILING_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_COUNT_CEILING_LOGGED___';
+const AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY = '___MJ_CONVERSATION_AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED___';
+const PROJECT_PRERESOLVE_ERR_LOGGED_KEY = '___MJ_CONVERSATION_PROJECT_PRERESOLVE_ERR_LOGGED___';
 const ANCHORED_PRECOMPUTE_LIMIT_KEY = '___MJ_CONVERSATION_ANCHORED_PRECOMPUTE_LIMIT___';
 const ANCHORED_MAX_KEYSET_PAGES_KEY = '___MJ_CONVERSATION_ANCHORED_MAX_KEYSET_PAGES___';
 const ANCHORED_STATS_KEY = '___MJ_CONVERSATION_ANCHORED_STATS___';
@@ -236,6 +238,8 @@ export function ResetAnchoredOverflowLogForTest(): void {
     const store = getGlobalStore();
     delete store[ANCHORED_OVERFLOW_LOGGED_KEY];
     delete store[ANCHORED_COUNT_CEILING_LOGGED_KEY];
+    delete store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY];
+    delete store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY];
 }
 
 /**
@@ -1033,6 +1037,14 @@ async function resolveUserAgentChannelIds(
             MarkInternalConversationSecurityQuery(params);
             const res = await rv.RunView<{ AgentChannelID?: string | null }>(params, sysUser);
             if (!res.Success) {
+                const store = getGlobalStore();
+                if (!store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY]) {
+                    store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                    LogError(
+                        `[ConversationSqlPredicateBuilder] Failed to pre-resolve Agent Channel Participants; ` +
+                        `falling back to inline SQL subquery: ${res.ErrorMessage || 'unknown error'}`
+                    );
+                }
                 return null;
             }
             const rows = res.Results ?? [];
@@ -1046,7 +1058,15 @@ async function resolveUserAgentChannelIds(
                 }
             }
             return ids;
-        } catch {
+        } catch (err) {
+            const store = getGlobalStore();
+            if (!store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY]) {
+                store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                LogError(
+                    `[ConversationSqlPredicateBuilder] Error pre-resolving Agent Channel Participants; ` +
+                    `falling back to inline SQL subquery: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
             return null;
         }
     })();
@@ -1085,6 +1105,14 @@ async function resolveAccessibleProjectIds(
             MarkInternalConversationSecurityQuery(params);
             const res = await rv.RunView<{ ID?: string | null }>(params, sysUser);
             if (!res.Success) {
+                const store = getGlobalStore();
+                if (!store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY]) {
+                    store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                    LogError(
+                        `[ConversationSqlPredicateBuilder] Failed to pre-resolve accessible Projects; ` +
+                        `falling back to inline SQL subquery: ${res.ErrorMessage || 'unknown error'}`
+                    );
+                }
                 return null;
             }
             const rows = res.Results ?? [];
@@ -1098,7 +1126,15 @@ async function resolveAccessibleProjectIds(
                 }
             }
             return ids;
-        } catch {
+        } catch (err) {
+            const store = getGlobalStore();
+            if (!store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY]) {
+                store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                LogError(
+                    `[ConversationSqlPredicateBuilder] Error pre-resolving accessible Projects; ` +
+                    `falling back to inline SQL subquery: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
             return null;
         }
     })();

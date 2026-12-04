@@ -783,6 +783,31 @@ function requiredFieldsForKind(kind: ConversationEntityKind): readonly string[] 
 }
 
 /**
+ * Exact set of built-in `MJ: Row Level Security Filters.ID` UUIDs semantically subsumed by
+ * `ConversationPreRunViewHook`'s exact readable-set predicate. Only these built-in conversation
+ * Read filters may be skipped at the app layer when native database RLS enforcement is positively
+ * verified healthy; any custom role with its own (possibly narrower) `ReadRLSFilterID` is NOT in
+ * this list and always retains app-layer role-filter enforcement.
+ */
+export const CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = [
+    '3B30EC22-0E54-45F1-9F3A-A6B7100662A4', // UI: Accessible Conversations
+    '1C886D5B-8C31-4B31-B428-5DCC1DE9463A', // UI: Accessible Conversation Children
+    '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3', // UI: Accessible Conversation Detail Children
+    '40F10EAB-11C2-4BEB-9D38-C5C8E1F7C816', // UI: Accessible Conversation Detail Ratings
+    '660E87E4-3ABE-4EE9-98D1-59BF630D3149', // Feedback Reviewer: Rated Conversations
+    '2CA99705-B7DE-411F-BEE7-B8DD7D68C085', // Feedback Reviewer: Rated Conversation Details
+    'BD7674B5-B7F7-4AB6-B171-E1C824C66C48', // Support Compliance: Scoped Conversations
+    '69C8C429-4714-4028-8819-124F903D2393', // Support Compliance: Scoped Conversation Children
+    'E24A5EA9-74B7-41C0-8222-6617EAA6658D', // Support Compliance: Scoped Conversation Detail Children
+    '6D3FE98D-CF5C-4800-9192-877E3C4C5EEE', // Support Compliance: Scoped Conversation Detail Ratings
+];
+
+const CONVERSATION_EXACT_PREDICATE_OPTIONS = {
+    SubsumesRoleFilter: true,
+    SubsumedRoleFilterIDs: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
+} as const;
+
+/**
  * `PreRunView` hook that:
  * 1. Attaches the SQL readable-set predicate via `AttachServerSecurityPredicate` so SQL paging
  *    and `COUNT(*)` (`count_only` and paged `TotalRowCount`) operate strictly over authorized rows.
@@ -829,7 +854,11 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         // (`NonAnchoredSQL` COUNT(*)) and add the exact keyset-paged anchored readable count
         // in `PostRunView` — never switch the whole read back to capped counts.
         if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
-            const scoped = AttachServerSecurityPredicate(params, predicate.NonAnchoredSQL);
+            const scoped = AttachServerSecurityPredicate(
+                params,
+                predicate.NonAnchoredSQL,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkConversationSqlScopedExact(scoped);
             SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
             SetPendingSplitAnchoredCount(scoped, {
@@ -843,7 +872,11 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
             return scoped;
         }
         if (predicate.IsExact) {
-            const scoped = AttachServerSecurityPredicate(params, predicate.SQL);
+            const scoped = AttachServerSecurityPredicate(
+                params,
+                predicate.SQL,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkConversationSqlScopedExact(scoped);
             SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
             return scoped;
@@ -890,7 +923,11 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         }
     }
 
-    let scoped = AttachServerSecurityPredicate(nextParams, predicate.SQL);
+    let scoped = AttachServerSecurityPredicate(
+        nextParams,
+        predicate.SQL,
+        predicate.IsExact ? CONVERSATION_EXACT_PREDICATE_OPTIONS : undefined
+    );
     if (predicate.SupportScope) {
         if (predicate.SupportScope.ScopeType === 'owner-user' && predicate.SupportScope.OwnerUserID) {
             scoped = AttachServerSecuritySessionScope(scoped, {
@@ -1131,7 +1168,11 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                 UserSearchString: pendingSplit.OriginalParams.UserSearchString,
                 ResultType: 'count_only',
             };
-            const scopedNonAnchored = AttachServerSecurityPredicate(nonAnchoredCountParams, pendingSplit.NonAnchoredSql);
+            const scopedNonAnchored = AttachServerSecurityPredicate(
+                nonAnchoredCountParams,
+                pendingSplit.NonAnchoredSql,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkInternalConversationSecurityQuery(scopedNonAnchored);
             const nonAnchoredRes = await rv.RunView(scopedNonAnchored, contextUser);
             const anchoredRes = await CountReadableAnchoredMatchesKeyset(

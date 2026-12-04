@@ -42,6 +42,7 @@ import {
     RunView,
     RunViewParams,
     GetServerSecurityPredicates,
+    GetServerSecurityPredicateEntries,
     GetServerSecuritySessionScope,
     RunViewParameters,
     RunViewParameterScalar,
@@ -755,7 +756,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public ConfigureRLSEnforcementRollout(
         config?: RLSEnforcementRolloutConfig | null,
-        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'sensitive'
+        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'off'
     ): void {
         const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
         this.RLSEnforcementRolloutConfig = effective;
@@ -883,11 +884,85 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** Entities whose `MJ: Entity Permissions` or `MJ: Row Level Security Filters` changed at runtime since last RLS reconciliation (W5). */
     private _rlsDriftEntities: Map<string, string> = new Map<string, string>();
-    private _lastRLSEnforcementHealthReport: RLSEnforcementHealthReport | null = null;
+    protected _lastRLSEnforcementHealthReport: RLSEnforcementHealthReport | null = null;
 
     /** Returns the most recent runtime RLS health check report, if one has run. */
     public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
         return this._lastRLSEnforcementHealthReport;
+    }
+
+    /**
+     * Returns `true` ONLY when positive proof holds that skipping the redundant app-layer
+     * role-RLS WHERE clause is safe for this `RunView` call (never skips API-key row filters):
+     * 1. At least one attached server security predicate explicitly opted in (`SubsumesRoleFilter: true`)
+     *    with a non-empty `SubsumedRoleFilterIDs` allow-list. Plain `AttachServerSecurityPredicate`
+     *    calls never opt in and always keep the role filter.
+     * 2. Session stamping and DB RLS rollout are enabled for `entityInfo`.
+     * 3. A live health report exists with `Status === 'healthy'`, `LoginExempt === false`,
+     *    `UnstampedProbeStatus === 'passed'`, and `entityInfo.Name` is in NEITHER `MissingEntities`,
+     *    NOR `DriftedEntities`, NOR runtime `GetRLSEntitiesNeedingReconciliation()`.
+     * 4. Every active `ReadRLSFilter` on `user`'s granting roles for `entityInfo` is listed in
+     *    `SubsumedRoleFilterIDs` — so any custom role with a narrower filter ALWAYS keeps the
+     *    app-layer role filter even if a DB policy were turned off underneath a stale healthy report.
+     *
+     * In every other case, returns `false` so the app-layer role filter stays active (slower and correct).
+     */
+    protected shouldSkipAppLayerRoleRLS(
+        params: RunViewParams,
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined
+    ): boolean {
+        if (!user) {
+            return false;
+        }
+        const entries = GetServerSecurityPredicateEntries(params);
+        const subsumingEntries = entries.filter((e) => e.SubsumesRoleFilter);
+        if (subsumingEntries.length === 0) {
+            return false;
+        }
+        if (!this.EnableRLSSessionStamping) {
+            return false;
+        }
+        if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
+            return false;
+        }
+        const report = this._lastRLSEnforcementHealthReport;
+        if (
+            !report ||
+            report.Status !== 'healthy' ||
+            report.LoginExempt ||
+            report.UnstampedProbeStatus !== 'passed'
+        ) {
+            return false;
+        }
+        if (
+            report.MissingEntities.includes(entityInfo.Name) ||
+            report.DriftedEntities.includes(entityInfo.Name) ||
+            this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name)
+        ) {
+            return false;
+        }
+        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+        if (activeUserFilters.length === 0) {
+            return false;
+        }
+        const allowedIds = new Set<string>();
+        for (const entry of subsumingEntries) {
+            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
+                for (const id of entry.SubsumedRoleFilterIDs) {
+                    allowedIds.add(NormalizeUUID(id));
+                }
+            }
+        }
+        if (allowedIds.size === 0) {
+            return false;
+        }
+        for (const filter of activeUserFilters) {
+            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Records an enforced entity as needing RLS reconciliation after a permission/filter mutation (W5). */
@@ -4967,17 +5042,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // 5. Row-Level Security — role RLS AND API-key row filters (GetEffectiveRowFilterWhereClause; the role-RLS exemption applies only to the role layer)
-            //    When a PreRunView security hook has already attached an exact index-friendly ServerSecurityPredicate
-            //    AND native database-level RLS is active for this entity (and not reported missing by startup health),
-            //    skip duplicating the role-RLS SQL clause in the outer WHERE (API-key row filters still apply!).
-            //    This keeps double defense-in-depth (app ServerSecurityPredicate + DB RLS policy) while preventing
-            //    PostgreSQL from abandoning BitmapOr index scans under two ANDed multi-branch OR subquery trees.
+            //    When a PreRunView security hook explicitly opted in (`SubsumesRoleFilter: true` with an
+            //    explicit `SubsumedRoleFilterIDs` allow-list) AND positive DB RLS health proof holds for
+            //    this entity AND every active role filter for the caller is in that allow-list, skip
+            //    duplicating the role-RLS SQL clause in the outer WHERE (API-key row filters still apply).
+            //    In EVERY other case (null report, non-healthy status, exempt login, non-passed probe,
+            //    missing/drifted/needs-reconciliation entity, non-opting-in predicate, or any custom
+            //    role filter), keep the app-layer role filter (slower and correct).
             const serverSecurityPredicates = GetServerSecurityPredicates(params);
-            const hasNativeDBRLS =
-                serverSecurityPredicates.length > 0 &&
-                this.EnableRLSSessionStamping &&
-                EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled &&
-                !(this._lastRLSEnforcementHealthReport?.MissingEntities ?? []).includes(entityInfo.Name);
+            const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
             const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
                 ? null
@@ -4988,7 +5061,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 '',
                 rlsBinder ?? undefined,
                 undefined,
-                hasNativeDBRLS ? { SkipRoleClause: true } : undefined
+                skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
             );
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
             const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;

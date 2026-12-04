@@ -118,7 +118,6 @@ async function setupSqlServerProvider(
     }).connect();
 
     const config = new SQLServerProviderConfigData(pool, db.Schema);
-    config.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
     if (opts.SharedStorage) {
         config.LocalStorageProvider = storage; // shared store from the first read
     }
@@ -164,9 +163,6 @@ async function setupPostgreSQLProvider(
         pgConfig.LocalStorageProvider = storage; // shared store from the first read
     }
     await provider.Config(pgConfig);
-    if (provider instanceof GenericDatabaseProvider) {
-        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
-    }
     const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
         ? ArmRLSStampingCensus(provider)
         : null;
