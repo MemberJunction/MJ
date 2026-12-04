@@ -16,7 +16,7 @@ export class ExtendedPropertyRule implements IConversionRule {
     let execSQL = sql;
     if (/BEGIN\s+TRY/i.test(sql)) {
       // Try single-line extraction first (handles semicolons in quoted strings)
-      const singleLine = sql.match(/EXEC\s+sp_(?:add|update)extendedproperty\b(?:'(?:[^']|'')*'|[^'\n])*$/im);
+      const singleLine = sql.match(/EXEC\s+sp_(?:add|update)extendedproperty\b(?:'[^']*'|[^'\n])*$/im);
       if (singleLine) {
         execSQL = singleLine[0];
       }

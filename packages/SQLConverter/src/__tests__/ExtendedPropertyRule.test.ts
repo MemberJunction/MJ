@@ -64,6 +64,15 @@ END CATCH`;
     });
   });
 
+  describe('escaped quotes', () => {
+    it('handles a long run of escaped quotes in a BEGIN TRY call without catastrophic backtracking', () => {
+      const sql = `BEGIN TRY\nEXEC sp_updateextendedproperty N'MS_Description', N'${"''".repeat(30)}x\nEND TRY`;
+      const started = Date.now();
+      convert(sql);
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+  });
+
   describe('view-level property', () => {
     it('should convert to COMMENT ON VIEW', () => {
       const sql = `EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Active users view',
