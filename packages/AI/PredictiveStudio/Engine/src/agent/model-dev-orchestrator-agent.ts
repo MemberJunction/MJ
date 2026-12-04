@@ -53,6 +53,7 @@ import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPaylo
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
 import { RunCostReport, type RunCostBreakdown } from './run-cost';
+import { PredictiveStudioReadiness, type ReadinessResult } from './readiness';
 import type { MLSidecar } from '@memberjunction/predictive-studio-sidecar';
 import { MLSidecarProvider } from '../sidecar-provider';
 
@@ -372,10 +373,22 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     return [...PlanMetadataValidator.Validate(plan, ctx.Provider), ...await PlanMetadataValidator.ValidateFeaturePipelines(plan, ctx.Provider, ctx.ContextUser)];
   }
 
-  /** A run's first turn: the session lock, then the framework (initial step, routing record, budget check). */
+  /**
+   * Preflight readiness check for storage and the Python ML sidecar (`PredictiveStudioReadiness.Check`), overridable
+   * in unit tests whose fake provider serves no storage engine.
+   */
+  protected async CheckReadiness(params: ExecuteAgentParams): Promise<ReadinessResult> {
+    const ctx = this.contextOf(params);
+    if (!ctx) return { Ready: true };
+    return PredictiveStudioReadiness.Check(ctx.Provider, ctx.ContextUser);
+  }
+
+  /** A run's first turn: the session lock, readiness preflight, then the framework (initial step, routing record, budget check). */
   private async firstTurn<P>(params: ExecuteAgentParams, config: AgentConfiguration, stepCount: number): Promise<BaseAgentNextStep<P>> {
     const busy = await this.TakeSessionTurn(params);
     if (busy !== null) return this.sessionBusyReply<P>(params, busy);
+    const readiness = await this.CheckReadiness(params);
+    if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), this.payloadOf(params, null));
     const decided = await super.executeNextStep<P>(params, config, null, stepCount);
     const rebuilt = this.rebuiltPayload;
     if (rebuilt === null) return this.settlePromptTurn<P>(params, decided);
@@ -624,6 +637,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * `present-plan` row (whose `ResultingPayloadHash` is the presented plan's hash) is appended.
    */
   private async presentPlanStep<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, previous: BaseAgentNextStep<P>, message?: string): Promise<BaseAgentNextStep<P>> {
+    const readiness = await this.CheckReadiness(params);
+    if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), payload);
     const planId = payload.PlanId || this.CurrentRunID || payload.PlanHash || '';
     const call: AgentDecisionToolCall = { action: PRESENT_PLAN_CALL, paramsHash: AgentControlPath.PlanHash(payload), result: { PlanId: planId } };
     const presented = AgentSessionReplay.ApplyCall({ ...payload, PlanId: planId }, call);

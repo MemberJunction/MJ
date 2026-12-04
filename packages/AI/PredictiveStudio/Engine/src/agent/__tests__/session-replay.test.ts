@@ -20,6 +20,7 @@ import type { AgentConfiguration, BaseAgentNextStep, ExecuteAgentParams } from '
 import type { BuildApproval, HoldoutSplit, ModelingPlanSpec, ProfileResult, ProtocolDraftMembers, UnitDraft } from '@memberjunction/predictive-studio-core';
 
 import { PredictiveStudioModelDevAgent } from '../model-dev-orchestrator-agent';
+import type { ReadinessResult } from '../readiness';
 import { AgentControlPath } from '../control-path';
 import { AgentDecisionLog } from '../decision-log';
 import { AgentSessionReplay, type ReplayResult } from '../session-replay';
@@ -243,6 +244,9 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
   }
   protected override async CancelPromptRaisedRequests(): Promise<void> {
     /* no requests in the fake */
+  }
+  protected override async CheckReadiness(): Promise<ReadinessResult> {
+    return { Ready: true };
   }
   public Next(params: ExecuteAgentParams, previous: BaseAgentNextStep | null): Promise<BaseAgentNextStep> {
     return this.executeNextStep(params, {} as AgentConfiguration, previous, 1);

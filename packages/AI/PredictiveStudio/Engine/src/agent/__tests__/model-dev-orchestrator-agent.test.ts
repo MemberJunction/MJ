@@ -19,6 +19,7 @@ import type { BuildApproval, ModelingPlanSpec } from '@memberjunction/predictive
 import * as orchestratorModule from '../model-dev-orchestrator-agent';
 import { PredictiveStudioModelDevAgent } from '../model-dev-orchestrator-agent';
 import { AgentControlPath, type AgentControlFacts } from '../control-path';
+import type { ReadinessResult } from '../readiness';
 import { BuildApprovalClaims } from '../build-approval-claims';
 import { PredictiveStudioAgentNotePolicy } from '../agent-note-policy';
 import type { PredictiveStudioBuilderPayload } from '../pipeline-builder-agent';
@@ -38,9 +39,13 @@ const APPROVAL: BuildApproval = {
 class TestOrchestrator extends PredictiveStudioModelDevAgent {
   public Facts: AgentControlFacts;
   public Busy: { kind: 'session-busy'; liveRunId: string } | null = null;
+  public Readiness: ReadinessResult = { Ready: true };
   constructor(facts: AgentControlFacts) {
     super();
     this.Facts = facts;
+  }
+  protected override async CheckReadiness(): Promise<ReadinessResult> {
+    return this.Readiness;
   }
   protected override async LoadControlFacts(): Promise<AgentControlFacts> {
     return this.Facts;
