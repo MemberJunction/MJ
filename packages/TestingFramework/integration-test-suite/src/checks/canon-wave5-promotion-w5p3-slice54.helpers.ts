@@ -1,6 +1,6 @@
 /**
  * @fileoverview Real-database Slice 5.4 integration checks (Findings 598–601, 606, 617,
- * 977, 984, 1041–1043, 1045, 1048, 1050, 1111–1114, 1118) for `'canon-wave5-promotion'` (`IT218`),
+ * 977, 984, 1041–1043, 1045, 1048, 1050, 1111–1114, 1118) for `'canon-wave5-promotion'` (`IT221`),
  * running on BOTH SQL Server and PostgreSQL through the actual production `CanonStewardResolver`
  * (backed by `@memberjunction/clustering-engine`).
  */

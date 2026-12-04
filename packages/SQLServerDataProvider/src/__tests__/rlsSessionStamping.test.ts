@@ -87,7 +87,7 @@ describe('IsSQLServerBatchFirstDDL & StripLeadingTSQLTrivia', () => {
 });
 
 describe('BuildSQLServerSessionStampPrefix', () => {
-  it('generates semicolon-terminated sp_set_session_context calls for all 8 canonical keys with @read_only = 0', () => {
+  it('generates semicolon-terminated sp_set_session_context calls for all 10 canonical keys with @read_only = 0', () => {
     const stamp = BuildRLSSessionStamp(
       makeUser({
         MagicLinkScope: { ResourceID: 'conv-42', ResourceType: 'Conversation' },
@@ -95,7 +95,7 @@ describe('BuildSQLServerSessionStampPrefix', () => {
     );
     const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(stamp);
 
-    expect(Parameters).toHaveLength(8);
+    expect(Parameters).toHaveLength(10);
     expect(Parameters.map((p) => p.Key)).toEqual(Object.values(RLS_SESSION_KEYS));
     expect(Parameters.find((p) => p.Name === SQLSERVER_RLS_PARAM_NAMES.UserID)?.Value).toBe(
       '11111111-2222-3333-4444-555555555555'
@@ -114,9 +114,9 @@ describe('BuildSQLServerSessionStampPrefix', () => {
     expect(PrefixSQL.endsWith(';\n')).toBe(true);
   });
 
-  it('explicitly stamps NULL for all 8 keys on EMPTY_RLS_SESSION_STAMP to wipe pooled state', () => {
+  it('explicitly stamps NULL for all 10 keys on EMPTY_RLS_SESSION_STAMP to wipe pooled state', () => {
     const { Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
-    expect(Parameters).toHaveLength(8);
+    expect(Parameters).toHaveLength(10);
     for (const p of Parameters) {
       expect(p.Value).toBeNull();
     }
@@ -136,7 +136,7 @@ describe('BuildSQLServerSessionStampPrefix', () => {
 });
 
 describe('ApplySQLServerSessionStamp', () => {
-  it('binds all 8 parameters as NVarChar(4000) and prepends prefix before WITH CTE', () => {
+  it('binds all 10 parameters as NVarChar(4000) and prepends prefix before WITH CTE', () => {
     const boundInputs: Array<{ name: string; type: unknown; value: unknown }> = [];
     const fakeRequest = {
       input: vi.fn((name: string, type: unknown, value: unknown) => {
@@ -149,7 +149,7 @@ describe('ApplySQLServerSessionStamp', () => {
     const stamp = BuildRLSSessionStamp(makeUser());
     const result = ApplySQLServerSessionStamp(fakeRequest, query, stamp);
 
-    expect(boundInputs).toHaveLength(8);
+    expect(boundInputs).toHaveLength(10);
     expect(boundInputs[0].name).toBe(SQLSERVER_RLS_PARAM_NAMES.UserID);
     expect(boundInputs[0].value).toBe('11111111-2222-3333-4444-555555555555');
     expect(result.endsWith(query)).toBe(true);
@@ -195,7 +195,7 @@ describe('ApplySQLServerSessionStamp', () => {
     } as unknown as sql.Request;
     const stampedSelect = ApplySQLServerSessionStampForSkipMode(readReq, 'SELECT * FROM dbo.Secret', 'ddl-or-non-tx');
     expect(stampedSelect).toContain("EXEC sys.sp_set_session_context @key = N'mj.user_id'");
-    expect(bound).toHaveLength(8);
+    expect(bound).toHaveLength(10);
     expect(bound.every((b) => b.value === null)).toBe(true);
   });
 
