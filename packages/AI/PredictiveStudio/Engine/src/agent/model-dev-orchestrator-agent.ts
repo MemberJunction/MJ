@@ -119,6 +119,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private session: RunSession | null = null;
   /** The payload the log rebuilt on this run's first turn, when the run's payload was behind the log. */
   private rebuiltPayload: PredictiveStudioBuilderPayload | null = null;
+  /** Whether this run already recorded (or tried to record) its session claim's chat answer on the request (F-004). */
+  private chatAnswerRepaired = false;
   /** The profile Action's failures this run, by profile input hash. */
   private readonly profileFailures = new Map<string, string>();
 
@@ -291,6 +293,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   protected async LoadControlFacts(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts> {
     const payloadHash = AgentControlPath.PlanHash(payload);
     const approval = await this.approvalFor(params, payloadHash);
+    const ctx = this.contextOf(params);
+    if (ctx && !this.chatAnswerRepaired && approval !== null && 'kind' in approval && approval.kind === 'consumed') await this.recordChatAnswer(ctx, approval.claimId);
     return {
       PayloadHash: payloadHash,
       PlanComplete: AgentControlPath.IsPlanComplete(payload),
@@ -634,6 +638,21 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     }, presented);
   }
 
+  /**
+   * Records a chat approval on its request once the claim is taken (`BuildApprovalClaims.RepairChatAnswer`: a request
+   * still `Requested` whose approval is the person's card answer is saved `Responded` for the claiming run), so the
+   * Agent Requests inbox shows it answered and no second run starts. A failure is logged: the build goes on under its
+   * claim, and the next turn that finds the claim repairs the record (F-004).
+   */
+  private async recordChatAnswer(ctx: { readonly ContextUser: UserInfo; readonly Provider: IMetadataProvider }, claimId: string): Promise<void> {
+    this.chatAnswerRepaired = true;
+    try {
+      await BuildApprovalClaims.RepairChatAnswer(claimId, ctx.Provider, ctx.ContextUser);
+    } catch (e) {
+      LogError(`PredictiveStudioModelDevAgent: recording the chat approval of claim ${claimId} failed (a later turn retries): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** Claims the approval, then dispatches the Pipeline Builder with the claim named in the payload (D5-39 order). */
   private async requestBuildStep<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, previous: BaseAgentNextStep<P>, approval: BuildApproval, planHash: string): Promise<BaseAgentNextStep<P>> {
     const ctx = this.contextOf(params);
@@ -643,7 +662,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       this.resolvedApproval = claim;
       return this.replyStep<P>(params, 'That approval was already used by another build; another build needs a new approval of the plan.', payload);
     }
-    // D5-39: claim → request-build row (with the claim) → dispatch → settle.
+    // D5-39 + PR 6: claim → the chat answer recorded on its request → request-build row (with the claim) → dispatch → settle.
+    await this.recordChatAnswer(ctx, claim.ClaimID);
     const call: AgentDecisionToolCall = { action: CLAIM_CALL, paramsHash: null, result: { claimId: claim.ClaimID, requestId: approval.requestId } };
     const claimed = AgentSessionReplay.ApplyCall(payload, call);
     const refused = await this.AppendDecision<P>(params, {

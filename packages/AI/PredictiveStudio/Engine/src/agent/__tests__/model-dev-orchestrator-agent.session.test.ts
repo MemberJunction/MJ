@@ -15,6 +15,7 @@ import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import type { ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
 import { PredictiveStudioModelDevAgent } from '../model-dev-orchestrator-agent';
 import { BuildApprovalResolver, type SessionRun } from '../build-approval-resolver';
+import { BuildApprovalClaims } from '../build-approval-claims';
 import { AgentSessionLease, type SessionLockOptions } from '../agent-session-lease';
 import { AgentDecisionLog, type LoggedDecision } from '../decision-log';
 import { AgentSessionReplay } from '../session-replay';
@@ -146,5 +147,16 @@ describe('a chat turn (no LastRunID) joins its plan session', () => {
     const facts = await o.Facts(params(PRESENTED), PRESENTED);
     expect(facts.Approval).toEqual({ kind: 'consumed', claimId: 'K1' });
     expect(facts.Claim).toMatchObject({ Outcome: 'claimed', ClaimingRunLive: true });
+  });
+
+  it('PR 6 Task 3 (F-004): a turn that finds a claim repairs its still-Requested request once, then reads the claim facts', async () => {
+    vi.spyOn(BuildApprovalResolver, 'Resolve').mockResolvedValue({ kind: 'consumed', claimId: 'K1' });
+    const repair = vi.spyOn(BuildApprovalClaims, 'RepairChatAnswer').mockResolvedValue(true);
+    claimRow = { ID: 'K1', ClaimingAgentRunID: CHAT, Outcome: 'built' };
+    const o = new SessionOrchestrator({ ID: 'B4000000-0000-4000-8000-000000000004', LastRunID: null, ConversationID: CONV });
+    await o.Facts(params(PRESENTED), PRESENTED);
+    await o.Facts(params(PRESENTED), PRESENTED);
+    expect(repair).toHaveBeenCalledTimes(1);
+    expect(repair).toHaveBeenCalledWith('K1', provider, user);
   });
 });

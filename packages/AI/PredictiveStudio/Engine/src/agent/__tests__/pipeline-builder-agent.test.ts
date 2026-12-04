@@ -7,8 +7,8 @@
  *   `{ ID }` standing in for the parent's run row, which the agent only tests for presence);
  * - `{} as AgentConfiguration` (the configuration `executeAgentInternal` takes and the builder agent never reads).
  */
-import { describe, it, expect } from 'vitest';
-import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EntityInfo, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 import { type ExecuteAgentParams, type AgentConfiguration, type BaseAgentNextStep } from '@memberjunction/ai-core-plus';
 import type { MJMLModelEntity } from '@memberjunction/core-entities';
@@ -34,7 +34,8 @@ import {
   type MLLeaderboardEntryPayload,
 } from '../pipeline-builder';
 import { TrainerResultFixtures } from '../../training/__tests__/fixtures/trainer-result';
-import type { AgentBuildApprovalRefusal as BuildApprovalRefusal } from '../control-path';
+import { AgentControlPath, type AgentBuildApprovalRefusal as BuildApprovalRefusal } from '../control-path';
+import { BuildApprovalClaims } from '../build-approval-claims';
 
 // Test-double casts: the model entity, the agent's provider, user and agent-params doubles below implement only the
 // members the code under test reads, so each is cast to its framework type (`as unknown as`, or `as` for an empty object)
@@ -858,5 +859,62 @@ describe('A2 attack 9: a GraphQL RunAIAgent call naming the Pipeline Builder dir
     const step = await new TestableBuilderAgent(builder, null).Run({ ...plan }, undefined, { Trusted: false, SubAgent: false });
     expect(builder.Builds).toBe(0);
     expect(step.step).toBe('Failed');
+  });
+});
+
+describe('PR 6 Task 3: a claim approved on the plan card in Chat is honoured by the Pipeline Builder', () => {
+  const PARENT = 'parent-run-1';
+  const CLAIM = 'CL000000-0000-4000-8000-0000000000C1';
+  const REQ = 'D1000000-0000-4000-8000-000000000001';
+  const STEP = 'C1000000-0000-4000-8000-000000000001';
+  const PRESENTING = 'B1000000-0000-4000-8000-000000000001';
+  const CONV = 'C0000000-0000-4000-8000-0000000000C1';
+  const PLAN_TEXT = '## Plan\nPredict Renewed.';
+  const card = (decision: string): string =>
+    `@${JSON.stringify({ _mode: 'form', action: 'formSubmit', title: 'Review Plan', fields: [{ name: 'plan', value: PLAN_TEXT }, { name: 'decision', value: decision }] })}`;
+  let message: string;
+
+  /** The builder agent whose held approval is the real claim read (`BuildApprovalClaims.HeldApproval`) over fakes. */
+  class ChatClaimBuilderAgent extends TestableBuilderAgent {
+    protected override async ResolveHeldApproval(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<BuildApproval | BuildApprovalRefusal | null> {
+      const planHash = AgentControlPath.PlanHash(PredictiveStudioPipelineBuilderAgent.PlanOf(payload));
+      const claim = { Load: async () => true, Outcome: 'claimed', ClaimingAgentRunID: PARENT, PlanHash: planHash, AgentRequestID: REQ, ClaimedAt: new Date('2026-12-04T09:05:00Z') };
+      // The request as the claiming run recorded it: Responded with the card's answer, no responder (server code's save).
+      const request = {
+        Load: async () => true, ID: REQ, Status: 'Responded', ResponseByUserID: null, ResponseData: JSON.stringify({ plan: PLAN_TEXT, decision: 'approve' }),
+        RespondedAt: new Date('2026-12-04T09:04:00Z'), OriginatingAgentRunID: PRESENTING, OriginatingAgentRunStepID: STEP, RequestForUserID: 'user-1', __mj_CreatedAt: new Date('2026-12-04T09:01:00Z'),
+      };
+      const provider = { GetEntityObject: async (name: string) => (name === 'MJ: AI Agent Requests' ? request : claim) } as unknown as IMetadataProvider;
+      return BuildApprovalClaims.HeldApproval(payload.BuildClaimID ?? '', params.parentRun?.ID ?? '', planHash, payload.PlanId || '', provider, params.contextUser as UserInfo);
+    }
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+  function conversation(): void {
+    const rows: Record<string, object[]> = {
+      'MJ: AI Agent Run Steps': [{ ID: STEP, InputData: JSON.stringify({ plan: PLAN_TEXT }) }],
+      'MJ: AI Agent Runs': [{ ID: PRESENTING, ConversationID: CONV, ConversationDetailID: null }],
+      'MJ: Conversation Details': [{ ID: 'DB1', ConversationID: CONV, Role: 'User', UserID: 'user-1', Message: message, BranchID: null, __mj_CreatedAt: '2026-12-04T09:04:00Z' }],
+    };
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn(async (p: { EntityName: string }) => ({ Success: true, Results: rows[p.EntityName] ?? [] })),
+      RunViews: vi.fn(async (ps: { EntityName: string }[]) => ps.map((p) => ({ Success: true, Results: rows[p.EntityName] ?? [] }))),
+    } as unknown as RunView);
+  }
+
+  it("the person's approve on the card in Chat → the sub-agent builds once", async () => {
+    message = card('approve');
+    conversation();
+    const builder = new CountingBuilder();
+    await new ChatClaimBuilderAgent(builder, null).Run({ ...plan, BuildClaimID: CLAIM, PlanId: 'plan-1' }, undefined, { Trusted: false, SubAgent: true });
+    expect(builder.Builds).toBe(1);
+  });
+
+  it('the card answer edited to a reject after the claim → no build', async () => {
+    message = card('reject');
+    conversation();
+    const builder = new CountingBuilder();
+    await new ChatClaimBuilderAgent(builder, null).Run({ ...plan, BuildClaimID: CLAIM, PlanId: 'plan-1' }, undefined, { Trusted: false, SubAgent: true });
+    expect(builder.Builds).toBe(0);
   });
 });

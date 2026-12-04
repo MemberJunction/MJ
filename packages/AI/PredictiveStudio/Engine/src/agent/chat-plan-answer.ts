@@ -16,7 +16,7 @@
  */
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentRequestEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { JsonParse } from '@memberjunction/predictive-studio-core';
 
 import { PlanApprovalAnswer, type PlanCardAnswer } from './plan-approval-answer';
@@ -103,8 +103,9 @@ export class ChatPlanAnswer {
     const requests = await ChatPlanAnswer.readRequests(runIds, agentId, provider, contextUser);
     if (requests.length === 0) return [];
     const { steps, claimed } = await ChatPlanAnswer.readStepsAndClaims(requests, provider, contextUser);
+    const stepById = IndexByUUID(steps);
     return requests
-      .map((r) => ({ Request: r, Step: steps.find((s) => UUIDsEqual(s.ID, r.OriginatingAgentRunStepID ?? '')) }))
+      .map((r) => ({ Request: r, Step: r.OriginatingAgentRunStepID ? stepById.Get(r.OriginatingAgentRunStepID) : undefined }))
       .filter((x): x is { Request: RequestRow; Step: StepRow } => x.Step !== undefined && x.Step.StepType === 'Plan' && x.Step.StepName === ChatPlanAnswer.PLAN_STEP_NAME)
       .sort((a, b) => new Date(b.Request.__mj_CreatedAt).getTime() - new Date(a.Request.__mj_CreatedAt).getTime())
       .map(({ Request, Step }) => ({

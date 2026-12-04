@@ -195,3 +195,104 @@ describe('HeldApproval: the builder re-reads the claim and its request\'s answer
     expect(await held(providerWith({ Status: 'Responded', ResponseData: JSON.stringify({ decision: 'reject' }) }))).toBeNull();
   });
 });
+
+describe('PR 6 Task 3: a chat approval is recorded on its request and honoured by HeldApproval', () => {
+  const CLAIM = 'CL000000-0000-4000-8000-0000000000C1';
+  const CLAIMING_RUN = 'B3000000-0000-4000-8000-000000000003';
+  const PRESENTING_RUN = 'B1000000-0000-4000-8000-000000000001';
+  const STEP = 'C1000000-0000-4000-8000-000000000001';
+  const REQ = 'D1000000-0000-4000-8000-000000000001';
+  const CONV = 'C0000000-0000-4000-8000-0000000000C1';
+  const DETAIL = 'DB000000-0000-4000-8000-000000000001';
+  const PERSON = 'E1000000-0000-4000-8000-000000000001';
+  const PLAN = '## Plan\nPredict Renewed from Tenure.';
+  const answeredAt = new Date('2026-12-04T09:04:00Z');
+  const approval = { DetailID: DETAIL, UserID: PERSON, RespondedAt: answeredAt, ResponseData: JSON.stringify({ plan: PLAN, decision: 'approve' }) };
+
+  interface RequestState { Status: string; ResponseData: string | null; ResponseByUserID: string | null; RespondedAt: Date | null; ResumingAgentRunID: string | null; ResponseSource: string | null }
+  let request: RequestState;
+  let requestSaves: RequestState[];
+  let saveSucceeds: boolean;
+  let rows: Record<string, Array<Record<string, string | null>>>;
+
+  function card(decision: string, plan: string = PLAN): string {
+    return `@${JSON.stringify({ _mode: 'form', action: 'formSubmit', title: 'Review Plan', fields: [{ name: 'plan', value: plan }, { name: 'decision', value: decision }] })}`;
+  }
+  function requestDouble(): object {
+    const e = {
+      Load: async () => true,
+      ID: REQ, OriginatingAgentRunID: PRESENTING_RUN, OriginatingAgentRunStepID: STEP, RequestForUserID: PERSON, __mj_CreatedAt: new Date('2026-12-04T09:01:00Z'),
+      LatestResult: { CompleteMessage: 'the save failed' },
+      Save: async () => { if (!saveSucceeds) return false; requestSaves.push({ ...state }); Object.assign(request, state); return true; },
+    };
+    const state: RequestState = { ...request };
+    for (const f of Object.keys(state) as (keyof RequestState)[]) {
+      Object.defineProperty(e, f, { get: () => state[f], set: (v: never) => { state[f] = v; }, enumerable: true });
+    }
+    return e;
+  }
+  function chatProvider(claimOutcome = 'claimed'): IMetadataProvider {
+    const claim = { Load: async () => true, ID: CLAIM, Outcome: claimOutcome, ClaimingAgentRunID: CLAIMING_RUN, PlanHash: 'H1', AgentRequestID: REQ, ClaimedAt: new Date('2026-12-04T09:05:00Z') };
+    return { GetEntityObject: async (name: string) => (name === 'MJ: AI Agent Requests' ? requestDouble() : claim) } as unknown as IMetadataProvider;
+  }
+
+  beforeEach(() => {
+    request = { Status: 'Requested', ResponseData: null, ResponseByUserID: null, RespondedAt: null, ResumingAgentRunID: null, ResponseSource: null };
+    requestSaves = [];
+    saveSucceeds = true;
+    rows = {
+      'MJ: AI Agent Run Steps': [{ ID: STEP, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: PLAN }) }],
+      'MJ: AI Agent Runs': [{ ID: PRESENTING_RUN, ConversationID: CONV, ConversationDetailID: null }],
+      'MJ: Conversation Details': [{ ID: DETAIL, ConversationID: CONV, Role: 'User', UserID: PERSON, Message: card('approve'), BranchID: null, __mj_CreatedAt: answeredAt.toISOString() }],
+    };
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn(async (p: { EntityName: string }) => ({ Success: true, Results: rows[p.EntityName] ?? [] })),
+      RunViews: vi.fn(async (ps: { EntityName: string }[]) => ps.map((p) => ({ Success: true, Results: rows[p.EntityName] ?? [] }))),
+    } as unknown as RunView);
+  });
+
+  it('RecordChatAnswer on a Requested request saves Responded with the answer and ResumingAgentRunID = the claiming run (no second run)', async () => {
+    expect(await BuildApprovalClaims.RecordChatAnswer(REQ, CLAIMING_RUN, approval, chatProvider(), user)).toBe(true);
+    expect(requestSaves).toEqual([expect.objectContaining({
+      Status: 'Responded', ResponseData: approval.ResponseData, RespondedAt: answeredAt, ResumingAgentRunID: CLAIMING_RUN, ResponseSource: 'Conversation',
+    })]);
+  });
+  it('RecordChatAnswer on an answered request saves nothing and returns false (idempotent)', async () => {
+    request.Status = 'Responded';
+    expect(await BuildApprovalClaims.RecordChatAnswer(REQ, CLAIMING_RUN, approval, chatProvider(), user)).toBe(false);
+    expect(requestSaves).toEqual([]);
+  });
+  it('RecordChatAnswer whose save fails returns false (the next turn repairs it)', async () => {
+    saveSucceeds = false;
+    expect(await BuildApprovalClaims.RecordChatAnswer(REQ, CLAIMING_RUN, approval, chatProvider(), user)).toBe(false);
+  });
+  it('RepairChatAnswer: a claim on a still-Requested request records the chat answer (F-004)', async () => {
+    expect(await BuildApprovalClaims.RepairChatAnswer(CLAIM, chatProvider(), user)).toBe(true);
+    expect(requestSaves).toEqual([expect.objectContaining({ Status: 'Responded', ResumingAgentRunID: CLAIMING_RUN })]);
+  });
+  it('RepairChatAnswer: a claim whose request is already answered changes nothing', async () => {
+    request.Status = 'Responded';
+    expect(await BuildApprovalClaims.RepairChatAnswer(CLAIM, chatProvider(), user)).toBe(false);
+    expect(requestSaves).toEqual([]);
+  });
+  it('HeldApproval: a chat-approved claim (request recorded Responded with no responder) → the approval, by the person who answered', async () => {
+    request = { ...request, Status: 'Responded', ResponseData: approval.ResponseData, RespondedAt: answeredAt, ResumingAgentRunID: CLAIMING_RUN };
+    expect(await BuildApprovalClaims.HeldApproval(CLAIM, CLAIMING_RUN, 'H1', 'P1', chatProvider(), user)).toEqual({
+      planId: 'P1', planHash: 'H1', approvedBy: { kind: 'human', userId: PERSON }, conversationDetailId: DETAIL, approvedAt: answeredAt.toISOString(), requestId: REQ,
+    });
+  });
+  it('HeldApproval: a chat-approved claim whose request is still Requested (the record save failed) → the approval', async () => {
+    expect(await BuildApprovalClaims.HeldApproval(CLAIM, CLAIMING_RUN, 'H1', 'P1', chatProvider(), user)).toMatchObject({ approvedBy: { kind: 'human', userId: PERSON }, requestId: REQ });
+  });
+  it('HeldApproval: a chat approval whose detail was edited after the claim (now a reject) → null', async () => {
+    rows['MJ: Conversation Details'][0].Message = card('reject');
+    expect(await BuildApprovalClaims.HeldApproval(CLAIM, CLAIMING_RUN, 'H1', 'P1', chatProvider(), user)).toBeNull();
+  });
+  it('HeldApproval: a chat approval whose detail was edited after the claim (its plan text changed) → null', async () => {
+    rows['MJ: Conversation Details'][0].Message = card('approve', `${PLAN}\nand churn`);
+    expect(await BuildApprovalClaims.HeldApproval(CLAIM, CLAIMING_RUN, 'H1', 'P1', chatProvider(), user)).toBeNull();
+  });
+  it('HeldApproval: a settled claim is not held, whatever the chat says', async () => {
+    expect(await BuildApprovalClaims.HeldApproval(CLAIM, CLAIMING_RUN, 'H1', 'P1', chatProvider('failed'), user)).toBeNull();
+  });
+});
