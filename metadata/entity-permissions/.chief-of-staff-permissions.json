@@ -87,8 +87,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channels&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:02:12.936Z",
-      "checksum": "71c17e09b2442ee4db0505fe95ac59afb970402253e63af250a21dfb5a1a4041"
+      "lastModified": "2026-12-04T01:42:53.085Z",
+      "checksum": "7880e0aea98bf814cae8a4c07d19f99980033b55bc037c6feb0e60591667d3f4"
     }
   },
   {
@@ -109,8 +109,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channel Participants&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:02:12.952Z",
-      "checksum": "2f9b12e7d8def1f5c91add52c54ce977610e4febc0142fffade25560bf8e071a"
+      "lastModified": "2026-12-04T01:42:53.131Z",
+      "checksum": "f27dbd7fbabbe5951d9a1cd3311829803002b205ba8eebcca8951b233e157fb7"
     }
   }
 ]

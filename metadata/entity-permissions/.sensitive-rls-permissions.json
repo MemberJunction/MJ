@@ -14,6 +14,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversations&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.116Z",
+      "checksum": "c8e49141fa239d3844dcc855d4229ac6f86fe0c83aa45d51b24620a6d222d44e"
     }
   },
   {
@@ -31,6 +35,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.132Z",
+      "checksum": "01226851d71f4c70d18646f5852e185692ebf9999ef58cd9338cacc615691083"
     }
   },
   {
@@ -48,6 +56,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Artifacts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.155Z",
+      "checksum": "ce683229bd6d478790e5a0745553960e5c5019cbff17583d5c5fc18a9335c543"
     }
   },
   {
@@ -65,6 +77,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.184Z",
+      "checksum": "79e958890d2a3e2d3499c93da5508c577e102284a4030daaa3a412db2012493f"
     }
   },
   {
@@ -82,6 +98,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.194Z",
+      "checksum": "50259e9b2d1008107182c07edce1d0ac059df16ce94a208956403d9f222a1b93"
     }
   },
   {
@@ -98,6 +118,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.222Z",
+      "checksum": "c526db69fb8764a6edbec712025a414c0af8b80d2eb5f1dafa64c7183444fcee"
     }
   },
   {
@@ -114,6 +138,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Runs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.245Z",
+      "checksum": "8b1c0d738ccad671e945cf83a737b7d9f6574333f3b4330b7718d7630f510704"
     }
   },
   {
@@ -130,6 +158,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Run Steps&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.258Z",
+      "checksum": "f5de62c73ac48e9119da643a48f3e564e58f6521ed2bd60cbaa9318b946f2618"
     }
   },
   {
@@ -146,6 +178,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Runs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.276Z",
+      "checksum": "942e7e059cf8c61499d0b964f1916e0d17185ad44b2750d5a10951c6941ba722"
     }
   },
   {
@@ -162,6 +198,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Runs&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.294Z",
+      "checksum": "4d1a153086c7c3369258224d2fa8576b04065d0571a46645837c7061f75eac5f"
     }
   },
   {
@@ -178,6 +218,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Run Steps&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.303Z",
+      "checksum": "648e10e6f68950c79ca910602c6633ce3bb1f5e35a27320faf8285bc2be213c7"
     }
   },
   {
@@ -194,6 +238,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Runs&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.313Z",
+      "checksum": "1be5b63bde502424fdb0105bba830dd95d3b5d86b7ef84160cf5a27c1697b28e"
     }
   },
   {
@@ -211,6 +259,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channels&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.321Z",
+      "checksum": "bd60925d4563d0ec4627fd8dd81783c67daf6ef64723d108e5d304dfb2ebd8f7"
     }
   },
   {
@@ -228,6 +280,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channel Participants&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.335Z",
+      "checksum": "99904f4e7bce61a7ecbbc450c54ee77605ed7fdbb26b0a3ef7feb9f6d1a98ec1"
     }
   },
   {
@@ -244,6 +300,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Runs&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.343Z",
+      "checksum": "8cdd9fdef08006b965976bd2074f1b5ccfdc24059d63d545313afa7a10c69db7"
     }
   },
   {
@@ -260,6 +320,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Run Steps&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.352Z",
+      "checksum": "61d44ae5b868b1f2cef59aab96af12683fc84592dbd78831b07fc86ac4f9bc9d"
     }
   },
   {
@@ -276,6 +340,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Runs&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.361Z",
+      "checksum": "fe42506460b3ba4324f5225f4ca68e5d93ff6cac4d9f8fce0d3195d809e00508"
     }
   },
   {
@@ -293,6 +361,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channels&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.370Z",
+      "checksum": "ee84404f80fe7f9458d4105723e1c3debb8c860b47e2f60e76d5e826d4c9ca9c"
     }
   },
   {
@@ -310,6 +382,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channel Participants&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.379Z",
+      "checksum": "bbe9475925a9d5587c9a9275437d31589528a97f4df23f5453d25bc238b3e579"
     }
   },
   {
@@ -323,7 +399,11 @@
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Feedback Reviewer: Rated Conversations"
     },
     "primaryKey": {
-      "ID": "5f122161-2ce4-4c0d-b6eb-0cf199ec46fa"
+      "ID": "5F122161-2CE4-4C0D-B6EB-0CF199EC46FA"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.431Z",
+      "checksum": "26bb241332468cc690ac6873586813ec09d8a868a009d186945076a4e002ea00"
     }
   },
   {
@@ -337,7 +417,11 @@
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Feedback Reviewer: Rated Conversation Details"
     },
     "primaryKey": {
-      "ID": "367f0496-ca87-4ed0-86ac-a51214964796"
+      "ID": "367F0496-CA87-4ED0-86AC-A51214964796"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.462Z",
+      "checksum": "35b5f42ddbfd8fd4fcb80db9345a76376add35a25e145f2cc99c130cc4c0d50c"
     }
   },
   {
@@ -350,7 +434,11 @@
       "CanDelete": false
     },
     "primaryKey": {
-      "ID": "f02f5853-e03a-4e62-9356-0e28dd5d2cfa"
+      "ID": "F02F5853-E03A-4E62-9356-0E28DD5D2CFA"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.493Z",
+      "checksum": "cf8cd316345f991039bd21e573a6aa5742d3c6b5e560248af2b53c2413f1fbb7"
     }
   },
   {
@@ -365,6 +453,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversations&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.543Z",
+      "checksum": "3035d98538f9eb6a0a5836b2418a71f67bfaf410993c1f4827a75cf03455b6f2"
     }
   },
   {
@@ -379,6 +471,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Comments&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.576Z",
+      "checksum": "7ddcfc1961f6e1a0320ffc58d9656c9c975be6a927c31c99887d4704b52245bf"
     }
   },
   {
@@ -393,6 +489,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.611Z",
+      "checksum": "d39ac0708316e12a386c89ec437c93875ad1ea1c58be580633bd62b31677b2b8"
     }
   },
   {
@@ -407,6 +507,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.647Z",
+      "checksum": "deed7510644dee5abdf99b36d840ae18cebe46f395565bdaaa020eebbd3ef7ed"
     }
   },
   {
@@ -421,6 +525,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Branches&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.677Z",
+      "checksum": "b081c9d7ae95d928651fdc409358f85f64d785d3683b4db50c3d41c513d9880b"
     }
   },
   {
@@ -435,6 +543,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Artifacts&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.707Z",
+      "checksum": "c3162f97cd0f0c59e3603027858eb45e3148638753f1ca06cfbb5049f5cbae0f"
     }
   },
   {
@@ -449,6 +561,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.742Z",
+      "checksum": "33795e4c49b7e9a175a833bad6be9c0e47bcc1f969cc798a27cf3c5cb3e72013"
     }
   },
   {
@@ -463,6 +579,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.772Z",
+      "checksum": "f6b169d4a1eeef938d9ec536584147076bd32b291cffc748b90d1fc546346136"
     }
   },
   {
@@ -477,6 +597,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings&RoleID=9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.806Z",
+      "checksum": "4c727daf882c03ce307387166d5bad3ffca177b13aea64b2c5cced98b6ae3ee6"
     }
   },
   {
@@ -489,7 +613,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "c5b695ca-c729-4c5d-ade2-847e1ca08ab0"
+      "ID": "C5B695CA-C729-4C5D-ADE2-847E1CA08AB0"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.839Z",
+      "checksum": "f67408d9ab2805488d90004497eef68dd86d4a8be6c73e3d79f97d099dc401a3"
     }
   },
   {
@@ -502,7 +630,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "2e48eb98-eb77-42a2-b710-dc5018744396"
+      "ID": "2E48EB98-EB77-42A2-B710-DC5018744396"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.871Z",
+      "checksum": "5dee3b126d13f38a7c1760f6e37bf73dc7c1ea6d8efb676027ee1eb9e19b5dc1"
     }
   },
   {
@@ -515,7 +647,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "8d4d5c24-d28b-4b9a-86b5-0cebfd0a9ec1"
+      "ID": "8D4D5C24-D28B-4B9A-86B5-0CEBFD0A9EC1"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.900Z",
+      "checksum": "3508893100470af5c6aa678033d7762d96e18a642273940706b21f5019c4259a"
     }
   },
   {
@@ -528,7 +664,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "1885e949-a08d-4177-9794-e6621a329dfa"
+      "ID": "1885E949-A08D-4177-9794-E6621A329DFA"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.928Z",
+      "checksum": "f803e54fe60a5dd10e3f62d3572b54b0c4b3a3910e9ce261f13326ef3cae7ebb"
     }
   },
   {
@@ -541,7 +681,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4722ef1c-174f-48d3-b6e2-d60e20264298"
+      "ID": "4722EF1C-174F-48D3-B6E2-D60E20264298"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.955Z",
+      "checksum": "75d11b06bd72ef3f65790dad121a307f14e10db2a447576deeb1311158cc129e"
     }
   },
   {
@@ -554,7 +698,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "486b2ba4-b118-4d0d-bd3b-2591f847a596"
+      "ID": "486B2BA4-B118-4D0D-BD3B-2591F847A596"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:54.986Z",
+      "checksum": "596019a0c88d0e209c0e127cfc4ff5572139a7aec14493ea92f8c961c844156c"
     }
   },
   {
@@ -567,7 +715,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "95a40384-d098-4bb7-9341-b304bee488fc"
+      "ID": "95A40384-D098-4BB7-9341-B304BEE488FC"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.013Z",
+      "checksum": "5b2bae14339978911cee883ffecc1de8360d6dfee98fd713d865baaae46568ed"
     }
   },
   {
@@ -580,7 +732,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4e979d8a-cfaa-4030-beab-6ebbfdd399e1"
+      "ID": "4E979D8A-CFAA-4030-BEAB-6EBBFDD399E1"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.041Z",
+      "checksum": "69c0cccfefabe78924a82bb190ea169aeec15b5ae71be293bde53c3470958608"
     }
   },
   {
@@ -593,7 +749,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "8874469d-7385-4002-8a3c-6d3cbec1a7cb"
+      "ID": "8874469D-7385-4002-8A3C-6D3CBEC1A7CB"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.068Z",
+      "checksum": "9bdf46ac854caa48ee60ce9b658c78cb9a07ba6cdecf565c7b428e9b7d178097"
     }
   },
   {
@@ -606,7 +766,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "cd2fe976-904b-4679-aae0-b5df5d00a49d"
+      "ID": "CD2FE976-904B-4679-AAE0-B5DF5D00A49D"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.102Z",
+      "checksum": "f753400fa2889e3fb21d390e0028cb611ace3df6fc24e03bb8d430dca4a4ab75"
     }
   },
   {
@@ -619,7 +783,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "0e0c3e6b-2d21-4e64-87bb-5e85154d78ce"
+      "ID": "0E0C3E6B-2D21-4E64-87BB-5E85154D78CE"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.131Z",
+      "checksum": "ee1ea614f3de99387a36f75c7586058ae09476dee16c921f58384bb7f2568c15"
     }
   },
   {
@@ -632,7 +800,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "62d99a78-485d-4c5e-aae8-95afcf5c1210"
+      "ID": "62D99A78-485D-4C5E-AAE8-95AFCF5C1210"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.159Z",
+      "checksum": "cd5f1dbcaf483b0c155944b6b81ab48afdaca537aeceeab822c69fec62b68ab3"
     }
   },
   {
@@ -645,7 +817,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "60e6b46c-5b94-4d1d-84b3-2596e88e3ce5"
+      "ID": "60E6B46C-5B94-4D1D-84B3-2596E88E3CE5"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.189Z",
+      "checksum": "97d2a40c87fcd373614b144560b272f324d2feaa53fb386f69214d208590e30a"
     }
   },
   {
@@ -658,7 +834,11 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "b73bb359-c245-4148-9caa-05199e721c82"
+      "ID": "B73BB359-C245-4148-9CAA-05199E721C82"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:55.222Z",
+      "checksum": "4bae305516c414325e44608b976b9c969cb6cc1daaf4834926b31b9ce08c0816"
     }
   }
 ]
