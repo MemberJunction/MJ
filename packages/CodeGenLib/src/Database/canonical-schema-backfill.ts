@@ -3,12 +3,29 @@
  * the GraphQL type-name path prefer over the physical `SchemaName` (which PostgreSQL folds to
  * lowercase). CodeGen runs this right after `spUpdateSchemaInfoFromDatabase` (issue #5641).
  *
- * Sources, in order:
- * 1. the installed Open App record (`OpenApp.SchemaName`, the manifest's casing);
- * 2. the `canonicalSchemaNames` map in mj.config.cjs, for schemas that are not Open Apps.
- *
- * A non-NULL value is never overwritten, matching is case-insensitive, and a declared name must
- * differ from the physical name only in case (it declares casing, not a different schema).
+ * How `CanonicalSchemaName` is populated:
+ * 1. **Open App schemas:** backfilled automatically from the installed Open App record
+ *    (`OpenApp.SchemaName`, the manifest's casing). Each UPDATE is logged into CodeGen's
+ *    migration keyed on `SchemaName`, so installs that never run CodeGen receive it too.
+ * 2. **Non-Open-App schemas:** declared in the database via an `MJ: Schema Info` metadata-sync
+ *    record (for example `metadata/schema-info/.schema-info.json`, pushed with `mj sync push`
+ *    before the first `mj codegen` run):
+ *    ```json
+ *    [
+ *      {
+ *        "fields": {
+ *          "SchemaName": "crm",
+ *          "CanonicalSchemaName": "CRM",
+ *          "EntityIDMin": 100000,
+ *          "EntityIDMax": 199999
+ *        }
+ *      }
+ *    ]
+ *    ```
+ *    On PostgreSQL `SchemaName` must be the lowercase physical schema name so
+ *    `spUpdateSchemaInfoFromDatabase` matches the pre-existing row (`LEFT JOIN` on `SchemaName`)
+ *    and does not insert a duplicate. Both `spUpdateSchemaInfoFromDatabase` and this backfill
+ *    never overwrite a non-NULL `CanonicalSchemaName`.
  */
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 
@@ -19,7 +36,7 @@ export interface CanonicalSchemaCandidate {
 }
 
 /** Where a backfilled value came from. */
-export type CanonicalSchemaSource = 'OpenApp' | 'Config';
+export type CanonicalSchemaSource = 'OpenApp';
 
 /** One `SchemaInfo` row to update. */
 export interface CanonicalSchemaAssignment {
@@ -32,21 +49,17 @@ export interface CanonicalSchemaAssignment {
 /** Result of {@link ResolveCanonicalSchemaNames}. */
 export interface CanonicalSchemaResolution {
     Assignments: CanonicalSchemaAssignment[];
-    /** Declared entries that were ignored, with the reason, for a warning in the CodeGen log. */
-    Ignored: string[];
 }
 
 /**
- * Decides which NULL `CanonicalSchemaName` rows to fill and with what. Pure; no I/O.
+ * Decides which NULL `CanonicalSchemaName` rows to fill from installed Open App records. Pure; no I/O.
  * @param candidates SchemaInfo rows with a NULL CanonicalSchemaName
  * @param openAppSchemaNames non-NULL `OpenApp.SchemaName` values
- * @param declared the `canonicalSchemaNames` config map (key: schema name in any case; value: canonical casing)
  * @param excludedSchemas schemas CodeGen does not process this run; their rows are left alone
  */
 export function ResolveCanonicalSchemaNames(
     candidates: ReadonlyArray<CanonicalSchemaCandidate>,
     openAppSchemaNames: ReadonlyArray<string>,
-    declared: Readonly<Record<string, string>> | undefined,
     excludedSchemas: ReadonlyArray<string>,
 ): CanonicalSchemaResolution {
     const fold = (s: string) => s.trim().toLowerCase();
@@ -57,16 +70,6 @@ export function ResolveCanonicalSchemaNames(
         if (name?.trim() && !fromApps.has(fold(name))) fromApps.set(fold(name), name.trim());
     }
 
-    const ignored: string[] = [];
-    const fromConfig = new Map<string, string>();
-    for (const [key, value] of Object.entries(declared ?? {})) {
-        if (!value?.trim() || fold(key) !== fold(value)) {
-            ignored.push(`canonicalSchemaNames['${key}'] = '${value}': the value must be the same name as the key, differing only in case`);
-            continue;
-        }
-        fromConfig.set(fold(key), value.trim());
-    }
-
     const assignments: CanonicalSchemaAssignment[] = [];
     for (const row of candidates) {
         const key = fold(row.SchemaName);
@@ -74,14 +77,9 @@ export function ResolveCanonicalSchemaNames(
         const app = fromApps.get(key);
         if (app) {
             assignments.push({ ID: row.ID, SchemaName: row.SchemaName, CanonicalSchemaName: app, Source: 'OpenApp' });
-            continue;
-        }
-        const configured = fromConfig.get(key);
-        if (configured) {
-            assignments.push({ ID: row.ID, SchemaName: row.SchemaName, CanonicalSchemaName: configured, Source: 'Config' });
         }
     }
-    return { Assignments: assignments, Ignored: ignored };
+    return { Assignments: assignments };
 }
 
 /** SQL selecting the SchemaInfo rows with a NULL CanonicalSchemaName. */

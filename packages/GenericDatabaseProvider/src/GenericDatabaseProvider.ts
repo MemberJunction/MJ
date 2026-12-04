@@ -10238,7 +10238,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * index, so the PostgreSQL provider returns an empty prefix.
      */
     protected KeyLiteralUnicodePrefix(field: EntityFieldInfo): string {
-        return field.UnicodePrefix;
+        return field.UnicodePrefix ?? '';
     }
 
     /**

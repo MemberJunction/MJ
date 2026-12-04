@@ -305,6 +305,7 @@ const KNOWN_NON_EMITTER_OR_DELEGATED_METHODS: ReadonlySet<string> = new Set([
    'buildPrimaryKeyComponents',
    'buildPrimaryKeyWhereClause',
    'buildUpdateCursorParameters',
+   'reportInvalidIndexes',
 ]);
 
 /**

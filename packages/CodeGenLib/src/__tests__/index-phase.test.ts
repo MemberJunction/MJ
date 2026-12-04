@@ -140,7 +140,8 @@ describe('PostgreSQL index phase', () => {
 
         await provider.executeEntityPhased!({ ...BASE, entity: makeEntity(), indexStatements: [] });
 
-        expect(log).toEqual(['-- VIEW MARKER', '-- FTS MARKER', '-- PERM MARKER']);
+        expect(log.some(sql => sql.includes('CREATE INDEX') || sql.includes('indisvalid'))).toBe(false);
+        expect(log.filter(sql => sql.startsWith('-- '))).toEqual(['-- VIEW MARKER', '-- FTS MARKER', '-- PERM MARKER']);
     });
 });
 

@@ -13268,7 +13268,7 @@ importers:
         specifier: 6.3.0-edge.3
         version: link:../SQLConverter
       '@memberjunction/sql-dialect':
-        specifier: 6.2.0
+        specifier: 6.3.0-edge.3
         version: link:../SQLDialect
       '@memberjunction/sqlglot-ts':
         specifier: 6.3.0-edge.3

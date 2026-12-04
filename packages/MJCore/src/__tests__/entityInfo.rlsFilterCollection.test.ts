@@ -203,16 +203,16 @@ describe('the RLS clause renders the platform variant of each filter', () => {
     });
 
     it('uses the PostgreSQL variant through a parameter binder', () => {
-        const values: unknown[] = [];
+        const bound: Array<{ token: string; value: unknown }> = [];
         const binder = {
-            Bind: (value: unknown) => {
-                values.push(value);
-                return `$${values.length}`;
+            Bind: (tokenName: string, value: unknown) => {
+                bound.push({ token: tokenName, value });
+                return `$${bound.length}`;
             },
         };
         const clause = entity().GetEffectiveRowFilterWhereClause(buildUser([ROLE_A_ID]), EntityPermissionType.Read, '', binder, 'postgresql');
         expect(clause).toBe(`(("UserID" = $1))`);
-        expect(values).toEqual([USER_ID]);
+        expect(bound).toEqual([{ token: 'UserID', value: USER_ID }]);
     });
 
     it('uses the base text for sqlserver and when no platform is given', () => {

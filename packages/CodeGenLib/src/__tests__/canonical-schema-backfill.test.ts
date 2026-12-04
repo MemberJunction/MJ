@@ -1,6 +1,7 @@
 /**
- * CanonicalSchemaName backfill (#5641): Open App records first, then the mj.config
- * `canonicalSchemaNames` map; never overwrites, case-insensitive, honors excluded schemas.
+ * CanonicalSchemaName backfill (#5641): fills NULL CanonicalSchemaName rows from installed
+ * Open App records; never overwrites a value (including one declared via an `MJ: Schema Info`
+ * metadata-sync record pushed before CodeGen), case-insensitive, honors excluded schemas.
  */
 import { describe, it, expect } from 'vitest';
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
@@ -10,6 +11,7 @@ import {
     BuildCanonicalSchemaUpdateSQL,
     BuildOpenAppSchemaNamesSQL,
 } from '../Database/canonical-schema-backfill';
+import { BuildMetadataSupportObjectsSQL } from '../Database/providers/postgresql/metadataSupportObjects';
 
 const rows = [
     { ID: 'a1', SchemaName: '__mj_bizappscommon' },
@@ -19,51 +21,36 @@ const rows = [
 ];
 
 describe('ResolveCanonicalSchemaNames', () => {
-    it('fills from the Open App record, then from the declared map', () => {
-        const r = ResolveCanonicalSchemaNames(rows, ['__mj_BizAppsCommon'], { CRM: 'CRM' }, []);
+    it('fills NULL candidates from installed Open App records, case-insensitively', () => {
+        const r = ResolveCanonicalSchemaNames(rows, ['__mj_BizAppsCommon'], []);
         expect(r.Assignments).toEqual([
             { ID: 'a1', SchemaName: '__mj_bizappscommon', CanonicalSchemaName: '__mj_BizAppsCommon', Source: 'OpenApp' },
-            { ID: 'b2', SchemaName: 'crm', CanonicalSchemaName: 'CRM', Source: 'Config' },
         ]);
-        expect(r.Ignored).toEqual([]);
-    });
-
-    it('lets the Open App record win over a declared name for the same schema', () => {
-        const r = ResolveCanonicalSchemaNames(rows, ['__mj_BizAppsCommon'], { __mj_bizappscommon: '__MJ_BIZAPPSCOMMON' }, []);
-        expect(r.Assignments).toHaveLength(1);
-        expect(r.Assignments[0]).toMatchObject({ CanonicalSchemaName: '__mj_BizAppsCommon', Source: 'OpenApp' });
-    });
-
-    it('ignores a declared value that is a different name, and reports it', () => {
-        const r = ResolveCanonicalSchemaNames(rows, [], { crm: 'Sales' }, []);
-        expect(r.Assignments).toEqual([]);
-        expect(r.Ignored).toHaveLength(1);
-        expect(r.Ignored[0]).toContain("canonicalSchemaNames['crm']");
     });
 
     it('skips excluded schemas, case-insensitively', () => {
-        const r = ResolveCanonicalSchemaNames(rows, [], { staging: 'Staging', CRM: 'CRM' }, ['STAGING', 'crm']);
+        const r = ResolveCanonicalSchemaNames(rows, ['__mj_BizAppsCommon', 'Staging'], ['__MJ_BIZAPPSCOMMON', 'staging']);
         expect(r.Assignments).toEqual([]);
     });
 
-    it('does nothing with no sources (only NULL rows are ever candidates)', () => {
-        expect(ResolveCanonicalSchemaNames(rows, [], undefined, []).Assignments).toEqual([]);
-        expect(ResolveCanonicalSchemaNames([], ['X'], { x: 'X' }, []).Assignments).toEqual([]);
+    it('does nothing with no matching Open App records or no NULL candidates', () => {
+        expect(ResolveCanonicalSchemaNames(rows, [], []).Assignments).toEqual([]);
+        expect(ResolveCanonicalSchemaNames([], ['__mj_BizAppsCommon'], []).Assignments).toEqual([]);
     });
 });
 
 describe('canonical schema SQL', () => {
-    const assignment = { ID: 'b2', SchemaName: 'crm', CanonicalSchemaName: "C'RM", Source: 'Config' as const };
+    const assignment = { ID: 'a1', SchemaName: '__mj_bizappscommon', CanonicalSchemaName: "__mj_Biz'Apps", Source: 'OpenApp' as const };
 
     it('PostgreSQL: quoted identifiers, NULL guard, escaped literal', () => {
         const d = new PostgreSQLDialect();
         const candidates = BuildCanonicalSchemaCandidatesSQL(d, '__mj');
         expect(candidates).toMatch(/^SELECT "ID", "SchemaName" FROM .*"SchemaInfo" WHERE "CanonicalSchemaName" IS NULL$/);
         const sql = BuildCanonicalSchemaUpdateSQL(d, '__mj', assignment);
-        expect(sql).toContain(`SET "CanonicalSchemaName" = 'C''RM'`);
+        expect(sql).toContain(`SET "CanonicalSchemaName" = '__mj_Biz''Apps'`);
         // Keyed on SchemaName, which matches on every database; SchemaInfo IDs differ per database.
-        expect(sql).toContain(`WHERE "SchemaName" = 'crm' AND "CanonicalSchemaName" IS NULL`);
-        expect(sql).not.toContain('b2');
+        expect(sql).toContain(`WHERE "SchemaName" = '__mj_bizappscommon' AND "CanonicalSchemaName" IS NULL`);
+        expect(sql).not.toContain('a1');
         expect(BuildOpenAppSchemaNamesSQL(d, '__mj')).toContain('"SchemaName" IS NOT NULL');
     });
 
@@ -71,6 +58,21 @@ describe('canonical schema SQL', () => {
         const d = new SQLServerDialect();
         const sql = BuildCanonicalSchemaUpdateSQL(d, '__mj', assignment);
         expect(sql).toContain('UPDATE [__mj].[SchemaInfo] SET [CanonicalSchemaName] = ');
-        expect(sql).toContain("[SchemaName] = 'crm' AND [CanonicalSchemaName] IS NULL");
+        expect(sql).toContain("[SchemaName] = '__mj_bizappscommon' AND [CanonicalSchemaName] IS NULL");
+    });
+
+    it('spUpdateSchemaInfoFromDatabase preserves a pre-existing metadata-synced SchemaInfo row on first CodeGen run', () => {
+        // When a non-Open-App schema declares its casing via `mj sync push` (an `MJ: Schema Info`
+        // metadata record with lowercase physical `SchemaName` and mixed-case `CanonicalSchemaName`)
+        // before the first `mj codegen` run, `spUpdateSchemaInfoFromDatabase`:
+        // 1. joins on `SchemaName` and inserts only missing rows (`si."ID" IS NULL`),
+        // 2. never overwrites a non-NULL `CanonicalSchemaName` (`si."CanonicalSchemaName" IS NULL`).
+        const ddl = BuildMetadataSupportObjectsSQL('__mj');
+        const start = ddl.indexOf('CREATE OR REPLACE FUNCTION __mj."spUpdateSchemaInfoFromDatabase"');
+        const end = ddl.indexOf('$func$;', start);
+        const body = ddl.slice(start, end);
+        expect(body).toContain('LEFT JOIN __mj."SchemaInfo" si ON ss."SchemaName" = si."SchemaName"');
+        expect(body).toContain('WHERE si."ID" IS NULL');
+        expect(body).toContain('AND si."CanonicalSchemaName" IS NULL');
     });
 });

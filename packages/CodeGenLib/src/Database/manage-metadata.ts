@@ -7456,10 +7456,11 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
    }
 
    /**
-    * Fills NULL `SchemaInfo.CanonicalSchemaName` values from the installed Open App records, then
-    * from the `canonicalSchemaNames` config map (issue #5641). Never overwrites a value. Each
-    * UPDATE is logged, so an Open App publisher's migration carries the declared casing to installs
-    * that never run CodeGen; a run with nothing to fill logs nothing.
+    * Fills NULL `SchemaInfo.CanonicalSchemaName` values from the installed Open App records
+    * (issue #5641). Never overwrites a non-NULL value (including values declared via an
+    * `MJ: Schema Info` metadata-sync record pushed before CodeGen). Each UPDATE is logged, so
+    * an Open App publisher's migration carries the declared casing to installs that never run
+    * CodeGen; a run with nothing to fill logs nothing.
     * @param pool - SQL connection pool
     * @param excludeSchemas - schemas CodeGen does not process this run
     * @returns true if successful, false otherwise
@@ -7474,15 +7475,12 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
          }
          const apps = await this.runQuery(pool, BuildOpenAppSchemaNamesSQL(this.dialect, core));
          const appNames = (apps?.recordset ?? []).map(r => String(r.SchemaName));
-         const resolution = ResolveCanonicalSchemaNames(rows, appNames, configInfo.canonicalSchemaNames, excludeSchemas);
-         for (const message of resolution.Ignored) {
-            LogWarning(`   ${message}`);
-         }
+         const resolution = ResolveCanonicalSchemaNames(rows, appNames, excludeSchemas);
          for (const assignment of resolution.Assignments) {
             await this.logSQLAndExecute(
                pool,
                BuildCanonicalSchemaUpdateSQL(this.dialect, core, assignment),
-               `Set canonical schema name for ${assignment.SchemaName} (from ${assignment.Source === 'OpenApp' ? 'Open App record' : 'mj.config canonicalSchemaNames'})`,
+               `Set canonical schema name for ${assignment.SchemaName} (from Open App record)`,
             );
          }
          if (resolution.Assignments.length > 0) {
