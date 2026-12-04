@@ -196,6 +196,28 @@ describe('SubAgentOutputMapping: entries that cannot be used', () => {
     });
 });
 
+describe('Mapping source paths that name a prototype key', () => {
+    it('output mapping: skips the entry with a logged reason and still applies the rest', () => {
+        const change = dispatcher.ApplySubAgentOutputMapping<Payload>(
+            { ok: 1 },
+            {},
+            '{"__proto__": "leak", "constructor.prototype": "leak2", "ok": "ok"}'
+        );
+        expect(change).toEqual({ updateElements: { ok: 1 } });
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining("'__proto__' skipped"));
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining("'constructor.prototype' skipped"));
+    });
+
+    it('input mapping: never copies Object.prototype into the sub-agent payload', () => {
+        const mapping = '{"__proto__": "leak", "a.__proto__[0]": "leak2", "safe": "safe"}';
+        const mapped = dispatcher.ApplySubAgentInputMapping({ safe: 1, a: {} }, mapping);
+        expect(mapped).toEqual({ safe: 1 });
+        expect(mapped).not.toHaveProperty('leak');
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining("'__proto__' skipped"));
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining("'a.__proto__[0]' skipped"));
+    });
+});
+
 describe('SubAgentInputMapping', () => {
     it('{"*": "*"} starts the sub-agent with the whole parent payload', () => {
         const parent = { spec: { title: 'x' }, list: [1, 2] };
