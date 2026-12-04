@@ -465,7 +465,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         const tabParams$ = new BehaviorSubject<Record<string, string>>({});
         const navigationStub: Partial<NavigationService> = {
             QueryParamChanged$: new Subject<never>(),
-            ResourceReattached$: new Subject<never>(),
+            ResourceReattached$: new Subject() as NavigationService['ResourceReattached$'],
             ObserveTabQueryParams: () => tabParams$.asObservable(),
             UpdateTabQueryParams: vi.fn(() => true),
             OpenDashboard: vi.fn(() => 'dash-tab'),

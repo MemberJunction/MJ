@@ -63,7 +63,7 @@ function createHostProps(savedCalls: JsonObject[]): WidgetHostProps {
 function createNavServiceStub(): NavigationService {
     const stub: Partial<NavigationService> = {
         QueryParamChanged$: new Subject<never>(),
-        ResourceReattached$: new Subject<never>(),
+        ResourceReattached$: new Subject() as NavigationService['ResourceReattached$'],
         ObserveTabQueryParams: () => of({}),
         UpdateTabQueryParams: () => true,
         OpenNavItemByName: vi.fn(async () => 'nav-tab-diag'),
