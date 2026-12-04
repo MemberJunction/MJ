@@ -2,7 +2,7 @@
  * MetadataEmitter — produces /metadata/ JSON files for mj-sync.
  * Generates EntitySettings (e.g., IntegrationWriteAllowed) and mj-sync config.
  */
-import type { EmittedFile } from './interfaces.js';
+import type { DeleteIndicatorConfig, EmittedFile } from './interfaces.js';
 
 /**
  * Produces metadata JSON files for the mj-sync push pipeline.
@@ -59,6 +59,46 @@ export class MetadataEmitter {
             FilePath: `${metadataDir}/entity-settings/.mj-sync.json`,
             Content: JSON.stringify(config, null, 2) + '\n',
             Description: 'mj-sync configuration for entity-settings directory',
+        };
+    }
+
+    /**
+     * Generate a single mj-sync record configuring `DeleteType = 'Soft'` and delete indicator
+     * metadata on a newly built mirror entity (#6805 E10).
+     */
+    GenerateSoftDeleteIndicatorRecord(
+        entityName: string,
+        indicator: DeleteIndicatorConfig
+    ): Record<string, unknown> {
+        return {
+            fields: {
+                Name: entityName,
+                DeleteType: 'Soft',
+                DeleteIndicatorFieldID: `@lookup:MJ: Entity Fields.Entity=${entityName}&Name=${indicator.FieldName}`,
+                DeleteIndicatorDeletedValue: indicator.DeletedValue,
+                DeleteIndicatorLiveValue: indicator.LiveValue ?? null,
+            },
+            primaryKey: {
+                ID: `@lookup:MJ: Entities.Name=${entityName}`,
+            },
+        };
+    }
+
+    /**
+     * Emit the opt-in soft-delete indicator metadata file for mirror entities that declare a
+     * delete flag (#6805 E10).
+     */
+    EmitSoftDeleteIndicatorFile(
+        entries: ReadonlyArray<{ EntityName: string; DeleteIndicator: DeleteIndicatorConfig }>,
+        metadataDir: string
+    ): EmittedFile {
+        const records = entries.map(e =>
+            this.GenerateSoftDeleteIndicatorRecord(e.EntityName, e.DeleteIndicator)
+        );
+        return {
+            FilePath: `${metadataDir}/entity-settings/.integration-soft-delete-indicators.json`,
+            Content: JSON.stringify(records, null, 2) + '\n',
+            Description: `Soft-delete indicator metadata for ${entries.map(e => e.EntityName).join(', ')}`,
         };
     }
 }

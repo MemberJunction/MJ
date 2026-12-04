@@ -151,6 +151,53 @@ if (!deleted) {
 
 ---
 
+## Delete Indicator Columns (`Entity.DeleteIndicatorFieldID`)
+
+An entity with `DeleteType = 'Soft'` can optionally declare one of its own physical columns as a **delete indicator** — useful for replicated/mirror tables (e.g. NetForum `cst_delete_flag = '1'`) where an external system or direct SQL writer flips a native flag column.
+
+`__mj_DeletedAt` remains the **only** column MemberJunction reads to decide whether a row is soft-deleted. Core keeps the indicator column and `__mj_DeletedAt` in sync automatically:
+
+| Entity Column | Purpose |
+|---|---|
+| `DeleteIndicatorFieldID` | FK to the physical `EntityField` on this entity (must not be virtual, PK, auto-increment, or a special date field). Only allowed when `DeleteType = 'Soft'`. |
+| `DeleteIndicatorDeletedValue` | Value representing a deleted row (e.g. `'1'`, `'Y'`, `'Deleted'`). Required for non-boolean columns; defaults to `1`/`TRUE` for `bit`/`boolean`. |
+| `DeleteIndicatorLiveValue` | Optional value written on `Restore()` / `spCreate` (e.g. `'0'`, `'N'`). When `NULL`, `Restore()` sets the column to `NULL` (or `0`/`FALSE` for non-nullable `bit`/`boolean`). |
+
+### How Sync Works
+
+1. **`spDelete`** stamps `__mj_DeletedAt = GETUTCDATE()` (or `NOW() AT TIME ZONE 'UTC'` on PostgreSQL) **and** sets `[IndicatorCol] = <DeletedValue>` in the same `UPDATE`.
+2. **`spCreate` / `spUpdate`** exclude the indicator column from caller parameters (`EntityFieldInfo.ReadOnly === true`, `IsSPParameter === false`), so `BaseEntity.Save()` never fights with the indicator lifecycle.
+3. **Trigger** (`AFTER INSERT, UPDATE` on SQL Server; `BEFORE INSERT OR UPDATE` on PostgreSQL) keeps `__mj_DeletedAt` in step whenever direct SQL sets or clears the indicator column — including direct `INSERT` arriving already flagged — without touching `__mj_DeletedAt` on updates that do not modify the indicator column.
+4. **CodeGen Backfill** (`BuildDeleteIndicatorBackfillSQL`) idempotently stamps `__mj_DeletedAt` on pre-existing rows whose indicator already holds the deleted value.
+5. **Reconcile CLI** (`mj codegen reconcile-soft-deletes [--entity "<Name>"] [--repair]`): detects drift between the indicator column and `__mj_DeletedAt` (report-only by default). With `--repair`, aligns `__mj_DeletedAt` to the indicator column in both directions (indicator wins).
+
+---
+
+## Server-Side `IncludeDeleted` Reads & `Restore()`
+
+Both reading soft-deleted rows and restoring them are **server-side only** — neither is exposed over GraphQL or client transports:
+
+- **Companion unfiltered view**: CodeGen emits `<GeneratedViewName>_All` (e.g. `vwProducts_All`) for every `DeleteType = 'Soft'` entity (and IS-A children with a soft-delete ancestor), with the exact same `SELECT`/`JOIN` list and no `__mj_DeletedAt IS NULL` filter.
+- **Querying deleted rows**: pass `IncludeDeleted: true` to `RunView` (cannot be combined with `AlternateBaseView` or `DataSource: 'Materialized'`).
+- **Loading a single deleted row**: call `await entity.LoadIncludeDeleted(compositeKey)`.
+- **Restoring a soft-deleted row**: call `await entity.Restore()`.
+  - Requires `Delete` permission on the entity.
+  - Refuses restoring an IS-A child while any `DeleteType = 'Soft'` ancestor is still soft-deleted.
+  - Clears `__mj_DeletedAt = NULL`, resets the delete indicator column (if configured) to `DeleteIndicatorLiveValue` (or `NULL`/false), and logs a `RecordChange` entry with `Type = 'Update'` when `TrackRecordChanges` is enabled.
+
+---
+
+## Integration Engine Soft-Delete Lifecycle
+
+For destination entities with `DeleteType = 'Soft'` and `DeleteBehavior = 'SoftDelete'`:
+- Source deletes and orphan sweeps call `entity.Delete()` (and stamp `__mj_integration_*` tombstone columns when present) — no tombstone columns are required.
+- Key matching (`MatchEngine`), content-hash prefetch, and sync loads pass `IncludeDeleted: true` / `LoadIncludeDeleted` so soft-deleted rows are found instead of creating duplicates.
+- When a source delete flag clears on a soft-deleted row that carries an integration tombstone, the engine calls `entity.Restore()` and writes updates. Rows soft-deleted in MJ **without** an integration tombstone (e.g. manual MJ delete or record merge loser) are left deleted with a `SOFT_DELETED_IN_MJ` warning.
+- Never-seen records arriving already flagged deleted are created and soft-deleted in a single database transaction (rolling back both if either half fails).
+- `SchemaBuilder` supports opt-in `EnableDeleteIndicator: true` with `TargetTableConfig.DeleteIndicator` to emit `DeleteType = 'Soft'` and indicator metadata for newly built mirror entities (off by default).
+
+---
+
 ## Related
 
 - [BaseEntity Server-Side Patterns](BASE_ENTITY_SERVER_PATTERNS.md) — for `ValidateAsync` cross-record invariants and FK cleanup before delete.

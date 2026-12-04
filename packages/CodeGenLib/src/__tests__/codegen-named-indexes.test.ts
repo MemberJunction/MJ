@@ -237,6 +237,7 @@ describe('CodeGen DDL generators — explicit deterministic names for every inde
  */
 const TESTED_DDL_EMITTER_METHODS: ReadonlySet<string> = new Set([
    'generateBaseView',
+   'GenerateUnfilteredBaseView',
    'generateCRUDCreate',
    'generateCRUDUpdate',
    'generateCRUDDelete',

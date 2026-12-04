@@ -521,6 +521,9 @@ export class MatchEngine {
         const match = this.buildMatchCriteria(record, keyFields);
         if (!match) return { MatchedID: null };
 
+        const entityInfo = this.ProviderToUse.EntityByName(record.MJEntityName);
+        const includeDeleted = entityInfo?.DeleteType === 'Soft';
+
         const rv = new RunView();
         const result = await rv.RunView<Record<string, string>>({
             EntityName: record.MJEntityName,
@@ -531,6 +534,7 @@ export class MatchEngine {
             // Per-record lookup that only reads Results — a hit fills the 2-row page, which would
             // otherwise trigger the provider's fallback COUNT as a second round trip per record.
             SkipTotalRowCount: true,
+            ...(includeDeleted ? { IncludeDeleted: true } : {}),
         }, contextUser);
 
         if (!result.Success || result.Results.length === 0) return { MatchedID: null };
@@ -697,6 +701,8 @@ export class MatchEngine {
             for (const c of group.Criteria) clauses.set(this.criteriaKey(c.Fields, c.Values), c);
 
             const lookupFields = group.Criteria[0].Fields;
+            const groupEntityInfo = this.ProviderToUse.EntityByName(group.EntityName);
+            const includeDeleted = groupEntityInfo?.DeleteType === 'Soft';
             groups.push({
                 PKFields: pkFields,
                 LookupFields: lookupFields,
@@ -709,6 +715,7 @@ export class MatchEngine {
                     Fields: Array.from(new Set([...pkFields.map(f => f.Name), ...lookupFields])),
                     IgnoreMaxRows: true, // a batch's matches can exceed the entity's default row cap
                     ResultType: 'simple',
+                    ...(includeDeleted ? { IncludeDeleted: true } : {}),
                 },
             });
         }

@@ -55,6 +55,23 @@ export interface TargetTableConfig {
      * Each tuple receives a non-unique index (`IX_{Schema}_{Table}_OK_{Cols}`).
      */
     OrganicKeyFields?: string[][];
+    /**
+     * Optional soft-delete indicator column declaration for this mirror entity (#6805 E10).
+     * Only emitted when {@link SchemaBuilderInput.EnableDeleteIndicator} is explicitly `true`.
+     */
+    DeleteIndicator?: DeleteIndicatorConfig;
+}
+
+/**
+ * Declares a source-owned soft-delete indicator column on a mirror table (#6805 E10).
+ */
+export interface DeleteIndicatorConfig {
+    /** Physical target column name (e.g., `cst_delete_flag`). */
+    FieldName: string;
+    /** Value that denotes a deleted row (e.g., `'1'`, `'Y'`, `'Deleted'`). */
+    DeletedValue: string;
+    /** Optional value that denotes a live row (e.g., `'0'`, `'N'`, `'Active'`). */
+    LiveValue?: string | null;
 }
 
 /** User's customization of a single column. */
@@ -195,6 +212,12 @@ export interface SchemaBuilderInput {
     MJVersion: string;
     /** Source system name (e.g., "HubSpot"). */
     SourceType: string;
+    /**
+     * Opt-in flag to emit `DeleteType = 'Soft'` + `DeleteIndicator*` metadata for target tables
+     * that declare {@link TargetTableConfig.DeleteIndicator} (#6805 E10). Defaults to `false` so
+     * existing connectors are unaffected until explicitly opted in.
+     */
+    EnableDeleteIndicator?: boolean;
     /**
      * Absolute path to the additionalSchemaInfo JSON file — pass `RuntimeSchemaManager.AdditionalSchemaInfoPath`
      * so the builder merges into the same file RSU writes and CodeGen reads. A relative path resolves

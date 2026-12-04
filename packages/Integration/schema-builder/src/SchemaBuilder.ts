@@ -177,6 +177,7 @@ export class SchemaBuilder {
 
         // Step 6: Generate metadata files for __mj entity targets
         const mjTargets = input.TargetConfigs.filter(c => c.SchemaName === '__mj');
+        let emittedMjSyncConfig = false;
         if (mjTargets.length > 0) {
             const entityNames = mjTargets.map(c => c.EntityName);
             output.MetadataFiles.push(
@@ -185,6 +186,25 @@ export class SchemaBuilder {
             output.MetadataFiles.push(
                 this.metaEmitter.EmitMjSyncConfig(input.MetadataDir)
             );
+            emittedMjSyncConfig = true;
+        }
+
+        // Step 7 (opt-in, #6805 E10): Emit DeleteType='Soft' + delete indicator metadata when opted in
+        if (input.EnableDeleteIndicator === true) {
+            const indicatorTargets = input.TargetConfigs.filter(
+                (c): c is typeof c & { DeleteIndicator: NonNullable<typeof c.DeleteIndicator> } =>
+                    Boolean(c.DeleteIndicator)
+            );
+            if (indicatorTargets.length > 0) {
+                output.MetadataFiles.push(
+                    this.metaEmitter.EmitSoftDeleteIndicatorFile(indicatorTargets, input.MetadataDir)
+                );
+                if (!emittedMjSyncConfig) {
+                    output.MetadataFiles.push(
+                        this.metaEmitter.EmitMjSyncConfig(input.MetadataDir)
+                    );
+                }
+            }
         }
 
         return output;
