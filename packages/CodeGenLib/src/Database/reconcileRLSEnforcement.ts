@@ -415,7 +415,7 @@ export async function ReconcileRLSEnforcement(
                         const dropDDL = driver.GenerateDropEnforcement(
                             entity,
                             { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },
-                            baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : undefined
+                            hasLiveViewWrapper && baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : undefined
                         );
                         if (dropDDL.trim().length > 0) {
                             const dropRes = await applyEntityRLSDDLAtomically(conn, dropDDL, activePlatform);
@@ -742,7 +742,10 @@ function extractGeneratedBaseViewSelectBody(
     if (!body || !/^SELECT\b|^WITH\b/i.test(body)) {
         return undefined;
     }
-    return body.replace(/;\s*$/, '').trim();
+    return body
+        .replace(/\$\{flyway:defaultSchema\}/g, entity.SchemaName)
+        .replace(/;\s*$/, '')
+        .trim();
 }
 
 function resolveActivePlatform(provider: IMetadataProvider): 'sqlserver' | 'postgresql' {

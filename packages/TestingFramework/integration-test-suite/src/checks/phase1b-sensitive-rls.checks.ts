@@ -469,9 +469,10 @@ async function applyOrDropSensitivePoliciesForTest(
 }
 
 async function hasLiveSensitivePolicies(adminProvider: GenericDatabaseProvider): Promise<boolean> {
+    const coreSchema = adminProvider.MJCoreSchemaName || '__mj';
     if (isSQLServer(adminProvider)) {
         const rows = (await adminProvider.ExecuteSQL(
-            `SELECT COUNT(*) AS cnt FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1`,
+            `SELECT COUNT(*) AS cnt FROM sys.security_policies WHERE schema_id = SCHEMA_ID(N'${EscapeSQLString(coreSchema)}') AND name LIKE N'sp_rls_%' AND is_enabled = 1`,
             undefined,
             MarkInternalRLSSessionStampSkip({ description: 'IT218 check policies', ignoreLogging: true }, 'clear-only'),
             undefined
@@ -480,7 +481,8 @@ async function hasLiveSensitivePolicies(adminProvider: GenericDatabaseProvider):
     }
     if (isPostgreSQL(adminProvider)) {
         const res = await adminProvider.DatabaseConnection.query<{ cnt: string | number }>(
-            `SELECT COUNT(*) AS cnt FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%'`
+            `SELECT COUNT(*) AS cnt FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND p.polname LIKE 'pol_rls_%'`,
+            [coreSchema]
         );
         return Number(res.rows?.[0]?.cnt ?? 0) > 0;
     }
