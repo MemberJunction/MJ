@@ -10,7 +10,7 @@ import {
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     type ExistingGraphConceptSeed,
     type GraphExtractionSectionInput,
@@ -94,6 +94,7 @@ interface MockConceptRow {
     AuthorityTierID: string | null;
     Synonyms: string | null;
     Status: MJGraphConceptEntity['Status'];
+    __mj_UpdatedAt?: string | null;
 }
 
 interface MockEdgeRow {
@@ -110,6 +111,7 @@ interface MockEdgeRow {
     Status: MJGraphEdgeEntity['Status'];
     Description: string | null;
     Attributes: string | null;
+    __mj_UpdatedAt?: string | null;
 }
 
 interface CapturedProposal {
@@ -542,8 +544,8 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         const c2 = makeConceptRow(2, { Name: 'Retention Policy B' });
         const c3 = makeConceptRow(3, { Name: 'Quarantine Policy C' });
         const c4 = makeConceptRow(4, { Name: 'Quarantine Policy D' });
-        const c5 = makeConceptRow(5, { Name: 'Approval Policy E' });
-        const c6 = makeConceptRow(6, { Name: 'Approval Policy F' });
+        const c5 = makeConceptRow(5, { Name: 'Approval Policy E', __mj_UpdatedAt: '2026-06-01T00:00:00Z' });
+        const c6 = makeConceptRow(6, { Name: 'Approval Policy F', __mj_UpdatedAt: '2026-06-01T00:00:00Z' });
         const concepts = [c1, c2, c3, c4, c5, c6];
 
         const existingEdges: MockEdgeRow[] = [
@@ -563,7 +565,9 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 Description: 'Already flagged',
                 Attributes: null,
             },
-            // Existing Rejected Contradicts edge between c5 and c6 is NOT active and should not block evaluation
+            // Existing Rejected Contradicts edge between c5 and c6: when concepts have been edited
+            // after the rejection timestamp (Finding 602), re-evaluation is permitted and the stale
+            // Rejected edge is cleared if a new contradiction is proposed.
             {
                 ID: 'EE000000-0000-4000-8000-000000000902',
                 GraphID: GRAPH_ID,
@@ -578,6 +582,7 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 Status: 'Rejected',
                 Description: 'Previously dismissed',
                 Attributes: null,
+                __mj_UpdatedAt: '2026-01-01T00:00:00Z',
             },
         ];
 
@@ -1073,7 +1078,7 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         } as StageContext;
 
         const matcherStore = {
-            LoadRejectedConceptIDs: async () => new (await import('@memberjunction/global')).UUIDSet(),
+            LoadRejectedConceptIDs: async () => new UUIDSet(),
             FilterConceptsReadableByItemReaders: async () => [existingSeed],
         } as IGraphOverlayStore;
 

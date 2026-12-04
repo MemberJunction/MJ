@@ -257,7 +257,29 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
         // Decision A64: replay-only invocation must NOT run batch review or AutoPromote!
         expect(runBatchMock).not.toHaveBeenCalled();
 
-        // When caller ALSO asks for RunAIReview=true without explicit AutoPromote, AutoPromote must stay false
+        // Finding 1198: RunCounterfactualReplay=true with explicit RunAIReview=false must STILL return replay-only
+        // without falling through to batch or defaulting RunProvisionalExpiry=true across all graphs!
+        runReplayMock.mockResolvedValueOnce({
+            Skipped: true,
+            SkipReason: 'No trials',
+            GraphID: canon.ID,
+            GraphName: canon.Name,
+            LoaderSummary: { Trials: [], CapHit: false, CapReason: null, SettingsClamped: false, MaxTrialsApplied: 10, ScanLimitApplied: 100, ScannedContextItemsCount: 0, SkippedMissingQuestionCount: 0, SkippedUnauthorizedOrOtherGraphCount: 0 },
+            VerificationResult: null,
+        });
+        const replayWithFalseReviewRes = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: provider,
+            Params: [
+                { Name: 'RunCounterfactualReplay', Type: 'Input' as const, Value: true },
+                { Name: 'ProposalID', Type: 'Input' as const, Value: 'prop-replay-false-flag' },
+                { Name: 'RunAIReview', Type: 'Input' as const, Value: false },
+            ],
+        } as unknown as RunActionParams);
+        expect(replayWithFalseReviewRes.Success).toBe(true);
+        expect(runBatchMock).not.toHaveBeenCalled();
+
+        // When caller ALSO asks for RunAIReview=true without explicit AutoPromote/RunProvisionalExpiry, both stay false
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(canon);
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(canon);
         runReplayMock.mockResolvedValueOnce({
@@ -284,6 +306,6 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
                 { Name: 'RunAIReview', Type: 'Input' as const, Value: true },
             ],
         } as unknown as RunActionParams);
-        expect(runBatchMock).toHaveBeenCalledWith(expect.objectContaining({ AutoPromote: false }));
+        expect(runBatchMock).toHaveBeenCalledWith(expect.objectContaining({ AutoPromote: false, RunProvisionalExpiry: false, RunAIReview: true }));
     });
 });

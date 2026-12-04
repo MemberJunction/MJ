@@ -246,8 +246,8 @@ export function GetActiveLedgerCreatedApprovalRequestID(): string | null {
     return getLedgerCreatedRequestMap().get(nonce) ?? null;
 }
 
-const RETRACTED_CONCEPT_STATUSES: ReadonlySet<MJGraphConceptEntity['Status']> = new Set(['Deprecated', 'Rejected']);
-const RETRACTED_EDGE_STATUSES: ReadonlySet<MJGraphEdgeEntity['Status']> = new Set(['Rejected']);
+export const RETRACTED_CONCEPT_STATUSES: ReadonlySet<MJGraphConceptEntity['Status']> = new Set(['Deprecated', 'Rejected']);
+export const RETRACTED_EDGE_STATUSES: ReadonlySet<MJGraphEdgeEntity['Status']> = new Set(['Rejected']);
 
 const NON_WAKING_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME.toLowerCase(),
@@ -1736,22 +1736,7 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
     }
 
     const graphIDs = new UUIDSet();
-    const conceptIdsToCheck = new UUIDSet();
-    const edgeIdsToCheck = new UUIDSet();
-    if (proposal.AppliedGraphConceptID?.trim()) {
-        conceptIdsToCheck.Add(proposal.AppliedGraphConceptID.trim());
-    }
-    if (proposal.AppliedGraphEdgeID?.trim()) {
-        edgeIdsToCheck.Add(proposal.AppliedGraphEdgeID.trim());
-    }
-    const payloadConceptId = typeof rawPayload.conceptId === 'string' && rawPayload.conceptId.trim().length > 0 ? rawPayload.conceptId.trim() : null;
-    const payloadEdgeId = typeof rawPayload.edgeId === 'string' && rawPayload.edgeId.trim().length > 0 ? rawPayload.edgeId.trim() : null;
-    if (payloadConceptId && proposal.ProposalType !== 'Create Canon Concept') {
-        conceptIdsToCheck.Add(payloadConceptId);
-    }
-    if (payloadEdgeId && proposal.ProposalType !== 'Create Graph Edge' && proposal.ProposalType !== 'Resolve Graph Contradiction') {
-        edgeIdsToCheck.Add(payloadEdgeId);
-    }
+    const { ConceptIDs: conceptIdsToCheck, EdgeIDs: edgeIdsToCheck } = ExtractProposalTargetRecordIDs(proposal, rawPayload);
 
     for (const cid of conceptIdsToCheck) {
         const concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, readUser);
@@ -1799,6 +1784,68 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
     }
 
     return { GraphIDs: Array.from(graphIDs), RequiresGlobalApproverIfNoGraph: false, ScopeKind: 'graph' };
+}
+
+/**
+ * Extracts the canonical target concept and edge IDs referenced by a proposal across relational
+ * columns (`AppliedGraphConceptID`/`AppliedGraphEdgeID`) and `ProposedPayload` (`conceptId`/`edgeId`),
+ * shared across settlement authorization and counterfactual replay governance (Finding 1195).
+ */
+export function ExtractProposalTargetRecordIDs(
+    proposal: Pick<MJAIAgentLearningCycleProposalEntity, 'ProposalType' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>,
+    rawPayload: ProposalJsonObject,
+): { readonly ConceptIDs: readonly string[]; readonly EdgeIDs: readonly string[] } {
+    const conceptIds = new UUIDSet();
+    const edgeIds = new UUIDSet();
+    if (proposal.AppliedGraphConceptID?.trim()) {
+        conceptIds.Add(proposal.AppliedGraphConceptID.trim());
+    }
+    if (proposal.AppliedGraphEdgeID?.trim()) {
+        edgeIds.Add(proposal.AppliedGraphEdgeID.trim());
+    }
+    const payloadConceptId =
+        typeof rawPayload.conceptId === 'string' && rawPayload.conceptId.trim().length > 0 ? rawPayload.conceptId.trim() : null;
+    const payloadEdgeId =
+        typeof rawPayload.edgeId === 'string' && rawPayload.edgeId.trim().length > 0 ? rawPayload.edgeId.trim() : null;
+    if (payloadConceptId && proposal.ProposalType !== 'Create Canon Concept') {
+        conceptIds.Add(payloadConceptId);
+    }
+    if (payloadEdgeId && proposal.ProposalType !== 'Create Graph Edge' && proposal.ProposalType !== 'Resolve Graph Contradiction') {
+        edgeIds.Add(payloadEdgeId);
+    }
+    return { ConceptIDs: Array.from(conceptIds), EdgeIDs: Array.from(edgeIds) };
+}
+
+/**
+ * Verifies none of the proposal's target concepts or edges (from relational columns or `ProposedPayload`)
+ * are missing or retracted (`RETRACTED_CONCEPT_STATUSES` / `RETRACTED_EDGE_STATUSES`; Finding 1195).
+ */
+export async function AssertProposalTargetsNotRetracted(
+    proposal: Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ProposalType' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>,
+    rawPayload: ProposalJsonObject,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const { ConceptIDs, EdgeIDs } = ExtractProposalTargetRecordIDs(proposal, rawPayload);
+    for (const cid of ConceptIDs) {
+        const concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, readUser);
+        if (!(await concept.InnerLoad(CompositeKey.FromID(cid)))) { // first-pk-ok: single PK ID
+            throw new Error(`Proposal '${proposal.ID}' target concept '${cid}' not found (Finding 1195).`);
+        }
+        if (concept.Status != null && RETRACTED_CONCEPT_STATUSES.has(concept.Status)) {
+            throw new Error(`Proposal '${proposal.ID}' target concept '${cid}' has retracted status '${concept.Status}' (Finding 1195).`);
+        }
+    }
+    for (const eid of EdgeIDs) {
+        const edge = await provider.GetEntityObject<MJGraphEdgeEntity>(EDGE_ENTITY, readUser);
+        if (!(await edge.InnerLoad(CompositeKey.FromID(eid)))) { // first-pk-ok: single PK ID
+            throw new Error(`Proposal '${proposal.ID}' target edge '${eid}' not found (Finding 1195).`);
+        }
+        if (edge.Status != null && RETRACTED_EDGE_STATUSES.has(edge.Status)) {
+            throw new Error(`Proposal '${proposal.ID}' target edge '${eid}' has retracted status '${edge.Status}' (Finding 1195).`);
+        }
+    }
 }
 
 const TERMINAL_PROPOSAL_STATUSES: ReadonlySet<CanonProposalStatus> = new Set([

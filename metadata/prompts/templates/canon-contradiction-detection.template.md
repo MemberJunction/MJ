@@ -23,13 +23,12 @@ Cosine similarity between Concept A and Concept B: `{{ SimilarityScore }}` (reca
 Compare Concept A and Concept B across their `name`, `conceptType`, `synonyms`, `description`, `specification`, and `authorityTier`.
 
 Choose `"contradicts"` ONLY when both concepts apply to the same operational subject or scope and assert **substantively incompatible** rules, facts, or definitions — for example:
-- Conflicting numerical thresholds, limits, durations, waiting periods, or SLA targets
-- Conflicting retention, archival, or purge schedules for the same class of records or artifacts (including when a policy mandates a minimum retention period and an operational procedure specifies an earlier automatic purge or deletion of those same records on a device or subsystem without explicitly stating that an authoritative archived copy is preserved elsewhere)
-- Conflicting sign-off, escalation, or approval authorities required for the same action
-- Mandatory prohibitions in one concept versus explicitly permitted exceptions or actions in the other
-- Mutually exclusive classification, eligibility, or calculation rules
+- Conflicting numerical values, thresholds, durations, or targets for the same subject
+- Conflicting required authorities, roles, or prerequisites for the same action
+- A mandatory requirement or prohibition in one concept that conflicts with what the other permits or requires
+- Mutually exclusive definitions, classifications, eligibility criteria, or calculation formulas
 
-Important: Do NOT invent unstated reconciliation mechanisms (such as assuming an unmentioned archival sync, backup, or approval exemption exists) to explain away an apparent conflict between a mandatory policy and an operational procedure. Flagging `"contradicts"` only proposes a human steward review; when two rules are in genuine tension on overlapping records or actions without an explicit reconciliation in the text, mark `"contradicts"`.
+Do not assume unstated exceptions or external workarounds that are not present in either concept's text to dismiss an explicit conflict on overlapping scope. Marking `"contradicts"` proposes a review for a human steward.
 
 Do NOT mark `"contradicts"` for:
 - Compatible refinements, narrower sub-cases with explicitly non-overlapping conditions, or complementary details (`"consistent"`)

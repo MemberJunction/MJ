@@ -119,9 +119,13 @@ export class ReviewCanonProposalsAction extends BaseAction {
                     ContextUser: User,
                     Provider: Provider,
                 });
-                // Decision A64: a replay request does NOT run batch review / auto-promotion unless
-                // the caller explicitly requested review/expiry/auto-promotion on this invocation.
-                if (!inputs.HasExplicitRunAIReview && !inputs.HasExplicitRunProvisionalExpiry && !inputs.HasExplicitAutoPromote) {
+                // Decision A64 / Finding 1198: a replay request does NOT run batch review / expiry /
+                // auto-promotion unless the caller explicitly passed at least one of those flags as true.
+                const requestedBatchWork =
+                    (inputs.HasExplicitRunAIReview && inputs.RunAIReview) ||
+                    (inputs.HasExplicitRunProvisionalExpiry && inputs.RunProvisionalExpiry) ||
+                    (inputs.HasExplicitAutoPromote && inputs.AutoPromote);
+                if (!requestedBatchWork) {
                     return this.buildReplayOnlyResult(params, inputs.ProposalID, replayVerificationResult, withResetPrefix);
                 }
             }
@@ -129,6 +133,12 @@ export class ReviewCanonProposalsAction extends BaseAction {
             const graphResolution = await this.resolveTargetGraphIds(inputs.GraphName, User, Provider, withResetPrefix);
             if ('ErrorResult' in graphResolution) return graphResolution.ErrorResult;
 
+            const effectiveRunAIReview = inputs.RunCounterfactualReplay
+                ? inputs.HasExplicitRunAIReview && inputs.RunAIReview
+                : inputs.RunAIReview;
+            const effectiveRunProvisionalExpiry = inputs.RunCounterfactualReplay
+                ? inputs.HasExplicitRunProvisionalExpiry && inputs.RunProvisionalExpiry
+                : inputs.RunProvisionalExpiry;
             const effectiveAutoPromote = inputs.RunCounterfactualReplay
                 ? inputs.HasExplicitAutoPromote && inputs.AutoPromote
                 : inputs.AutoPromote;
@@ -137,8 +147,8 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 GraphIDs: graphResolution.GraphIDs,
                 ProposalID: inputs.ProposalID,
                 MaxProposals: inputs.MaxProposals,
-                RunAIReview: inputs.RunAIReview,
-                RunProvisionalExpiry: inputs.RunProvisionalExpiry,
+                RunAIReview: effectiveRunAIReview,
+                RunProvisionalExpiry: effectiveRunProvisionalExpiry,
                 AutoPromote: effectiveAutoPromote,
                 ContextUser: User,
                 Provider: Provider,

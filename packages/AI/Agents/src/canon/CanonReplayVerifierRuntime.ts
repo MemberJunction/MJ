@@ -13,11 +13,12 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    AssertProposalTargetsNotRetracted,
     GraphEngine,
+    IsUserProposerOfProposal,
     PROPOSAL_LEDGER_ENTITY,
     ResolveAuthoritativeProposalTargetGraphIDs,
     type MJAIAgentLearningCycleProposalEntity,
-    type MJGraphConceptEntity,
     type MJGraphEntity,
     type ProposalJsonObject,
 } from '@memberjunction/core-entities';
@@ -424,10 +425,11 @@ async function loadAndAuthorizeProposalForReplay(
         );
     }
 
-    // Decision A64: proposer cannot stamp replay evidence on their own proposal
-    if (proposal.UserID && UUIDsEqual(proposal.UserID, params.ContextUser.ID)) {
+    // Decision A64 / Finding 1194: proposer cannot stamp replay evidence on their own proposal
+    // (covers both relational proposal.UserID and ProposedPayload.proposedByUserId via shared helper).
+    if (IsUserProposerOfProposal(proposal, params.ContextUser.ID)) {
         throw new Error(
-            `RunCanonProposalReplayVerification: caller '${params.ContextUser.ID}' is the proposer of '${proposal.ID}' and cannot stamp replay verification evidence on their own proposal (Decision A64).`,
+            `RunCanonProposalReplayVerification: caller '${params.ContextUser.ID}' is the proposer of '${proposal.ID}' and cannot stamp replay verification evidence on their own proposal (Decision A64 / Finding 1194).`,
         );
     }
 
@@ -462,20 +464,8 @@ async function loadAndAuthorizeProposalForReplay(
         );
     }
 
-    // Finding 1186: refuse proposals whose target concept is already Deprecated or Rejected
-    if (proposal.AppliedGraphConceptID) {
-        const concept = await params.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', params.ContextUser);
-        if (!(await concept.InnerLoad(CompositeKey.FromID(proposal.AppliedGraphConceptID)))) { // first-pk-ok: MJ: Graph Concepts single PK ID
-            throw new Error(
-                `RunCanonProposalReplayVerification: target concept '${proposal.AppliedGraphConceptID}' on proposal '${proposal.ID}' not found (Finding 1186).`,
-            );
-        }
-        if (concept.Status === 'Deprecated' || concept.Status === 'Rejected') {
-            throw new Error(
-                `RunCanonProposalReplayVerification: target concept '${concept.ID}' has status '${concept.Status}' and cannot be replayed (Finding 1186).`,
-            );
-        }
-    }
+    // Findings 1186 & 1195: refuse proposals whose target concept(s) or edge(s) (relational OR payload) are retracted
+    await AssertProposalTargetsNotRetracted(proposal, parsedPayload, params.ContextUser, params.Provider);
 
     // Finding 1186: fail closed if the authoritative graph cannot be loaded or is inactive
     const graph = await params.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', params.ContextUser);
@@ -545,6 +535,24 @@ export async function RunCanonProposalReplayVerification(
         Judge: judge,
         ProposingModelVendor: proposingModelVendor,
         MaxTrials: loaderSummary.MaxTrialsApplied,
+        VerifyBeforeSave: async (targetProposal) => {
+            // Finding 1199: re-check live DB proposal Status right before stamping (proposal may have
+            // settled during the 4*N model calls).
+            const latest = await params.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                PROPOSAL_LEDGER_ENTITY,
+                params.ContextUser,
+            );
+            if (!(await latest.InnerLoad(CompositeKey.FromID(targetProposal.ID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+                throw new Error(
+                    `RunCanonProposalReplayVerification: proposal '${targetProposal.ID}' no longer exists before stamping (Finding 1199).`,
+                );
+            }
+            if (!ELIGIBLE_REPLAY_PROPOSAL_STATUSES.has(latest.Status)) {
+                throw new Error(
+                    `RunCanonProposalReplayVerification: proposal '${targetProposal.ID}' transitioned to status '${latest.Status}' during replay and cannot be stamped (Finding 1199).`,
+                );
+            }
+        },
         ContextUser: params.ContextUser,
     });
     return {

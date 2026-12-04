@@ -85,11 +85,6 @@ import {
     type ICanonReplayJudge,
     type ICanonReplayResponder,
 } from '@memberjunction/ai-agents';
-import {
-    RunCanonContradictionSweep,
-    type ICanonContradictionJudge,
-    type ICanonContradictionNeighborFinder,
-} from '@memberjunction/content-pipeline';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -129,12 +124,10 @@ import {
 import { VerifyW5P3Slice54RealServerChecks } from './canon-wave5-promotion-w5p3-slice54.helpers';
 import { VerifyFinding597RandomHoldoutTelemetryPersistence } from './canon-wave5-promotion-w5p3-rulings.helpers';
 import { VerifySlice55PastDecisionReplay } from './canon-wave5-promotion-w5p3-replay.helpers';
+import { VerifyW5P3Slice56ContradictionSweep } from './canon-wave5-promotion-w5p3-contradiction.helpers';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 export const CANON_WAVE5_PROMOTION_BUNDLE = 'canon-wave5-promotion';
-
-const SWEEP_UNRELATED_CONCEPT_COUNT = 4; // 4 unrelated + 2 conflicting = 6 Approved concepts (15 all-pairs)
-const SWEEP_TOP_K = 2; // Top-K neighbor cap proving O(N*K) << O(N^2) in W5P3 Slice 5.6
 
 // =============================================================================
 // W5P1: Slices 5.1 & 5.2 (D29, D33, D41)
@@ -1692,144 +1685,6 @@ async function verifyW5P3Slice55ReplayAndHoldout(
     await VerifyFinding597RandomHoldoutTelemetryPersistence(ctx, lookups, graphA, suffix, tracker);
 }
 
-async function verifyW5P3Slice56ContradictionSweep(
-    ctx: IntegrationCheckContext,
-    lookups: Wave5Lookups,
-    suffix: string,
-    tracker: Wave5TeardownTracker,
-): Promise<void> {
-    const sweepGraph = await CreateWave5Graph(ctx, lookups, `W5P3 Sweep Graph ${suffix}`, tracker);
-    const conflictA = await CreateWave5Concept(
-        ctx,
-        lookups,
-        {
-            GraphID: sweepGraph.ID,
-            ConceptTypeID: lookups.PolicyConceptTypeID,
-            Name: `W5P3 Refund Window 14d ${suffix}`,
-            Description: 'Standard refunds are permitted within 14 calendar days.',
-            Status: 'Approved',
-            Origin: 'Declared',
-        },
-        tracker,
-    );
-    const conflictB = await CreateWave5Concept(
-        ctx,
-        lookups,
-        {
-            GraphID: sweepGraph.ID,
-            ConceptTypeID: lookups.PolicyConceptTypeID,
-            Name: `W5P3 Refund Window 60d ${suffix}`,
-            Description: 'Standard refunds are permitted up to 60 calendar days.',
-            Status: 'Approved',
-            Origin: 'Declared',
-        },
-        tracker,
-    );
-    const unrelatedConcepts: MJGraphConceptEntity[] = [];
-    for (let i = 0; i < SWEEP_UNRELATED_CONCEPT_COUNT; i++) {
-        unrelatedConcepts.push(
-            await CreateWave5Concept(
-                ctx,
-                lookups,
-                {
-                    GraphID: sweepGraph.ID,
-                    ConceptTypeID: lookups.TermConceptTypeID,
-                    Name: `W5P3 Unrelated Term ${i + 1} ${suffix}`,
-                    Description: `Unrelated operational term ${i + 1}.`,
-                    Status: 'Approved',
-                    Origin: 'Declared',
-                },
-                tracker,
-            ),
-        );
-    }
-
-    const conflictIds = new UUIDSet([conflictA.ID, conflictB.ID]);
-    const neighborFinder: ICanonContradictionNeighborFinder = {
-        FindNearestNeighbors: async (query) => {
-            if (UUIDsEqual(query.Concept.ID, conflictA.ID)) {
-                return [{ ConceptID: conflictB.ID, Similarity: 0.91 }];
-            }
-            if (UUIDsEqual(query.Concept.ID, conflictB.ID)) {
-                return [{ ConceptID: conflictA.ID, Similarity: 0.91 }];
-            }
-            if (UUIDsEqual(query.Concept.ID, unrelatedConcepts[0].ID)) {
-                return [{ ConceptID: unrelatedConcepts[1].ID, Similarity: 0.55 }];
-            }
-            if (UUIDsEqual(query.Concept.ID, unrelatedConcepts[2].ID)) {
-                return [{ ConceptID: unrelatedConcepts[3].ID, Similarity: 0.52 }];
-            }
-            return [];
-        },
-    };
-    const judge: ICanonContradictionJudge = {
-        JudgePair: async (req) => {
-            const isConflictingPair = conflictIds.Has(req.ConceptA.ID) && conflictIds.Has(req.ConceptB.ID);
-            return {
-                RawPayload: isConflictingPair
-                    ? {
-                          verdict: 'contradicts',
-                          confidence: 0.94,
-                          reason: 'Refund window specifies 14 days in one policy and 60 days in the other.',
-                      }
-                    : { verdict: 'unrelated', confidence: 0.9, reason: 'Unrelated operational terms.' },
-                CostUSD: 0.001,
-                PromptRunID: null,
-                ModelID: lookups.ModelAID,
-            };
-        },
-    };
-
-    const sweepResult = await RunCanonContradictionSweep({
-        GraphID: sweepGraph.ID,
-        ContextUser: ctx.User,
-        Provider: ctx.Provider,
-        TopK: SWEEP_TOP_K,
-        NeighborFinder: neighborFinder,
-        Judge: judge,
-    });
-
-    AssertEqual(sweepResult.ApprovedConceptCount, 6, 'Slice 5.6: sweep must load all 6 Approved concepts');
-    AssertEqual(sweepResult.AllPairsCount, 15, 'Slice 5.6: 6 Approved concepts have 15 total unordered pairs');
-    Assert(
-        sweepResult.CandidatePairsEvaluated > 0 && sweepResult.CandidatePairsEvaluated < sweepResult.AllPairsCount,
-        `D63: CandidatePairsEvaluated (${sweepResult.CandidatePairsEvaluated}) must be strictly less than AllPairsCount (${sweepResult.AllPairsCount})`,
-    );
-    AssertEqual(sweepResult.ContradictionsFound, 1, 'D37: sweep must detect exactly 1 contradiction');
-    AssertEqual(sweepResult.Matches.length, 1, 'D37: sweep must return 1 persisted contradiction match');
-
-    const match = sweepResult.Matches[0];
-    tracker.EdgeIDs.push(match.EdgeID);
-
-    const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-    Assert(
-        await edge.InnerLoad(CompositeKey.FromID(match.EdgeID)), // first-pk-ok: MJ: Graph Edges single PK ID
-        'D37: proposed Contradicts edge must exist in DB',
-    );
-    AssertEqual(edge.Status, 'Proposed', 'D37/FT#8: contradiction sweep edge must be Proposed');
-    Assert(UUIDsEqual(edge.EdgeTypeID, lookups.ContradictsEdgeTypeID), 'D37: edge must use Contradicts edge type');
-
-    const proposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(
-        await proposal.InnerLoad(CompositeKey.FromID(match.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        'D37: Resolve Graph Contradiction proposal must exist in DB',
-    );
-    AssertEqual(proposal.ProposalType, 'Resolve Graph Contradiction', 'D37: ProposalType must be Resolve Graph Contradiction');
-    AssertEqual(proposal.SamplerStrategy, 'Contradiction Sweep', 'D37: SamplerStrategy must be Contradiction Sweep');
-    AssertEqual(proposal.Status, 'Awaiting Approval', 'D37: contradiction proposal must be Awaiting Approval');
-    Assert(UUIDsEqual(proposal.ProposingModelID, lookups.ModelAID), 'Finding 756: contradiction proposal must persist ProposingModelID');
-    Assert(UUIDsEqual(proposal.AppliedGraphEdgeID, match.EdgeID), 'D37: proposal must link AppliedGraphEdgeID');
-    Assert(UUIDsEqual(proposal.ApprovalRequestID, match.ApprovalRequestID), 'D37: proposal must link ApprovalRequestID');
-
-    const reviewReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
-    Assert(
-        await reviewReq.InnerLoad(CompositeKey.FromID(match.ApprovalRequestID)), // first-pk-ok: MJ: AI Agent Requests single PK ID
-        'D37: human review request must exist in DB',
-    );
-    AssertEqual(reviewReq.Status, 'Requested', 'D37: human review request must start in Requested status');
-    AssertEqual(reviewReq.RequestForUserID, null, 'D37: contradiction review request must be unassigned');
-}
-
 async function runW5P3Check(ctx: IntegrationCheckContext): Promise<void> {
     LoadGraphEdgeProviders();
     await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -1841,7 +1696,7 @@ async function runW5P3Check(ctx: IntegrationCheckContext): Promise<void> {
     try {
         const { GraphA, Proposer, TrustedSource } = await verifyW5P3Slice54BatchAndFleet(ctx, lookups, suffix, tracker);
         await verifyW5P3Slice55ReplayAndHoldout(ctx, lookups, GraphA, TrustedSource, Proposer, suffix, tracker);
-        await verifyW5P3Slice56ContradictionSweep(ctx, lookups, suffix, tracker);
+        await VerifyW5P3Slice56ContradictionSweep(ctx, lookups, suffix, tracker);
     } catch (err: unknown) {
         failed = true;
         throw err;

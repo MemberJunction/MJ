@@ -282,7 +282,7 @@ describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
                     if ((p.ExtraFilter ?? '').includes('[ID] IN')) {
                         return {
                             Success: true,
-                            Results: [{ ID: aiDetailId, ConversationID: convId, Role: 'AI', Message: 'Agent final reply — never use!', __mj_CreatedAt: '2026-12-03T10:00:05Z' }],
+                            Results: [{ ID: aiDetailId, ConversationID: convId, UserID: null, Role: 'AI', Message: 'Agent final reply — never use!', __mj_CreatedAt: '2026-12-03T10:00:05Z' }],
                             UserViewRunID: '',
                             RowCount: 1,
                             TotalRowCount: 1,
@@ -290,12 +290,19 @@ describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
                             ErrorMessage: '',
                         };
                     }
+                    // Finding 1182 & 1200: preceding-turn query must filter by sender and set bounded MaxRows
+                    expect(p.MaxRows).toBeGreaterThan(0);
+                    expect(p.ExtraFilter).toContain('[UserID]');
                     return {
                         Success: true,
-                        Results: [{ ID: 'det-user', ConversationID: convId, Role: 'User', Message: 'Actual user prompt from ConversationDetails?', __mj_CreatedAt: '2026-12-03T10:00:01Z' }],
+                        Results: [
+                            // Newer turn from another user in USER_A's conversation MUST be skipped (Finding 1182)
+                            { ID: 'det-other-user', ConversationID: convId, UserID: USER_B, Role: 'User', Message: 'Other user turn must never be picked!', __mj_CreatedAt: '2026-12-03T10:00:04Z' },
+                            { ID: 'det-user', ConversationID: convId, UserID: USER_A, Role: 'User', Message: 'Actual user prompt from ConversationDetails?', __mj_CreatedAt: '2026-12-03T10:00:01Z' },
+                        ],
                         UserViewRunID: '',
-                        RowCount: 1,
-                        TotalRowCount: 1,
+                        RowCount: 2,
+                        TotalRowCount: 2,
                         ExecutionTime: 1,
                         ErrorMessage: '',
                     };
@@ -418,8 +425,15 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         const proposalId = 'AA000000-0000-4000-8000-000000005002';
 
         let mockProposalStatus: coreEntities.MJAIAgentLearningCycleProposalEntity['Status'] = 'Awaiting Approval';
+        let mockProposalUserId: string | null = USER_A;
+        let mockProposalType: coreEntities.MJAIAgentLearningCycleProposalEntity['ProposalType'] = 'Create Canon Concept';
+        let mockAppliedConceptId: string | null = conceptId;
+        let mockAppliedEdgeId: string | null = null;
+        let mockProposalPayload = '{}';
         let mockConceptStatus: coreEntities.MJGraphConceptEntity['Status'] = 'Proposed';
+        let mockEdgeStatus: coreEntities.MJGraphEdgeEntity['Status'] = 'Proposed';
         let mockCanApprove = true;
+        const edgeId = 'AA000000-0000-4000-8000-000000005099';
 
         vi.spyOn(coreEntities, 'ResolveAuthoritativeProposalTargetGraphIDs').mockResolvedValue({
             GraphIDs: [GRAPH_A],
@@ -435,12 +449,14 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
                     if (entityName === coreEntities.PROPOSAL_LEDGER_ENTITY) {
                         return {
                             ID: proposalId,
+                            ProposalType: mockProposalType,
                             Status: mockProposalStatus,
-                            UserID: USER_A,
+                            UserID: mockProposalUserId,
                             Title: 'NDR Metric',
                             Claim: 'Excludes setup fees.',
-                            AppliedGraphConceptID: conceptId,
-                            ProposedPayload: '{}',
+                            AppliedGraphConceptID: mockAppliedConceptId,
+                            AppliedGraphEdgeID: mockAppliedEdgeId,
+                            ProposedPayload: mockProposalPayload,
                             ProposingModelID: null,
                             InnerLoad: async () => true,
                             Save: async () => true,
@@ -448,6 +464,9 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
                     }
                     if (entityName === 'MJ: Graph Concepts') {
                         return { ID: conceptId, Status: mockConceptStatus, InnerLoad: async () => true };
+                    }
+                    if (entityName === 'MJ: Graph Edges') {
+                        return { ID: edgeId, Status: mockEdgeStatus, InnerLoad: async () => true };
                     }
                     if (entityName === 'MJ: Graphs') {
                         return { ID: GRAPH_A, Name: 'Finance Graph', Status: 'Active', InnerLoad: async () => true };
@@ -465,10 +484,19 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
                 }),
             }) as unknown as IMetadataProvider;
 
-        // 1. A64: proposer cannot stamp their own proposal
+        // 1a. A64: relational proposer cannot stamp their own proposal
         await expect(
             RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: nonOwnerUser, Provider: makeProvider() }),
         ).rejects.toThrow(/proposer/i);
+
+        // 1b. Finding 1194 (A64): payload-only proposer (UserID = null) cannot stamp their own proposal
+        mockProposalUserId = null;
+        mockProposalPayload = JSON.stringify({ proposedByUserId: USER_A });
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: nonOwnerUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/proposer/i);
+        mockProposalUserId = USER_A;
+        mockProposalPayload = '{}';
 
         // 2. 1186: mismatched GraphID refused
         await expect(
@@ -489,12 +517,33 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         ).rejects.toThrow(/cannot be replayed/i);
         mockProposalStatus = 'Awaiting Approval';
 
-        // 5. 1186: Deprecated target concept refused
+        // 5a. 1186/1195: Deprecated target concept via AppliedGraphConceptID refused
         mockConceptStatus = 'Deprecated';
         await expect(
             RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
         ).rejects.toThrow(/Deprecated/i);
+
+        // 5b. 1195: Deprecated target concept via ProposedPayload.conceptId refused
+        mockAppliedConceptId = null;
+        mockProposalType = 'Update Canon Concept';
+        mockProposalPayload = JSON.stringify({ conceptId });
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/Deprecated/i);
         mockConceptStatus = 'Proposed';
+
+        // 5c. 1195: Rejected target edge via AppliedGraphEdgeID refused
+        mockProposalType = 'Resolve Graph Contradiction';
+        mockAppliedEdgeId = edgeId;
+        mockProposalPayload = '{}';
+        mockEdgeStatus = 'Rejected';
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/Rejected/i);
+        mockAppliedEdgeId = null;
+        mockAppliedConceptId = conceptId;
+        mockProposalType = 'Create Canon Concept';
+        mockEdgeStatus = 'Proposed';
 
         // 6. Authorized approver succeeds cleanly (Skipped when 0 trials exist)
         const okRes = await RunCanonProposalReplayVerification({

@@ -145,8 +145,11 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
             expect(parsedEvidence.RequestedTrialsCount).toBe(4);
             expect(parsedEvidence.TrialsTruncated).toBe(false);
             expect(parsedEvidence.Trials).toHaveLength(4);
-            // Decision A65: VerificationEvidence must NOT contain conversation question text
-            expect('Question' in (parsedEvidence.Trials[0] as unknown as Record<string, unknown>)).toBe(false);
+            // Decisions A65 & A66: VerificationEvidence must NOT contain conversation question text or judge rationales
+            const trialObj = parsedEvidence.Trials[0] as unknown as Record<string, unknown>;
+            expect('Question' in trialObj).toBe(false);
+            expect('ABRationale' in trialObj).toBe(false);
+            expect('BARationale' in trialObj).toBe(false);
             expect(proposal.VerificationEvidence).not.toContain('How is Net Revenue calculated?');
             // Finding 1188: both arms record identical ModelID
             expect(parsedEvidence.Trials[0].WithConceptModelID).toBe('gemini-model-id');

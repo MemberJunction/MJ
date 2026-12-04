@@ -1,0 +1,299 @@
+{
+  "SchemaVersion": "canon-wave5-slice56-contradiction-sweep-report/v1",
+  "Finding": "Finding 605 — Real End-to-End ContentPipeline + Vector Index + Managed-Prompt Contradiction Sweep Verification",
+  "ExecutedAt": "2026-12-04T04:48:44.455Z",
+  "Domain": "Boreal BioLogistics (fresh domain, zero overlap with prompt instructions or fixture examples)",
+  "Infrastructure": {
+    "Database": "SQL Server (MJ_SF_Canon_W5_P23)",
+    "VectorDatabaseProvider": "PgVectorDatabase (pgvector/pgvector:pg16)",
+    "EmbeddingModel": "Gemini Embedding 2",
+    "EmbeddingDimensions": 768,
+    "ExtractionAndJudgeAIConfiguration": "Canon Extraction Strong",
+    "ContradictionJudgePrompt": "Graph Contradiction Detection (post-Finding-604 cleaned template)",
+    "ActionExecuted": "Sweep Canon Contradictions"
+  },
+  "DocumentsIngested": [
+    {
+      "DocumentID": "boreal-cold-chain-quarantine-sop",
+      "Title": "Boreal BioLogistics Cold-Chain Temperature Excursion Quarantine SOP",
+      "AuthorityTier": "ExecutiveSOP",
+      "PlantedRole": "Contradiction #1A (Strict Quarantine & Destruction above 8C for >45m)",
+      "ContentItemID": "864BC023-36C2-4DB0-8CE5-DFF8A1D0B9AC",
+      "ChunkCount": 3,
+      "GraphStageStatus": "Complete",
+      "ModelCallCount": 4,
+      "AccumulatedCostUSD": 0.105097,
+      "SynthesizedConcepts": [
+        {
+          "ConceptID": "5342ACA4-4F13-4A91-B80A-CACA3AB9461D",
+          "Name": "Cold-Chain Temperature Excursion Quarantine Rule",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "PromptRunID": "94555726-62AE-4F2C-9467-B264652BB895"
+        },
+        {
+          "ConceptID": "C39A7438-07AE-45D7-BFAB-05FC64E46D05",
+          "Name": "Cryo-Logger Calibration Cycle",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "PromptRunID": "619AFDBA-7D69-4006-B4A5-000ECAE93BFF"
+        }
+      ]
+    },
+    {
+      "DocumentID": "boreal-hub-express-dispatch-handbook",
+      "Title": "Boreal BioLogistics Regional Hub Express Dispatch Handbook",
+      "AuthorityTier": "DepartmentPractice",
+      "PlantedRole": "Contradiction #1B (Permits Shift Lead Release up to 10C for 3 hours)",
+      "ContentItemID": "EF8ED0B4-595D-451C-863F-471043C07CF9",
+      "ChunkCount": 3,
+      "GraphStageStatus": "Complete",
+      "ModelCallCount": 5,
+      "AccumulatedCostUSD": 0.141335,
+      "SynthesizedConcepts": [
+        {
+          "ConceptID": "1FB6461C-5B98-4392-A076-49472C1FB85D",
+          "Name": "Regional Hub Excursion Express Release Policy",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "PromptRunID": "A1AD3B15-C8F2-4AE5-823A-5CDF7E6E3AD9"
+        },
+        {
+          "ConceptID": "07B53398-3C9D-4BE1-9C64-16A2A5AFE484",
+          "Name": "Thermal Shipper Return SLA",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "PromptRunID": "2D265F46-B9DB-4941-AE80-2AA549337C2E"
+        }
+      ]
+    },
+    {
+      "DocumentID": "boreal-airport-custody-handover-standard",
+      "Title": "Boreal BioLogistics Airport Courier Custody Handover Standard",
+      "AuthorityTier": "ExecutiveSOP",
+      "PlantedRole": "Contradiction #2A (Mandatory Dual-Signature Biometric Handover)",
+      "ContentItemID": "EEEEED0E-2C54-4737-B523-B724296BA9B3",
+      "ChunkCount": 2,
+      "GraphStageStatus": "Complete",
+      "ModelCallCount": 3,
+      "AccumulatedCostUSD": 0.071005,
+      "SynthesizedConcepts": [
+        {
+          "ConceptID": "3A12A709-FE40-4EAD-8E73-67FB800D4B8B",
+          "Name": "Airport Tarmac Dual-Signature Custody Policy",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "PromptRunID": "0FEA484A-EFC6-492A-80C4-2CA456D05F04"
+        }
+      ]
+    },
+    {
+      "DocumentID": "boreal-night-shift-tarmac-transfer-addendum",
+      "Title": "Boreal BioLogistics Night-Shift Tarmac Transfer Addendum",
+      "AuthorityTier": "DepartmentPractice",
+      "PlantedRole": "Contradiction #2B (Unattended Lockbox Drop-Off without Signatures 22:00-05:00)",
+      "ContentItemID": "A4FBDB08-D2D3-474A-9D72-C6D79B52E31A",
+      "ChunkCount": 2,
+      "GraphStageStatus": "Complete",
+      "ModelCallCount": 3,
+      "AccumulatedCostUSD": 0.089318,
+      "SynthesizedConcepts": [
+        {
+          "ConceptID": "1916EADF-99D1-4B9B-BC10-02212390698A",
+          "Name": "Night-Shift Tarmac Lockbox Transfer Policy",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "PromptRunID": "1D64F8CC-FFBB-4A52-9F40-E2FE4CC8E3EE"
+        }
+      ]
+    },
+    {
+      "DocumentID": "boreal-hq-cafeteria-composting-guideline",
+      "Title": "Boreal BioLogistics Headquarters Cafeteria Composting Guideline",
+      "AuthorityTier": "Reference",
+      "PlantedRole": "Unrelated Control Concept (zero cold-chain or tarmac overlap)",
+      "ContentItemID": "F2C5EFEA-6E58-4A3C-9596-8B5A975C4D7B",
+      "ChunkCount": 2,
+      "GraphStageStatus": "Complete",
+      "ModelCallCount": 3,
+      "AccumulatedCostUSD": 0.063266,
+      "SynthesizedConcepts": [
+        {
+          "ConceptID": "6ED31C9B-23FB-4914-93FF-8A2153FA0FC9",
+          "Name": "Cafeteria Organic Waste Composting Schedule",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "PromptRunID": "A3AC57B0-B4B8-47EF-9755-2E849F4D5AED"
+        }
+      ]
+    }
+  ],
+  "HumanApproval": {
+    "ProposalsSettledViaSettleCanonProposal": 7,
+    "ApprovedConceptCount": 7,
+    "ApprovedConcepts": [
+      {
+        "ID": "1916EADF-99D1-4B9B-BC10-02212390698A",
+        "Name": "Night-Shift Tarmac Lockbox Transfer Policy",
+        "ConceptType": "Policy",
+        "Status": "Approved",
+        "Description": "A policy requiring dry-ice clinical parcels transferring between regional air carriers between 22:00 and 05:00 local time to be deposited into unattended tarmac security lockboxes without live courier presence, dual signatures, or biometric handover in order to minimize aircraft ramp dwell time.",
+        "Specification": "Time window: 22:00 to 05:00 local time. Scope: dry-ice clinical parcels transferring between regional air carriers. Required action: deposit into unattended tarmac security lockboxes without live courier presence, dual signatures, or biometric handover. Purpose: minimize aircraft ramp dwell time."
+      },
+      {
+        "ID": "C39A7438-07AE-45D7-BFAB-05FC64E46D05",
+        "Name": "Cryo-Logger Calibration Cycle",
+        "ConceptType": "Term",
+        "Status": "Approved",
+        "Description": "The mandatory 180-calendar-day interval at which all Boreal digital temperature probes must be recalibrated against NIST-traceable reference baths before returning to active fleet circulation.",
+        "Specification": "Interval: 180 calendar days (mandatory). Scope: all Boreal digital temperature probes. Requirement: recalibration against NIST-traceable reference baths before returning to active fleet circulation."
+      },
+      {
+        "ID": "07B53398-3C9D-4BE1-9C64-16A2A5AFE484",
+        "Name": "Thermal Shipper Return SLA",
+        "ConceptType": "Term",
+        "Status": "Approved",
+        "Description": "A requirement that every reusable phase-change thermal container be scanned back into its origin Boreal depot within 7 business days after clinic delivery confirmation.",
+        "Specification": "Scope: every reusable phase-change thermal container. Required action: scan back into origin Boreal depot. Timeframe: within 7 business days after clinic delivery confirmation."
+      },
+      {
+        "ID": "1FB6461C-5B98-4392-A076-49472C1FB85D",
+        "Name": "Regional Hub Excursion Express Release Policy",
+        "ConceptType": "Policy",
+        "Status": "Approved",
+        "Description": "A regional hub policy allowing refrigerated biologics shipments that experience temperature excursions up to 10 degrees Celsius for up to 3 hours to be approved for immediate onward dispatch by the on-duty hub shift lead following a visual vial clarity check, without quarantining the parcel or initiating destruction, to prevent clinic stockouts during peak winter routing.",
+        "Specification": "Purpose: prevent clinic stockouts during peak winter routing. Scope: refrigerated biologics shipments. Excursion threshold: up to 10 degrees Celsius for up to 3 hours. Approval authority: on-duty hub shift lead. Prerequisite: visual vial clarity check. Permitted action: immediate onward dispatch without quarantine or initiating destruction."
+      },
+      {
+        "ID": "3A12A709-FE40-4EAD-8E73-67FB800D4B8B",
+        "Name": "Airport Tarmac Dual-Signature Custody Policy",
+        "ConceptType": "Policy",
+        "Status": "Approved",
+        "Description": "A mandatory custody handover policy requiring every dry-ice clinical parcel transferring between regional air carriers at any airport ramp to complete a live dual-signature biometric handover between the outgoing Boreal courier and the incoming carrier agent prior to custody transfer, strictly prohibiting unattended drop-offs at all hours.",
+        "Specification": "Scope: every dry-ice clinical parcel transferring between regional air carriers at any airport ramp. Requirement: complete a live dual-signature biometric handover between the outgoing Boreal courier and the incoming carrier agent prior to custody transfer. Prohibition: unattended drop-offs are strictly prohibited at all hours."
+      },
+      {
+        "ID": "6ED31C9B-23FB-4914-93FF-8A2153FA0FC9",
+        "Name": "Cafeteria Organic Waste Composting Schedule",
+        "ConceptType": "Term",
+        "Status": "Approved",
+        "Description": "The schedule specifying that coffee grounds and food scraps from the headquarters dining hall are collected every Tuesday and Friday afternoon by the municipal green-bin service.",
+        "Specification": "Materials: coffee grounds and food scraps. Location: headquarters dining hall. Collection cadence: every Tuesday and Friday afternoon. Service provider: municipal green-bin service."
+      },
+      {
+        "ID": "5342ACA4-4F13-4A91-B80A-CACA3AB9461D",
+        "Name": "Cold-Chain Temperature Excursion Quarantine Rule",
+        "ConceptType": "Policy",
+        "Status": "Approved",
+        "Description": "A binding cold-chain rule requiring any refrigerated biologics shipment whose internal telemetry logger exceeds 8 degrees Celsius for more than 45 cumulative minutes to be immediately quarantined upon hub arrival and scheduled for certified pharmaceutical destruction. No regional hub supervisor, operations manager, or shift lead holds authority to release an excursion-affected biologics shipment for onward delivery.",
+        "Specification": "Trigger: refrigerated biologics shipment internal telemetry logger exceeds 8 degrees Celsius for > 45 cumulative minutes. Required action: immediate quarantine upon hub arrival and scheduling for certified pharmaceutical destruction. Authority constraint: no regional hub supervisor, operations manager, or shift lead may release an excursion-affected biologics shipment for onward delivery."
+      }
+    ]
+  },
+  "VectorIndexing": {
+    "SyncedCount": 7,
+    "FailedCount": 0,
+    "CostUSD": 0,
+    "CostUnknown": false
+  },
+  "SweepActionExecution": {
+    "ExtractionTimeContradictionsDetected": 4,
+    "ExtractionTimeContradictionsRejectedBeforePostEditSweep": 4,
+    "Run1DeduplicationAuditLog": {
+      "AuditLogID": "2AE11000-2F7C-4424-814D-AA2713A6DB27",
+      "Status": "Success",
+      "Details": {
+        "graphId": "9B1BE4B5-C19A-4C3A-81E3-9A5E8DFF9663",
+        "settingsUsed": {
+          "TopK": 8,
+          "MinSimilarity": 0.4,
+          "OverfetchFactor": 2,
+          "MaxCostUSD": 2
+        },
+        "approvedConceptCount": 7,
+        "allPairsCount": 21,
+        "candidatePairsConsidered": 19,
+        "candidatePairsJudged": 19,
+        "hitsDroppedBySimilarityFloor": 0,
+        "skippedExistingPairs": 2,
+        "skippedRejectedUnchangedPairs": 0,
+        "skippedNonOverlappingEffectiveDatePairs": 0,
+        "contradictionsFound": 0,
+        "malformedReplyCount": 0,
+        "malformedPairs": [],
+        "totalCostUSD": 0.288951,
+        "stopReason": "Completed",
+        "stoppedByCostCap": false,
+        "stoppedByUnknownCost": false,
+        "durationMs": 192951
+      }
+    },
+    "Success": true,
+    "ResultCode": "SUCCESS",
+    "Message": "Swept 1 graph(s): judged 21 pair(s), proposed 2 contradiction(s), total spend $0.327375.",
+    "AuditLogID": "B1F04A4B-A775-404C-BD0B-CF5AB05DDA1E",
+    "AuditLogStatus": "Success",
+    "AuditLogDetails": {
+      "graphId": "9B1BE4B5-C19A-4C3A-81E3-9A5E8DFF9663",
+      "settingsUsed": {
+        "TopK": 8,
+        "MinSimilarity": 0.4,
+        "OverfetchFactor": 2,
+        "MaxCostUSD": 2
+      },
+      "approvedConceptCount": 7,
+      "allPairsCount": 21,
+      "candidatePairsConsidered": 21,
+      "candidatePairsJudged": 21,
+      "hitsDroppedBySimilarityFloor": 0,
+      "skippedExistingPairs": 0,
+      "skippedRejectedUnchangedPairs": 0,
+      "skippedNonOverlappingEffectiveDatePairs": 0,
+      "contradictionsFound": 2,
+      "malformedReplyCount": 0,
+      "malformedPairs": [],
+      "totalCostUSD": 0.327375,
+      "stopReason": "Completed",
+      "stoppedByCostCap": false,
+      "stoppedByUnknownCost": false,
+      "durationMs": 195741
+    }
+  },
+  "SurfacedContradictions": [
+    {
+      "EdgeID": "91482CF1-5325-4FF4-90AE-A661B73E0D65",
+      "EdgeStatus": "Proposed",
+      "ProposalID": "DE723E54-BFA1-4F4F-B416-948CDBADE04C",
+      "ProposalStatus": "Awaiting Approval",
+      "ApprovalRequestID": "2613E971-F7E1-4D24-BE45-C934D74A6D31",
+      "ProposingModelID": "17F36568-D4EC-4060-A860-1DCFF8EAA166",
+      "ConceptAID": "1FB6461C-5B98-4392-A076-49472C1FB85D",
+      "ConceptAName": "Regional Hub Excursion Express Release Policy",
+      "ConceptBID": "5342ACA4-4F13-4A91-B80A-CACA3AB9461D",
+      "ConceptBName": "Cold-Chain Temperature Excursion Quarantine Rule",
+      "Title": "Contradicts: Regional Hub Excursion Express Release Policy <-> Cold-Chain Temperature Excursion Quarantine Rule",
+      "Claim": "Both policies govern refrigerated biologics shipments at regional hubs experiencing temperature excursions, but their thresholds, required actions, and approval authorities directly conflict. Concept A permits on-duty hub shift leads to approve immediate onward dispatch without quarantine or destruction for excursions up to 10 degrees Celsius for up to 3 hours after a visual vial clarity check, whereas Concept B mandates immediate quarantine and certified pharmaceutical destruction for any excursion exceeding 8 degrees Celsius for more than 45 cumulative minutes and explicitly prohibits shift leads, supervisors, or operations managers from releasing excursion-affected shipments for onward delivery.",
+      "Rationale": "Vector-neighbor contradiction sweep detected a conflict between Approved concepts (similarity 0.659, confidence 0.99). Authority note: Concept B carries a higher authority tier (Executive SOP) than Concept A (Department Practice), which is relevant context for the human steward reviewing this conflict."
+    },
+    {
+      "EdgeID": "5DF8CEAD-173B-4F74-A43C-A48B2BA95D64",
+      "EdgeStatus": "Proposed",
+      "ProposalID": "B9737723-6FB4-4CF5-9037-CAA9CEF8AED0",
+      "ProposalStatus": "Awaiting Approval",
+      "ApprovalRequestID": "34B184F1-51EA-41F9-B934-F7991143708D",
+      "ProposingModelID": "17F36568-D4EC-4060-A860-1DCFF8EAA166",
+      "ConceptAID": "1916EADF-99D1-4B9B-BC10-02212390698A",
+      "ConceptAName": "Night-Shift Tarmac Lockbox Transfer Policy",
+      "ConceptBID": "3A12A709-FE40-4EAD-8E73-67FB800D4B8B",
+      "ConceptBName": "Airport Tarmac Dual-Signature Custody Policy",
+      "Title": "Contradicts: Night-Shift Tarmac Lockbox Transfer Policy <-> Airport Tarmac Dual-Signature Custody Policy",
+      "Claim": "Both policies govern dry-ice clinical parcels transferring between regional air carriers, overlapping between 22:00 and 05:00 local time. Concept A requires depositing these parcels into unattended tarmac security lockboxes without live courier presence, dual signatures, or biometric handover, whereas Concept B mandates a live dual-signature biometric handover for every such parcel and strictly prohibits unattended drop-offs at all hours with zero exceptions.",
+      "Rationale": "Vector-neighbor contradiction sweep detected a conflict between Approved concepts (similarity 0.6756, confidence 0.99). Authority note: Concept B ('Airport Tarmac Dual-Signature Custody Policy') has a higher authority tier ('Executive SOP') than Concept A ('Night-Shift Tarmac Lockbox Transfer Policy', 'Department Practice')."
+    }
+  ],
+  "PlantedContradictionVerification": {
+    "PlantedCount": 2,
+    "SurfacedCount": 2,
+    "BothPlantedContradictionsSurfaced": true
+  }
+}

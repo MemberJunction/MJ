@@ -15,7 +15,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { ReadKnowledgeHubSettingsWithSystemAuthority } from '@memberjunction/core-entities';
-import { CleanAndParseJSON, EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IsOwnerOrSystemUser } from './CanonGovernanceRequestHelpers';
 import {
     DEFAULT_MAX_REPLAY_TRIALS,
@@ -35,6 +35,7 @@ const DEFAULT_REPLAY_SCAN_FACTOR = 10; // Default context-item scan multiplier p
 const MAX_CONFIGURABLE_REPLAY_TRIALS = 500; // Hard safety ceiling for misconfigured Knowledge Hub setting
 const MAX_CONFIGURABLE_SCAN_FACTOR = 50; // Hard safety ceiling for scan multiplier
 const RUN_ID_BATCH_SIZE = 50; // SQL IN clause batch size for explicit AgentRunIDs and conversation reads
+const MAX_USER_TURNS_PER_CONVERSATION = 10; // Bounds preceding-turn conversation detail reads (Finding 1200)
 
 /** Parameters for {@link LoadPastDecisionReplayTrials} (D34 / D38 / Findings 606, 1180, 1182, 1184, 1190). */
 export interface LoadPastDecisionReplayTrialsParams {
@@ -97,6 +98,7 @@ interface ConversationRow {
 interface ConversationDetailRow {
     readonly ID: string;
     readonly ConversationID?: string | null;
+    readonly UserID?: string | null;
     readonly Role?: string | null;
     readonly Message?: string | null;
     readonly __mj_CreatedAt?: Date | string | null;
@@ -243,7 +245,7 @@ async function batchResolveConversationUserQuestions(
         const detailRes = await rv.RunView<ConversationDetailRow>(
             {
                 EntityName: 'MJ: Conversation Details',
-                Fields: ['ID', 'ConversationID', 'Role', 'Message', '__mj_CreatedAt'],
+                Fields: ['ID', 'ConversationID', 'UserID', 'Role', 'Message', '__mj_CreatedAt'],
                 ExtraFilter: `[ID] IN (${inClause})`,
                 ResultType: 'simple',
             },
@@ -266,8 +268,13 @@ async function batchResolveConversationUserQuestions(
         if (!run.ConversationDetailID) continue;
         const detail = detailById.Get(run.ConversationDetailID);
         if (!detail) continue;
-        if ((detail.Role ?? '').trim().toLowerCase() === 'user' && (detail.Message ?? '').trim().length > 0) {
+        const isDirectUserTurn = (detail.Role ?? '').trim().toLowerCase() === 'user' && (detail.Message ?? '').trim().length > 0;
+        const senderMatchesRun = !detail.UserID || (run.UserID != null && UUIDsEqual(detail.UserID, run.UserID));
+        if (isDirectUserTurn && senderMatchesRun) {
             resolvedByRunId.Set(run.ID, detail.Message!.trim());
+            continue;
+        }
+        if (isDirectUserTurn && !senderMatchesRun) {
             continue;
         }
         const convId = detail.ConversationID ?? run.ConversationID;
@@ -321,15 +328,32 @@ async function batchResolveConversationUserQuestions(
         return resolvedByRunId;
     }
 
-    const userTurnsByConv = new UUIDMap<ConversationDetailRow[]>();
+    const ownerIdsInBatch = new UUIDSet();
+    for (const item of needsPrecedingTurnRuns) {
+        if (ownedConvIdSet.Has(item.ConvID) && item.Run.UserID) {
+            ownerIdsInBatch.Add(item.Run.UserID);
+        }
+    }
+    const ownerInClause = [...ownerIdsInBatch].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const senderFilter = ownerInClause.length > 0
+        ? ` AND ([UserID] IS NULL OR [UserID] IN (${ownerInClause}))`
+        : ' AND [UserID] IS NULL';
+
+    const userTurnsByConvAndSender = new Map<string, ConversationDetailRow[]>();
+    const pushTurn = (key: string, row: ConversationDetailRow): void => {
+        const list = userTurnsByConvAndSender.get(key) ?? [];
+        list.push(row);
+        userTurnsByConvAndSender.set(key, list);
+    };
     for (const batch of chunkIds(ownedConvIds, RUN_ID_BATCH_SIZE)) {
         const inClause = batch.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const priorRes = await rv.RunView<ConversationDetailRow>(
             {
                 EntityName: 'MJ: Conversation Details',
-                Fields: ['ID', 'ConversationID', 'Role', 'Message', '__mj_CreatedAt'],
-                ExtraFilter: `[ConversationID] IN (${inClause}) AND [Role] = 'User'`,
+                Fields: ['ID', 'ConversationID', 'UserID', 'Role', 'Message', '__mj_CreatedAt'],
+                ExtraFilter: `[ConversationID] IN (${inClause}) AND [Role] = 'User'${senderFilter}`,
                 OrderBy: '__mj_CreatedAt DESC',
+                MaxRows: batch.length * MAX_USER_TURNS_PER_CONVERSATION,
                 ResultType: 'simple',
             },
             contextUser,
@@ -341,16 +365,25 @@ async function batchResolveConversationUserQuestions(
         }
         for (const row of priorRes.Results ?? []) {
             if (!row.ConversationID || !(row.Message ?? '').trim()) continue;
-            const list = userTurnsByConv.Get(row.ConversationID) ?? [];
-            list.push(row);
-            userTurnsByConv.Set(row.ConversationID, list);
+            const convKey = NormalizeUUID(row.ConversationID);
+            const senderKey = row.UserID ? NormalizeUUID(row.UserID) : 'owner';
+            pushTurn(`${convKey}|${senderKey}`, row);
         }
     }
 
     for (const item of needsPrecedingTurnRuns) {
         if (!ownedConvIdSet.Has(item.ConvID)) continue;
-        const turns = userTurnsByConv.Get(item.ConvID) ?? [];
-        const preceding = turns.find((row) => {
+        const convKey = NormalizeUUID(item.ConvID);
+        const ownerDefaultTurns = userTurnsByConvAndSender.get(`${convKey}|owner`) ?? [];
+        const explicitUserTurns = item.Run.UserID
+            ? (userTurnsByConvAndSender.get(`${convKey}|${NormalizeUUID(item.Run.UserID)}`) ?? [])
+            : [];
+        const candidates = [...explicitUserTurns, ...ownerDefaultTurns].sort((a, b) => {
+            const aTs = a.__mj_CreatedAt ? Date.parse(String(a.__mj_CreatedAt)) : 0;
+            const bTs = b.__mj_CreatedAt ? Date.parse(String(b.__mj_CreatedAt)) : 0;
+            return bTs - aTs;
+        });
+        const preceding = candidates.find((row) => {
             const rowTs = row.__mj_CreatedAt ? Date.parse(String(row.__mj_CreatedAt)) : Number.NaN;
             return Number.isFinite(rowTs) && rowTs <= item.DetailTs;
         });

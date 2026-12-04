@@ -77,6 +77,8 @@ export interface CanonReplayResponderInput {
      * so a single counterfactual trial NEVER compares two different models (Finding 1188).
      */
     readonly PinnedModelID?: string;
+    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
+    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
     readonly ContextUser: UserInfo;
 }
 
@@ -101,6 +103,8 @@ export interface CanonReplayJudgeInput {
     readonly Order: CanonReplayPresentationOrder;
     /** Vendors that MUST be excluded when choosing the judge model (responder + proposer, Finding 1181). */
     readonly ExcludedVendors?: readonly string[];
+    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
+    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
     readonly ContextUser: UserInfo;
 }
 
@@ -120,7 +124,8 @@ export interface ICanonReplayJudge {
 
 /**
  * Structured per-trial audit record persisted inside `VerificationEvidence` JSON.
- * Per Decision A65, stores `TrialID` and `SourceAgentRunID` only — NEVER conversation question text.
+ * Per Decisions A65 & A66, stores `TrialID`, `SourceAgentRunID`, verdicts, models/vendors, and
+ * `PromptRunID` links only — NEVER conversation question text or free-text judge rationales.
  */
 export interface CanonReplayTrialEvidence {
     readonly TrialID: string;
@@ -132,9 +137,7 @@ export interface CanonReplayTrialEvidence {
     readonly JudgeModelID: string;
     readonly JudgeVendor: string;
     readonly ABVerdict: CanonReplayJudgeChoice;
-    readonly ABRationale: string;
     readonly BAVerdict: CanonReplayJudgeChoice;
-    readonly BARationale: string;
     readonly Outcome: CanonReplayTrialOutcome;
     readonly PositionBiasDetected: boolean;
     readonly WithConceptPromptRunID: string | null;
@@ -176,6 +179,8 @@ export interface VerifyProposalByReplayParams {
     readonly ExecutedAt?: Date;
     /** When `false`, updates proposal properties without calling `Proposal.Save()` (default `true`). */
     readonly SaveProposal?: boolean;
+    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
+    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
     readonly ContextUser: UserInfo;
 }
 
@@ -363,9 +368,7 @@ export async function VerifyProposalByReplay(
             JudgeModelID: abJudge.JudgeModelID,
             JudgeVendor: abJudge.JudgeVendor,
             ABVerdict: abJudge.Winner,
-            ABRationale: (abJudge.Rationale ?? '').trim(),
             BAVerdict: baJudge.Winner,
-            BARationale: (baJudge.Rationale ?? '').trim(),
             Outcome: reconciled.Outcome,
             PositionBiasDetected: reconciled.PositionBiasDetected,
             WithConceptPromptRunID: withAns.PromptRunID ?? null,
@@ -405,6 +408,9 @@ export async function VerifyProposalByReplay(
     proposal.VerificationEvidence = JSON.stringify(evidence);
 
     if (params.SaveProposal !== false) {
+        if (params.VerifyBeforeSave) {
+            await params.VerifyBeforeSave(proposal);
+        }
         const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,

@@ -14,7 +14,7 @@
       "MaxRetries": 2,
       "RetryDelayMS": 1000,
       "RetryStrategy": "Fixed",
-      "PromptRole": "System",
+      "PromptRole": "User",
       "PromptPosition": "First",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },
@@ -26,7 +26,7 @@
             "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
             "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Strong",
-            "Priority": 10,
+            "Priority": 20,
             "EffortLevel": 80,
             "Status": "Active"
           },

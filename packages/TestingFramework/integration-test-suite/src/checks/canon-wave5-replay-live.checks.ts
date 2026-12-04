@@ -19,6 +19,7 @@ import {
     type MJAIAgentContextItemEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRunEntity,
+    type MJAIPromptRunEntity,
     type MJConversationDetailEntity,
     type MJConversationEntity,
     type MJGraphConceptEntity,
@@ -195,6 +196,7 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         Assert(await reloaded.InnerLoad(CompositeKey.FromID(proposal.ID)), 'W5RL1: proposal must reload'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
         AssertEqual(reloaded.VerificationMethod, 'Counterfactual Replay', 'W5RL1: VerificationMethod must persist');
         Assert(!(reloaded.VerificationEvidence ?? '').includes(userQuestionText), 'W5RL1 (A65): VerificationEvidence must NOT store conversation question text');
+        Assert(!(reloaded.VerificationEvidence ?? '').includes('ABRationale') && !(reloaded.VerificationEvidence ?? '').includes('BARationale'), 'W5RL1 (A66): VerificationEvidence must NOT store judge free-text rationales');
         const evidence = JSON.parse(reloaded.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
         const t0 = evidence.Trials[0];
         AssertEqual(t0?.Outcome, 'win', 'W5RL1 (F1189): persisted trial outcome must be win');
@@ -202,6 +204,16 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         Assert(Boolean(t0?.WithConceptModelID && t0?.WithoutConceptModelID && UUIDsEqual(t0.WithConceptModelID, t0.WithoutConceptModelID)), 'W5RL1 (F1188): both arms must record identical executed ModelID');
         Assert(Boolean(t0?.WithConceptPromptRunID && t0?.WithoutConceptPromptRunID && t0?.ABJudgePromptRunID && t0?.BAJudgePromptRunID), 'W5RL1: all 4 real MJ: AI Prompt Runs IDs must be persisted');
         Assert(t0!.ResponderVendor.toLowerCase() !== t0!.JudgeVendor.toLowerCase(), 'W5RL1: cross-vendor separation must hold on actual executed vendors');
+
+        // Finding 1197: inspect the persisted responder MJ: AI Prompt Runs input messages to prove the
+        // decoy Proposed concept (DECOY_LEAK_TOKEN_H999) was NOT sent to the responder in either arm.
+        for (const armRunId of [t0!.WithConceptPromptRunID!, t0!.WithoutConceptPromptRunID!]) {
+            const promptRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+            Assert(await promptRun.InnerLoad(CompositeKey.FromID(armRunId)), `W5RL1 (F1197): responder prompt run '${armRunId}' must load`); // first-pk-ok: MJ: AI Prompt Runs single PK ID
+            Assert(Boolean((promptRun.Messages ?? '').trim()), `W5RL1 (F1197): responder prompt run '${armRunId}' must record non-empty Messages`);
+            Assert(!(promptRun.Messages ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into responder Messages on run '${armRunId}'`);
+            Assert(!(promptRun.Result ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into responder Result on run '${armRunId}'`);
+        }
         console.log(
             `[W5RL1] Responder=${t0!.ResponderVendor} (${t0!.WithConceptModelID}) Judge=${t0!.JudgeVendor} (${t0!.JudgeModelID}) ` +
             `Outcome=${t0!.Outcome} Bias=${t0!.PositionBiasDetected} Delta=${replayRes.ReplayWinDelta} ` +
