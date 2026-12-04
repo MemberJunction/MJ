@@ -6,11 +6,11 @@ import {
   type FailoverConfiguration,
   type FailoverAttempt,
 } from './BaseModelRunner';
-import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, RecordToolCallingDecision, RecordToolCallingMode, ResolveNativeToolCalling, ResolveToolChoiceForRequest } from './nativeToolCallingGate';
+import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, RecordToolCallingDecision, RecordToolCallingMode, RecoveredToolCallingDecision, ResolveNativeToolCalling, ResolveToolChoiceForRequest } from './nativeToolCallingGate';
 import { AIModelRunner } from './AIModelRunner';
 import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, WithoutReplayedReasoning } from './replayedReasoningPrefix';
-import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo } from '@memberjunction/core';
+import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
+import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
@@ -19,7 +19,7 @@ import { TemplateRenderResult, type TemplateRenderOptions } from '@memberjunctio
 import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
-import { ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
+import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
 import { ResultSelectionConfig, type IParallelExecutionCoordinator } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -43,6 +43,107 @@ import {
 // undefined at runtime ("JSON5.parse is not a function"), silently disabling the
 // local JSON-repair tier and forcing every malformed payload onto the AI-repair path.
 import JSON5 from 'json5';
+import { ExtractLeadingJSONValue } from './jsonRecovery';
+
+const BASE64_BYTES_PER_GROUP = 3; // 3 raw bytes decoded from every 4 base64 characters
+const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw bytes
+const OMITTED_MEDIA_PREFIX = '[omitted media payload:';
+const MIN_RAW_BASE64_CHARS = 4; // Shortest valid standard base64 group is 4 characters (1-3 raw bytes)
+
+const EXPLICIT_PROVIDER_URI_SCHEMES: readonly string[] = [
+  'http://',
+  'https://',
+  'gs://',
+  's3://',
+  'file://',
+  'gemini://',
+  'openai://',
+];
+
+/**
+ * True when `value` is an explicit remote/provider URI (`http://`, `https://`, `gs://`, `s3://`,
+ * `file://`, `gemini://`, `openai://`) or provider file handle (`files/`, `file-`, `file_`).
+ * Never treats a bare leading `/` as a file reference because raw JPEG base64 starts with `/9j/` (Finding 167).
+ */
+function isProviderFileReference(value: string): boolean {
+  const lower = value.toLowerCase();
+  if (EXPLICIT_PROVIDER_URI_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
+    return true;
+  }
+  return (
+    lower.startsWith('files/') ||
+    lower.startsWith('file-') ||
+    lower.startsWith('file_')
+  );
+}
+
+/** Linear-time check for raw standard base64 content (no regex backtracking). */
+function isRawBase64Payload(value: string): boolean {
+  let nonWhitespaceChars = 0;
+  let seenPadding = false;
+  let paddingCount = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    if (code === 61) { // '='
+      seenPadding = true;
+      paddingCount++;
+      if (paddingCount > 2) {
+        return false;
+      }
+      nonWhitespaceChars++;
+      continue;
+    }
+    if (seenPadding) {
+      return false;
+    }
+    const isBase64Char =
+      (code >= 65 && code <= 90) || // A-Z
+      (code >= 97 && code <= 122) || // a-z
+      (code >= 48 && code <= 57) || // 0-9
+      code === 43 || // '+'
+      code === 47; // '/'
+    if (!isBase64Char) {
+      return false;
+    }
+    nonWhitespaceChars++;
+  }
+  return nonWhitespaceChars >= MIN_RAW_BASE64_CHARS && nonWhitespaceChars % BASE64_CHARS_PER_GROUP === 0;
+}
+
+/** Estimates decoded byte length from a base64 payload without decoding it into memory. */
+function estimateBase64PayloadBytes(base64Body: string): number {
+  let nonWhitespaceChars = 0;
+  let trailingPadding = 0;
+  for (let i = 0; i < base64Body.length; i++) {
+    const code = base64Body.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    nonWhitespaceChars++;
+    if (code === 61) {
+      trailingPadding++;
+    } else {
+      trailingPadding = 0;
+    }
+  }
+  const pad = Math.min(2, trailingPadding);
+  return Math.max(0, Math.floor((nonWhitespaceChars * BASE64_BYTES_PER_GROUP) / BASE64_CHARS_PER_GROUP) - pad);
+}
+
+/**
+ * Snapshot of an LLM driver's native file/media capabilities resolved via `BaseLLM.GetFileCapabilities()`.
+ */
+export interface DriverFileCapabilitiesSnapshot {
+  readonly DriverResolved: boolean;
+  readonly SupportsFiles: boolean;
+  readonly SupportedMimeTypes: readonly string[];
+  readonly MaxFileSize: number;
+  readonly MaxFilesPerRequest: number;
+  readonly HasFileAPI: boolean;
+}
 
 /**
  * Best-guess MIME family for a ChatMessage content block type when the block
@@ -194,6 +295,8 @@ export class AIPromptRunner extends BaseModelRunner {
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
+  /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
+  private static readonly _strippedMediaAttachments = new WeakMap<ChatResult, ReadonlyArray<StrippedMediaAttachment>>();
   private _executionPlanner: ExecutionPlanner;
   private _parallelCoordinator?: IParallelExecutionCoordinator;
   private _jsonValidator: JSONValidator;
@@ -302,6 +405,7 @@ export class AIPromptRunner extends BaseModelRunner {
   public async ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> {
     const startTime = new Date();
     const promptRun: MJAIPromptRunEntityExtended | null = null;
+    let telemetryEventId: string | null = null;
 
     // AIEngineBase is registered as deferred — its initial load runs in the background
     // after server boot. Make sure the cached metadata (Models, Vendors, ModelVendors,
@@ -335,6 +439,13 @@ export class AIPromptRunner extends BaseModelRunner {
       if (prompt.Status !== 'Active') {
         throw new Error(`Prompt ${prompt.Name} is not active (Status: ${prompt.Status})`);
       }
+
+      telemetryEventId = TelemetryManager.Instance.StartEvent('AI', `ExecutePrompt:${prompt.Name}`, {
+        promptID: prompt.ID,
+        promptName: prompt.Name,
+        modelID: params.override?.modelId,
+        operationType: 'chat',
+      });
 
       let renderedPromptText: string = '';
 
@@ -473,9 +584,28 @@ export class AIPromptRunner extends BaseModelRunner {
       // Note: With template composition, we only execute once so no rollup calculations needed
       // The final composed prompt is executed as a single operation
 
+      if (telemetryEventId) {
+        const inputTokens = result.promptRun?.TokensPrompt ?? result.chatResult?.data?.usage?.promptTokens ?? 0;
+        const outputTokens = result.promptRun?.TokensCompletion ?? result.chatResult?.data?.usage?.completionTokens ?? 0;
+        TelemetryManager.Instance.EndEvent(telemetryEventId, {
+          inputTokens,
+          outputTokens,
+          modelID: selection?.model?.ID,
+          modelName: selection?.model?.Name,
+          success: result.success,
+          errorMessage: result.errorMessage,
+        });
+      }
+
       // Model selection info is now included in the result from both execution methods
       return result;
     } catch (error) {
+      if (telemetryEventId) {
+        TelemetryManager.Instance.EndEvent(telemetryEventId, {
+          success: false,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
       if (this.isCancellation(error, params)) {
         this.logStatus(`⏹️ Prompt "${params.prompt?.Name}" was cancelled: ${error.message}`, false, params);
       } else {
@@ -651,6 +781,7 @@ export class AIPromptRunner extends BaseModelRunner {
     }
 
     const cancelled = !chatResult.success && this.IsCallerCancellation(chatResult.errorInfo);
+    const strippedMediaAttachments = AIPromptRunner._strippedMediaAttachments.get(chatResult);
 
     return {
       success: chatResult.success,
@@ -681,7 +812,8 @@ export class AIPromptRunner extends BaseModelRunner {
             vendorName: selectedModel.Vendor
           }
         : undefined,
-      modelSelectionInfo // Include model selection info if available
+      modelSelectionInfo, // Include model selection info if available
+      ...(strippedMediaAttachments && strippedMediaAttachments.length > 0 ? { StrippedMediaAttachments: strippedMediaAttachments } : {}),
     };
   }
 
@@ -969,6 +1101,7 @@ export class AIPromptRunner extends BaseModelRunner {
         const parsedResult = { result: parsedResultData, validationResult };
 
         const resultUsage = result.modelResult?.data?.usage;
+        const armStripped = result.modelResult ? AIPromptRunner._strippedMediaAttachments.get(result.modelResult) : undefined;
         additionalResults.push({
           success: result.success,
           rawResult: result.rawResult,
@@ -989,7 +1122,8 @@ export class AIPromptRunner extends BaseModelRunner {
             vendorId: undefined, // VendorID not directly available on AIModel
             vendorName: result.task.model.Vendor,
           },
-          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0)
+          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0),
+          ...(armStripped && armStripped.length > 0 ? { StrippedMediaAttachments: armStripped } : {}),
         });
       }
     }
@@ -998,6 +1132,7 @@ export class AIPromptRunner extends BaseModelRunner {
     const { result: selectedResultData, validationResult: selectedValidationResult } = await this.parseAndValidateResultEnhanced(selectedResult.modelResult!, prompt, params.skipValidation, params.cleanValidationSyntax, consolidatedPromptRun, params);
     const selectedParsedResult = { result: selectedResultData, validationResult: selectedValidationResult };
     const selectedUsage = selectedResult.modelResult?.data?.usage;
+    const selectedStripped = selectedResult.modelResult ? AIPromptRunner._strippedMediaAttachments.get(selectedResult.modelResult) : undefined;
 
     return {
       success: true,
@@ -1028,6 +1163,7 @@ export class AIPromptRunner extends BaseModelRunner {
       },
       judgeMetadata: selectedResult.judgeMetadata,
       modelSelectionInfo: existingSelection?.selectionInfo, // Include model selection info if provided
+      ...(selectedStripped && selectedStripped.length > 0 ? { StrippedMediaAttachments: selectedStripped } : {}),
     };
   }
 
@@ -1796,7 +1932,9 @@ export class AIPromptRunner extends BaseModelRunner {
     // Get failover configuration (used for errorScope filtering)
     const failoverConfig = this.getFailoverConfiguration(prompt);
 
-    // If no candidates provided or failover disabled, execute normally with first model
+    // If no candidates provided or failover disabled, execute normally with first model. A returned
+    // result carries its own tool-calling decision; a thrown error carries the one executeModel
+    // tagged it with.
     if (!allCandidates || allCandidates.length === 0 || failoverConfig.strategy === 'None') {
       return this.executeModel(
         model, renderedPrompt, prompt, params, vendorId,
@@ -1805,27 +1943,47 @@ export class AIPromptRunner extends BaseModelRunner {
         promptModelConfiguration
       );
     }
+
+    // The tool-calling decision of the latest attempt. The error result built after the last
+    // candidate fails is a new object, so without this it would record no ToolCallingMode.
+    let lastDecision: NativeToolCallingDecision | undefined;
     return this.ExecuteWithFailover(
       prompt,
       params,
       allCandidates,
       failoverConfig,
-      (candidate) => this.executeModel(
-        candidate.model,
-        renderedPrompt,
-        prompt,
-        params,
-        candidate.vendorId || null,
-        conversationMessages,
-        templateMessageRole,
-        cancellationToken,
-        candidate.driverClass,
-        candidate.apiName,
-        candidate.supportsEffortLevel,
-        candidate.effortLevel,
-        candidate.promptModelConfiguration
-      ),
-      (lastError, failoverAttempts) => this.createFailoverErrorResult(lastError, failoverAttempts),
+      async (candidate) => {
+        lastDecision = undefined;
+        try {
+          const result = await this.executeModel(
+            candidate.model,
+            renderedPrompt,
+            prompt,
+            params,
+            candidate.vendorId || null,
+            conversationMessages,
+            templateMessageRole,
+            cancellationToken,
+            candidate.driverClass,
+            candidate.apiName,
+            candidate.supportsEffortLevel,
+            candidate.effortLevel,
+            candidate.promptModelConfiguration
+          );
+          lastDecision = GetToolCallingDecision(result);
+          return result;
+        } catch (error) {
+          lastDecision = error instanceof Error ? GetToolCallingDecision(error) : undefined;
+          throw error;
+        }
+      },
+      (lastError, failoverAttempts) => {
+        const errorResult = this.createFailoverErrorResult(lastError, failoverAttempts);
+        if (lastDecision) {
+          RecordToolCallingDecision(errorResult, lastDecision);
+        }
+        return errorResult;
+      },
       promptRun,
       credentialAvailability
     );
@@ -2140,8 +2298,12 @@ export class AIPromptRunner extends BaseModelRunner {
       chatParams.tools = decision.controlFlow === 'implicit'
         ? params.tools
         : params.tools?.filter((t) => !control.has(t.name));
-      chatParams.toolChoice = ResolveToolChoiceForRequest(params.toolChoice, chatParams.tools, this.catalogConfigurationFor(model, vendorId));
+      const catalogConfiguration = this.catalogConfigurationFor(model, vendorId);
+      chatParams.toolChoice = ResolveToolChoiceForRequest(params.toolChoice, chatParams.tools, catalogConfiguration);
       chatParams.parallelToolCalls = params.parallelToolCalls;
+      if (catalogConfiguration?.LLM?.ChatCompletionsToolsRequireNoReasoning === true) {
+        chatParams.toolsRequireNoReasoning = true;
+      }
     }
 
     // Recorded even on the envelope path, so a run is always attributable to a path. The whole
@@ -2243,6 +2405,8 @@ export class AIPromptRunner extends BaseModelRunner {
       { ...(params.data ?? {}), _NATIVE_TOOL_CALLING: false, _NATIVE_CONTROL_FLOW: 'envelope' });
     chatParams.messages = this.replaceRenderedPrompt(chatParams.messages, renderedPrompt, envelopePrompt);
     const sentPrefix = this.guardReplayedReasoningPrefix(chatParams, params, model);
+    // The request is now the fallback, so a throw from it is recorded as one.
+    RecordToolCallingMode(chatParams, 'NativeFallback');
     const fallbackResult = await this.runChatCompletionBounded(llm, chatParams, executionBound);
     RecordToolCallingMode(fallbackResult, 'NativeFallback');
     RecordSentPrefixFingerprint(fallbackResult, sentPrefix);
@@ -2295,7 +2459,7 @@ export class AIPromptRunner extends BaseModelRunner {
     let driverClass: string;
     let apiName: string | undefined;
     let llm: BaseLLM;
-    let chatParams: ChatParams;
+    let chatParams: ChatParams | undefined;
 
     // Compose the caller's cancellation token (if any) with the resolved model-call timeout (if any)
     // into a SINGLE signal that bounds this model call. Both bounds always apply — whichever fires
@@ -2433,12 +2597,9 @@ export class AIPromptRunner extends BaseModelRunner {
       if (effectiveResponseFormat) {
         chatParams.responseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
 
-        if (prompt.ModelSpecificResponseFormat) {
-          try {
-            chatParams.modelSpecificResponseFormat = JSON.parse(prompt.ModelSpecificResponseFormat);
-          } catch (e) {
-            console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${prompt.Name}; ignoring`, e);
-          }
+        const effectiveModelSpecificFormat = this.resolveModelSpecificResponseFormat(prompt, params.modelSelectionPrompt);
+        if (effectiveModelSpecificFormat !== undefined) {
+          chatParams.modelSpecificResponseFormat = effectiveModelSpecificFormat;
         }
       } else {
         // if response format is not set or set to Any (prompt or override), stay silent
@@ -2476,7 +2637,13 @@ export class AIPromptRunner extends BaseModelRunner {
       // are turned into visible text markers so the agent knows the file is
       // attached but can't process it with the current model. See
       // plans/artifact-attachment-unification.md §4 (modality enforcement).
-      this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params);
+      const strippedMediaAttachments = this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params) ?? [];
+      const recordStrippedMedia = (res: ChatResult): ChatResult => {
+        if (strippedMediaAttachments.length > 0) {
+          AIPromptRunner._strippedMediaAttachments.set(res, strippedMediaAttachments);
+        }
+        return res;
+      };
 
       // Apply assistant prefill (native or fallback) based on prompt config and provider support
       this.applyAssistantPrefill(chatParams, prompt, model, vendorId, llm);
@@ -2574,35 +2741,42 @@ export class AIPromptRunner extends BaseModelRunner {
           || !this.isToolSpecificFailureText(thrownText)) {
           throw error;
         }
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt);
+          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt));
       }
       // Carry the gate's WHOLE decision from the request onto the result, which is what flows back up
       // to the prompt run (mode) and to the agent loop (`toolResults` — the loop answers native
       // calls as tool turns only when the result says so). Copying the mode alone resets `toolResults`
       // to false on the fresh result object, which leaves native tool results inert.
-      // A fallback below overwrites the mode with 'NativeFallback'.
+      // A fallback below overwrites the mode with 'NativeFallback'; a tool call the driver read back
+      // out of a provider rejection records 'NativeRecovered' (#5847).
       const gatedDecision = GetToolCallingDecision(chatParams);
       if (gatedDecision) {
-        RecordToolCallingDecision(chatResult, gatedDecision);
+        RecordToolCallingDecision(chatResult, RecoveredToolCallingDecision(gatedDecision, chatResult));
       }
 
       // Layer 4 fallback, part two: a native-mode call that came back as a failed result for a
       // TOOLS-specific reason retries the same way. Non-tool failures fall through to the existing
       // retry/failover machinery untouched.
       if (chatParams.tools?.length && this.isToolSpecificFailure(chatResult)) {
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt);
+          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt));
       }
 
       if (renderedPrompt !== firstRenderedPrompt) {
         this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
       }
       RecordSentPrefixFingerprint(chatResult, sentPrefix);
-      return chatResult;
+      return recordStrippedMedia(chatResult);
     } catch (error) {
+      // The failover loop builds its own error result from what was thrown; tagging the error with
+      // the gate's decision is what lets that result record which tool-calling path this call took.
+      const thrownDecision = GetToolCallingDecision(chatParams);
+      if (thrownDecision && error instanceof Error) {
+        RecordToolCallingDecision(error, thrownDecision);
+      }
       const errorInfo = ErrorAnalyzer.analyzeError(error, driverClass)
       // A caller cancellation is not a model failure. Whoever handles it logs it once, at info level.
       if (this.IsCallerCancellation(errorInfo)) {
@@ -2699,16 +2873,191 @@ export class AIPromptRunner extends BaseModelRunner {
    * A changed message is replaced by a new object in chatParams.messages; the
    * caller's message objects stay as they were.
    */
+  /**
+   * Resolves a registered `BaseLLM` driver class via `MJGlobal.Instance.ClassFactory` and inspects
+   * its `GetFileCapabilities()` declaration without making any network call. Fails closed when the
+   * driver class cannot be resolved or returns `null`.
+   */
+  public static InspectDriverFileCapabilities(driverClass: string): DriverFileCapabilitiesSnapshot {
+    const empty: DriverFileCapabilitiesSnapshot = {
+      DriverResolved: false,
+      SupportsFiles: false,
+      SupportedMimeTypes: [],
+      MaxFileSize: 0,
+      MaxFilesPerRequest: 0,
+      HasFileAPI: false,
+    };
+    const key = typeof driverClass === 'string' ? driverClass.trim() : '';
+    if (!key) {
+      return empty;
+    }
+    try {
+      const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseLLM, key);
+      if (!reg || !reg.SubClass) {
+        return empty;
+      }
+      const proto = reg.SubClass.prototype as Partial<BaseLLM> | undefined;
+      if (!proto || typeof proto.GetFileCapabilities !== 'function') {
+        return empty;
+      }
+      // Fast, side-effect-free path: drivers that do not override BaseLLM.GetFileCapabilities
+      // always return null; avoid invoking constructors (e.g. LMStudioLLM opens a background
+      // WebSocket in its constructor).
+      if (proto.GetFileCapabilities === BaseLLM.prototype.GetFileCapabilities) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      // Finding 183: When a subclass (e.g. VertexLLM extends GeminiLLM, OpenRouterLLM extends OpenAILLM)
+      // inherits GetFileCapabilities() from a registered superclass without overriding it, probe that
+      // declaring superclass instead of running the subclass constructor (VertexLLM parses JSON
+      // credentials in its constructor and throws on a dummy probe string).
+      let probeKey = key;
+      let declaringProto: object | null = proto;
+      while (declaringProto && !Object.prototype.hasOwnProperty.call(declaringProto, 'GetFileCapabilities')) {
+        declaringProto = Object.getPrototypeOf(declaringProto) as object | null;
+      }
+      if (declaringProto && declaringProto !== proto) {
+        const declaringCtor = (declaringProto as { constructor?: unknown }).constructor;
+        if (declaringCtor) {
+          const allRegs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM);
+          const ownerReg = allRegs.find(
+            (r) => r.SubClass === declaringCtor && typeof r.Key === 'string' && r.Key.trim().length > 0,
+          );
+          if (ownerReg?.Key) {
+            probeKey = ownerReg.Key;
+          }
+        }
+      }
+      // Finding 195: prefer a static `GetFileCapabilities()` descriptor when present so probing avoids
+      // constructing a driver with a dummy key; fall back to `TryCreateInstance` for existing BaseLLM drivers.
+      const declaringCtorObj = (declaringProto as { constructor?: { GetFileCapabilities?: () => ReturnType<BaseLLM['GetFileCapabilities']> } } | null)?.constructor;
+      let caps: ReturnType<BaseLLM['GetFileCapabilities']> = null;
+      if (typeof declaringCtorObj?.GetFileCapabilities === 'function') {
+        caps = declaringCtorObj.GetFileCapabilities();
+      } else {
+        const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, probeKey, 'capability-probe');
+        if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+          return empty;
+        }
+        caps = resolved.Instance.GetFileCapabilities();
+      }
+      if (!caps) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      return {
+        DriverResolved: true,
+        SupportsFiles: true,
+        SupportedMimeTypes: [...caps.SupportedMimeTypes],
+        MaxFileSize: caps.MaxFileSize,
+        MaxFilesPerRequest: caps.MaxFilesPerRequest,
+        HasFileAPI: caps.HasFileAPI,
+      };
+    } catch (error) {
+      LogError(`AIPromptRunner.InspectDriverFileCapabilities failed while probing driver "${key}"`, null, error);
+      return empty;
+    }
+  }
+
+  /**
+   * Returns true when `supportedMimeTypes` contains an exact or wildcard match (`image/*`) for `mimeType`.
+   */
+  public static DriverCapabilitiesSupportMime(supportedMimeTypes: readonly string[], mimeType: string): boolean {
+    const lower = mimeType.trim().toLowerCase().split(';')[0].trim();
+    if (!lower) {
+      return false;
+    }
+    return supportedMimeTypes.some((pattern) => {
+      const p = pattern.trim().toLowerCase();
+      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
+      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
+      return lower === p;
+    });
+  }
+
+  /**
+   * Returns a shallow copy of `messages` with inline media payloads (`data:...` URLs or raw base64
+   * in `image_url`/`audio_url`/`video_url`/`file_url` blocks) redacted to a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) for `AIPromptRun.Messages`
+   * persistence without mutating the caller's messages or the bytes sent to the LLM (Findings 138, 151).
+   * Preserves URL and provider file references (`http://`, `https://`, `gs://`, `s3://`, `files/...`,
+   * `file-...`, `file_...`) intact in the audit log.
+   */
+  public static RedactMediaPayloadsInMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+    return messages.map((msg): ChatMessage => {
+      if (!Array.isArray(msg.content)) {
+        return msg;
+      }
+      let changed = false;
+      const sanitizedBlocks = msg.content.map((block): ChatMessageContentBlock => {
+        if (
+          block.type !== 'image_url' &&
+          block.type !== 'audio_url' &&
+          block.type !== 'video_url' &&
+          block.type !== 'file_url'
+        ) {
+          return block;
+        }
+        const raw = typeof block.content === 'string' ? block.content.trim() : '';
+        if (
+          raw.length === 0 ||
+          raw.startsWith(OMITTED_MEDIA_PREFIX) ||
+          isProviderFileReference(raw)
+        ) {
+          return block;
+        }
+        const isDataUrl = raw.toLowerCase().startsWith('data:');
+        if (!isDataUrl && !isRawBase64Payload(raw)) {
+          return block;
+        }
+        let mimeType = block.mimeType ?? mimeFromBlockType(block.type);
+        let byteLength: number;
+        if (isDataUrl) {
+          const commaIdx = raw.indexOf(',');
+          const header = commaIdx > 5 ? raw.slice(5, commaIdx) : '';
+          const payload = commaIdx >= 0 ? raw.slice(commaIdx + 1) : '';
+          const headerMime = header.split(';')[0].trim();
+          if (headerMime.length > 0) {
+            mimeType = headerMime;
+          }
+          const isBase64DataUrl = header.toLowerCase().includes(';base64');
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : isBase64DataUrl
+                ? estimateBase64PayloadBytes(payload)
+                : Buffer.byteLength(payload, 'utf8');
+        } else {
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : estimateBase64PayloadBytes(raw);
+        }
+        changed = true;
+        return {
+          ...block,
+          content: `[omitted media payload: ${mimeType}, ${byteLength} bytes]`,
+        };
+      });
+      return changed ? { ...msg, content: sanitizedBlocks } : msg;
+    });
+  }
+
   private stripUnsupportedMediaBlocks(
     llm: BaseLLM,
     chatParams: ChatParams,
     model: { Name?: string } | null | undefined,
     verbose: boolean,
     params: AIPromptParams,
-  ): void {
+  ): StrippedMediaAttachment[] {
     const caps = llm.GetFileCapabilities();
     const modelName = model?.Name ?? '<unknown model>';
-    let stripped = 0;
+    const strippedEntries: StrippedMediaAttachment[] = [];
+    let manifestAnnotatedCount = 0;
 
     chatParams.messages = chatParams.messages.map((msg): ChatMessage => {
       // Path 1: replace unsupported media content BLOCKS in array-content messages.
@@ -2724,7 +3073,11 @@ export class AIPromptRunner extends BaseModelRunner {
             return block;
           }
           const fileName = (block as { fileName?: string }).fileName ?? '(unnamed file)';
-          stripped++;
+          strippedEntries.push({
+            FileName: fileName,
+            MimeType: blockMime,
+            ModelName: modelName,
+          });
           return {
             type: 'text' as const,
             content:
@@ -2745,20 +3098,22 @@ export class AIPromptRunner extends BaseModelRunner {
       if (typeof msg.content === 'string' && msg.role === ChatMessageRole.system) {
         const annotated = this.annotateManifestForUnsupportedMedia(msg.content, caps, modelName);
         if (annotated !== msg.content) {
-          stripped++;
+          manifestAnnotatedCount++;
           return { ...msg, content: annotated };
         }
       }
       return msg;
     });
 
-    if (stripped > 0) {
+    const totalAnnotated = strippedEntries.length + manifestAnnotatedCount;
+    if (totalAnnotated > 0) {
       this.logStatus(
-        `[ModalityCheck] Annotated ${stripped} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
+        `[ModalityCheck] Annotated ${totalAnnotated} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
         verbose,
         params,
       );
     }
+    return strippedEntries;
   }
 
   /**
@@ -2817,16 +3172,7 @@ export class AIPromptRunner extends BaseModelRunner {
    */
   private driverSupportsModality(caps: import('@memberjunction/ai').FileCapabilities | null, mimeType: string): boolean {
     if (!caps) return false;
-    const lower = mimeType.toLowerCase();
-    return caps.SupportedMimeTypes.some((pattern) => {
-      const p = pattern.toLowerCase();
-      // Wildcard on EITHER side must match (the requested mime is often a modality
-      // probe like 'image/*' — e.g. an image_url block with no explicit mimeType —
-      // and must match a driver that declares any concrete 'image/<x>' type).
-      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
-      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
-      return lower === p;
-    });
+    return AIPromptRunner.DriverCapabilitiesSupportMime(caps.SupportedMimeTypes, mimeType);
   }
 
   /**
@@ -2994,6 +3340,33 @@ export class AIPromptRunner extends BaseModelRunner {
     const override = additionalParameters?.responseFormat as string | undefined;
     const effective = override ?? promptResponseFormat ?? undefined;
     return effective && effective !== 'Any' ? effective : undefined;
+  }
+
+  /**
+   * Parses `ModelSpecificResponseFormat` from the executing prompt, falling back to
+   * `modelSelectionPrompt.ModelSpecificResponseFormat` when the main prompt leaves it unset.
+   * Called only when `effectiveResponseFormat` is active (e.g. `JSON` or `ModelSpecific` on the
+   * executing prompt or via a scoped override). This preserves provider-specific parameters
+   * (such as Gemini `thinkingConfig`) authored on an agent's own prompt when `BaseAgent` executes
+   * a shared system prompt with `ModelSelectionMode === 'Agent'`. Note: for providers that read
+   * `modelSpecificResponseFormat` as a `response_format` schema under `ModelSpecific` (e.g. Azure,
+   * Groq, Fireworks), the selection prompt's value also applies when the executing prompt omits it.
+   */
+  private resolveModelSpecificResponseFormat(
+    prompt: MJAIPromptEntityExtended,
+    modelSelectionPrompt?: MJAIPromptEntityExtended
+  ): unknown {
+    const rawFormat = prompt.ModelSpecificResponseFormat || modelSelectionPrompt?.ModelSpecificResponseFormat;
+    if (!rawFormat) {
+      return undefined;
+    }
+    try {
+      return JSON.parse(rawFormat);
+    } catch (e) {
+      const sourceName = prompt.ModelSpecificResponseFormat ? prompt.Name : (modelSelectionPrompt?.Name ?? prompt.Name);
+      console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${sourceName}; ignoring`, e);
+      return undefined;
+    }
   }
 
   /**
@@ -3347,63 +3720,6 @@ export class AIPromptRunner extends BaseModelRunner {
   }
 
   /**
-   * Transitions to the next failover candidate.
-   * Returns the next candidate info or null if no candidates are available.
-   */
-  private async transitionToNextCandidate(
-    currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | undefined,
-    failoverConfig: FailoverConfiguration,
-    allCandidates: ModelVendorCandidate[],
-    failoverAttempts: FailoverAttempt[],
-    promptId: string,
-    failoverAttempt: FailoverAttempt,
-    attemptNumber: number
-  ): Promise<{
-    model: MJAIModelEntityExtended;
-    vendorId: string | undefined;
-    driverClass: string;
-    apiName: string | undefined;
-    supportsEffortLevel: boolean;
-  } | null> {
-    // Select next candidate using failover strategy
-    const nextCandidates = this.selectFailoverCandidates(
-      currentModel,
-      currentVendorId,
-      failoverConfig.strategy,
-      failoverConfig.modelStrategy,
-      allCandidates,
-      failoverAttempts
-    );
-
-    if (nextCandidates.length === 0) {
-      // No more candidates available
-      this.logFailoverAttempt(promptId, failoverAttempt, false);
-      return null;
-    }
-
-    const nextCandidate = nextCandidates[0];
-
-    // Log the successful transition
-    this.logFailoverAttempt(promptId, failoverAttempt, true);
-
-    // Apply delay before next attempt (if not the last attempt)
-    if (attemptNumber < failoverConfig.maxAttempts) {
-      const delay = this.calculateFailoverDelay(attemptNumber, failoverConfig.delaySeconds);
-      await new Promise(resolve => setTimeout(resolve, delay));
-    }
-
-    return {
-      model: nextCandidate.model,
-      vendorId: nextCandidate.vendorId,
-      driverClass: nextCandidate.driverClass,
-      apiName: nextCandidate.apiName,
-      supportsEffortLevel: nextCandidate.supportsEffortLevel || false
-    };
-  }
-
-
-  /**
    * Generates a JSON schema from an example object for validation
    */
   private generateSchemaFromExample(example: unknown): object {
@@ -3461,8 +3777,10 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Check if string value contains common placeholder text
     if (typeof value === 'string') {
-      const placeholderValuePatterns = /(goes here|placeholder|example|sample value|value\d+|UUID|your .* here|insert .* here)/i;
-      if (placeholderValuePatterns.test(value)) {
+      // "your … here" / "insert … here" are scanned linearly: as `.*` alternatives in this regex
+      // they were polynomial on long OutputExample strings (#4819).
+      const placeholderValuePatterns = /(goes here|placeholder|example|sample value|value\d+|UUID)/i;
+      if (placeholderValuePatterns.test(value) || ContainsPlaceholderPhrase(value)) {
         return true;
       }
     }
@@ -3802,6 +4120,24 @@ export class AIPromptRunner extends BaseModelRunner {
   }
 
   /**
+   * Parses a reply that starts with `{` or `[` but failed a plain parse. For object output, a
+   * complete leading JSON value followed by stray text (#3065) is used and the dropped tail is
+   * logged; anything else goes through `CleanJSON` as before, and its parse error reaches the caller.
+   */
+  private parseWithTrailingFragment(rawOutput: string, prompt: MJAIPromptEntityExtended): unknown {
+    if (prompt.OutputType === 'object') {
+      const leading = ExtractLeadingJSONValue(rawOutput);
+      if (leading) {
+        const tail = leading.Tail.trim();
+        const shown = tail.length > 200 ? `${tail.slice(0, 200)}…` : tail;
+        console.warn(`AIPromptRunner: prompt "${prompt.Name}" returned a complete JSON value followed by ${tail.length} characters of stray text; using the value and dropping: ${shown}`);
+        return leading.Value;
+      }
+    }
+    return JSON.parse(CleanJSON(rawOutput));
+  }
+
+  /**
    * Parses an object (JSON) output value with optional repair capabilities.
    * 
    * @param rawOutput - The raw output from the model
@@ -3832,7 +4168,7 @@ export class AIPromptRunner extends BaseModelRunner {
         try {
           parsedResult = JSON.parse(rawOutput);
         } catch {
-          parsedResult = JSON.parse(CleanJSON(rawOutput));
+          parsedResult = this.parseWithTrailingFragment(rawOutput, prompt);
         }
       } else {
         parsedResult = JSON.parse(CleanJSON(rawOutput));
@@ -3852,8 +4188,11 @@ export class AIPromptRunner extends BaseModelRunner {
       }
     }
     
-    // Clean validation syntax if needed
-    if (parsedResult && (cleanValidationSyntax || (!skipValidation && prompt.OutputExample))) {
+    // Clean validation syntax if needed. An OutputExample alone does not ask for it under
+    // ValidationBehavior 'None': that prompt opted out of validation, and cleaning rewrites reply
+    // keys such as "Is it urgent?" (#4827). An explicit cleanValidationSyntax still cleans.
+    const validationOff = (params?.validationBehavior || prompt.ValidationBehavior) === 'None';
+    if (parsedResult && (cleanValidationSyntax || (!skipValidation && !validationOff && prompt.OutputExample))) {
       parsedResult = this._jsonValidator.cleanValidationSyntax<unknown>(parsedResult);
     }
     
@@ -4329,6 +4668,10 @@ export class AIPromptRunner extends BaseModelRunner {
     messages: ChatMessage[],
     parallelExecution?: StoredParallelExecutionInfo,
   ): string {
+    const storedMessages =
+      params?.OmitMediaPayloadsInRunLog === true
+        ? AIPromptRunner.RedactMediaPayloadsInMessages(messages)
+        : messages;
     try {
       const mode = ResolveTemplateDataCaptureMode(
         params.TemplateDataCapture,
@@ -4339,13 +4682,13 @@ export class AIPromptRunner extends BaseModelRunner {
         Mode: mode,
         Data: params.data,
         TemplateData: params.templateData,
-        Messages: messages,
+        Messages: storedMessages,
         GetReferencedVariables: () => this.collectReferencedVariables(prompt, params),
         ParallelExecution: parallelExecution,
       }));
     } catch (error) {
       LogError(`Template data capture failed for prompt "${prompt.Name}"; the run stores no template data`, null, error);
-      return JSON.stringify(BuildCaptureFailedPromptRunMessages(messages, parallelExecution));
+      return JSON.stringify(BuildCaptureFailedPromptRunMessages(storedMessages, parallelExecution));
     }
   }
 
@@ -4406,7 +4749,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
+    }
   ): Promise<void> {
     // A chat run succeeds only if the model call succeeded AND its output did not fail validation.
     const success = modelResult.success && (parsedResult.validationResult?.Success !== false);
@@ -4451,7 +4794,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
+    }
   ): void {
     // Determine what to save as the result
     let resultToSave: string;
@@ -4464,14 +4807,19 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = rawResult;
       
       // Also set error message when we have to fall back to raw result. A turn that answered with tool calls has
-      // nothing else to parse: its empty text is the expected result, not a parse failure.
+      // nothing else to parse: its empty text is the expected result, not a parse failure. Likewise, when the model
+      // call itself failed or was cancelled, preserve the model error instead of misreporting it as a parse error.
       const answeredWithToolCalls = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
       if (!promptRun.ErrorMessage && !answeredWithToolCalls) {
-        const validationErrors = parsedResult.validationResult?.Errors;
-        if (validationErrors && validationErrors.length > 0) {
-          promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+        if (!modelResult.success) {
+          promptRun.ErrorMessage = modelResult.errorMessage || 'Model execution failed';
         } else {
-          promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          const validationErrors = parsedResult.validationResult?.Errors;
+          if (validationErrors && validationErrors.length > 0) {
+            promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+          } else {
+            promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          }
         }
       }
     } else if (typeof parsedResult.result === 'string') {

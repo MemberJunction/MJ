@@ -9,6 +9,7 @@ import { MJUserEntity, MJUserEntityType } from '@memberjunction/core-entities';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { initializeAuthProviders } from './initializeProviders.js';
 import { DomainMatchesPattern } from './domainPattern.js';
+import { IsInviteOnlyMode, ResolveEffectiveNewUserRoles } from './inviteOnlyPolicy.js';
 
 export * from './APIKeyScopeAuth.js';
 export * from './scopeLimitedPrincipal.js';
@@ -16,6 +17,7 @@ export * from './actingContextResolver.js';
 export * from './AuthProviderEngine.js';
 export * from './LoginScreenEngine.js';
 export * from './AuthProviderCatalogRouter.js';
+export * from './inviteOnlyPolicy.js';
 export { InitializeAuthProviders, initializeAuthProviders, InitializeAuthProvidersFromMetadata, initializeAuthProvidersFromMetadata, RefreshAuthProviders, refreshAuthProviders, ValidateAuthProvidersRegistered, validateAuthProvidersRegistered } from './initializeProviders.js';
 
 // This is a hard-coded forever constant due to internal migrations
@@ -238,15 +240,30 @@ const isDomainAuthorized = (domain: string): boolean =>
   configInfo.userHandling.newUserAuthorizedDomains.some((pattern) => DomainMatchesPattern(domain, pattern));
 
 /** Cached users whose email matches, case-insensitively and trimmed. */
-const findCachedByEmail = (email: string): UserInfo[] =>
-  UserCache.Instance.Users.filter((u) => {
-    if (!u.Email || u.Email.trim() === '') {
-      // DB requires non-null, but a blank string is possible in theory
-      console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
-      return false;
+const findCachedByEmail = (email: string): readonly UserInfo[] => {
+  const cacheInstance = UserCache.Instance;
+  if (cacheInstance && typeof cacheInstance.UsersByEmail === 'function') {
+    for (const blankId of cacheInstance.BlankEmailUserIDs) {
+      console.error(`SYSTEM METADATA ISSUE: User ${blankId} has no email address`);
     }
-    return u.Email.toLowerCase().trim() === email.toLowerCase().trim();
-  });
+    return cacheInstance.UsersByEmail(email);
+  }
+  // Fallback for unit-test mocks that stub only UserCache.Users / UserCache.Instance.Users
+  const fallbackUsers = cacheInstance?.Users ?? UserCache.Users ?? [];
+  const normalizedTarget = email.trim().toLowerCase();
+  const mutableMatches: UserInfo[] = [];
+  for (const candidate of fallbackUsers) {
+    if (!candidate.Email || candidate.Email.trim() === '') {
+      // DB requires non-null, but a blank string is possible in theory
+      console.error(`SYSTEM METADATA ISSUE: User ${candidate.ID} has no email address`);
+      continue;
+    }
+    if (candidate.Email.trim().toLowerCase() === normalizedTarget) {
+      mutableMatches.push(candidate);
+    }
+  }
+  return mutableMatches;
+};
 
 const countEmailMatches = (email: string): number => findCachedByEmail(email).length;
 
@@ -257,10 +274,11 @@ const countEmailMatches = (email: string): number => findCachedByEmail(email).le
  * records. A login already bound to its provider account never reaches here; see
  * `loginIdentityBinding.ts`.
  */
-const refuseAmbiguousLogin = (email: string): undefined => {
+const refuseAmbiguousLogin = (email: string, totalCount?: number): undefined => {
   const matches = findCachedByEmail(email);
+  const count = Math.max(matches.length, totalCount ?? 0);
   LogError(
-    `AMBIGUOUS LOGIN REFUSED: ${matches.length} User records share the email '${email}' ` +
+    `AMBIGUOUS LOGIN REFUSED: ${count} User records share the email '${email}' ` +
       `(case-insensitively): ${matches.map((u) => `${u.ID} (${u.Email})`).join(', ')}. ` +
       `The login is refused until the duplicates are merged. Find every affected user ` +
       `with: SELECT LOWER(Email), COUNT(*) FROM __mj.[User] GROUP BY LOWER(Email) HAVING COUNT(*) > 1`
@@ -296,12 +314,19 @@ export const VerifyUserRecord = async (
   }
 
   // Nothing cached: ask FindUser, which reads the database for a user this process has not loaded
-  // yet (created seconds ago on another server) instead of treating them as nonexistent. FindUser
-  // caches every row the email matched, so count again: the database may hold duplicates the cache
-  // did not.
+  // yet (created seconds ago on another server) instead of treating them as nonexistent. Then
+  // verify the database count as well: a second row with the same email may exist in the database
+  // even when one row was already cached (e.g. created on another server since the last refresh).
   let user = findCachedByEmail(email)[0] ?? (await UserCache.Instance.FindUser({ Email: email }));
-  if (user && countEmailMatches(email) > 1) {
-    return refuseAmbiguousLogin(email);
+  if (user) {
+    const cacheInstance = UserCache.Instance;
+    const totalMatches =
+      typeof cacheInstance?.CountUsersByEmail === 'function'
+        ? await cacheInstance.CountUsersByEmail(email)
+        : countEmailMatches(email);
+    if (Math.max(countEmailMatches(email), totalMatches) > 1) {
+      return refuseAmbiguousLogin(email, totalMatches);
+    }
   }
 
   if (!user) {
@@ -324,6 +349,11 @@ export const VerifyUserRecord = async (
       await refreshUserCache();
 
       return VerifyUserRecord(email, firstName, lastName, requestDomain, dataSource, false);
+    }
+
+    if (IsInviteOnlyMode(configInfo.userHandling)) {
+      console.warn(`Invite-only mode: refusing sign-in for uninvited user '${email}' (auto-provisioning disabled).`);
+      return undefined;
     }
 
     // NOTE: `requestDomain` (parsed from the spoofable `Origin` header) is deliberately NOT part of
@@ -355,7 +385,7 @@ export const VerifyUserRecord = async (
 
           const initData: MJUserEntityType & { UserRoles: { UserID: string; Role: string; RoleID: string }[] } = newUser.GetAll();
 
-          initData.UserRoles = configInfo.userHandling.newUserRoles.map((role) => {
+          initData.UserRoles = ResolveEffectiveNewUserRoles(configInfo.userHandling).map((role) => {
             const roleInfo: RoleInfo | undefined = md.Roles.find((r) => r.Name === role);
             const roleID: string = roleInfo ? roleInfo.ID : '';
 
@@ -363,7 +393,11 @@ export const VerifyUserRecord = async (
           });
 
           user = new UserInfo(Metadata.Provider, initData); // global-provider-ok: same JWT-validation context — no per-request provider yet
-          UserCache.Instance.Users.push(user);
+          if (UserCache.Instance && typeof UserCache.Instance.AddOrUpdateUser === 'function') {
+            UserCache.Instance.AddOrUpdateUser(user);
+          } else {
+            (UserCache.Instance?.Users ?? UserCache.Users)?.push(user);
+          }
           console.warn(`   >>> New user ${email} created successfully!`);
         }
       } else if (emailDomain.length === 0) {

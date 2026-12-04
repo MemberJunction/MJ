@@ -23,6 +23,7 @@ const {
     mockCacheUsers,
     mockSystemUserId,
     mockRefresh,
+    mockCountUsersByEmail,
     mockGetEntityObject,
     mockRunViewFn,
     mockLogError,
@@ -64,6 +65,7 @@ const {
         // would read as real data while being unrepresentable in the column it stands for.
         mockSystemUserId: { value: '00000000-0000-0000-0000-00000000d1f5' },
         mockRefresh: vi.fn(),
+        mockCountUsersByEmail: vi.fn(),
         mockGetEntityObject: vi.fn(),
         mockRunViewFn: vi.fn(),
         mockLogError: vi.fn(),
@@ -110,6 +112,10 @@ vi.mock('@memberjunction/generic-database-provider', () => {
                 }
                 return u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim();
             })),
+        CountUsersByEmail: mockCountUsersByEmail.mockImplementation(async (email: string) =>
+            mockCacheUsers.filter(
+                (u: UserInfo) => !!u.Email && u.Email.toLowerCase().trim() === email.toLowerCase().trim()
+            ).length),
     };
     return {
         UserCache: class MockUserCache {
@@ -661,6 +667,17 @@ describe('verifyUserRecord', () => {
 
         const user = await VerifyUserRecord('dup@example.com', 'Dup', 'User');
 
+        expect(user).toBeUndefined();
+        expect(mockGetEntityObject).not.toHaveBeenCalled();
+    });
+
+    it('refuses an email when one user is cached and a second duplicate exists only in the database', async () => {
+        addCacheUser('split-dup@example.com');
+        mockCountUsersByEmail.mockResolvedValueOnce(2);
+
+        const user = await VerifyUserRecord('split-dup@example.com', 'Split', 'Dup');
+
+        expect(mockCountUsersByEmail).toHaveBeenCalledWith('split-dup@example.com');
         expect(user).toBeUndefined();
         expect(mockGetEntityObject).not.toHaveBeenCalled();
     });

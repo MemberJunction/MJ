@@ -4,10 +4,18 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  MonitoringResultSchemas,
+  ProfileContract,
   TrainerContract,
   type JsonValue,
+  type MonitorCalibrateRequest,
+  type MonitorCalibrateResponse,
+  type MonitorDriftRequest,
+  type MonitorDriftResponse,
   type PredictRequest,
   type PredictResponse,
+  type ProfileRequest,
+  type ProfileResponse,
   type TrainerRequest,
   type TrainerResult,
 } from '@memberjunction/predictive-studio-core';
@@ -43,6 +51,11 @@ export interface MLSidecarOptions {
    * (`…/Sidecar/.venv/bin/python`) when present, otherwise `python3`.
    */
   pythonPath?: string;
+  /**
+   * Port the managed service listens on (default `0`: the OS assigns an ephemeral port). A fixed port lets a restarted
+   * sidecar answer on the URL its remote clients already hold. Ignored in remote mode.
+   */
+  port?: number;
   /** Startup timeout in ms (default: 30000). */
   startupTimeoutMs?: number;
   /** Per-request timeout in ms (default: 300000 — training can be slow). */
@@ -80,6 +93,30 @@ export class TrainerResultMalformedError extends Error {
   constructor(problems: readonly string[]) {
     super(`The sidecar's /trainer answer is not a TrainerResult: ${problems.join('; ')}`);
     this.name = 'TrainerResultMalformedError';
+    this.Problems = problems;
+  }
+}
+
+/** The sidecar's `/profile` answered 2xx with a body that is not a {@link ProfileResponse} (PR 5, A4). */
+export class ProfileResponseMalformedError extends Error {
+  /** One problem per mismatch with the contract. */
+  public readonly Problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
+    super(`The sidecar's /profile answer is not a ProfileResponse: ${problems.join('; ')}`);
+    this.name = 'ProfileResponseMalformedError';
+    this.Problems = problems;
+  }
+}
+
+/** The sidecar's `/monitor/drift` answered 2xx with a body that is not a {@link MonitorDriftResponse}. */
+export class MonitorDriftResponseMalformedError extends Error {
+  /** One problem per mismatch with the contract (`<path>: <message>`). */
+  public readonly Problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
+    super(`The sidecar's /monitor/drift answer is not a MonitorDriftResponse: ${problems.join('; ')}`);
+    this.name = 'MonitorDriftResponseMalformedError';
     this.Problems = problems;
   }
 }
@@ -128,7 +165,7 @@ const DEFAULT_SERVER_PATH = resolveServerPath();
  * Two topologies, chosen automatically:
  *
  * - **Managed mode (default):** {@link Start} spawns the bundled FastAPI service
- *   (`src/python/server.py`) on 127.0.0.1 with an ephemeral port, reads
+ *   (`src/python/server.py`) on 127.0.0.1 with an ephemeral port (or the `port` option), reads
  *   `PREDICTIVE_STUDIO_SIDECAR_PORT=<n>` from its stdout, polls `/health` until
  *   ready, and registers SIGINT/SIGTERM/exit cleanup. On macOS it injects
  *   `DYLD_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib` so xgboost/lightgbm load.
@@ -149,8 +186,13 @@ const DEFAULT_SERVER_PATH = resolveServerPath();
  * ```
  */
 export class MLSidecar {
-  /** Default per-request timeout (ms) — training can be slow. */
+  /**
+   * Default per-request timeout (ms) — training can be slow. It is the declared timeout of a sidecar call whose protocol
+   * declares none (G4.8): a stopped sidecar fails the call within it.
+   */
   public static readonly DefaultRequestTimeoutMs = 300_000;
+  /** How long a health probe ({@link Reachable}) waits: a live sidecar answers `/health` in milliseconds. */
+  public static readonly HealthProbeTimeoutMs = 5_000;
   /** Default startup timeout (ms) for the managed Python process. */
   public static readonly DefaultStartupTimeoutMs = 30_000;
   /** Seconds the trainer transport waits beyond a run's own `timeoutSeconds` before giving up on the sidecar. */
@@ -174,7 +216,11 @@ export class MLSidecar {
   private readonly serverPath: string;
   private readonly startupTimeoutMs: number;
   private readonly requestTimeoutMs: number;
+  /** The port passed to the managed service (`0`: ephemeral). */
+  private readonly requestedPort: number;
   private stopping = false;
+  /** Set once this client's managed process first came up; a sidecar never started has not "stopped" (F-031). */
+  private hasStarted = false;
   private cleanupRegistered = false;
   /**
    * In-flight `spawnManaged()` promise, so concurrent `Start()` callers await the
@@ -194,6 +240,19 @@ export class MLSidecar {
     this.serverPath = DEFAULT_SERVER_PATH;
     this.startupTimeoutMs = options?.startupTimeoutMs ?? MLSidecar.DefaultStartupTimeoutMs;
     this.requestTimeoutMs = options?.requestTimeoutMs ?? MLSidecar.DefaultRequestTimeoutMs;
+    this.requestedPort = MLSidecar.ValidatePort(options?.port || 0);
+  }
+
+  /**
+   * A port the managed service can be asked to listen on: an integer from 0 (ephemeral) to 65535.
+   *
+   * @throws Error naming the value when it is not such an integer
+   */
+  public static ValidatePort(port: number): number {
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`MLSidecar: port ${port} is not an integer from 0 (ephemeral) to 65535`);
+    }
+    return port;
   }
 
   /** Whether this client is in remote (connect-only) mode. */
@@ -207,6 +266,30 @@ export class MLSidecar {
       return true;
     }
     return this.process !== null && this.port !== null && !this.stopping;
+  }
+
+  /** Whether this client's managed process ever came up (it may have exited since); false for a remote sidecar. */
+  get HasStarted(): boolean {
+    return this.hasStarted;
+  }
+
+  /** The managed Python process's pid, or null (remote / not started / exited). */
+  get Pid(): number | null {
+    return this.process?.pid ?? null; // `??`: a pid is never 0, but `process.pid` is `undefined` until the spawn succeeds
+  }
+
+  /**
+   * Whether the sidecar answers `/health` within `timeoutMs`: false for a managed sidecar that is not running, and for a
+   * remote or managed one that refuses, resets or does not answer in time. Never throws.
+   */
+  async Reachable(timeoutMs: number = MLSidecar.HealthProbeTimeoutMs): Promise<boolean> {
+    if (!this.IsRunning) return false;
+    try {
+      await this.httpGet<SidecarHealthResponse>('/health', timeoutMs);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** The port the managed Python service is listening on, or null (remote / not started). */
@@ -241,7 +324,7 @@ export class MLSidecar {
 
   private async spawnManaged(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
-      const proc = spawn(this.pythonPath, [this.serverPath, '0'], {
+      const proc = spawn(this.pythonPath, [this.serverPath, String(this.requestedPort)], {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: this.buildSpawnEnv(),
       });
@@ -269,6 +352,7 @@ export class MLSidecar {
           clearTimeout(timeout);
           this.port = parseInt(match[1], 10);
           this.process = proc;
+          this.hasStarted = true;
           this.registerCleanup();
           this.waitForReady()
             .then(() => resolve())
@@ -378,6 +462,50 @@ export class MLSidecar {
   }
 
   /**
+   * Run one look of monitor procedure M by POSTing a {@link MonitorDriftRequest} to `/monitor/drift`: each input's z
+   * against its training window, its empirical p against seeded no-drift replays at the look, and Benjamini–Hochberg
+   * across the look's inputs at q(L) (D4-11: the sidecar computes every statistic). The answer is checked against the
+   * contract before it is returned (the monitoring job stores it verbatim), never cast.
+   * @throws {SidecarError} when the sidecar refuses the request (422: outside the contract) or fails (5xx)
+   * @throws {MonitorDriftResponseMalformedError} when a 2xx answer is not a {@link MonitorDriftResponse}
+   */
+  async MonitorDrift(req: MonitorDriftRequest, signal?: AbortSignal): Promise<MonitorDriftResponse> {
+    this.assertRunning();
+    const answer = await this.httpPost<MonitorDriftRequest, JsonValue>('/monitor/drift', req, undefined, signal);
+    const parsed = MonitoringResultSchemas.ParseMonitorDriftResponse(answer);
+    if (parsed.Ok === false) throw new MonitorDriftResponseMalformedError(parsed.Errors);
+    return parsed.Value;
+  }
+
+  /**
+   * Find q(L) for a monitoring design by POSTing a {@link MonitorCalibrateRequest} to `/monitor/calibrate`: the
+   * largest level whose any-alarm rate over L looks on seeded no-drift replays is at most the target, by bisection.
+   * Operator API (D4-11): no job calls it; it is how an operator derives q(L) for a look design other than the shipped
+   * 12-look (`MonitoringJobSpecs.DEFAULT_DRIFT_Q`) and 3-look ones, and the sidecar's calibration tests pin those two.
+   * @throws {SidecarError} when the sidecar refuses the request (422: outside the contract) or fails (5xx)
+   */
+  async MonitorCalibrate(req: MonitorCalibrateRequest): Promise<MonitorCalibrateResponse> {
+    this.assertRunning();
+    return this.httpPost<MonitorCalibrateRequest, MonitorCalibrateResponse>('/monitor/calibrate', req);
+  }
+
+  /**
+   * Profile a draft unit's development rows by POSTing a {@link ProfileRequest} to `/profile` (PR 5, A4; D5-32): per
+   * field the single-feature inner-CV log-loss improvement over the dummy with its interval and a near-unique flag,
+   * and the all-features GLM against the dummy on the same folds. The route reads only the body and writes nothing.
+   * The answer is checked against the contract before it is returned, never cast.
+   * @throws {SidecarError} when the sidecar refuses the request (422: outside the contract) or fails (5xx)
+   * @throws {ProfileResponseMalformedError} when a 2xx answer is not a {@link ProfileResponse}
+   */
+  async Profile(req: ProfileRequest): Promise<ProfileResponse> {
+    this.assertRunning();
+    const answer = await this.httpPost<ProfileRequest, JsonValue>('/profile', req);
+    const parsed = ProfileContract.ParseProfileResponse(answer);
+    if (parsed.Ok === false) throw new ProfileResponseMalformedError(parsed.Errors);
+    return parsed.Value;
+  }
+
+  /**
    * Check sidecar liveness via `GET /health`.
    * @throws {SidecarError} when the sidecar responds with a non-2xx status
    */
@@ -393,7 +521,8 @@ export class MLSidecar {
   }
 
   /**
-   * Poll `/health` until the server accepts requests, bounded by startupTimeoutMs.
+   * Poll `/health` until the server accepts requests, bounded by startupTimeoutMs: each probe waits at most the time
+   * left, so a sidecar that accepts connections but never answers (a stopped process) fails the start on time.
    */
   private async waitForReady(): Promise<void> {
     const deadline = Date.now() + this.startupTimeoutMs;
@@ -401,7 +530,7 @@ export class MLSidecar {
     let lastError = '';
     while (Date.now() < deadline) {
       try {
-        await this.httpGet<SidecarHealthResponse>('/health');
+        await this.httpGet<SidecarHealthResponse>('/health', Math.max(1, deadline - Date.now()));
         return;
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
@@ -474,7 +603,7 @@ export class MLSidecar {
     });
   }
 
-  private httpGet<T>(reqPath: string): Promise<T> {
+  private httpGet<T>(reqPath: string, timeoutMs: number = this.requestTimeoutMs): Promise<T> {
     const target = this.requestTarget();
     return new Promise<T>((resolve, reject) => {
       const req = http.request(
@@ -484,11 +613,11 @@ export class MLSidecar {
           port: target.port,
           path: reqPath,
           method: 'GET',
-          timeout: this.requestTimeoutMs,
+          timeout: timeoutMs,
         },
         (res) => this.collectResponse<T>(res, reqPath, resolve, reject)
       );
-      this.attachRequestHandlers(req, reqPath, reject);
+      this.attachRequestHandlers(req, reqPath, reject, timeoutMs);
       req.end();
     });
   }

@@ -1,5 +1,180 @@
 # Change Log - @memberjunction/ng-notifications
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- 5e2a660: Upgrade MJ Explorer's notification center to a header bell popover, add Favorites and Recent items to the Omnibar, and retire the Home Quick Access bolt FAB.
+  - **@memberjunction/ng-explorer-core**:
+    - Add `NotificationPopoverComponent` (`mj-notification-popover`) anchored under the Shell header bell with `Unread` / `All` tabs, sanitized HTML/Markdown previews, hover quick-read toggles, batched `Mark all read`, a Notification Preferences gear shortcut, and a `View all notifications` link to the full `NotificationsResource` tab.
+    - Extract shared notification clickability, navigation, and type display helpers into `notification-action.helpers.ts`, fixing clickability detection for `handoff-offer` and `meeting` / `meeting-invitation` notifications.
+    - Fix single-notification Read/Unread toggles (especially after `Mark All Read`/`Unread`) by detaching stale `TransactionGroup` references before single-record saves, reverting optimistic state if `Save()` fails, subscribing `UserNotificationsComponent` to `MJNotificationService.Notifications$`, and keeping `All` / `Unread` / `Read` filter pills stable when counts hit zero.
+    - Add a `Preferences` button to `UserNotificationsComponent` header.
+    - Surface starred user **Favorites** (dashboards, views, artifacts, records) and recently accessed items alongside recent searches/apps in `OmnibarPaletteComponent`'s empty-query state.
+  - **@memberjunction/ng-dashboards**:
+    - Retire the Home dashboard's top-right Quick Access bolt FAB and right sidebar drawer (and its `ToggleSidebar` agent tool / `SidebarOpen` context field), keeping Quiet Home focused on Pinned items and Applications. Fix `HomeDashboardComponent.UnreadNotifications` to preserve the full unread list for agent context instead of slicing to 5.
+  - **@memberjunction/ng-notifications**:
+    - Offset `#mj-toast-container` (`top: 72px`) so toast notifications sit cleanly below the 60px Explorer shell header without covering the bell or user avatar.
+    - Fix `MJNotificationService.RefreshUserNotifications()` to pass `'_userNotifications'` (matching `UserInfoEngine`'s property name instead of `'_UserNotifications'`), and wire `MJNotificationService.UpdateNotificationObservables()` to emit immediately on `Notifications$` / `UnreadCount$`.
+
+- 44fb6a6: Wire real-time server-to-client UI notification push for all newly created `MJ: User Notifications` records and fix `BaseEngine.GetProviderInstance` wiping existing singleton observable registries.
+  - Fix `BaseEngine.GetProviderInstance` (`@memberjunction/core`) to reuse the existing `BaseSingleton` instance instead of calling `new subclassConstructor()`, which previously re-ran `BaseEngine` field initializers on the existing singleton and wiped `_propertySubjects` / `_dataChange$` (orphaning `MJNotificationService.Notifications$` and `UserInfoEngine.UserApplications$` so the shell notification bell badge never updated). Add optional `bypassCache` parameter to `BaseEngine.RefreshItem` so push-triggered notification refreshes never race `CACHE_INVALIDATION`.
+  - Add `UserNotificationPushBridge` in `@memberjunction/server` (registered during `serve()`) so every server-side `MJ: User Notifications` creation — including `NotificationEngine`, `UserRoutineDispatcherDriver` (including raw fallback), `NotificationManager`, share notifications, and `RunAIAgentResolver` — publishes a `type: 'notification', action: 'create'` event onto `PUSH_STATUS_UPDATES` with `sessionId: '*'` and `ownerUserId: notification.UserID`, reaching all open browser tabs of the recipient user across replicas while `StatusUpdatesFilter` strictly enforces per-user isolation. Remove duplicate single-tab manual publishes in `RunAIAgentResolver`.
+  - Update `MJNotificationService` (`@memberjunction/ng-notifications`) to deduplicate pushed notifications by `notificationId` (and suppress echo duplicates when the current tab creates a notification), render immediate rich toasts for background `UserRoutine` and other server notifications while preserving interactive `agent-completion` deferral/deduplication, and expose `OnPushNotificationClick`.
+  - Add `HandlePushNotificationToastClick` in `@memberjunction/ng-explorer-core` and wire `OnPushNotificationClick` in `MJExplorerAppComponent` (`@memberjunction/ng-explorer-app`) so clicking any live notification toast marks it read and navigates directly to its target (routine conversation, agent conversation, agent request, meeting, or resource).
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [59afb5f]
+- Updated dependencies [9499d4b]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [3d5adab]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [ba46ec9]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [c63e493]
+- Updated dependencies [96bf010]
+- Updated dependencies [b7ee801]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+- Updated dependencies [ab9f8e8]
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/ng-base-types@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Patch Changes
+
+- Updated dependencies [d4350c0]
+- Updated dependencies [2f64a46]
+- Updated dependencies [e5a392f]
+- Updated dependencies [5c0fba9]
+- Updated dependencies [2d938cf]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [0f4d357]
+- Updated dependencies [1351528]
+- Updated dependencies [3abebb3]
+- Updated dependencies [4ba5642]
+- Updated dependencies [44b885a]
+- Updated dependencies [e768fd4]
+- Updated dependencies [e912249]
+- Updated dependencies [acd082e]
+- Updated dependencies [e73f729]
+- Updated dependencies [7b84db6]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [c5a5197]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [0fdcb51]
+- Updated dependencies [880a114]
+- Updated dependencies [fa811cc]
+- Updated dependencies [bc39181]
+- Updated dependencies [09cdf29]
+- Updated dependencies [1f24d8a]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [35bffba]
+- Updated dependencies [86326f2]
+- Updated dependencies [a9e640a]
+- Updated dependencies [46173bd]
+- Updated dependencies [4262206]
+- Updated dependencies [f53f828]
+- Updated dependencies [2b4969f]
+- Updated dependencies [dc30912]
+- Updated dependencies [d1bf1c9]
+- Updated dependencies [0af123e]
+- Updated dependencies [cdcbfd1]
+- Updated dependencies [05100bd]
+- Updated dependencies [fff3a52]
+- Updated dependencies [f5ccd44]
+- Updated dependencies [38ca94f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [7ad8b8a]
+- Updated dependencies [7231715]
+- Updated dependencies [1197598]
+- Updated dependencies [44f7869]
+- Updated dependencies [ce32cbf]
+- Updated dependencies [64cc6f4]
+- Updated dependencies [7747b73]
+- Updated dependencies [3e9d745]
+- Updated dependencies [687393c]
+  - @memberjunction/core@6.3.0-edge.1
+  - @memberjunction/core-entities@6.3.0-edge.1
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.1
+  - @memberjunction/ng-base-types@6.3.0-edge.1
+
 ## 6.3.0-edge.0
 
 ### Patch Changes

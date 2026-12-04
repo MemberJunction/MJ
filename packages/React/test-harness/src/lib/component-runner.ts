@@ -2,6 +2,12 @@ import { createRequire } from 'module';
 import { BrowserManager } from './browser-context';
 import { CreateRunViewResultNormalizer, ROW_TYPE_HINTS_KEY, WithRowTypeHints } from './row-type-shaping';
 import type { HintedRunViewResult, RowTypeHintParams, RunViewBridge, RunViewResultNormalizer } from './row-type-shaping';
+import {
+  RunAccessibilityAudit,
+  ToHarnessAccessibilityViolations,
+  type AccessibilityAuditOptions,
+  type AccessibilityAuditResult,
+} from './accessibility-audit';
 import { Metadata, RunView, RunQuery, LogError } from '@memberjunction/core';
 
 // ESM compatibility: require is not available in ESM, use createRequire
@@ -21,6 +27,7 @@ import {
   SimpleEntityInfo
 } from '@memberjunction/interactive-component-types';
 import { MJComponentLibraryEntity, ComponentMetadataEngine } from '@memberjunction/core-entities';
+import type { ExternalLibraryConfig } from '@memberjunction/react-runtime';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
@@ -553,6 +560,13 @@ export interface ComponentExecutionOptions extends LinterOptions {
    * the ceiling only ever clamps downward.
    */
   dataCaps?: DataCapOptions;
+
+  /**
+   * Optional accessibility audit executed against the rendered Playwright page
+   * using axe-core. Pass `true` for default WCAG 2.0/2.1 AA serious/critical blocking
+   * checks, or an options object for custom rules/tags/thresholds.
+   */
+  accessibilityAudit?: boolean | AccessibilityAuditOptions;
 }
 
 /**
@@ -613,6 +627,26 @@ interface ComponentLoadFailure {
  */
 export const SANDBOX_UTILITY_UNAVAILABLE_RULE = 'sandbox-utility-unavailable';
 
+/**
+ * Rule of the warning raised when the component made a request the harness's network allowlist
+ * refused. The page may reach only the runtime and component-library CDNs; data comes through the
+ * harness's exposed functions, so a component has no legitimate reason to call any other host.
+ */
+export const NETWORK_REQUEST_BLOCKED_RULE = 'network-request-blocked';
+
+/** Every URL the core runtime libraries load from: each primary CDN URL and its fallbacks. */
+export function CoreRuntimeNetworkUrls(libraries: readonly Pick<ExternalLibraryConfig, 'cdnUrl' | 'fallbackCdnUrls'>[]): string[] {
+  return libraries.flatMap(lib => [lib.cdnUrl, ...(lib.fallbackCdnUrls ?? [])]).filter(url => url.length > 0);
+}
+
+/** Every script and stylesheet URL the registered component libraries load from. */
+export function LibraryNetworkUrls(libraries: readonly Pick<MJComponentLibraryEntity, 'CDNUrl' | 'CDNCssUrl'>[]): string[] {
+  return libraries.flatMap(lib => [
+    ...(lib.CDNUrl ? [lib.CDNUrl] : []),
+    ...(lib.CDNCssUrl ? lib.CDNCssUrl.split(',').map(url => url.trim()).filter(url => url.length > 0) : []),
+  ]);
+}
+
 export interface ComponentExecutionResult {
   success: boolean;
   html: string;
@@ -657,6 +691,25 @@ export interface ComponentExecutionResult {
    * a component whose calls all returned zero rows.
    */
   dataAccess?: DataAccessRecord[];
+
+  /**
+   * Requests the page made that the network allowlist refused, as origin + path (the query
+   * string is dropped). Empty when nothing was blocked or the filter is off.
+   */
+  blockedNetworkRequests?: string[];
+
+  /**
+   * Requests the allowlisting proxy refused while this run was in progress, as distinct origin + path.
+   * They bypassed request routing (a Speculation Rules prefetch, a WebRTC TURN connection), so
+   * the page that made them is not known: another page running at the same time, or the
+   * browser's own background traffic, can appear here too. They raise no warning.
+   */
+  proxyBlockedNetworkRequests?: string[];
+
+  /**
+   * Result of the axe-core accessibility audit when `accessibilityAudit` was requested.
+   */
+  accessibilityAudit?: AccessibilityAuditResult;
 }
 
 /**
@@ -780,6 +833,26 @@ export class ComponentRunner {
   }
 
   /**
+   * One warning per distinct blocked request. The request may come from the component's own code
+   * or from a library it loads (map tiles, web fonts, telemetry), so the message says both and
+   * tells the reader how to tell them apart rather than calling the component defective.
+   */
+  private static buildBlockedRequestWarnings(blocked: string[]): Violation[] {
+    return [...new Set(blocked)].map(url => ({
+      message:
+        `A request to ${url} was blocked by the test harness, which lets the page reach only the ` +
+        `runtime and component-library CDNs. If the component's own code calls this host, change it ` +
+        `to get data through the provided utilities. If the call comes from a library the component ` +
+        `uses, the component is not at fault; the host can be allowed with allowedNetworkHosts.`,
+      severity: 'medium' as const,
+      rule: NETWORK_REQUEST_BLOCKED_RULE,
+      line: 0,
+      column: 0,
+      source: 'test-harness' as const
+    }));
+  }
+
+  /**
    * One warning per utility the component called that this harness was not given. They are
    * warnings rather than errors so they never fail the run or reach a fixer as a defect:
    * the call was not tested, and the component may well be correct.
@@ -885,6 +958,7 @@ export class ComponentRunner {
 
     // Get a fresh page for this test execution
     const page = await this.browserManager.getPage();
+    const proxyBlockedBefore = this.browserManager.GetProxyBlockedRequests().length;
     
     // Set default timeout for all page operations (Recommendation #2)
     page.setDefaultTimeout(globalTimeout);
@@ -892,6 +966,7 @@ export class ComponentRunner {
     // Load component metadata and libraries first (needed for library loading)
     await ComponentMetadataEngine.Instance.Config(false, options.contextUser);
     const allLibraries = ComponentMetadataEngine.Instance.ComponentLibraries.map(c=>c.GetAll()) as MJComponentLibraryEntity[];
+    this.browserManager.AllowNetworkUrls(LibraryNetworkUrls(allLibraries));
 
     try {
       
@@ -1988,10 +2063,46 @@ export class ComponentRunner {
           column: 0
         }));
 
+      let accessibilityAudit: AccessibilityAuditResult | undefined;
+      const accessibilityErrorViolations: Violation[] = [];
+      const accessibilityWarningViolations: Violation[] = [];
+      if (options.accessibilityAudit) {
+        const auditOptions: AccessibilityAuditOptions =
+          options.accessibilityAudit === true ? {} : { ...options.accessibilityAudit, throwOnFailure: false };
+        try {
+          accessibilityAudit = await RunAccessibilityAudit(page, auditOptions);
+          const mappedA11y = ToHarnessAccessibilityViolations(accessibilityAudit);
+          for (const violation of mappedA11y) {
+            if (violation.severity === 'critical' || violation.severity === 'high') {
+              accessibilityErrorViolations.push(violation);
+            } else {
+              accessibilityWarningViolations.push(violation);
+            }
+          }
+        } catch (auditError: unknown) {
+          const auditMsg = auditError instanceof Error ? auditError.message : String(auditError);
+          accessibilityErrorViolations.push({
+            rule: 'a11y/audit-runner-error',
+            severity: 'high',
+            message: `Accessibility audit failed to execute: ${auditMsg}`,
+            line: 0,
+            column: 0,
+            source: 'test-harness',
+          });
+        }
+      }
+
+      const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
+      const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
       const result: ComponentExecutionResult = {
-        success: success && dataErrors.length === 0 && criticalWarningViolations.length === 0, // Fail on critical warnings too
+        success:
+          success &&
+          dataErrors.length === 0 &&
+          criticalWarningViolations.length === 0 &&
+          (accessibilityAudit ? accessibilityAudit.passed : true) &&
+          accessibilityErrorViolations.length === 0, // Fail on critical warnings and blocking a11y findings
         html,
-        errors: allErrorViolations,
+        errors: [...allErrorViolations, ...accessibilityErrorViolations],
         browserCrash: hasBrowserCrash,
         warnings: [
           ...regularWarnings.map(w => ({
@@ -2003,6 +2114,8 @@ export class ComponentRunner {
           })),
           ...capWarnings,
           ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
+          ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
+          ...accessibilityWarningViolations,
         ],
         console: consoleLogs,
         screenshot,
@@ -2010,7 +2123,10 @@ export class ComponentRunner {
         renderCount,
         codeExecutionSuccess,
         dataAccess,
+        blockedNetworkRequests,
+        proxyBlockedNetworkRequests,
         sourceMaps: (this as any)._lastSourceMaps,
+        ...(accessibilityAudit ? { accessibilityAudit } : {}),
       };
 
       if (debug) {
@@ -2076,6 +2192,8 @@ export class ComponentRunner {
       const codeExecutionSuccess = nonCrashCriticalHighErrors.length === 0;
       FinalizePendingDataAccess(dataAccess);
 
+      const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
+      const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
       const result: ComponentExecutionResult = {
         success: false,
         html: '',
@@ -2089,6 +2207,7 @@ export class ComponentRunner {
             column: 0
           })),
           ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
+          ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
         ],
         console: consoleLogs,
         executionTime: Date.now() - startTime,
@@ -2097,6 +2216,8 @@ export class ComponentRunner {
         codeExecutionSuccess,
         // Data calls made before the failure still describe what the component reached for.
         dataAccess,
+        blockedNetworkRequests,
+        proxyBlockedNetworkRequests,
       };
 
       if (debug) {
@@ -2115,7 +2236,7 @@ export class ComponentRunner {
       // This is important because getPage() now creates a new page each time
       // Closing the page ensures clean isolation between test runs
       try {
-        await page.close();
+        await this.browserManager.ClosePage(page);
       } catch (closeError) {
         // Ignore errors when closing the page
         if (debug) {
@@ -2140,6 +2261,7 @@ export class ComponentRunner {
     // environment with window/document, but we're in Node.js with Playwright
     const { getCoreRuntimeLibraries } = await import('@memberjunction/react-runtime');
     const coreLibraries = getCoreRuntimeLibraries(debug);
+    this.browserManager.AllowNetworkUrls(CoreRuntimeNetworkUrls(coreLibraries));
     
     // Helper function to load scripts with timeout
     const loadScriptWithTimeout = async (url: string, timeout: number = 10000) => {

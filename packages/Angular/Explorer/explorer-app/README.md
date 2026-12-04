@@ -37,7 +37,7 @@ graph TD
 - **Error classification**: Handles no-roles, no-access, token-expired, and network errors with user-friendly messages
 - **Auth retry**: Automatic one-time retry for expired tokens
 - **System validation banner**: Displays startup configuration warnings
-- **Bundled assets**: Ships with MJ logo, fonts, and SCSS theme files
+- **Bundled assets**: Ships with MJ logo, fonts, Font Awesome icons, MJ UI Primitives stylesheets (`tokens.css` and `primitives.css` under `@layer reset, tokens, primitives, components, utilities;`), and SCSS theme files
 
 ## Installation
 
@@ -53,6 +53,7 @@ npm install @memberjunction/ng-explorer-app
 | `@memberjunction/ng-explorer-core` | `ShellModule`, `StartupValidationService`, `SystemValidationBannerComponent` |
 | `@memberjunction/ng-auth-services` | `MJAuthBase` authentication abstraction |
 | `@memberjunction/ng-workspace-initializer` | `WorkspaceInitializerService` for workspace setup |
+| `@memberjunction/ui-primitives-core` | MJ UI Primitives semantic tokens and `@layer primitives` base stylesheets |
 | `@memberjunction/core` | `SetProductionStatus`, `LogError` |
 
 ## Usage
@@ -99,7 +100,7 @@ cd packages/Angular/Explorer/explorer-app && npm run build
 - [`@memberjunction/ng-explorer-core`](../explorer-core) - Shell, routing, and resource components
 - [`@memberjunction/ng-workspace-initializer`](../workspace-initializer) - Workspace initialization service
 - [`@memberjunction/ng-explorer-modules`](../explorer-modules) - Consolidated module bundle
-- [`@memberjunction/ng-auth-services`](../auth-services) - Authentication abstraction
+- [`@memberjunction/ng-auth-services`](../../Generic/auth-services) - Authentication abstraction
 
 ## License
 

@@ -1,0 +1,34 @@
+[
+  {
+    "fields": {
+      "Name": "User Impersonation",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants permission to temporarily view the application in server-enforced Read-Only ('View As User') mode as an eligible non-privileged user when MJ_ENABLE_USER_IMPERSONATION is also enabled on the server. Granted to zero roles by default."
+    },
+    "primaryKey": {
+      "ID": "062370F4-DAEC-4E5E-BD0A-4AF2A28968EE"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:41.177Z",
+      "checksum": "837c8044f57b55d5f90c1360eda122c316da81688c19ae12eaea3f1e33788aa1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "User Impersonation: Act As (Allow Writes)",
+      "ParentID": "@lookup:MJ: Authorizations.Name=User Impersonation",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants optional write-enabled ('Act As') impersonation for non-production QA/Dev troubleshooting ONLY when MJ_ENABLE_USER_IMPERSONATION=true AND MJ_USER_IMPERSONATION_ALLOW_WRITES=true AND the caller holds an explicit direct Allow grant on this authorization (never inherited from parent 'User Impersonation'). Granted to zero roles by default."
+    },
+    "primaryKey": {
+      "ID": "C0D0BBD6-74B8-4CE3-ADF6-4081358EE0B9"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:41.212Z",
+      "checksum": "000d06a4bf05a5f6f8971e61353fcf8a6591e225afbd65dff2eac6edba5f19f8"
+    }
+  }
+]

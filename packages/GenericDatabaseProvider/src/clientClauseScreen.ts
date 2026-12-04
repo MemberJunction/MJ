@@ -1,6 +1,7 @@
-import { CurrentFieldSecurityGeneration, EntityPermissionType, IsPlatformSQL, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { CurrentFieldSecurityGeneration, EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import {
     FindForbiddenFunctionCalls,
+    FindForbiddenRLSObjectReferences,
     IsKeyword,
     LexSQL,
     SignificantTokens,
@@ -48,6 +49,8 @@ export interface ClientClauseScreenOptions {
      * provider checks again per item (an aggregate expression), that per-item check refuses it.
      */
     LeaveUnparseableToProvider?: boolean;
+    /** Optional lowercased protected base-table names (`table` / `schema.table`) of RLS-enforced entities. */
+    ProtectedBaseTables?: ReadonlySet<string>;
 }
 
 /** True when `provider` can screen client SQL clauses. */
@@ -122,6 +125,42 @@ export class ClientClauseScreen {
     ]);
 
     /**
+     * Returns the non-empty protected RLS base-table set exposed by `provider` (via
+     * `GetProtectedRLSBaseTables()`), or `undefined` when RLS enforcement is off or the provider
+     * does not expose one. Ensures `mode = 'off'` imposes zero extra token scanning.
+     */
+    public static ProtectedBaseTablesOf(provider?: object | null): ReadonlySet<string> | undefined {
+        if (
+            provider &&
+            'GetProtectedRLSBaseTables' in provider &&
+            typeof (provider as { GetProtectedRLSBaseTables?: () => ReadonlySet<string> }).GetProtectedRLSBaseTables === 'function'
+        ) {
+            const set = (provider as { GetProtectedRLSBaseTables: () => ReadonlySet<string> }).GetProtectedRLSBaseTables();
+            return set.size > 0 ? set : undefined;
+        }
+        return undefined;
+    }
+
+    /**
+     * Refuses a CTE reference whose name shadows an RLS-enforced base table or `*_Unfiltered` view
+     * when RLS enforcement is active (B2.3).
+     */
+    private static assertCTENameNotShadowingProtectedObject(
+        relation: StatementRelation,
+        label: string,
+        protectedBaseTables?: ReadonlySet<string>,
+    ): void {
+        if (!protectedBaseTables || protectedBaseTables.size === 0) return;
+        const cteName = ClientClauseScreen.StripIdentifierQuotes(relation.TableName).trimEnd().toLowerCase();
+        if (cteName.endsWith('_unfiltered')) {
+            throw new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an unfiltered RLS wrapper view (*_Unfiltered)`);
+        }
+        if (protectedBaseTables.has(cteName)) {
+            throw new Error(`Invalid ${label}: CTE name '${cteName}' may not shadow an RLS-enforced base table`);
+        }
+    }
+
+    /**
      * The parser dialect for a provider: from its `PlatformKey` when it has one, otherwise from its
      * class name. Defaults to SQL Server.
      */
@@ -164,11 +203,15 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        const protectedTables = options?.ProtectedBaseTables;
+        if (protectedTables && protectedTables.size > 0) {
+            ClientClauseScreen.AssertNoForbiddenRLSObjects(fragment, dialect, label, protectedTables);
+        }
         const result =
             label === 'OrderBy'
                 ? StrictFragmentValidator.ValidateOrderBy(fragment, dialect, { CollectReads: true })
                 : StrictFragmentValidator.ValidateFilter(fragment, dialect, { CollectReads: true });
-        if (result.Refusal === 'Unparseable' && options?.LeaveUnparseableToProvider) return;
+        if (result.Refusal === 'Unparseable' && options?.LeaveUnparseableToProvider && !(protectedTables && protectedTables.size > 0)) return;
         const reads = ClientClauseScreen.safeReadsOf(result, `Invalid ${label}: not a safe read-only filter fragment — refusing under uncertainty`, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(result.ParsedSQL, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
@@ -189,19 +232,96 @@ export class ClientClauseScreen {
         dialect: SQLParserDialect,
         user: UserInfo | undefined,
         label = 'SQL',
+        protectedBaseTables?: ReadonlySet<string>,
     ): void {
         if (!user) {
             throw new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`);
         }
         ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(sqlText, dialect, label);
+        if (protectedBaseTables && protectedBaseTables.size > 0) {
+            ClientClauseScreen.AssertNoForbiddenRLSObjects(sqlText, dialect, label, protectedBaseTables);
+        }
         const reads = ClientClauseScreen.readOnlyStatementReads(sqlText, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
         for (const relation of reads.Relations) {
-            if (relation.IsCTEReference) continue;
+            if (relation.IsCTEReference) {
+                ClientClauseScreen.assertCTENameNotShadowingProtectedObject(relation, label, protectedBaseTables);
+                continue;
+            }
             const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
             if (entity) ClientClauseScreen.AssertUnscopedRead(entity, user, label);
+        }
+    }
+
+    /**
+     * Allow-list parser screen for RLS-enforced caller SQL (B2): parses `sqlText` with the real
+     * SQL parser (`readOnlyStatementReads` + `AssertEverySelectAccountedFor`) and requires EVERY
+     * non-CTE relation to resolve to an entity BaseView / usable AlternateBaseView, a built-in
+     * argument-only table function, or an explicit entry in `options.AllowedRelations`.
+     *
+     * Anything unparsed, unresolved, unknown, a base table, a `*_Unfiltered` view, or a `fn_rls_*`
+     * function is refused fail-closed.
+     */
+    public static AssertStatementRelationsAllowListed(
+        sqlText: string,
+        entities: readonly EntityInfo[],
+        dialect: SQLParserDialect,
+        options?: {
+            readonly ProtectedBaseTables?: ReadonlySet<string>;
+            readonly AllowedRelations?: ReadonlySet<string>;
+            readonly Label?: string;
+        },
+    ): void {
+        const label = options?.Label ?? 'SQL';
+        ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenFunctionCalls(sqlText, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(sqlText, dialect, label, options?.ProtectedBaseTables);
+        const reads = ClientClauseScreen.readOnlyStatementReads(sqlText, dialect, label);
+        ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);
+
+        const allowedViews = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
+        const extraAllowed = new Set<string>();
+        for (const entry of options?.AllowedRelations ?? []) {
+            extraAllowed.add(entry.trim().toLowerCase());
+        }
+
+        for (const relation of reads.Relations) {
+            if (relation.IsCTEReference) {
+                ClientClauseScreen.assertCTENameNotShadowingProtectedObject(relation, label, options?.ProtectedBaseTables);
+                continue;
+            }
+            if (!relation.TableName) {
+                const fnName = relation.FunctionName.trimEnd();
+                if (fnName && !relation.SchemaName && ClientClauseScreen.ARGUMENT_ONLY_TABLE_FUNCTIONS.has(fnName.toLowerCase())) {
+                    continue;
+                }
+                const source = fnName ? `the table function '${[relation.SchemaName, fnName].filter(Boolean).join('.')}'` : 'an unrecognized row source';
+                throw new Error(`Invalid ${label}: caller SQL under RLS enforcement may read only allow-listed entity views, not ${source}`);
+            }
+
+            const schema = ClientClauseScreen.StripIdentifierQuotes(relation.SchemaName).trimEnd().toLowerCase();
+            const table = ClientClauseScreen.StripIdentifierQuotes(relation.TableName).trimEnd().toLowerCase();
+            const qualified = schema ? `${schema}.${table}` : table;
+
+            if (table.endsWith('_unfiltered')) {
+                throw new Error(`Invalid ${label}: may not reference '${qualified}' — unfiltered RLS wrapper views (*_Unfiltered) cannot be queried directly`);
+            }
+            if (options?.ProtectedBaseTables && (options.ProtectedBaseTables.has(qualified) || options.ProtectedBaseTables.has(table))) {
+                throw new Error(`Invalid ${label}: may not reference '${qualified}' — RLS-enforced base tables cannot be queried directly; query the entity base view instead`);
+            }
+            if (extraAllowed.has(qualified) || (!schema && extraAllowed.has(table))) {
+                continue;
+            }
+
+            // Must resolve unambiguously to a registered entity base view (not a base table or unknown object).
+            const matched = schema ? allowedViews.Qualified.get(qualified) : allowedViews.Bare.get(table);
+            if (matched === undefined || matched === null) {
+                throw new Error(
+                    `Invalid ${label}: caller SQL under RLS enforcement may reference only registered entity base views, CTEs, or explicitly allow-listed relations; '${qualified}' is not allow-listed`,
+                );
+            }
         }
     }
 
@@ -214,6 +334,7 @@ export class ClientClauseScreen {
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
         user?: UserInfo,
+        protectedBaseTables?: ReadonlySet<string>,
     ): void {
         const labelled: Array<[string, ClientClauseText]> = [
             ['ExtraFilter', clauses.ExtraFilter],
@@ -222,7 +343,14 @@ export class ClientClauseScreen {
         ];
         for (const [label, value] of labelled) {
             for (const variant of ClientClauseScreen.clauseVariants(value, label, dialect)) {
-                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user);
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                    variant.Text,
+                    label,
+                    entities,
+                    variant.Dialect,
+                    user,
+                    protectedBaseTables ? { ProtectedBaseTables: protectedBaseTables } : undefined,
+                );
             }
         }
     }
@@ -273,6 +401,24 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Refuses references in caller-supplied SQL to unfiltered RLS view wrappers (`*_Unfiltered`)
+     * and to base tables of RLS-enforced entities listed in `protectedBaseTables` (B2).
+     */
+    public static AssertNoForbiddenRLSObjects(
+        sql: string,
+        dialect: SQLParserDialect,
+        label: string,
+        protectedBaseTables?: ReadonlySet<string>,
+    ): void {
+        const forbidden = FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables);
+        if (forbidden.length > 0) {
+            throw new Error(
+                `Invalid ${label}: subquery must use an entity base view — may not reference ${forbidden.join(', ')} (unfiltered RLS wrapper views *_Unfiltered and enforced base tables cannot be read directly)`,
+            );
+        }
+    }
+
+    /**
      * True when a parsed AST contains a write or DDL node at any depth.
      *
      * @deprecated Use {@link StrictFragmentValidator.ValidateReadOnlyStatement} from
@@ -282,10 +428,10 @@ export class ClientClauseScreen {
         return StrictFragmentValidator.ContainsWriteNode(node);
     }
 
-    /** Removes the bracket, double-quote or backtick quoting around one identifier. */
+    /** Removes the bracket, double-quote or backtick quoting around one identifier (and SQL Server trailing blanks). */
     public static StripIdentifierQuotes(name: string | null | undefined): string {
         if (!name) return '';
-        return name.replace(/^\[|\]$/g, '').replace(/^"|"$/g, '').replace(/^`|`$/g, '');
+        return name.replace(/^\[|\]$/g, '').replace(/^"|"$/g, '').replace(/^`|`$/g, '').trimEnd();
     }
 
     /** True for a reference written with no schema. A schema, `dbo` included, is matched as written. */
@@ -395,6 +541,11 @@ export class ClientClauseScreen {
      * does. For any other entity, a granted read covers every row and field of its base view.
      */
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
+        if (IsPostRunViewProtectedEntity(entity.Name)) {
+            throw new Error(
+                `Invalid ${label}: entity '${entity.Name}' enforces row-level access via server RunView hooks — SQL that reads its base view directly cannot apply those hooks; read that entity with RunView`,
+            );
+        }
         if (entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
@@ -420,13 +571,20 @@ export class ClientClauseScreen {
         dialect: SQLParserDialect,
         user: UserInfo,
         label: string,
+        protectedBaseTables?: ReadonlySet<string>,
     ): void {
         ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
+        if (protectedBaseTables && protectedBaseTables.size > 0) {
+            ClientClauseScreen.AssertNoForbiddenRLSObjects(sql, dialect, label, protectedBaseTables);
+        }
         const reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
         for (const relation of reads.Relations) {
-            if (relation.IsCTEReference) continue;
+            if (relation.IsCTEReference) {
+                ClientClauseScreen.assertCTENameNotShadowingProtectedObject(relation, label, protectedBaseTables);
+                continue;
+            }
             const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
             if (entity) ClientClauseScreen.AssertUnscopedRead(entity, user, label);
         }
@@ -444,9 +602,13 @@ export class ClientClauseScreen {
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
         label = 'SQL',
+        protectedBaseTables?: ReadonlySet<string>,
     ): EntityInfo[] {
         ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(sql, dialect, label);
+        if (protectedBaseTables && protectedBaseTables.size > 0) {
+            ClientClauseScreen.AssertNoForbiddenRLSObjects(sql, dialect, label, protectedBaseTables);
+        }
         const reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
         const viewAllowList = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
@@ -466,6 +628,103 @@ export class ClientClauseScreen {
             resolved.set(entity.ID || entity.Name, entity);
         }
         return Array.from(resolved.values());
+    }
+
+    /**
+     * Inspects all non-CTE relations read by `sql` (matching entity base views, alternate base views,
+     * and base tables) and returns the distinct entities registered as `PostRunView`-protected.
+     * Relations that are not registered entities (e.g. system catalogs) are ignored rather than thrown,
+     * so callers that permit non-entity reads for authorized approvers can still enforce protected-entity
+     * isolation uniformly.
+     */
+    public static FindPostRunViewProtectedEntities(
+        sql: string,
+        entities: readonly EntityInfo[],
+        dialect: SQLParserDialect,
+        label = 'SQL',
+        strictOnUnparseable = true,
+    ): EntityInfo[] {
+        const protectedList = entities.filter((e) => IsPostRunViewProtectedEntity(e.Name));
+        if (protectedList.length === 0) {
+            return [];
+        }
+        ClientClauseScreen.AssertNoForbiddenFunctionCalls(sql, dialect, label);
+
+        const matchProtectedByToken = (): EntityInfo[] => {
+            const tokensLower = new Set(
+                ClientClauseScreen.ExtractStatementIdentifierTokens(sql, dialect).map((t) => t.toLowerCase()),
+            );
+            const matched: EntityInfo[] = [];
+            for (const candidate of protectedList) {
+                const candidateNames = [
+                    candidate.BaseView?.toLowerCase(),
+                    candidate.BaseTable?.toLowerCase(),
+                    ...(candidate.AlternateBaseViews ?? [])
+                        .filter((v) => v.IsUsable)
+                        .map((v) => ClientClauseScreen.StripIdentifierQuotes(v.ViewName).toLowerCase()),
+                ].filter((n): n is string => Boolean(n));
+                if (candidateNames.some((n) => tokensLower.has(n))) {
+                    matched.push(candidate);
+                }
+            }
+            return matched;
+        };
+
+        let reads: StatementReads;
+        try {
+            reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
+            ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
+        } catch (err) {
+            const tokenMatches = matchProtectedByToken();
+            if (tokenMatches.length > 0) {
+                return tokenMatches;
+            }
+            if (strictOnUnparseable) {
+                throw err;
+            }
+            return [];
+        }
+
+        const viewAllowList = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
+        const tableAllowList = ClientClauseScreen.buildBaseTableAllowList(entities);
+        const found = new Map<string, EntityInfo>();
+        for (const relation of reads.Relations) {
+            if (relation.IsCTEReference || !relation.TableName) continue;
+            const table = relation.TableName.toLowerCase();
+            const schema = relation.SchemaName?.toLowerCase();
+            const lookup = (allowList: EntityBaseViewAllowList): EntityInfo | null | undefined => {
+                if (schema) {
+                    return allowList.Qualified.get(`${schema}.${table}`);
+                }
+                return allowList.Bare.get(table);
+            };
+            const viewMatch = lookup(viewAllowList);
+            const tableMatch = lookup(tableAllowList);
+            if (viewMatch === null || tableMatch === null) {
+                // Ambiguous collision across entities: fail closed if any matching entity is protected.
+                for (const candidate of protectedList) {
+                    const namesToCheck: Array<{ schema: string; name: string }> = [
+                        { schema: (candidate.SchemaName ?? '').toLowerCase(), name: (candidate.BaseView ?? '').toLowerCase() },
+                        { schema: (candidate.SchemaName ?? '').toLowerCase(), name: (candidate.BaseTable ?? '').toLowerCase() },
+                        ...(candidate.AlternateBaseViews ?? [])
+                            .filter((v) => v.IsUsable)
+                            .map((v) => ({
+                                schema: (v.EffectiveSchemaName || candidate.SchemaName || '').toLowerCase(),
+                                name: ClientClauseScreen.StripIdentifierQuotes(v.ViewName).toLowerCase(),
+                            })),
+                    ];
+                    if (namesToCheck.some((entry) => entry.name === table && (!schema || entry.schema === schema))) {
+                        found.set(candidate.ID || candidate.Name, candidate);
+                    }
+                }
+                continue;
+            }
+            const matched = viewMatch ?? tableMatch;
+            if (matched && IsPostRunViewProtectedEntity(matched.Name)) {
+                found.set(matched.ID || matched.Name, matched);
+            }
+        }
+        return Array.from(found.values());
     }
 
     /**
@@ -527,6 +786,7 @@ export class ClientClauseScreen {
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
         user?: UserInfo,
+        protectedBaseTables?: ReadonlySet<string>,
     ): EntityInfo[] {
         if (!clause?.trim()) return [];
         ClientClauseScreen.AssertBalancedSingleFragment(clause, label, dialect);
@@ -536,6 +796,9 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        if (protectedBaseTables && protectedBaseTables.size > 0) {
+            ClientClauseScreen.AssertNoForbiddenRLSObjects(fragment, dialect, label, protectedBaseTables);
+        }
         const result =
             label === 'OrderBy'
                 ? StrictFragmentValidator.ValidateOrderBy(fragment, dialect, { CollectReads: true })

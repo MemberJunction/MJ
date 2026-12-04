@@ -30,6 +30,11 @@ vi.mock('@memberjunction/core', () => ({
             },
         },
     },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     UserInfo: class {
         ID: string;
         Name: string;
@@ -1000,6 +1005,18 @@ describe('UserCache', () => {
 
         it('returns undefined without a database read when no provider was ever configured', async () => {
             expect(await UserCache.Instance.FindUser({ Email: 'alice@example.com' })).toBeUndefined();
+        });
+
+        it('CountUsersByEmail queries the database and detects an uncached duplicate even when one user is cached', async () => {
+            const stub = makeProviderStub({ users: [{ ID: 'id1', Name: 'Alice', Email: 'alice@example.com' }], roles: [] });
+            await UserCache.Instance.Refresh(stub.Provider);
+            stub.ExecuteSQL.mockImplementation(async (query: string) => {
+                if (query.includes('COUNT(*)')) return [{ RowCount: 2 }];
+                return [];
+            });
+
+            expect(UserCache.Instance.UsersByEmail('alice@example.com')).toHaveLength(1);
+            expect(await UserCache.Instance.CountUsersByEmail('  ALICE@example.com  ')).toBe(2);
         });
     });
 });

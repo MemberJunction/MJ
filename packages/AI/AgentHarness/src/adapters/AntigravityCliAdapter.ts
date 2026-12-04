@@ -1,8 +1,8 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BaseCliHarnessAdapter, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
+import { BaseCliHarnessAdapter, ExceedsInlinePromptArgLimit, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
 import { BaseHarnessAdapter } from './BaseHarnessAdapter.js';
-import { NormalizeAntigravityEnvironment } from '../HarnessCredentialResolver.js';
-import { HarnessCapabilities, HarnessPermissionPolicy, HarnessTurnEvent } from '../types.js';
+import { NormalizeAntigravityEnvironment, StripHarnessApiKeyEnvironment } from '../HarnessCredentialResolver.js';
+import { HarnessCapabilities, HarnessPermissionPolicy, HarnessSessionConfig, HarnessTurnEvent } from '../types.js';
 import { HarnessProcess } from '../sandbox/SandboxExecutor.js';
 
 export type AntigravityReasoningEffort = 'low' | 'medium' | 'high';
@@ -48,6 +48,14 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             SupportsCloudExecution: false,
             SupportsAsyncWakeHandoff: false,
         };
+    }
+
+    /** @inheritdoc */
+    public override async StartSession(config: HarnessSessionConfig): Promise<void> {
+        this.didResume = false;
+        this.pendingTerminal = null;
+        this.reportedModel = undefined;
+        await super.StartSession(config);
     }
 
     /** @inheritdoc */
@@ -105,20 +113,49 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
 
     /**
      * Injects normalized `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `ANTIGRAVITY_API_KEY` environment
-     * conventions before delegating to the sandbox executor.
+     * conventions in `api-key` mode, or strips all API keys in `cli-login` mode so `agy` authenticates
+     * strictly via the user's logged-in subscription plan.
      */
     protected override startTurnProcess(input: string, isFirstTurn: boolean): HarnessProcess {
         const config = this.config!;
         const normalizedEnv: Record<string, string> = { ...config.Environment };
-        NormalizeAntigravityEnvironment(normalizedEnv);
+        if (config.AuthMode === 'cli-login') {
+            StripHarnessApiKeyEnvironment(normalizedEnv);
+        } else {
+            NormalizeAntigravityEnvironment(normalizedEnv);
+        }
 
-        return config.Executor.Run({
+        const args = this.BuildTurnArgs(input, isFirstTurn);
+        const stdinPayload = this.BuildTurnStdin(input, isFirstTurn);
+        const proc = config.Executor.Run({
             Command: this.ExecutablePath,
-            Args: this.BuildTurnArgs(input, isFirstTurn),
+            Args: args,
             Environment: normalizedEnv,
             WorkingDirectory: config.WorkspacePath,
             CancellationToken: config.CancellationToken,
         });
+        this.deliverTurnStdin(proc, stdinPayload);
+        return proc;
+    }
+
+    /** Applies the first-turn system prompt envelope (agy has no separate system-prompt flag). */
+    private buildEffectivePrompt(input: string, isFirstTurn: boolean): string {
+        return isFirstTurn && this.systemPrompt && !input.includes(this.systemPrompt)
+            ? `<system_instructions>\n${this.systemPrompt}\n</system_instructions>\n\n${input}`
+            : input;
+    }
+
+    /**
+     * Delivers an oversized prompt as a single stream-json user message on stdin
+     * (`{"event":"user","message":{"content":...}}`) instead of argv, so a large slice diff can never
+     * overflow the OS argument limit and fail the launch with `spawn E2BIG`. Normal prompts stay inline.
+     */
+    protected override BuildTurnStdin(input: string, isFirstTurn: boolean): string | null {
+        const content = this.buildEffectivePrompt(input, isFirstTurn);
+        if (!ExceedsInlinePromptArgLimit(content)) {
+            return null;
+        }
+        return `${JSON.stringify({ event: 'user', message: { content } })}\n`;
     }
 
     protected BuildTurnArgs(input: string, isFirstTurn: boolean): string[] {
@@ -127,15 +164,24 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             this.didResume = true;
         }
 
-        const effectivePrompt =
-            isFirstTurn && this.systemPrompt && !input.includes(this.systemPrompt)
-                ? `<system_instructions>\n${this.systemPrompt}\n</system_instructions>\n\n${input}`
-                : input;
+        const effectivePrompt = this.buildEffectivePrompt(input, isFirstTurn);
+        // Oversized prompts: `-p ""` selects print mode and `--input-format stream-json` reads the prompt
+        // from stdin (see BuildTurnStdin); agy requires stream-json output with stream-json input.
+        const args: string[] = ExceedsInlinePromptArgLimit(effectivePrompt)
+            ? ['-p', '', '--input-format', 'stream-json', '--output-format', 'stream-json']
+            : ['-p', effectivePrompt, '--output-format', 'stream-json'];
 
-        const args: string[] = ['-p', effectivePrompt, '--output-format', 'stream-json'];
-
+        const seenDirs = new Set<string>();
         if (this.config?.WorkspacePath && !this.config.WorkspacePath.startsWith('cloud://')) {
+            seenDirs.add(this.config.WorkspacePath);
             args.push('--add-dir', this.config.WorkspacePath);
+        }
+        for (const extraDir of this.config?.AdditionalDirectories ?? []) {
+            const trimmed = extraDir.trim();
+            if (trimmed && !trimmed.startsWith('cloud://') && !seenDirs.has(trimmed)) {
+                seenDirs.add(trimmed);
+                args.push('--add-dir', trimmed);
+            }
         }
 
         if (this.sessionId && (!isFirstTurn || this.didResume)) {
@@ -170,7 +216,9 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             this.sessionId = conversationId;
         }
 
-        const topLevelModel = this.readString(raw, 'model');
+        const topLevelModel =
+            this.readString(raw, 'model') ??
+            this.readString(this.readObject(raw, 'init') ?? {}, 'model');
         if (topLevelModel) {
             this.reportedModel = topLevelModel;
         }
@@ -178,6 +226,57 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
         const eventType = this.readString(raw, 'type') ?? this.readString(raw, 'event');
 
         switch (eventType) {
+            case 'init': {
+                return null;
+            }
+            case 'step_update': {
+                const stepUpdate = this.readObject(raw, 'step_update');
+                if (!stepUpdate) {
+                    return null;
+                }
+                const stepConvId = this.readString(stepUpdate, 'conversation_id');
+                if (stepConvId) {
+                    this.sessionId = stepConvId;
+                }
+                const stepType = this.readString(stepUpdate, 'step_type');
+                const state = this.readString(stepUpdate, 'state');
+                const stepIndex = this.readNumber(stepUpdate, 'step_index') ?? 0;
+                const textDelta =
+                    this.readString(stepUpdate, 'text_delta') ??
+                    this.readString(stepUpdate, 'text') ??
+                    this.readString(stepUpdate, 'content');
+                if (stepType === 'agent_response' && textDelta) {
+                    return { Type: 'assistant-text', Text: textDelta };
+                }
+                if (stepType === 'tool') {
+                    const toolInfo = this.readObject(stepUpdate, 'tool_info');
+                    const toolName =
+                        this.readString(stepUpdate, 'tool_name') ??
+                        (toolInfo ? this.readString(toolInfo, 'name') : undefined) ??
+                        'tool';
+                    const toolCallId = `step-${stepIndex}-${toolName}`;
+                    if (state === 'ACTIVE') {
+                        const paramsObj = toolInfo ? this.readObject(toolInfo, 'parameters') : undefined;
+                        return {
+                            Type: 'tool-use-start',
+                            ToolCallId: toolCallId,
+                            ToolName: toolName,
+                            ArgumentsJson: paramsObj ? JSON.stringify(paramsObj) : undefined,
+                        };
+                    }
+                    if (state === 'DONE' || state === 'ERROR') {
+                        const output = toolInfo ? this.readString(toolInfo, 'output') ?? '' : '';
+                        return {
+                            Type: 'tool-result',
+                            ToolCallId: toolCallId,
+                            ToolName: toolName,
+                            Output: output,
+                            IsError: state === 'ERROR',
+                        };
+                    }
+                }
+                return null;
+            }
             case 'assistant':
             case 'text':
             case 'text_delta':
@@ -256,12 +355,19 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             case 'turn_complete':
             case 'complete':
             case 'done': {
+                const resultObj = this.readObject(raw, 'result');
+                const resultConvId = resultObj ? this.readString(resultObj, 'conversation_id') : undefined;
+                if (resultConvId) {
+                    this.sessionId = resultConvId;
+                }
                 const usageObj =
-                    this.readObject(raw, 'usage_metadata') ?? this.readObject(raw, 'usage');
-                const terminal = this.buildTerminalFromResult(raw);
+                    this.readObject(raw, 'usage_metadata') ??
+                    this.readObject(raw, 'usage') ??
+                    (resultObj ? this.readObject(resultObj, 'usage_metadata') ?? this.readObject(resultObj, 'usage') : undefined);
+                const terminal = this.buildTerminalFromResult(raw, resultObj);
                 if (usageObj) {
                     this.pendingTerminal = terminal;
-                    return this.mapUsageObject(usageObj, raw);
+                    return this.mapUsageObject(usageObj, resultObj ?? raw);
                 }
                 return terminal;
             }
@@ -296,11 +402,22 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
     }
 
     protected override async *readEvents(proc: HarnessProcess): AsyncIterable<HarnessTurnEvent> {
+        let accumulatedAssistantText = '';
         for await (const event of super.readEvents(proc)) {
+            if (event.Type === 'assistant-text' && event.Text) {
+                accumulatedAssistantText += event.Text;
+            } else if (event.Type === 'turn-complete') {
+                if (!event.RawText.trim()) {
+                    event.RawText = accumulatedAssistantText.trim() || 'Turn completed successfully.';
+                }
+            }
             yield event;
             if (this.pendingTerminal) {
                 const terminal = this.pendingTerminal;
                 this.pendingTerminal = null;
+                if (terminal.Type === 'turn-complete' && !terminal.RawText.trim()) {
+                    terminal.RawText = accumulatedAssistantText.trim() || 'Turn completed successfully.';
+                }
                 yield terminal;
             }
         }
@@ -334,13 +451,26 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
         };
     }
 
-    private buildTerminalFromResult(raw: HarnessCliRawEvent): HarnessTurnEvent {
+    private buildTerminalFromResult(
+        raw: HarnessCliRawEvent,
+        resultObj?: HarnessCliRawEvent,
+    ): HarnessTurnEvent {
+        const rawResponse = resultObj
+            ? this.readString(resultObj, 'response') ?? this.readString(resultObj, 'text')
+            : undefined;
         const text =
+            (rawResponse && rawResponse.trim() ? rawResponse : undefined) ??
             this.readString(raw, 'result') ??
             this.readString(raw, 'response') ??
             this.readString(raw, 'text') ??
             '';
-        if (raw['is_error'] === true) {
+        const status = resultObj ? this.readString(resultObj, 'status') : undefined;
+        const trimmedText = text.trim();
+        const looksLikeJsonDecision = trimmedText.startsWith('{') && trimmedText.endsWith('}');
+        if (
+            !looksLikeJsonDecision &&
+            (raw['is_error'] === true || (status && status.toUpperCase() === 'ERROR'))
+        ) {
             return {
                 Type: 'session-error',
                 Error: text || 'Antigravity CLI reported a failed turn',

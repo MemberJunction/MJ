@@ -1,7 +1,23 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError } from "@memberjunction/core";
+import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from "@memberjunction/core";
 import sql from 'mssql';
 import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { GenericDatabaseProvider } from "@memberjunction/generic-database-provider";
+import { ApplySQLServerSessionStamp } from "./rlsSessionStamping";
+
+const SQLSERVER_RLS_STAMP_PARAM_COUNT = 8; // 8 canonical mj.* session keys bound when EnableRLSSessionStamping is true
+
+function rlsStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+    ]);
+}
 
 type SqlGroupRowValue = string | number | boolean | Date | Uint8Array | object | null | undefined;
 type SqlGroupRow = Record<string, SqlGroupRowValue>;
@@ -184,7 +200,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    return request.query<SqlGroupRow>(item.Instruction);
+                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
+                                        ? ApplySQLServerSessionStamp(
+                                            request,
+                                            item.Instruction,
+                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
+                                        )
+                                        : item.Instruction;
+                                    return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
                             const rawResult = queryResult.recordset;
@@ -252,7 +275,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    return request.query<SqlGroupRow>(instructionToRun);
+                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
+                                        ? ApplySQLServerSessionStamp(
+                                            request,
+                                            instructionToRun,
+                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
+                                        )
+                                        : instructionToRun;
+                                    return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
                             const rawResult = queryResult.recordset;
@@ -379,10 +409,15 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         // `SELECT @ID = [ID] FROM @ResultTable` is an ASSIGNMENT to the local and must be renamed.
         // So only argument lists count — spans running from an EXEC/EXECUTE to the statement end.
         const protectedStarts = new Set<number>();
+        // An EXEC/EXECUTE argument list ends at `;` or at the next top-level T-SQL statement
+        // keyword (in case a wrapper omits trailing semicolons after EXEC). Ignore `@` parameters,
+        // bracketed identifiers, or dot-qualified members like `@Set`, `[End]`, or `t.Select`.
+        const execEndPattern = /;|(?<![@.\[])\b(?:DECLARE|SELECT|INSERT|UPDATE|DELETE|SET|IF|ELSE|BEGIN|END|WHILE|RETURN|DROP|CREATE|ALTER|TRUNCATE|THROW|RAISERROR|PRINT|EXEC|EXECUTE)\b/gi;
         for (const execMatch of masked.matchAll(/\bEXEC(?:UTE)?\b/gi)) {
             const spanStart = execMatch.index! + execMatch[0].length;
-            const semicolon = masked.indexOf(';', spanStart);
-            const spanEnd = semicolon === -1 ? masked.length : semicolon;
+            execEndPattern.lastIndex = spanStart;
+            const endMatch = execEndPattern.exec(masked);
+            const spanEnd = endMatch ? endMatch.index : masked.length;
             const span = masked.slice(spanStart, spanEnd);
             for (const arg of span.matchAll(/@([A-Za-z_][A-Za-z0-9_$#@]*)\s*=/g)) {
                 protectedStarts.add(spanStart + arg.index!);
@@ -493,11 +528,97 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
      * Parameters: one request carries ONE parameter namespace, so per-item `?` placeholders are
      * renumbered into a single global @p sequence.
      */
+    /**
+     * Maximum number of parameters allowed in a single batched TDS request.
+     * SQL Server and tedious enforce a hard limit of 2,100 parameters per request.
+     * Batches are chunked when cumulative parameters would exceed 1,800 to maintain
+     * a safe operational margin below the server limit.
+     */
+    public static MaxBatchParameterCount: number = 1800;
+
     private async executeBatchedNoVars(
         items: TransactionItem[],
         transaction: sql.Transaction,
         sqlProvider: SQLServerDataProvider,
         returnResults: TransactionResult[]
+    ): Promise<void> {
+        // Chunk items when cumulative parameters would exceed MaxBatchParameterCount (1800)
+        // to avoid SQL Server's 2100-parameter limit per request. When RLS session stamping is
+        // enabled, reserve 8 parameters for the mj.* stamp and split whenever consecutive items
+        // resolve different RLS identities so each chunk runs under one exact identity.
+        const stampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
+        const paramBudget = stampEnabled
+            ? Math.max(1, SQLServerTransactionGroup.MaxBatchParameterCount - SQLSERVER_RLS_STAMP_PARAM_COUNT)
+            : SQLServerTransactionGroup.MaxBatchParameterCount;
+
+        const chunks: Array<{ Items: TransactionItem[]; Stamp?: RLSSessionStamp }> = [];
+        let currentChunk: TransactionItem[] = [];
+        let currentParamCount = 0;
+        let currentStamp: RLSSessionStamp | undefined;
+        let currentStampKey: string | null = null;
+
+        for (const item of items) {
+            const itemParamCount = item.Vars && Array.isArray(item.Vars) ? item.Vars.length : 0;
+            const itemStamp = stampEnabled
+                ? sqlProvider.ResolveRLSSessionStamp(
+                    item.BaseEntity?.ContextCurrentUser,
+                    `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity?.EntityInfo?.Name ?? 'entity'} (Transaction Group, batched)`
+                )
+                : undefined;
+            const itemKey = itemStamp ? rlsStampKey(itemStamp) : null;
+            const stampChanged = stampEnabled && currentChunk.length > 0 && itemKey !== currentStampKey;
+
+            if (currentChunk.length > 0 && (stampChanged || currentParamCount + itemParamCount > paramBudget)) {
+                chunks.push({ Items: currentChunk, Stamp: currentStamp });
+                currentChunk = [];
+                currentParamCount = 0;
+                currentStamp = undefined;
+                currentStampKey = null;
+            }
+            currentChunk.push(item);
+            currentParamCount += itemParamCount;
+            if (stampEnabled && currentStamp === undefined) {
+                currentStamp = itemStamp;
+                currentStampKey = itemKey;
+            }
+        }
+        if (currentChunk.length > 0) {
+            chunks.push({ Items: currentChunk, Stamp: currentStamp });
+        }
+
+        try {
+            for (const chunk of chunks) {
+                await this.executeBatchChunk(chunk.Items, transaction, sqlProvider, returnResults, chunk.Stamp);
+            }
+        }
+        catch (e) {
+            // One statement to the server, so a failure fails all of it — the same outcome the
+            // sequential path produces, which also rolls back on the first error. Per-item
+            // attribution for the failing row is the caller's degradation path (re-apply
+            // individually), exactly as before.
+            if (this._groupTxOpen) {
+                await this.RollbackGroupTransaction();
+            } else {
+                try {
+                    await transaction.rollback();
+                } catch (rollbackError) {
+                    LogError(`Failed to rollback after batched operation error: ${rollbackError}`);
+                }
+            }
+            returnResults.length = 0;
+            for (const item of items)
+                returnResults.push(new TransactionResult(item, e, false));
+            const errorMessage = e instanceof Error ? e.message : String(e);
+            throw new Error(`Transaction rolled back due to operation failure: ${errorMessage}`);
+        }
+    }
+
+    private async executeBatchChunk(
+        items: TransactionItem[],
+        transaction: sql.Transaction,
+        sqlProvider: SQLServerDataProvider,
+        returnResults: TransactionResult[],
+        chunkStamp?: RLSSessionStamp
     ): Promise<void> {
         const SENTINEL = '__mj_batch_item';
         const parts: string[] = [];
@@ -519,95 +640,78 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
             parts.push(instruction.endsWith(';') ? instruction : `${instruction};`);
         });
         const batchSQL = parts.join('\n');
-        try {
-            // SQL logging is PER ITEM, matching the sequential path. `LogSQLStatement` feeds
-            // migration capture, whose consumers replay statements one record at a time and read
-            // each item's own `simpleSQLFallback` (the record-change-free form) — so logging the
-            // combined text once under item 0's fallback would capture a batch nobody can replay
-            // and attribute every row to the first entity. The batch itself is logged too, as a
-            // single non-fallback entry, so a reader can still see what actually went over the
-            // wire. No-ops entirely unless a SQL logging session is open.
-            const batchDescription = `Batched ${items.length} operation(s) (Transaction Group)`;
-            await GenericDatabaseProvider.LogSQLStatement(
-                batchSQL,
-                globalParams,
-                batchDescription,
-                true, // isMutation
-                undefined
-            );
-            for (const item of items) {
-                await GenericDatabaseProvider.LogSQLStatement(
-                    item.Instruction,
-                    item.Vars ?? undefined,
-                    `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity.EntityInfo.Name} (Transaction Group, batched)`,
-                    true, // isMutation
-                    item.ExtraData?.simpleSQLFallback
-                );
-            }
 
-            const queryResult = await this.executeOnTransaction<SqlGroupRow>(
-                transaction,
-                sqlProvider,
-                batchDescription,
-                async (tx) => {
-                    const request = new sql.Request(tx);
-                    globalParams.forEach((value, index) => request.input(`p${index}`, value));
-                    return request.query<SqlGroupRow>(batchSQL);
-                },
+        // SQL logging is PER ITEM, matching the sequential path. `LogSQLStatement` feeds
+        // migration capture, whose consumers replay statements one record at a time and read
+        // each item's own `simpleSQLFallback` (the record-change-free form) — so logging the
+        // combined text once under item 0's fallback would capture a batch nobody can replay
+        // and attribute every row to the first entity. The batch itself is logged too, as a
+        // single non-fallback entry, so a reader can still see what actually went over the
+        // wire. No-ops entirely unless a SQL logging session is open.
+        const batchDescription = `Batched ${items.length} operation(s) (Transaction Group)`;
+        await GenericDatabaseProvider.LogSQLStatement(
+            batchSQL,
+            globalParams,
+            batchDescription,
+            true, // isMutation
+            undefined
+        );
+        for (const item of items) {
+            await GenericDatabaseProvider.LogSQLStatement(
+                item.Instruction,
+                item.Vars ?? undefined,
+                `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity.EntityInfo.Name} (Transaction Group, batched)`,
+                true, // isMutation
+                item.ExtraData?.simpleSQLFallback
             );
-            const multiSetResult = queryResult as { recordsets?: SqlGroupRow[][] };
-            const sets: SqlGroupRow[][] =
-                multiSetResult.recordsets
-                ?? [queryResult.recordset ?? []];
-            const perItem: (SqlGroupRow[] | undefined)[] = new Array(items.length).fill(undefined);
-            let current = -1;
-            for (const rs of sets) {
-                const first = rs && rs[0];
-                if (first !== undefined && Object.prototype.hasOwnProperty.call(first, SENTINEL)) {
-                    const idx = Number(first[SENTINEL]);
-                    if (Number.isFinite(idx)) current = idx;
-                    continue;
-                }
-                // OWNERSHIP RULE: an item owns the FIRST recordset after its sentinel, empty or
-                // not. A generated CRUD procedure emits exactly one recordset, so the first is
-                // the only one; taking it unconditionally means a procedure that returned zero
-                // rows is reported as "no result" (Success false) rather than silently adopting
-                // the NEXT item's rows. The PostgreSQL sibling skips empty results instead —
-                // documented there for the same reason. Neither is reachable with generated
-                // procedures; both are stated so the two cannot drift apart unnoticed.
-                if (current >= 0 && current < items.length && perItem[current] === undefined) {
-                    perItem[current] = rs;
-                }
+        }
+
+        const queryResult = await this.executeOnTransaction<SqlGroupRow>(
+            transaction,
+            sqlProvider,
+            batchDescription,
+            async (tx) => {
+                const request = new sql.Request(tx);
+                globalParams.forEach((value, index) => request.input(`p${index}`, value));
+                const sqlToRun = sqlProvider.EnableRLSSessionStamping && chunkStamp
+                    ? ApplySQLServerSessionStamp(request, batchSQL, chunkStamp)
+                    : batchSQL;
+                return request.query<SqlGroupRow>(sqlToRun);
+            },
+        );
+        const multiSetResult = queryResult as { recordsets?: SqlGroupRow[][] };
+        const sets: SqlGroupRow[][] =
+            multiSetResult.recordsets
+            ?? [queryResult.recordset ?? []];
+        const perItem: (SqlGroupRow[] | undefined)[] = new Array(items.length).fill(undefined);
+        let current = -1;
+        for (const rs of sets) {
+            const first = rs && rs[0];
+            if (first !== undefined && Object.prototype.hasOwnProperty.call(first, SENTINEL)) {
+                const idx = Number(first[SENTINEL]);
+                if (Number.isFinite(idx)) current = idx;
+                continue;
             }
-            for (let i = 0; i < items.length; i++) {
-                const item = items[i];
-                const raw = perItem[i];
-                let result: SqlGroupRow | null = null;
-                if (raw && raw.length > 0) {
-                    const processed = await sqlProvider.ProcessEntityRows(raw, item.BaseEntity.EntityInfo, item.BaseEntity.ContextCurrentUser) as SqlGroupRow[];
-                    result = processed && processed.length > 0 ? processed[0] : null;
-                }
-                returnResults.push(new TransactionResult(item, result, result != null));
+            // OWNERSHIP RULE: an item owns the FIRST recordset after its sentinel, empty or
+            // not. A generated CRUD procedure emits exactly one recordset, so the first is
+            // the only one; taking it unconditionally means a procedure that returned zero
+            // rows is reported as "no result" (Success false) rather than silently adopting
+            // the NEXT item's rows. The PostgreSQL sibling skips empty results instead —
+            // documented there for the same reason. Neither is reachable with generated
+            // procedures; both are stated so the two cannot drift apart unnoticed.
+            if (current >= 0 && current < items.length && perItem[current] === undefined) {
+                perItem[current] = rs;
             }
         }
-        catch (e) {
-            // One statement to the server, so a failure fails all of it — the same outcome the
-            // sequential path produces, which also rolls back on the first error. Per-item
-            // attribution for the failing row is the caller's degradation path (re-apply
-            // individually), exactly as before.
-            if (this._groupTxOpen) {
-                await this.RollbackGroupTransaction();
-            } else {
-                try {
-                    await transaction.rollback();
-                } catch (rollbackError) {
-                    LogError(`Failed to rollback after batched operation error: ${rollbackError}`);
-                }
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            const raw = perItem[i];
+            let result: SqlGroupRow | null = null;
+            if (raw && raw.length > 0) {
+                const processed = await sqlProvider.ProcessEntityRows(raw, item.BaseEntity.EntityInfo, item.BaseEntity.ContextCurrentUser) as SqlGroupRow[];
+                result = processed && processed.length > 0 ? processed[0] : null;
             }
-            for (const item of items)
-                returnResults.push(new TransactionResult(item, e, false));
-            const errorMessage = e instanceof Error ? e.message : String(e);
-            throw new Error(`Transaction rolled back due to operation failure: ${errorMessage}`);
+            returnResults.push(new TransactionResult(item, result, result != null));
         }
     }
 }

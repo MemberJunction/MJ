@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
 
-const { mockVerifyUserRecord, mockFindUser, engine } = vi.hoisted(() => ({
+const { mockVerifyUserRecord, mockFindUser, mockGetSystemUser, engine } = vi.hoisted(() => ({
   mockVerifyUserRecord: vi.fn(),
   mockFindUser: vi.fn(),
+  mockGetSystemUser: vi.fn<() => UserInfo | undefined>(() => ({ ID: 'system' } as UserInfo)),
   engine: {
     Loaded: true,
     Config: vi.fn(),
@@ -17,10 +18,10 @@ const { mockVerifyUserRecord, mockFindUser, engine } = vi.hoisted(() => ({
 vi.mock('../index.js', () => ({ VerifyUserRecord: mockVerifyUserRecord }));
 vi.mock('../UserExternalIdentityEngine.js', () => ({ UserExternalIdentityEngine: { Instance: engine } }));
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { FindUser: mockFindUser, GetSystemUser: () => ({ ID: 'system' }) } },
+  UserCache: { Instance: { FindUser: mockFindUser, GetSystemUser: mockGetSystemUser } },
 }));
 
-import { BuildProviderIdentity, DecideEmailMatchBinding, HasEmailDrift, ResolveSessionUser, type LoginBinding } from '../loginIdentityBinding.js';
+import { BuildProviderIdentity, DecideEmailMatchBinding, HasEmailDrift, RecordBindingUse, ResolveSessionUser, type LoginBinding } from '../loginIdentityBinding.js';
 
 const ISSUER = 'https://login.example/';
 const identity = { Issuer: ISSUER, Subject: 'sub-b', ProviderName: 'test' };
@@ -148,5 +149,30 @@ describe('ResolveSessionUser', () => {
     mockVerifyUserRecord.mockResolvedValue(undefined);
     const result = await ResolveSessionUser({ Identity: identity, LoginEmail: plainLogin('nobody@example.com') });
     expect(result).toEqual({ User: undefined, Source: 'not-found', EmailDrift: false });
+  });
+});
+
+describe('RecordBindingUse', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetSystemUser.mockReturnValue({ ID: 'system' } as UserInfo);
+    engine.TouchLastLogin.mockResolvedValue(undefined);
+  });
+
+  it('skips TouchLastLogin when the system user is not cached yet', () => {
+    mockGetSystemUser.mockReturnValueOnce(undefined);
+
+    RecordBindingUse('bind-1');
+
+    expect(engine.TouchLastLogin).not.toHaveBeenCalled();
+  });
+
+  it('calls TouchLastLogin with the cached system user', () => {
+    const sys = { ID: 'system' } as UserInfo;
+    mockGetSystemUser.mockReturnValueOnce(sys);
+
+    RecordBindingUse('bind-1');
+
+    expect(engine.TouchLastLogin).toHaveBeenCalledWith('bind-1', sys);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
+import * as actualChatTypes from '../../../../Core/src/generic/chat.types';
 import { ApiError } from '@google/genai';
 
 /* ------------------------------------------------------------------ */
@@ -51,6 +52,9 @@ vi.mock('@memberjunction/ai', () => {
     get SupportsStreaming() { return true; }
     // Cancellation itself is covered against the real BaseLLM in GeminiLLM.cancellation.test.ts.
     protected IsCancellationError(_error: unknown, signal?: AbortSignal | null): boolean { return signal?.aborted === true; }
+    protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
+      return message?.metadata?.volatileState === true;
+    }
   }
   class MockChatResult {
     success: boolean;
@@ -118,6 +122,10 @@ vi.mock('@memberjunction/ai', () => {
     GeneratedImage: MockGeneratedImage,
     BaseRealtimeModel: MockBaseRealtimeModel,
     BaseEmbeddings: class {},
+    // GeminiDecision (re-exported from ../index) extends these; this suite never calls them.
+    BaseDecision: class {},
+    BaseHostedSystemOneDecision: class {},
+    NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
   };
 });
 
@@ -808,11 +816,11 @@ describe('GeminiLLM — native tool calling', () => {
       expect(String(result.errorMessage)).toContain('No output received from model');
     });
 
-    it('leaves toolCalls undefined and finish_reason untouched on an ordinary turn', async () => {
+    it("leaves toolCalls undefined and normalizes Gemini's STOP to 'stop' on an ordinary turn", async () => {
       const result = await run({ messages: [{ role: 'user', content: 'x' }] });
 
       expect(result.data.choices[0].message.toolCalls).toBeUndefined();
-      expect(result.data.choices[0].finish_reason).toBe('STOP');
+      expect(result.data.choices[0].finish_reason).toBe('stop');
     });
   });
 });

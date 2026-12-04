@@ -2,11 +2,17 @@ export * from './custom/MJAIPromptEntityServer.server';
 export * from './custom/MJEntityDocumentEntityServer.server';
 export * from './custom/MJAIPromptRunEntityServer.server';
 export * from './custom/MJConversationDetailEntityServer.server';
+export * from './custom/ConversationDetailWritePermissionProvider';
+export * from './custom/AudienceNamedPersonAgentRequestService';
+export * from './custom/AgentChannelConversationDriver.server';
 export * from './custom/MJConversationDetailAttachmentEntityServer.server';
 export * from './custom/MJDuplicateRunEntityServer.server';
 export * from './custom/MJQueryEntityServer.server';
 export * from './custom/MJQuerySQLEntityServer.server';
+export * from './custom/MJQueryParameterEntityServer.server';
 export * from './custom/query-refresh';
+export * from './custom/graph';
+export * from './custom/canon';
 export * from './custom/MJTemplateContentEntityServer.server';
 export * from './custom/MJUserViewEntityServer.server';
 export * from './custom/MJListEntityServer.server';
@@ -17,21 +23,41 @@ export * from './custom/MJApplicationEntityServer.server';
 export * from './custom/MJComponentEntityServer.server';
 export * from './custom/MJDashboardEntityServer.server';
 export * from './custom/approvalStamp';
+export * from './custom/seededMetadataPush';
+export * from './custom/MJArtifactEntityServer.server';
+export * from './custom/MJArtifactWorkingStateEntityServer.server';
 export * from './custom/MJArtifactVersionEntityServer.server';
+export * from './custom/MJArtifactVersionAttributeEntityServer.server';
+export * from './custom/MJArtifactPermissionEntityServer.server';
+export * from './custom/MJCollectionEntityServer.server';
+export * from './custom/MJCollectionPermissionEntityServer.server';
+export * from './custom/MJCollectionArtifactEntityServer.server';
+export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
 export * from './custom/MJSearchScopeEntityServer.server';
+export * from './custom/MJSearchScopeGraphEntityServer.server';
 export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJScopedNotificationConfigEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';
+export * from './custom/MJScheduledJobEntityServer.server';
 export * from './custom/RecordProcessOnChangeReconciler';
 export * from './custom/MJCompanyIntegrationEntityServer.server';
 export * from './custom/MJAIAgentEntityServer.server';
+export * from './custom/MJAIAgentTypeEntityServer.server';
+export * from './custom/MJAIAgentCategoryEntityServer.server';
+export * from './custom/MJAIAgentStepTypeEntityServer.server';
+export * from './custom/MJAIAgentPersonaEntityServer.server';
 export * from './custom/MJAIAgentCoAgentEntityServer.server';
+export * from './custom/MJAIAgentActionEntityServer.server';
+export * from './custom/MJAIAgentClientToolEntityServer.server';
+export * from './custom/MJAIAgentModalityEntityServer.server';
 export * from './custom/MJAIAgentRelationshipEntityServer.server';
+export * from './custom/MJAIAgentSkillEntityServer.server';
+export * from './custom/agentRelationalGrantGuard';
 export * from './custom/MJAIBridgeProviderEntityServer.server';
 export * from './custom/MJAIBridgeAgentIdentityEntityServer.server';
 export * from './custom/MJAIBridgeProviderChannelEntityServer.server';
@@ -40,11 +66,19 @@ export * from './custom/sessionConfigGuard';
 export * from './custom/MJAIAgentSessionEntityServer.server';
 export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
+export * from './custom/ConversationChildReadHelpers';
+export * from './custom/ConversationReadSecurityHook';
+export * from './custom/ConversationSqlPredicateBuilder';
+export * from './custom/ConversationSingleRecordReadHelper';
+export * from './custom/ConversationSupportAuditHelper';
+export * from './custom/MJConversationChildEntityServers.server';
+export * from './custom/MJResourcePermissionEntityServer.server';
 export * from './custom/MJCommentEntityServer.server';
 export * from './custom/MJFieldSuggestionEntityServer.server';
 export * from './custom/ConversationAndCommentDrivers';
 export * from './custom/FieldSuggestionRecordChangeHook';
 export * from './custom/RestrictedFieldCommentClassifier';
+export * from './custom/RestrictedFieldDecision';
 export * from './custom/AnchoredConversationReadSecurityHook';
 export * from './custom/MJProjectEntityServer.server';
 export * from './custom/MJAIAgentSessionBridgeParticipantEntityServer.server';
@@ -102,9 +136,54 @@ export * from './custom/MJFileEntityServer.server';
 export * from './custom/MJMLPredictionUnitEntityServer.server';
 export * from './custom/MJMLEvaluationProtocolEntityServer.server';
 export * from './custom/MJMLTrainingSnapshotEntityServer.server';
+export * from './custom/MJMLModelPublishRecordEntityServer.server';
+export * from './custom/MJMLOutputBindingEntityServer.server';
+export * from './custom/MJMLModelScoringBindingEntityServer.server';
+export * from './custom/MJMLSearchStrategyComparisonEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
+export * from './custom/MJGraphEntityServer.server';
+export * from './custom/MJGraphConceptEntityServer.server';
+export * from './custom/ProtectedEntityReadHookHelper';
+export * from './custom/GraphConceptReadSecurityHook';
+export * from './custom/CanonProposalAndContextReadSecurityHooks';
+export * from './custom/MJAIAgentLearningCycleProposalEntityServer.server';
+export * from './custom/graphInitialProvenanceCheck';
 export * from './custom/MJGraphEdgeEntityServer.server';
 export * from './custom/MJGraphEdgeTypeEntityServer.server';
 export * from './custom/MJGraphEdgeProviderEntityServer.server';
+export * from './custom/MJGraphLinkEntityServer.server';
+export * from './custom/MJGraphPermissionEntityServer.server';
+export * from './custom/graphPermissionGuard';
+export * from './custom/GraphRecordChangesReadSecurityHook';
+export * from './custom/MJContentSourceEntityServer.server';
+export * from './custom/MJContentSourceTypeEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
+export * from './custom/MJNotetakerRecordingShardEntityServer.server';
+export * from './custom/MJNotetakerSessionEntityServer.server';
+export {
+    ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
+    RegisterArtifactPostRunViewProtectedEntityRegistry,
+    RegisterWorkingStateContentDeserializer,
+    type WorkingStateContentDeserializer
+} from './custom/ArtifactSecurityHookHelpers';
+export {
+    DEFAULT_SPREADSHEET_WORKER_RESOURCE_LIMITS,
+    DEFAULT_SPREADSHEET_WORKER_TIMEOUT_MS,
+    RegisterSpreadsheetServerWorkerRunner,
+    RunSpreadsheetEvaluateInWorker,
+    RunSpreadsheetImportInWorker,
+    RunSpreadsheetPatchInWorker,
+    type SpreadsheetWorkerExecutionOptions
+} from './custom/SpreadsheetWorkerRunner';
+
+import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
+import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
+
+// Register all 9 artifact/collection PostRunView-protected entities at module load so
+// GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
+// guards even if MJServer's explicit bootstrap helper has not been called yet.
+RegisterArtifactPostRunViewProtectedEntityRegistry();
+// Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
+// wall-clock-timed worker_threads Worker by default (R6-1).
+RegisterSpreadsheetServerWorkerRunner();

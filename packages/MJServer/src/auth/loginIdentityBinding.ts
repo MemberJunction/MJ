@@ -195,7 +195,12 @@ export function RecordBindingUse(bindingID: string | undefined): void {
   if (!bindingID) {
     return;
   }
-  void UserExternalIdentityEngine.Instance.TouchLastLogin(bindingID, UserCache.Instance.GetSystemUser()).catch((e) =>
+  const systemUser = UserCache.Instance.GetSystemUser();
+  if (!systemUser) {
+    LogStatusEx({ message: `[Auth] Skipping LastLoginAt update for binding ${bindingID}: system user is not cached yet`, verboseOnly: true });
+    return;
+  }
+  void UserExternalIdentityEngine.Instance.TouchLastLogin(bindingID, systemUser).catch((e) =>
     LogStatusEx({ message: `[Auth] Could not record login time for binding ${bindingID}: ${e instanceof Error ? e.message : String(e)}`, verboseOnly: true })
   );
 }
