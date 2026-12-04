@@ -291,6 +291,7 @@ GO
          )
       END;
 
+
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '029bdef1-a142-4156-8a50-0b7498e787a4' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = 'UserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
@@ -353,6 +354,7 @@ GO
             GETUTCDATE()
          )
       END;
+
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '70ac5b95-a713-41f5-bcdb-a521d4fe08d9' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = 'Issuer')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
@@ -417,6 +419,7 @@ GO
          )
       END;
 
+
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1140a315-80be-48fc-942f-be70bfddd560' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = 'Subject')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
@@ -479,6 +482,7 @@ GO
             GETUTCDATE()
          )
       END;
+
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '16452946-0e40-422f-a13e-b803cb0e843a' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = 'ProviderName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
@@ -543,6 +547,7 @@ GO
          )
       END;
 
+
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '57c50ee7-185a-42bf-bb98-6c20ce983a58' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = 'LastLoginAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
@@ -605,6 +610,7 @@ GO
             GETUTCDATE()
          )
       END;
+
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9fa0642c-8283-40fe-8b38-d6300e63e893' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
@@ -669,6 +675,7 @@ GO
          )
       END;
 
+
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '248d7808-4114-47b3-a142-f3d7ca535b87' OR (EntityID = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
@@ -731,6 +738,7 @@ GO
             GETUTCDATE()
          )
       END;
+
 
 /* Deterministic search-flag hygiene — clear AllowUserSearchAPI */
 
@@ -809,11 +817,14 @@ SELECT
     MJUser_UserID.[Name] AS [User]
 FROM
     [${flyway:defaultSchema}].[UserExternalIdentity] AS u
-INNER JOIN
+LEFT OUTER JOIN
     [${flyway:defaultSchema}].[User] AS MJUser_UserID
   ON
     [u].[UserID] = MJUser_UserID.[ID]
 GO
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_Developer]
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_Integration]
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_UI]
 GRANT SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* Base View Permissions SQL for MJ: User External Identities */
@@ -826,6 +837,9 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] TO [cdp_UI]
 -- This file should NOT be edited by hand.
 -----------------------------------------------------------------
 
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_Developer]
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_Integration]
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] FROM [cdp_UI]
 GRANT SELECT ON [${flyway:defaultSchema}].[vwUserExternalIdentities] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spCreate SQL for MJ: User External Identities */
@@ -907,10 +921,14 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwUserExternalIdentities] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
 END
 GO
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] TO [cdp_Developer], [cdp_Integration];
 
 /* spCreate Permissions for MJ: User External Identities */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserExternalIdentity] TO [cdp_Developer], [cdp_Integration];
 
 /* spUpdate SQL for MJ: User External Identities */
@@ -949,7 +967,8 @@ BEGIN
         [Issuer] = ISNULL(@Issuer, [Issuer]),
         [Subject] = ISNULL(@Subject, [Subject]),
         [ProviderName] = CASE WHEN @ProviderName_Clear = 1 THEN NULL ELSE ISNULL(@ProviderName, [ProviderName]) END,
-        [LastLoginAt] = CASE WHEN @LastLoginAt_Clear = 1 THEN NULL ELSE ISNULL(@LastLoginAt, [LastLoginAt]) END
+        [LastLoginAt] = CASE WHEN @LastLoginAt_Clear = 1 THEN NULL ELSE ISNULL(@LastLoginAt, [LastLoginAt]) END,
+        [__mj_UpdatedAt] = GETUTCDATE()
     WHERE
         [ID] = @ID
 
@@ -969,6 +988,8 @@ BEGIN
 END
 GO
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] TO [cdp_Developer], [cdp_Integration]
 GO
 
@@ -984,20 +1005,25 @@ AFTER UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    UPDATE
-        [${flyway:defaultSchema}].[UserExternalIdentity]
-    SET
-        __mj_UpdatedAt = GETUTCDATE()
-    FROM
-        [${flyway:defaultSchema}].[UserExternalIdentity] AS _organicTable
-    INNER JOIN
-        INSERTED AS I ON
-        _organicTable.[ID] = I.[ID];
+    IF NOT UPDATE([__mj_UpdatedAt])
+    BEGIN
+        UPDATE
+            [${flyway:defaultSchema}].[UserExternalIdentity]
+        SET
+            __mj_UpdatedAt = GETUTCDATE()
+        FROM
+            [${flyway:defaultSchema}].[UserExternalIdentity] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            _organicTable.[ID] = I.[ID];
+    END
 END;
 GO
 
 /* spUpdate Permissions for MJ: User External Identities */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserExternalIdentity] TO [cdp_Developer], [cdp_Integration];
 
 /* spDelete SQL for MJ: User External Identities */
@@ -1036,10 +1062,14 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] TO [cdp_Developer], [cdp_Integration];
 
 /* spDelete Permissions for MJ: User External Identities */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] TO [cdp_Developer], [cdp_Integration];
 
 /* SQL text to insert 1 new entity field(s) */
@@ -1107,3 +1137,18 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserExternalIdentity] TO [cd
          )
       END;
 
+
+
+
+/* SQL text to sync entity unique keys for MJ: User External Identities */
+IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityUniqueKey] WHERE [EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND [Name] = 'UQ_UserExternalIdentity_Issuer_Subject')
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('56c6470c-4611-47e5-a507-0e92e8c95560', '8138985D-D049-4D75-9A4C-A02CC896E7CD', 'UQ_UserExternalIdentity_Issuer_Subject', 'Issuer,Subject', NULL);
+
+/* SQL text to sync entity indexes for MJ: User External Identities */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1445ea50-2038-4bcc-b24e-49a2a1a36e15', '8138985D-D049-4D75-9A4C-A02CC896E7CD', 'IDX_AUTO_MJ_FKEY_UserExternalIdentity_UserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_UserExternalIdentity_UserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '23478033-f488-4060-b4ca-27f040d893b8', ei.[ID], '029BDEF1-A142-4156-8A50-0B7498E787A4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_UserExternalIdentity_UserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '66cdcd89-69a8-4195-8816-9380601d9976', '8138985D-D049-4D75-9A4C-A02CC896E7CD', 'PK_UserExternalIdentity', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND existing.[Name] = 'PK_UserExternalIdentity');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '70a145e8-ceb5-40dd-8fa2-d74c77b5a5f2', ei.[ID], '46F840FB-9403-4EFF-8FEA-B2C7EB601603', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND ei.[Name] = 'PK_UserExternalIdentity' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0b317ccc-a8d9-4476-8334-e80d29666770', '8138985D-D049-4D75-9A4C-A02CC896E7CD', 'UQ_UserExternalIdentity_Issuer_Subject', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND existing.[Name] = 'UQ_UserExternalIdentity_Issuer_Subject');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '93c2eef9-5a91-4443-9f87-8bca4e5b48c6', ei.[ID], '70AC5B95-A713-41F5-BCDB-A521D4FE08D9', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND ei.[Name] = 'UQ_UserExternalIdentity_Issuer_Subject' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b8541f02-d2d7-49d4-a376-e24f2e20b51c', ei.[ID], '1140A315-80BE-48FC-942F-BE70BFDDD560', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8138985D-D049-4D75-9A4C-A02CC896E7CD' AND ei.[Name] = 'UQ_UserExternalIdentity_Issuer_Subject' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
