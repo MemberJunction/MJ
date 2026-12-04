@@ -16,7 +16,11 @@ export class MJNotetakerTemplateFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'templateDetails', sectionName: 'Template Details', isExpanded: true },
+            { sectionKey: 'templateConfiguration', sectionName: 'Template Configuration', isExpanded: true },
+            { sectionKey: 'ownershipAndAccess', sectionName: 'Ownership and Access', isExpanded: true },
+            { sectionKey: 'templateStructureAndAI', sectionName: 'Template Structure and AI', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false },
             { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
         ]);

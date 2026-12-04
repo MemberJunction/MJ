@@ -15,7 +15,10 @@ export class MJTranscriptSegmentFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
+            { sectionKey: 'transcriptAndTiming', sectionName: 'Transcript and Timing', isExpanded: true },
+            { sectionKey: 'speakerInformation', sectionName: 'Speaker Information', isExpanded: true },
+            { sectionKey: 'contentAndMetrics', sectionName: 'Content and Metrics', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }
 }

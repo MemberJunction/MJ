@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BaseEntity, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     MJNotetakerSessionEntity,
-    MJNotetakerSessionEntity_INotetakerConfiguration,
+    MJNotetakerTypeEntity_INotetakerConfiguration,
 } from '@memberjunction/core-entities';
 import {
     ComputeFailedShardRetentionUntil,
@@ -50,11 +50,13 @@ function buildMockParentSession(overrides: {
     DisclosureMethod?: MJNotetakerSessionEntity['DisclosureMethod'];
     DisclosurePostedAt?: Date | null;
     OwnerUserID?: string;
-    ConfigurationJSONObject?: MJNotetakerSessionEntity_INotetakerConfiguration | null;
+    NotetakerTypeID?: string;
+    ConfigurationJSONObject?: MJNotetakerTypeEntity_INotetakerConfiguration | null;
 } = {}) {
     return {
         ID: SESSION_ID,
         OwnerUserID: overrides.OwnerUserID ?? OWNER_ID,
+        NotetakerTypeID: overrides.NotetakerTypeID ?? '44444444-4444-4444-8444-444444444444',
         Status: overrides.Status ?? 'Recording',
         DisclosureMethod: overrides.DisclosureMethod !== undefined ? overrides.DisclosureMethod : 'Posted To Meeting',
         DisclosurePostedAt:
@@ -68,6 +70,7 @@ function buildMockParentSession(overrides: {
 function buildMockShardServer(options: {
     user: UserInfo;
     parentSession: ReturnType<typeof buildMockParentSession> | null;
+    notetakerTypeConfig?: MJNotetakerTypeEntity_INotetakerConfiguration | null;
     recordedAt?: Date;
     bytes?: number;
     dataBase64?: string;
@@ -95,9 +98,18 @@ function buildMockShardServer(options: {
         ProviderType: 'Database',
         Entities: [entityInfo],
         Roles: [],
-        GetEntityObject: vi.fn().mockResolvedValue({
-            ...(options.parentSession ?? {}),
-            Load: vi.fn().mockResolvedValue(options.parentSession != null),
+        GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+            if (entityName === 'MJ: Notetaker Types') {
+                return {
+                    ID: options.parentSession?.NotetakerTypeID ?? '44444444-4444-4444-8444-444444444444',
+                    DefaultConfigurationObject: options.notetakerTypeConfig ?? null,
+                    Load: vi.fn().mockResolvedValue(true),
+                };
+            }
+            return {
+                ...(options.parentSession ?? {}),
+                Load: vi.fn().mockResolvedValue(options.parentSession != null),
+            };
         }),
     };
     const shard = new MJNotetakerRecordingShardEntityServer(entityInfo);
@@ -166,21 +178,61 @@ describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enfo
         expect(shard.LatestResult?.Message).toContain('cannot precede');
     });
 
-    it('enforces organization allowedDisclosureMethods policy without allowing disclosure to be turned off', () => {
+    it('enforces organization allowedDisclosureMethods and maxShardBytes strictly from NotetakerType policy (ignoring session ConfigurationJSON)', async () => {
         const refusal = ValidateNotetakerRecordingShardAgainstSession({
             shardBytes: SAMPLE_BYTES.byteLength,
             shardDataBase64: SAMPLE_BASE64,
             shardRecordedAt: new Date('2026-12-04T12:00:10.000Z'),
             parentSession: buildMockParentSession({
                 DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                // User-writable session ConfigurationJSON tries to widen allowed methods — MUST be ignored!
                 ConfigurationJSONObject: {
-                    allowedDisclosureMethods: ['Posted To Meeting', 'Calendar Invite Notice'],
+                    allowedDisclosureMethods: ['Spoken Notice Confirmed By Owner'],
+                    maxShardBytes: MAX_NOTETAKER_RECORDING_SHARD_BYTES,
                 },
             }),
+            notetakerTypeConfig: {
+                allowedDisclosureMethods: ['Posted To Meeting', 'Calendar Invite Notice'],
+            },
             contextUser: ownerUser,
             isSystemUser: false,
         });
         expect(refusal).toContain('disallowed by organization policy');
+
+        // Also verify full entity Save() loads NotetakerType org policy and refuses session-level override
+        const shardOverridingPolicy = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({
+                DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                ConfigurationJSONObject: {
+                    allowedDisclosureMethods: ['Spoken Notice Confirmed By Owner'],
+                    maxShardBytes: MAX_NOTETAKER_RECORDING_SHARD_BYTES,
+                },
+            }),
+            notetakerTypeConfig: {
+                allowedDisclosureMethods: ['Posted To Meeting'],
+                maxShardBytes: 8,
+            },
+        });
+        expect(await shardOverridingPolicy.Save()).toBe(false);
+        expect(shardOverridingPolicy.LatestResult?.Message).toContain('disallowed by organization policy');
+
+        // Verify NotetakerType maxShardBytes is enforced even when DisclosureMethod is permitted
+        const shardOverTypeMax = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({
+                DisclosureMethod: 'Posted To Meeting',
+                ConfigurationJSONObject: {
+                    maxShardBytes: MAX_NOTETAKER_RECORDING_SHARD_BYTES,
+                },
+            }),
+            notetakerTypeConfig: {
+                allowedDisclosureMethods: ['Posted To Meeting'],
+                maxShardBytes: 8,
+            },
+        });
+        expect(await shardOverTypeMax.Save()).toBe(false);
+        expect(shardOverTypeMax.LatestResult?.Message).toContain('exceeds organization maxShardBytes limit');
     });
 
     it('rejects shards exceeding the 2 MiB ceiling or mismatched byte length', async () => {

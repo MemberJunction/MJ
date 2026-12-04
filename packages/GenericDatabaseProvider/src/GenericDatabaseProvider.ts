@@ -1176,10 +1176,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         driftedEntities.add(entity.Name);
                     }
                     const tableViolations = integrityViolations.get(tableKey) ?? [];
-                    if (needsNative && tableViolations.length > 0) {
+                    const viewViolations = integrityViolations.get(viewKey) ?? [];
+                    const combinedViolations = [
+                        ...(needsNative ? tableViolations : []),
+                        ...(needsView ? viewViolations : []),
+                    ];
+                    if (combinedViolations.length > 0) {
                         driftedEntities.add(entity.Name);
                         errors.push(
-                            `Live database RLS integrity check FAILED for '${entity.Name}' (${tableKey}): ${tableViolations.join('; ')}.`
+                            `Live database RLS integrity check FAILED for '${entity.Name}' (${tableKey}): ${combinedViolations.join('; ')}.`
                         );
                     }
                 }

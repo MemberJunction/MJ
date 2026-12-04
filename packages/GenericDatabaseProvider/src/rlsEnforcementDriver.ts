@@ -65,6 +65,7 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Transcripts',
     'MJ: Transcription Runs',
     'MJ: Transcript Segments',
+    'MJ: Notetaker Templates',
     'MJ: Notetaker Sessions',
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
@@ -179,7 +180,7 @@ export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
  */
 export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
 
-const RLS_RULE_HASH_FORMAT_VERSION = 'v2-formatted-comments';
+const RLS_RULE_HASH_FORMAT_VERSION = 'v3-integrity-digests';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name or RowLevelSecurityFilter name) so it can

@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Details Section -->
+    <!-- Audio Stream Details Section -->
     <mj-collapsible-panel
-        SectionKey="details"
-        SectionName="Details"
-        Icon="fa-solid fa-align-left"
+        SectionKey="audioStreamDetails"
+        SectionName="Audio Stream Details"
+        Icon="fa-solid fa-wave-square"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -58,6 +58,16 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Audio Payload Section -->
+    <mj-collapsible-panel
+        SectionKey="audioPayload"
+        SectionName="Audio Payload"
+        Icon="fa-solid fa-file-audio"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -74,6 +84,16 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Timing and Capture Section -->
+    <mj-collapsible-panel
+        SectionKey="timingAndCapture"
+        SectionName="Timing and Capture"
+        Icon="fa-solid fa-clock"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -90,6 +110,16 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- System Metadata Section -->
+    <mj-collapsible-panel
+        SectionKey="systemMetadata"
+        SectionName="System Metadata"
+        Icon="fa-solid fa-gear"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"

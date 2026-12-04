@@ -266,7 +266,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\\x1f' ||
                     COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\\x1f' ||
                     p.polcmd::text || E'\\x1f' ||
-                    p.polpermissive::text
+                    p.polpermissive::text || E'\\x1f' ||
+                    COALESCE(
+                        (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\\x1e' ORDER BY fn.oid)
+                         FROM pg_catalog.pg_proc fn
+                         WHERE fn.pronamespace = c.relnamespace
+                           AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                               CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+                        ''
+                    )
                 ) AS live_expr_md5,
                 pg_catalog.obj_description(p.oid, 'pg_policy') AS comment
              FROM pg_catalog.pg_policy p
@@ -308,7 +316,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             }
 
             const expectedExprMd5 = ExtractRLSExprMd5FromSQL(row.comment);
-            if (expectedExprMd5 && row.live_expr_md5) {
+            if (!expectedExprMd5 && row.live_expr_md5) {
+                // B4.4: Existing policies applied before digest stamping must be flagged so reconcile
+                // re-applies and stamps live expression + helper-body digests.
+                addIntegrityViolation(
+                    key,
+                    `Policy '${row.policy_name ?? 'pol_rls_*'}' on ${key} is missing @mj-rls-expr-md5: live expression digest`
+                );
+            } else if (expectedExprMd5 && row.live_expr_md5) {
                 if (expectedExprMd5 !== row.live_expr_md5.toLowerCase()) {
                     addIntegrityViolation(
                         key,
@@ -332,6 +347,40 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 addIntegrityViolation(
                     tableKey,
                     `Table ${tableKey} has incomplete RLS policy coverage (${cmds.size}/4 command policies present)`
+                );
+            }
+        }
+
+        // B4.3: Flag ANY foreign/unexpected policy attached to an MJ-protected table, because
+        // PostgreSQL ORs permissive policies together so an added foreign policy can widen access.
+        if (policyHashes.size > 0) {
+            const foreignPolRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                policy_name: string;
+            }>(
+                `SELECT
+                    n.nspname AS schema_name,
+                    c.relname AS table_name,
+                    p.polname AS policy_name
+                 FROM pg_catalog.pg_policy p
+                 INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE p.polrelid IN (
+                     SELECT DISTINCT p2.polrelid FROM pg_catalog.pg_policy p2 WHERE p2.polname LIKE 'pol_rls_%'
+                 )
+                   AND p.polname NOT IN (
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_select',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_insert',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_update',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_delete'
+                   )`
+            );
+            for (const row of foreignPolRows ?? []) {
+                const tableKey = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+                addIntegrityViolation(
+                    tableKey,
+                    `Unexpected non-MJ RLS policy '${row.policy_name}' present on ${tableKey}`
                 );
             }
         }
@@ -407,11 +456,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             schema_name: string;
             view_name: string;
             comment: string | null;
+            live_view_md5?: string | null;
+            reloptions?: string[] | string | null;
         }>(
             `SELECT
                 n.nspname AS schema_name,
                 c.relname AS view_name,
-                pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+                pg_catalog.obj_description(c.oid, 'pg_class') AS comment,
+                md5(
+                    COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') || E'\\x1f' ||
+                    COALESCE(array_to_string(c.reloptions, ','), '')
+                ) AS live_view_md5,
+                COALESCE(c.reloptions, ARRAY[]::text[]) AS reloptions
              FROM pg_catalog.pg_class c
              INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.relkind = 'v'
@@ -425,6 +481,27 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         for (const row of viewRows ?? []) {
             const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
             viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.comment));
+            const expectedViewMd5 = ExtractRLSExprMd5FromSQL(row.comment);
+            if (!expectedViewMd5 && row.live_view_md5) {
+                addIntegrityViolation(
+                    key,
+                    `RLS view wrapper ${row.schema_name}.${row.view_name} is missing @mj-rls-expr-md5: live view digest`
+                );
+            } else if (expectedViewMd5 && row.live_view_md5 && expectedViewMd5 !== row.live_view_md5.toLowerCase()) {
+                addIntegrityViolation(
+                    key,
+                    `RLS view wrapper ${row.schema_name}.${row.view_name} definition or reloptions drifted from compiled digest`
+                );
+            }
+            if (row.reloptions !== undefined) {
+                const opts = normalizePGReloptions(row.reloptions);
+                if (!opts.some(o => o === 'security_barrier=true')) {
+                    addIntegrityViolation(
+                        key,
+                        `RLS view wrapper ${row.schema_name}.${row.view_name} is missing security_barrier=true`
+                    );
+                }
+            }
         }
 
         if (options?.IncludeIndexSignatures) {

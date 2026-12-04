@@ -16,9 +16,13 @@ export class MJTranscriptionRunFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
-            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false }
+            { sectionKey: 'runDetails', sectionName: 'Run Details', isExpanded: true },
+            { sectionKey: 'executionEnvironment', sectionName: 'Execution Environment', isExpanded: true },
+            { sectionKey: 'aIConfiguration', sectionName: 'AI & Configuration', isExpanded: true },
+            { sectionKey: 'lifecyclePerformance', sectionName: 'Lifecycle & Performance', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
+            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false }
         ]);
     }
 }

@@ -1625,7 +1625,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (125 classes)
+// @memberjunction/core-entities-server (126 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1718,6 +1718,7 @@ import {
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
     MJNotetakerRecordingShardEntityServer,
+    MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -3412,6 +3413,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
     MJNotetakerRecordingShardEntityServer,
+    MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
@@ -3578,11 +3580,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     FinalizeDocumentAction,
     FindBestActionAction,
     FindBestAgentAction,
-    FindBestSkillAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    FindBestSkillAction,
     FindCandidateActionsAction,
     FindCandidateAgentsAction,
     FindCandidateSkillsAction,
@@ -3796,7 +3798,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1595;
+export const CLASS_REGISTRATIONS_COUNT = 1596;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

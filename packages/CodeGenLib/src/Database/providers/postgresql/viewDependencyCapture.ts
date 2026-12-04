@@ -36,7 +36,7 @@ export interface DependentView {
     /** SELECT clause of the view definition as returned by `pg_get_viewdef`. */
     definition: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** PostgreSQL `pg_class.reloptions` (e.g. `['security_invoker=true', 'security_barrier=true']`). */
-    reloptions?: string[] | null;
+    Reloptions?: string[] | null;
 }
 
 /** A dependent function (e.g. one that RETURNS SETOF the target view). */
@@ -66,7 +66,7 @@ export interface ViewMetadata {
     /** Free-form description set via `COMMENT ON VIEW ...` — null if unset. */
     comment: string | null;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** PostgreSQL `pg_class.reloptions` (e.g. `['security_invoker=true', 'security_barrier=true']`). */
-    reloptions?: string[] | null;
+    Reloptions?: string[] | null;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -156,7 +156,7 @@ export async function CaptureDependentViews(
         depth: r.depth as number,
         relkind: r.relkind as 'v' | 'm',
         definition: r.definition as string,
-        reloptions: normalizeCapturedReloptions(r.reloptions),
+        Reloptions: normalizeCapturedReloptions(r.reloptions),
     }));
 }
 
@@ -299,7 +299,7 @@ export async function CaptureMetadata(
     return {
         owner: res.rows[0].owner as string,
         comment: (res.rows[0].comment as string | null) ?? null,
-        reloptions: normalizeCapturedReloptions(res.rows[0].reloptions),
+        Reloptions: normalizeCapturedReloptions(res.rows[0].reloptions),
     };
 }
 

@@ -66,7 +66,9 @@ function resourcePermissionShareIn(dialect, resourceTypeId, targetIdExpr) {
 /**
  * Transcript readability predicate:
  * - OwnerUserID = '{{UserID}}' (always readable for Private, Participants, or Shared)
- * - VisibilityScope IN ('Participants', 'Shared') AND caller is a CanRead=1 participant on a linked NotetakerSession
+ * - VisibilityScope IN ('Participants', 'Shared') AND caller is a CanRead=1 participant on a linked
+ *   NotetakerSession whose OwnerUserID matches the Transcript's OwnerUserID (prevents cross-user
+ *   session-linking hijacking — B1)
  * - VisibilityScope = 'Shared' AND caller holds an approved active ResourcePermission share for Transcripts
  */
 export function BuildTranscriptReadablePredicate(dialect, alias = null) {
@@ -75,11 +77,21 @@ export function BuildTranscriptReadablePredicate(dialect, alias = null) {
   const nsp = (name) => col(dialect, 'nsp', name);
 
   const ownerBranch = `${t('OwnerUserID')} = '{{UserID}}'`;
-  const participantBranch =
-    `(${t('VisibilityScope')} IN (${strLit(dialect, 'Participants')}, ${strLit(dialect, 'Shared')}) AND ` +
-    `${t('ID')} IN (SELECT ${ns('TranscriptID')} FROM ${tbl(dialect, 'NotetakerSession', 'ns')} ` +
+  const pairExpr = (idExpr, ownerExpr) =>
+    dialect === 'postgresql'
+      ? `CONCAT(CAST(${idExpr} AS TEXT), '|', CAST(${ownerExpr} AS TEXT))`
+      : `CONCAT(CAST(${idExpr} AS NVARCHAR(36)), N'|', CAST(${ownerExpr} AS NVARCHAR(36)))`;
+  const participantSubqueryCore =
+    `FROM ${tbl(dialect, 'NotetakerSession', 'ns')} ` +
     `INNER JOIN ${tbl(dialect, 'NotetakerSessionParticipant', 'nsp')} ON ${nsp('NotetakerSessionID')} = ${ns('ID')} ` +
-    `WHERE ${ns('TranscriptID')} IS NOT NULL AND ${nsp('UserID')} = '{{UserID}}' AND ${nsp('CanRead')} = ${boolTrue(dialect)}))`;
+    `WHERE ${ns('TranscriptID')} IS NOT NULL ` +
+    `AND ${nsp('UserID')} = '{{UserID}}' AND ${nsp('CanRead')} = ${boolTrue(dialect)}`;
+  const participantMatch = alias
+    ? `EXISTS (SELECT 1 ${participantSubqueryCore} AND ${ns('TranscriptID')} = ${t('ID')} AND ${ns('OwnerUserID')} = ${t('OwnerUserID')})`
+    : `(${t('ID')} IN (SELECT ${ns('TranscriptID')} ${participantSubqueryCore}) ` +
+      `AND ${pairExpr(t('ID'), t('OwnerUserID'))} IN (SELECT ${pairExpr(ns('TranscriptID'), ns('OwnerUserID'))} ${participantSubqueryCore}))`;
+  const participantBranch =
+    `(${t('VisibilityScope')} IN (${strLit(dialect, 'Participants')}, ${strLit(dialect, 'Shared')}) AND ${participantMatch})`;
   const shareBranch =
     `(${t('VisibilityScope')} = ${strLit(dialect, 'Shared')} AND ` +
     `${resourcePermissionShareIn(dialect, TRANSCRIPT_RESOURCE_TYPE_ID, t('ID'))})`;
@@ -230,9 +242,9 @@ export function GenerateTranscriptNotetakerRlsFilters() {
     makeFilter(
       'CCE85047-1119-416F-B217-12A20EF6B5D4',
       'UI: Notetaker Sessions - Owner Writable Rows',
-      'Restricts creating, updating, and deleting MJ: Notetaker Sessions rows to OwnerUserID = current user.',
-      `[OwnerUserID] = '{{UserID}}'`,
-      `"OwnerUserID" = '{{UserID}}'`
+      'Restricts creating, updating, and deleting MJ: Notetaker Sessions rows to OwnerUserID = current user and requires any linked TranscriptID to be NULL or owned by the current user.',
+      `([OwnerUserID] = '{{UserID}}' AND ([TranscriptID] IS NULL OR [TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE [t].[OwnerUserID] = '{{UserID}}')))`,
+      `("OwnerUserID" = '{{UserID}}' AND ("TranscriptID" IS NULL OR "TranscriptID" IN (SELECT t."ID" FROM "__mj"."Transcript" t WHERE t."OwnerUserID" = '{{UserID}}')))`
     ),
     makeFilter(
       'AA62E0B0-43A4-47A6-B596-567B60B0EC03',

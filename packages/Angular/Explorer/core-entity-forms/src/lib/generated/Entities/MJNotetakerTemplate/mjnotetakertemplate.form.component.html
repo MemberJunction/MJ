@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Details Section -->
+    <!-- Template Details Section -->
     <mj-collapsible-panel
-        SectionKey="details"
-        SectionName="Details"
-        Icon="fa-solid fa-align-left"
+        SectionKey="templateDetails"
+        SectionName="Template Details"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -33,6 +33,16 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Template Configuration Section -->
+    <mj-collapsible-panel
+        SectionKey="templateConfiguration"
+        SectionName="Template Configuration"
+        Icon="fa-solid fa-sliders"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -44,7 +54,7 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="OwnerUserID"
+            FieldName="NotetakerTypeID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -53,12 +63,48 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="NotetakerTypeID"
+            FieldName="IsDefault"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="IsActive"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Ownership and Access Section -->
+    <mj-collapsible-panel
+        SectionKey="ownershipAndAccess"
+        SectionName="Ownership and Access"
+        Icon="fa-solid fa-user-shield"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="OwnerUserID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Template Structure and AI Section -->
+    <mj-collapsible-panel
+        SectionKey="templateStructureAndAI"
+        SectionName="Template Structure and AI"
+        Icon="fa-solid fa-code"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -83,22 +129,16 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="IsDefault"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="IsActive"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- System Metadata Section -->
+    <mj-collapsible-panel
+        SectionKey="systemMetadata"
+        SectionName="System Metadata"
+        Icon="fa-solid fa-gear"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -128,7 +168,7 @@
     <mj-collapsible-panel
         SectionKey="mJNotetakerNotes"
         SectionName="Notetaker Notes"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-file-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -153,7 +193,7 @@
     <mj-collapsible-panel
         SectionKey="mJNotetakerSessions"
         SectionName="Notetaker Sessions"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-microphone-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

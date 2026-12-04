@@ -104,6 +104,7 @@ CREATE TABLE [${flyway:defaultSchema}].[TranscriptionRun] (
     [ConfigurationJSON] NVARCHAR(MAX) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     CONSTRAINT [PK_TranscriptionRun] PRIMARY KEY CLUSTERED ([ID]),
     CONSTRAINT [UQ_TranscriptionRun_Transcript_RunNumber] UNIQUE ([TranscriptID], [RunNumber]),
+    CONSTRAINT [UQ_TranscriptionRun_ID_TranscriptID] UNIQUE ([ID], [TranscriptID]),
     CONSTRAINT [FK_TranscriptionRun_Transcript]
         FOREIGN KEY ([TranscriptID]) REFERENCES [${flyway:defaultSchema}].[Transcript]([ID]),
     CONSTRAINT [FK_TranscriptionRun_AIModel]
@@ -127,7 +128,7 @@ GO
 
 ALTER TABLE [${flyway:defaultSchema}].[Transcript]
 ADD CONSTRAINT [FK_Transcript_ActiveTranscriptionRun]
-    FOREIGN KEY ([ActiveTranscriptionRunID]) REFERENCES [${flyway:defaultSchema}].[TranscriptionRun]([ID]);
+    FOREIGN KEY ([ActiveTranscriptionRunID], [ID]) REFERENCES [${flyway:defaultSchema}].[TranscriptionRun]([ID], [TranscriptID]);
 GO
 
 -- -----------------------------------------------------------------------------
@@ -158,7 +159,7 @@ CREATE TABLE [${flyway:defaultSchema}].[TranscriptSegment] (
     CONSTRAINT [FK_TranscriptSegment_Transcript]
         FOREIGN KEY ([TranscriptID]) REFERENCES [${flyway:defaultSchema}].[Transcript]([ID]),
     CONSTRAINT [FK_TranscriptSegment_TranscriptionRun]
-        FOREIGN KEY ([TranscriptionRunID]) REFERENCES [${flyway:defaultSchema}].[TranscriptionRun]([ID]),
+        FOREIGN KEY ([TranscriptionRunID], [TranscriptID]) REFERENCES [${flyway:defaultSchema}].[TranscriptionRun]([ID], [TranscriptID]),
     CONSTRAINT [FK_TranscriptSegment_SpeakerUser]
         FOREIGN KEY ([SpeakerUserID]) REFERENCES [${flyway:defaultSchema}].[User]([ID]),
     CONSTRAINT [FK_TranscriptSegment_SpeakerEntity]
@@ -322,6 +323,11 @@ CREATE TABLE [${flyway:defaultSchema}].[NotetakerSession] (
 );
 GO
 
+CREATE UNIQUE NONCLUSTERED INDEX [UX_NotetakerSession_TranscriptID]
+    ON [${flyway:defaultSchema}].[NotetakerSession] ([TranscriptID])
+    WHERE [TranscriptID] IS NOT NULL;
+GO
+
 CREATE NONCLUSTERED INDEX [IDX_NotetakerSession_OwnerUserID_Status]
     ON [${flyway:defaultSchema}].[NotetakerSession] ([OwnerUserID], [Status]);
 GO
@@ -370,6 +376,11 @@ CREATE TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] (
 );
 GO
 
+CREATE UNIQUE NONCLUSTERED INDEX [UX_NotetakerSessionParticipant_Session_User]
+    ON [${flyway:defaultSchema}].[NotetakerSessionParticipant] ([NotetakerSessionID], [UserID])
+    WHERE [UserID] IS NOT NULL;
+GO
+
 CREATE NONCLUSTERED INDEX [IDX_NotetakerSessionParticipant_Session_User_CanRead]
     ON [${flyway:defaultSchema}].[NotetakerSessionParticipant] ([NotetakerSessionID], [UserID], [CanRead]);
 GO
@@ -406,7 +417,9 @@ CREATE TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] (
     CONSTRAINT [CK_NotetakerRecordingShard_Indices]
         CHECK ([ShardIndex] >= 0 AND [StartSample] >= 0 AND [SampleCount] >= 0),
     CONSTRAINT [CK_NotetakerRecordingShard_Bytes]
-        CHECK ([Bytes] > 0 AND [Bytes] <= 2097152)
+        CHECK ([Bytes] > 0 AND [Bytes] <= 2097152),
+    CONSTRAINT [CK_NotetakerRecordingShard_DataLength]
+        CHECK (DATALENGTH([Data]) = [Bytes])
 );
 GO
 
@@ -630,7 +643,7 @@ GO
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Summary of when to use this note template. Written by metadata seed, administrator, or owning user.', @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = 'NotetakerTemplate', @level2type = N'COLUMN', @level2name = 'Description';
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). Written by metadata seed, administrator, or owning user.', @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = 'NotetakerTemplate', @level2type = N'COLUMN', @level2name = 'Scope';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). System and Organization templates are readable by all UI users and may only be created, modified, or deleted by System / authorized administrators; UI role writes are restricted by RLS to Personal templates owned by the caller.', @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = 'NotetakerTemplate', @level2type = N'COLUMN', @level2name = 'Scope';
 GO
 
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Owning MJ user for Personal templates; NULL for System or Organization templates. Written by the system from creating user context for Personal templates.', @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = 'NotetakerTemplate', @level2type = N'COLUMN', @level2name = 'OwnerUserID';
@@ -1434,7 +1447,7 @@ GO
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '794c3062-a55d-4a00-b4d8-e9ce3e34a8e1',
+         '639299cb-831a-4673-8f6e-7366f6986acd',
          'MJ: Transcripts',
          'Transcripts',
          'Source-agnostic normalized transcript header shared across Notetaker sessions, telephony calls, LiveKit rooms, agent sessions, external conferencing imports, and file uploads.',
@@ -1460,33 +1473,33 @@ GO
 /* SQL generated to add entity MJ: Transcripts to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '794c3062-a55d-4a00-b4d8-e9ce3e34a8e1', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '639299cb-831a-4673-8f6e-7366f6986acd', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Transcripts for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcripts for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcripts for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('794c3062-a55d-4a00-b4d8-e9ce3e34a8e1' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('639299cb-831a-4673-8f6e-7366f6986acd' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Transcription Runs */
@@ -1515,7 +1528,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '603a95cb-2ff5-4179-bb54-5fcbc966882e',
+         '9e7091ce-d7d8-45a3-a9f4-25ef63e914a4',
          'MJ: Transcription Runs',
          'Transcription Runs',
          'Records each speech-to-text, speaker diarization, relabeling, or import pass produced for a Transcript.',
@@ -1541,33 +1554,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Transcription Runs to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '603a95cb-2ff5-4179-bb54-5fcbc966882e', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '9e7091ce-d7d8-45a3-a9f4-25ef63e914a4', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Transcription Runs for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcription Runs for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcription Runs for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('603a95cb-2ff5-4179-bb54-5fcbc966882e' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9e7091ce-d7d8-45a3-a9f4-25ef63e914a4' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Transcript Segments */
@@ -1596,7 +1609,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '7532f81d-fd61-4a7b-9039-fcc6900287a7',
+         '669f9ac2-2a15-4ee0-8012-3709cd861b7c',
          'MJ: Transcript Segments',
          'Transcript Segments',
          'First-class queryable speaker-diarized utterance belonging to a Transcript and TranscriptionRun. High-write table (TrackRecordChanges=0, AllowCaching=0); never deleted or renumbered on re-transcription so citations remain resolvable.',
@@ -1622,33 +1635,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Transcript Segments to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '7532f81d-fd61-4a7b-9039-fcc6900287a7', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '669f9ac2-2a15-4ee0-8012-3709cd861b7c', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Transcript Segments for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcript Segments for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Transcript Segments for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('7532f81d-fd61-4a7b-9039-fcc6900287a7' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('669f9ac2-2a15-4ee0-8012-3709cd861b7c' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Types */
@@ -1677,7 +1690,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         'cedae8cc-6933-4111-b50f-ea1a29240a09',
+         '278b09e9-18a2-4d7d-99a6-a5d2f2209452',
          'MJ: Notetaker Types',
          'Notetaker Types',
          'Registry of pluggable BaseNotetaker driver implementations (MJ Core StandardNotetaker and OpenApp domain subclasses).',
@@ -1703,33 +1716,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Types to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'cedae8cc-6933-4111-b50f-ea1a29240a09', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '278b09e9-18a2-4d7d-99a6-a5d2f2209452', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Types for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Types for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Types for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('cedae8cc-6933-4111-b50f-ea1a29240a09' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('278b09e9-18a2-4d7d-99a6-a5d2f2209452' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Templates */
@@ -1758,7 +1771,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '3e8f0511-b777-491b-8f20-b4f7ddd9c2f0',
+         '838842b0-ba47-4a3a-ad61-502f795a7d63',
          'MJ: Notetaker Templates',
          'Notetaker Templates',
          'System, Organization, or Personal structured note templates guiding scratchpad layout and AI enhancement.',
@@ -1784,33 +1797,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Templates to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '3e8f0511-b777-491b-8f20-b4f7ddd9c2f0', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '838842b0-ba47-4a3a-ad61-502f795a7d63', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Templates for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Templates for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Templates for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3e8f0511-b777-491b-8f20-b4f7ddd9c2f0' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('838842b0-ba47-4a3a-ad61-502f795a7d63' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Sessions */
@@ -1839,7 +1852,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         'f89b45d0-adf1-4168-b60f-d62d62b94822',
+         'e50c590a-4fa8-4697-9c21-bd6c3a37f7dc',
          'MJ: Notetaker Sessions',
          'Notetaker Sessions',
          'Human-owned live capture and scratchpad session with DB-CHECK-enforced mandatory disclosure, retention lifecycle, and native RLS visibility.',
@@ -1865,33 +1878,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Sessions to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'f89b45d0-adf1-4168-b60f-d62d62b94822', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'e50c590a-4fa8-4697-9c21-bd6c3a37f7dc', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Sessions for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f89b45d0-adf1-4168-b60f-d62d62b94822' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('e50c590a-4fa8-4697-9c21-bd6c3a37f7dc' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Session Participants */
@@ -1920,7 +1933,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '3f0d6ce5-ac53-4bba-874a-3161b480cd97',
+         'b6c212b2-332c-4d3a-8341-7d0bfb100b3e',
          'MJ: Notetaker Session Participants',
          'Notetaker Session Participants',
          'Tracks session attendees, speaker-key mappings, and explicit CanRead sharing grants evaluated directly by native DB RLS.',
@@ -1946,33 +1959,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Session Participants to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '3f0d6ce5-ac53-4bba-874a-3161b480cd97', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'b6c212b2-332c-4d3a-8341-7d0bfb100b3e', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Session Participants for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Session Participants for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Session Participants for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('3f0d6ce5-ac53-4bba-874a-3161b480cd97' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('b6c212b2-332c-4d3a-8341-7d0bfb100b3e' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Recording Shards */
@@ -2001,7 +2014,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '5f17a4de-0a05-459b-81e5-0926ece8da1a',
+         'dcdccde0-2397-40a5-b610-38fc3e12ea6a',
          'MJ: Notetaker Recording Shards',
          'Notetaker Recording Shards',
          'Ephemeral dual-track MJOPUS1 audio shard staging table (max 2 MiB per shard, zero UI grants, TrackRecordChanges=0, AllowCaching=0). Purged immediately after transcription under default retention or after FailedShardRetentionUntil on failure.',
@@ -2027,33 +2040,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Recording Shards to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '5f17a4de-0a05-459b-81e5-0926ece8da1a', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'dcdccde0-2397-40a5-b610-38fc3e12ea6a', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Recording Shards for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Recording Shards for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Recording Shards for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('5f17a4de-0a05-459b-81e5-0926ece8da1a' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('dcdccde0-2397-40a5-b610-38fc3e12ea6a' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Notetaker Notes */
@@ -2082,7 +2095,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         'bb2d871a-6a6b-4a45-a591-459f25ce1d78',
+         '47805f46-7ec5-47b6-84e0-1696f4f3f0a6',
          'MJ: Notetaker Notes',
          'Notetaker Notes',
          '1:N AI-enhanced structured notes generated for a NotetakerSession with positional segment citations and optional published MJ Doc Artifact.',
@@ -2108,98 +2121,34 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Notetaker Notes to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'bb2d871a-6a6b-4a45-a591-459f25ce1d78', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '47805f46-7ec5-47b6-84e0-1696f4f3f0a6', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Notetaker Notes for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Notes for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Notetaker Notes for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('bb2d871a-6a6b-4a45-a591-459f25ce1d78' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('47805f46-7ec5-47b6-84e0-1696f4f3f0a6' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-UPDATE [${flyway:defaultSchema}].[NotetakerRecordingShard] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD CONSTRAINT [DF___mj_NotetakerRecordingShard___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-UPDATE [${flyway:defaultSchema}].[NotetakerRecordingShard] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD CONSTRAINT [DF___mj_NotetakerRecordingShard___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-UPDATE [${flyway:defaultSchema}].[NotetakerSessionParticipant] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD CONSTRAINT [DF___mj_NotetakerSessionParticipant___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-UPDATE [${flyway:defaultSchema}].[NotetakerSessionParticipant] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD CONSTRAINT [DF___mj_NotetakerSessionParticipant___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
-GO
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerNote */
 ALTER TABLE [${flyway:defaultSchema}].[NotetakerNote] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
@@ -2265,6 +2214,70 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[TranscriptionRun] ADD CONSTRAINT [DF___mj_TranscriptionRun___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+UPDATE [${flyway:defaultSchema}].[TranscriptSegment] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD CONSTRAINT [DF___mj_TranscriptSegment___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+UPDATE [${flyway:defaultSchema}].[TranscriptSegment] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
+ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD CONSTRAINT [DF___mj_TranscriptSegment___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+UPDATE [${flyway:defaultSchema}].[NotetakerRecordingShard] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD CONSTRAINT [DF___mj_NotetakerRecordingShard___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+UPDATE [${flyway:defaultSchema}].[NotetakerRecordingShard] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerRecordingShard */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerRecordingShard] ADD CONSTRAINT [DF___mj_NotetakerRecordingShard___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerTemplate */
 ALTER TABLE [${flyway:defaultSchema}].[NotetakerTemplate] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
@@ -2295,38 +2308,6 @@ GO
 
 /* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerTemplate */
 ALTER TABLE [${flyway:defaultSchema}].[NotetakerTemplate] ADD CONSTRAINT [DF___mj_NotetakerTemplate___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.Transcript */
@@ -2361,6 +2342,38 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[Transcript] ADD CONSTRAINT [DF___mj_Transcript___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+UPDATE [${flyway:defaultSchema}].[NotetakerSessionParticipant] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD CONSTRAINT [DF___mj_NotetakerSessionParticipant___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+UPDATE [${flyway:defaultSchema}].[NotetakerSessionParticipant] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSessionParticipant */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSessionParticipant] ADD CONSTRAINT [DF___mj_NotetakerSessionParticipant___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerType */
 ALTER TABLE [${flyway:defaultSchema}].[NotetakerType] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
@@ -2393,41 +2406,41 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[NotetakerType] ADD CONSTRAINT [DF___mj_NotetakerType___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-UPDATE [${flyway:defaultSchema}].[TranscriptSegment] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD CONSTRAINT [DF___mj_TranscriptSegment___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-UPDATE [${flyway:defaultSchema}].[TranscriptSegment] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.TranscriptSegment */
-ALTER TABLE [${flyway:defaultSchema}].[TranscriptSegment] ADD CONSTRAINT [DF___mj_TranscriptSegment___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
+ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
 /* SQL text to insert 144 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '492cbecb-374b-4460-ba82-02a75fff5c96' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9161ed20-6435-4777-9adf-345b65518a6a' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2460,9 +2473,9 @@ GO
          )
          VALUES
          (
-            '492cbecb-374b-4460-ba82-02a75fff5c96',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
+            '9161ed20-6435-4777-9adf-345b65518a6a',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'ID',
             'ID',
             NULL,
@@ -2490,7 +2503,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fcdf0a90-86e7-4209-bf5f-12f1dc75c420' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'NotetakerSessionID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '59f9d0c1-1d21-4d3e-ab0b-f7b3a5051c6a' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'NotetakerSessionID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2523,828 +2536,9 @@ GO
          )
          VALUES
          (
-            'fcdf0a90-86e7-4209-bf5f-12f1dc75c420',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'NotetakerSessionID',
-            'Notetaker Session ID',
-            'Parent NotetakerSession (must be disclosed and past Preparing status before shards are accepted by MJNotetakerRecordingShardEntityServer). Written by the system capture ingestion endpoint.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0c83d3e5-b2c4-4142-8de8-da7c9cd55bae' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'AudioChannel')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '0c83d3e5-b2c4-4142-8de8-da7c9cd55bae',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'AudioChannel',
-            'Audio Channel',
-            'Captured audio track (Mic for local owner, System for OS loopback, or Mixed). Written by the system capture ingestion endpoint.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Mixed',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '695c4f19-bb82-4442-a837-1358a821192f' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'ShardIndex')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '695c4f19-bb82-4442-a837-1358a821192f',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'ShardIndex',
-            'Shard Index',
-            'Zero-based monotonic shard sequence number unique per (NotetakerSessionID, AudioChannel). Written by the system capture ingestion endpoint.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4af29369-ac3d-4cbc-a606-8b763c43ed7f' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'StartSample')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '4af29369-ac3d-4cbc-a606-8b763c43ed7f',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'StartSample',
-            'Start Sample',
-            '48 kHz sample offset where this shard starts in the stream. Written by the system capture ingestion endpoint.',
-            'bigint',
-            8,
-            19,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7d94029b-1d14-408f-887e-c82ef2d5a269' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'SampleCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7d94029b-1d14-408f-887e-c82ef2d5a269',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'SampleCount',
-            'Sample Count',
-            'Number of 48 kHz audio samples contained in this shard. Written by the system capture ingestion endpoint.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '93b553a8-0672-4514-8f20-6177b4991866' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'Bytes')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '93b553a8-0672-4514-8f20-6177b4991866',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'Bytes',
-            'Bytes',
-            'Payload byte length of Data (enforced > 0 and <= 2,097,152 bytes / 2 MiB by DB CHECK and server entity subclass). Computed and written by the system ingestion endpoint from Data length.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8d762e45-df17-4084-99fe-9f3cd2a5d394' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'Sha256')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8d762e45-df17-4084-99fe-9f3cd2a5d394',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'Sha256',
-            'Sha 256',
-            'Lowercase hex SHA-256 digest of Data for idempotent retry vs conflict detection. Computed and written by the system ingestion endpoint.',
-            'nvarchar',
-            128,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bf7e58e8-5e12-4784-8ee1-12a37ace89f6' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'Data')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'bf7e58e8-5e12-4784-8ee1-12a37ace89f6',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'Data',
-            'Data',
-            'Raw MJOPUS1 encoded audio shard bytes staged ephemerally until transcription completes. Written by the system capture ingestion endpoint.',
-            'varbinary',
-            -1,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'caf90d5a-5a5c-4929-948e-9fdaba5e545e' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'RecordedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'caf90d5a-5a5c-4929-948e-9fdaba5e545e',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'RecordedAt',
-            'Recorded At',
-            'Device/client UTC capture timestamp of this shard; MJNotetakerRecordingShardEntityServer verifies parent DisclosurePostedAt <= RecordedAt (covering offline mobile sync). Written by the capture surface and verified by the server.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '307b56b0-dcd6-4e59-8e73-5cd3d9837917' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = 'ReceivedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '307b56b0-dcd6-4e59-8e73-5cd3d9837917',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            'ReceivedAt',
-            'Received At',
-            'UTC timestamp when the server persisted this shard. Written by the database default / system.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'sysdatetimeoffset()',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fa4b1a13-21b8-4768-9eb5-29b9d0f2d9ad' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'fa4b1a13-21b8-4768-9eb5-29b9d0f2d9ad',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '29e224a7-10c0-4783-a338-c94057a60480' OR (EntityID = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '29e224a7-10c0-4783-a338-c94057a60480',
-            '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', -- Entity: MJ: Notetaker Recording Shards
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13200348-537a-4a32-9b2f-9e1805ac426d' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '13200348-537a-4a32-9b2f-9e1805ac426d',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13323e67-a615-42a5-9e2a-600e2d72350a' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'NotetakerSessionID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '13323e67-a615-42a5-9e2a-600e2d72350a',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
+            '59f9d0c1-1d21-4d3e-ab0b-f7b3a5051c6a',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'NotetakerSessionID',
             'Notetaker Session ID',
             'Parent NotetakerSession. Written by the system or owning user.',
@@ -3358,7 +2552,7 @@ GO
             1,
             0,
             0,
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC',
             'ID',
             0,
             0,
@@ -3372,7 +2566,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0f629d07-0493-4d10-a1ec-c0601b916f52' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'UserID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '940f813c-c7aa-4d4e-84c1-e82f78a94620' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'TemplateID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3405,765 +2599,9 @@ GO
          )
          VALUES
          (
-            '0f629d07-0493-4d10-a1ec-c0601b916f52',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'UserID',
-            'User ID',
-            'Optional MJ User corresponding to this participant (matched directly by native DB RLS when CanRead = 1). Written by the system or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ddcc80fb-4e15-4a7c-bb3a-e43dbaa59891' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'ParticipantEntityID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ddcc80fb-4e15-4a7c-bb3a-e43dbaa59891',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'ParticipantEntityID',
-            'Participant Entity ID',
-            'Optional polymorphic Entity ID (e.g. bizapps-common Person); paired with ParticipantRecordID. Written by the system or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e2381356-76f9-471c-ac66-d375702dbb83' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'ParticipantRecordID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e2381356-76f9-471c-ac66-d375702dbb83',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'ParticipantRecordID',
-            'Participant Record ID',
-            'Optional primary key string of the polymorphic participant record identified by ParticipantEntityID. Written by the system or owning user.',
-            'nvarchar',
-            900,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '12273f35-7611-4c78-8365-ec248f02f351' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'DisplayName')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '12273f35-7611-4c78-8365-ec248f02f351',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'DisplayName',
-            'Display Name',
-            'Participant display name. Written by the system from calendar/invite metadata or by the owning user.',
-            'nvarchar',
-            400,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ef822150-694f-471e-842d-50b4a706894f' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'Email')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ef822150-694f-471e-842d-50b4a706894f',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'Email',
-            'Email',
-            'Optional participant email address for matching attendees to users/contacts. Written by the system or owning user.',
-            'nvarchar',
-            640,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '79937255-f286-4a14-afa2-0d996382e0d7' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'Role')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '79937255-f286-4a14-afa2-0d996382e0d7',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'Role',
-            'Role',
-            'Participant role (Owner, Organizer, Attendee, or Guest). Written by the system or owning user.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Attendee',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5e9dd4a2-0248-41a4-a0f2-36b02f0a69ac' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'MappedSpeakerKey')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '5e9dd4a2-0248-41a4-a0f2-36b02f0a69ac',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'MappedSpeakerKey',
-            'Mapped Speaker Key',
-            'SpeakerKey in TranscriptSegment mapped to this participant for speaker attribution. Written by the system or owning user.',
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2ac1799b-2b97-4024-81b7-5b24267fc80e' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'CanRead')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '2ac1799b-2b97-4024-81b7-5b24267fc80e',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'CanRead',
-            'Can Read',
-            'When 1 and parent VisibilityScope is Participants or Shared, grants native DB RLS read access to UserID. Written strictly by the parent session owner (enforced by owner-only RLS).',
-            'bit',
-            1,
-            1,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '89177f0f-3965-4ab5-a439-575390b73cc6' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '89177f0f-3965-4ab5-a439-575390b73cc6',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8b1bed85-2b31-4617-8f6a-570206b833d8' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8b1bed85-2b31-4617-8f6a-570206b833d8',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6bc285ae-0fac-4ea7-b22b-691eecd9c696' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6bc285ae-0fac-4ea7-b22b-691eecd9c696',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6c3bbc21-add3-4f96-bd4e-e68f7982fc4c' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'NotetakerSessionID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6c3bbc21-add3-4f96-bd4e-e68f7982fc4c',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
-            'NotetakerSessionID',
-            'Notetaker Session ID',
-            'Parent NotetakerSession. Written by the system or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1e48a6d5-8acb-41aa-89c1-e6e36a77f81a' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'TemplateID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '1e48a6d5-8acb-41aa-89c1-e6e36a77f81a',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '940f813c-c7aa-4d4e-84c1-e82f78a94620',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'TemplateID',
             'Template ID',
             'NotetakerTemplate used to structure this note. Written by the system or owning user.',
@@ -4177,7 +2615,7 @@ GO
             1,
             0,
             0,
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63',
             'ID',
             0,
             0,
@@ -4191,7 +2629,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b47025d7-de80-4392-9de2-199916101c0f' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'Kind')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd1cbf210-b411-48f9-81c6-3b05ea5203a6' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'Kind')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4224,9 +2662,9 @@ GO
          )
          VALUES
          (
-            'b47025d7-de80-4392-9de2-199916101c0f',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            'd1cbf210-b411-48f9-81c6-3b05ea5203a6',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'Kind',
             'Kind',
             'Note category (Enhanced, Summary, ActionItems, FollowUpEmail, or Custom). Written by the system or owning user.',
@@ -4254,7 +2692,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3319d501-68ae-4550-b909-0e55fc2efdf0' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'Title')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2cebef58-b0b1-4706-a1f8-064044fcf451' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'Title')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4287,9 +2725,9 @@ GO
          )
          VALUES
          (
-            '3319d501-68ae-4550-b909-0e55fc2efdf0',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '2cebef58-b0b1-4706-a1f8-064044fcf451',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'Title',
             'Title',
             'Human-readable note title. Written by the system enhancement pass or edited by the owning user.',
@@ -4317,7 +2755,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7aeb344e-5c09-4872-9a05-4e98ec2b4810' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'MarkdownBody')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0728916e-c3f8-4f3b-bd69-dae867b212ca' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'MarkdownBody')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4350,9 +2788,9 @@ GO
          )
          VALUES
          (
-            '7aeb344e-5c09-4872-9a05-4e98ec2b4810',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '0728916e-c3f8-4f3b-bd69-dae867b212ca',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'MarkdownBody',
             'Markdown Body',
             'Structured Markdown body of the note. Written by the system enhancement pass and editable by the owning user.',
@@ -4380,7 +2818,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2bc733de-c60a-4638-a9bb-6292a304ff3a' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'CitationsJSON')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '47a44688-9bb0-449c-addc-1d1c210aa2b4' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'CitationsJSON')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4413,9 +2851,9 @@ GO
          )
          VALUES
          (
-            '2bc733de-c60a-4638-a9bb-6292a304ff3a',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '47a44688-9bb0-449c-addc-1d1c210aa2b4',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'CitationsJSON',
             'Citations JSON',
             'JSON array of INotetakerNoteCitation positional references (TranscriptSegment IDs and offsets only; never duplicates transcript text). Written by the system enhancement pass.',
@@ -4443,7 +2881,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd8b22a58-8e0a-4da5-ba1a-ec7abe9eb9c9' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'AIPromptRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '912e9ddc-e216-42a5-bddb-491f25fa1010' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'AIPromptRunID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4476,9 +2914,9 @@ GO
          )
          VALUES
          (
-            'd8b22a58-8e0a-4da5-ba1a-ec7abe9eb9c9',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '912e9ddc-e216-42a5-bddb-491f25fa1010',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'AIPromptRunID',
             'AI Prompt Run ID',
             'Optional foreign key to MJ: AI Prompt Runs that generated this note; authoritative source for executed model, latency, tokens, and cost. Written by the system.',
@@ -4506,7 +2944,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6780a360-02bd-4315-bec8-cade1e2b6fa1' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'ArtifactID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '04f680b7-7e45-414b-a1bc-3eb00225209b' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'ArtifactID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4539,9 +2977,9 @@ GO
          )
          VALUES
          (
-            '6780a360-02bd-4315-bec8-cade1e2b6fa1',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '04f680b7-7e45-414b-a1bc-3eb00225209b',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'ArtifactID',
             'Artifact ID',
             'Optional published MJ Doc Artifact ID protected by IArtifactPermissionDelegate. Written by the system when publishing notes.',
@@ -4569,7 +3007,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c688f170-a1a8-4fe6-946a-d4ead58655a3' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'VersionNumber')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13984b6b-73a6-4018-b4db-5a8c9fc2d6d9' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'VersionNumber')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4602,9 +3040,9 @@ GO
          )
          VALUES
          (
-            'c688f170-a1a8-4fe6-946a-d4ead58655a3',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '13984b6b-73a6-4018-b4db-5a8c9fc2d6d9',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'VersionNumber',
             'Version Number',
             'Monotonic 1-based regeneration version number within the session/kind. Computed and written by the system as MAX(VersionNumber) + 1.',
@@ -4632,7 +3070,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc80a4d2-f5a9-4582-b697-724ca3b732f2' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'IsCurrent')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '991ce053-ff1b-4bb2-b163-e4461347896c' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'IsCurrent')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4665,9 +3103,9 @@ GO
          )
          VALUES
          (
-            'bc80a4d2-f5a9-4582-b697-724ca3b732f2',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '991ce053-ff1b-4bb2-b163-e4461347896c',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'IsCurrent',
             'Is Current',
             'When 1, marks the active version of this note kind for the session. Written by the system when saving a newer version.',
@@ -4695,7 +3133,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ac742d51-f48e-418b-a9c5-f84809e30105' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1ccebc06-dc6b-4c23-94f7-f396bcea0b96' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4728,9 +3166,9 @@ GO
          )
          VALUES
          (
-            'ac742d51-f48e-418b-a9c5-f84809e30105',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '1ccebc06-dc6b-4c23-94f7-f396bcea0b96',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -4758,7 +3196,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4a25b40e-3a47-468c-8808-090d99f34fa7' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd870b1c7-6a61-4eef-a7e9-81c811059bea' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4791,9 +3229,9 @@ GO
          )
          VALUES
          (
-            '4a25b40e-3a47-468c-8808-090d99f34fa7',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            'd870b1c7-6a61-4eef-a7e9-81c811059bea',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -4821,7 +3259,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd1dbcc56-e34a-4137-ad7e-994e67e7eb82' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '991170c8-1a9e-479f-8281-982a30153309' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4854,9 +3292,9 @@ GO
          )
          VALUES
          (
-            'd1dbcc56-e34a-4137-ad7e-994e67e7eb82',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '991170c8-1a9e-479f-8281-982a30153309',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'ID',
             'ID',
             NULL,
@@ -4884,7 +3322,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0eb26df-cdf1-41dd-868c-37c409dd1208' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'TranscriptID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8a6bd11f-ab0b-4557-912c-c1fd1dd57222' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'TranscriptID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4917,9 +3355,9 @@ GO
          )
          VALUES
          (
-            'f0eb26df-cdf1-41dd-868c-37c409dd1208',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '8a6bd11f-ab0b-4557-912c-c1fd1dd57222',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'TranscriptID',
             'Transcript ID',
             'Parent Transcript to which this run belongs. Written by the system when creating the run.',
@@ -4933,7 +3371,7 @@ GO
             1,
             0,
             0,
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1',
+            '639299CB-831A-4673-8F6E-7366F6986ACD',
             'ID',
             0,
             0,
@@ -4947,7 +3385,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '53b412cd-1259-4f69-94bd-1e43f9bac1ac' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'RunNumber')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '42910979-da80-44ce-a72c-675246850cc4' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'RunNumber')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4980,9 +3418,9 @@ GO
          )
          VALUES
          (
-            '53b412cd-1259-4f69-94bd-1e43f9bac1ac',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '42910979-da80-44ce-a72c-675246850cc4',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'RunNumber',
             'Run Number',
             'Monotonic 1-based pass number unique within the parent Transcript. Computed and written by the system as MAX(RunNumber) + 1 for the transcript.',
@@ -5010,7 +3448,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3ea6e4d7-060a-496d-8715-002f3505633f' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'RunKind')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '12b13fa6-b917-4806-89f7-4f99a5e8dd22' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'RunKind')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5043,9 +3481,9 @@ GO
          )
          VALUES
          (
-            '3ea6e4d7-060a-496d-8715-002f3505633f',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '12b13fa6-b917-4806-89f7-4f99a5e8dd22',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'RunKind',
             'Run Kind',
             'Purpose of this pass (Initial, Retranscription, DiarizationRelabel, or Import). Written by the system when starting the pass.',
@@ -5073,7 +3511,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '10e0dbf2-6e19-4f71-a6b3-f0e8bf1166ad' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'ExecutionLocation')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0bf6fab1-b357-4c8a-b3c5-6b4a804e6457' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'ExecutionLocation')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5106,9 +3544,9 @@ GO
          )
          VALUES
          (
-            '10e0dbf2-6e19-4f71-a6b3-f0e8bf1166ad',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '0bf6fab1-b357-4c8a-b3c5-6b4a804e6457',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'ExecutionLocation',
             'Execution Location',
             'Where transcription executed (Cloud, LocalDevice, LocalServer, or ExternalProvider). Written by the system STT runner.',
@@ -5136,7 +3574,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bacb7e1c-6c01-46f7-a748-f4f2454f59b4' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'ProviderName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'db23306f-5ec1-46c7-8657-2771f7a1d29c' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'ProviderName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5169,9 +3607,9 @@ GO
          )
          VALUES
          (
-            'bacb7e1c-6c01-46f7-a748-f4f2454f59b4',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'db23306f-5ec1-46c7-8657-2771f7a1d29c',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'ProviderName',
             'Provider Name',
             'Human-readable name of the STT engine or external conferencing provider (e.g. Whisper Local, Deepgram, Teams). Written by the system STT runner.',
@@ -5199,7 +3637,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '67790507-d8a3-4e2b-8fa7-f4fc7ef0b867' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'AIModelID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '76993e72-e5c4-4f86-87f2-08f4e8912fb4' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'AIModelID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5232,9 +3670,9 @@ GO
          )
          VALUES
          (
-            '67790507-d8a3-4e2b-8fa7-f4fc7ef0b867',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '76993e72-e5c4-4f86-87f2-08f4e8912fb4',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'AIModelID',
             'AI Model ID',
             'Optional requested STT or diarization AIModel configured for this run (used by non-prompt STT/local Whisper drivers that do not execute through an AIPromptRun; executed model, tokens, and cost for MJ AI runs live on AIPromptRunID). Written by the system or owning user request.',
@@ -5262,7 +3700,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '37e10b8f-bc60-4a39-9bc2-e77d613ad7ca' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'AIPromptRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b6f2a42d-83d1-47d2-a122-8e465d659583' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'AIPromptRunID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5295,9 +3733,9 @@ GO
          )
          VALUES
          (
-            '37e10b8f-bc60-4a39-9bc2-e77d613ad7ca',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'b6f2a42d-83d1-47d2-a122-8e465d659583',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'AIPromptRunID',
             'AI Prompt Run ID',
             'Optional foreign key to MJ: AI Prompt Runs when transcription or diarization executed via MJ AI; authoritative source for executed model, latency, tokens, and cost. Written by the system.',
@@ -5325,7 +3763,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13745fe5-a95b-42e7-8252-f890cf62afbc' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'DiarizationMethod')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '281b6caa-9363-4896-b091-5ac923b38aab' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'DiarizationMethod')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5358,9 +3796,9 @@ GO
          )
          VALUES
          (
-            '13745fe5-a95b-42e7-8252-f890cf62afbc',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '281b6caa-9363-4896-b091-5ac923b38aab',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'DiarizationMethod',
             'Diarization Method',
             'Speaker attribution strategy used for this pass (DualTrack, CloudDiarization, LocalDiarization, ProviderLabels, SingleSpeaker, or None). Written by the system.',
@@ -5388,7 +3826,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0531fc77-8a98-42d2-8be6-4c2b41494f55' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'Status')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '324b7784-15c8-4012-b03c-066802ff587a' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'Status')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5421,9 +3859,9 @@ GO
          )
          VALUES
          (
-            '0531fc77-8a98-42d2-8be6-4c2b41494f55',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '324b7784-15c8-4012-b03c-066802ff587a',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'Status',
             'Status',
             'Lifecycle state of this pass (Pending, Running, Completed, Failed, or Superseded). Written by the system.',
@@ -5451,7 +3889,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f5c90044-3fec-45e7-a3fa-383ca66dc872' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'StartedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd321de3d-decc-4509-a968-9308ff22ccbc' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'StartedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5484,9 +3922,9 @@ GO
          )
          VALUES
          (
-            'f5c90044-3fec-45e7-a3fa-383ca66dc872',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'd321de3d-decc-4509-a968-9308ff22ccbc',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'StartedAt',
             'Started At',
             'UTC timestamp when this transcription pass began executing. Written by the system.',
@@ -5514,7 +3952,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6199188b-aa03-4b77-9673-70a15a50231b' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'CompletedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '10f2b8c3-153a-4cee-a57f-f98221421d1c' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'CompletedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5547,9 +3985,9 @@ GO
          )
          VALUES
          (
-            '6199188b-aa03-4b77-9673-70a15a50231b',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '10f2b8c3-153a-4cee-a57f-f98221421d1c',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'CompletedAt',
             'Completed At',
             'UTC timestamp when this transcription pass finished (Completed or Failed). Written by the system.',
@@ -5577,7 +4015,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1fe71c47-b03a-4c16-93ad-91ebae2387b2' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'SegmentCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '67e5c7ef-6a11-41cf-984a-011081884643' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'SegmentCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5610,9 +4048,9 @@ GO
          )
          VALUES
          (
-            '1fe71c47-b03a-4c16-93ad-91ebae2387b2',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '67e5c7ef-6a11-41cf-984a-011081884643',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'SegmentCount',
             'Segment Count',
             'Count of TranscriptSegment rows produced by this run. Computed by the system from TranscriptSegment rows with this TranscriptionRunID; never set by hand.',
@@ -5640,7 +4078,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3c9ac1ef-4036-4923-9176-df60106cd438' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'ErrorMessage')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e02b64ef-5618-4148-87b4-ee8ba8c012bb' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'ErrorMessage')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5673,9 +4111,9 @@ GO
          )
          VALUES
          (
-            '3c9ac1ef-4036-4923-9176-df60106cd438',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'e02b64ef-5618-4148-87b4-ee8ba8c012bb',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'ErrorMessage',
             'Error Message',
             'Diagnostic error summary if this pass failed. Written by the system.',
@@ -5703,7 +4141,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f8ebcb73-fba7-42dd-a3cc-4f4dfe8ae9fd' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'ConfigurationJSON')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2a6eb7e9-6701-4a89-879d-30bb4f60d5fa' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'ConfigurationJSON')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5736,9 +4174,9 @@ GO
          )
          VALUES
          (
-            'f8ebcb73-fba7-42dd-a3cc-4f4dfe8ae9fd',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            '2a6eb7e9-6701-4a89-879d-30bb4f60d5fa',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'ConfigurationJSON',
             'Configuration JSON',
             'Requested non-secret run configuration conforming to ITranscriptionRunConfiguration (diarize flag, speakerCountHint, languageHint). Written by the system when starting the run.',
@@ -5766,7 +4204,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e88cc5dc-4843-47c5-b2d3-0cd8dbb708d7' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a7193c1c-54ec-4a9c-bf92-7ec24a301f4f' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5799,9 +4237,9 @@ GO
          )
          VALUES
          (
-            'e88cc5dc-4843-47c5-b2d3-0cd8dbb708d7',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'a7193c1c-54ec-4a9c-bf92-7ec24a301f4f',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -5829,7 +4267,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7cf218a1-c3ff-4465-b027-332eebd4c373' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a032498a-5bfe-485a-a629-cfb2272207ae' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5862,9 +4300,9 @@ GO
          )
          VALUES
          (
-            '7cf218a1-c3ff-4465-b027-332eebd4c373',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'a032498a-5bfe-485a-a629-cfb2272207ae',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -5892,7 +4330,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a0aadcf5-4d07-4269-ae68-6edfda2b7e1b' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '635947da-7865-4b9b-bb9c-68bc04c7528d' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5925,9 +4363,9 @@ GO
          )
          VALUES
          (
-            'a0aadcf5-4d07-4269-ae68-6edfda2b7e1b',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
+            '635947da-7865-4b9b-bb9c-68bc04c7528d',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'ID',
             'ID',
             NULL,
@@ -5955,7 +4393,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '87a54adb-acb5-4870-b109-0f82d38a80ea' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'Name')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '80337478-d12f-48e2-980a-70e59acf2e49' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'TranscriptID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5988,4482 +4426,9 @@ GO
          )
          VALUES
          (
-            '87a54adb-acb5-4870-b109-0f82d38a80ea',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'Name',
-            'Name',
-            'Display name of the note template. Written by metadata seed, administrator (System/Organization), or owning user (Personal).',
-            'nvarchar',
-            400,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            1,
-            1,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b33c269b-b066-47ef-aa80-0f5d5cbd5647' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'Description')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'b33c269b-b066-47ef-aa80-0f5d5cbd5647',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'Description',
-            'Description',
-            'Summary of when to use this note template. Written by metadata seed, administrator, or owning user.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0d69631-b86e-40fe-bef5-49b9ca6c3d23' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'Scope')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f0d69631-b86e-40fe-bef5-49b9ca6c3d23',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'Scope',
-            'Scope',
-            'Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). Written by metadata seed, administrator, or owning user.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Personal',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '71b4ae38-104b-47fa-8eac-c39800a0b78d' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'OwnerUserID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '71b4ae38-104b-47fa-8eac-c39800a0b78d',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'OwnerUserID',
-            'Owner User ID',
-            'Owning MJ user for Personal templates; NULL for System or Organization templates. Written by the system from creating user context for Personal templates.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e8e07335-7a2f-4bba-9106-01333eeb5922' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'NotetakerTypeID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e8e07335-7a2f-4bba-9106-01333eeb5922',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'NotetakerTypeID',
-            'Notetaker Type ID',
-            'Optional NotetakerType this template is specialized for; NULL applies across all types. Written by metadata seed, administrator, or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3f0e3171-a8c1-42d0-b01f-9ba5a5473bee' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'SectionsJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3f0e3171-a8c1-42d0-b01f-9ba5a5473bee',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'SectionsJSON',
-            'Sections JSON',
-            'JSON array of INotetakerTemplateSection blueprints defining note headings and enhancement instructions. Written by metadata seed, administrator, or owning user.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7cbc158b-f80b-444a-b85b-fb782b658377' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'ScratchpadPlaceholderMarkdown')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7cbc158b-f80b-444a-b85b-fb782b658377',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'ScratchpadPlaceholderMarkdown',
-            'Scratchpad Placeholder Markdown',
-            'Starter Markdown outline prefilled into the live scratchpad when a session uses this template. Written by metadata seed, administrator, or owning user.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '92fa0532-02bc-4f53-b0f3-6fe6df6dd50e' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'PromptInstructions')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '92fa0532-02bc-4f53-b0f3-6fe6df6dd50e',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'PromptInstructions',
-            'Prompt Instructions',
-            'Additional prompt guidance appended during AI note enhancement. Written by metadata seed, administrator, or owning user.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2e49691d-9586-4884-84ce-7afd0e75a8ab' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'IsDefault')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '2e49691d-9586-4884-84ce-7afd0e75a8ab',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'IsDefault',
-            'Is Default',
-            'When 1, marks the default template within its scope/type. Written by metadata seed, administrator, or owning user.',
-            'bit',
-            1,
-            1,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3ec8f22d-5825-4e93-a6d8-723667e83e40' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'IsActive')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3ec8f22d-5825-4e93-a6d8-723667e83e40',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'IsActive',
-            'Is Active',
-            'When 1, this template is available for selection in new sessions. Written by metadata seed, administrator, or owning user.',
-            'bit',
-            1,
-            1,
-            0,
-            0,
-            '(1)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cacbc6af-4f29-433e-bff1-4971bfe0cc08' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cacbc6af-4f29-433e-bff1-4971bfe0cc08',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f27cf904-fc8d-459b-9b2d-e518a1c5ecce' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f27cf904-fc8d-459b-9b2d-e518a1c5ecce',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd87470d5-ee0c-499c-9593-3c09a72e6484' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'd87470d5-ee0c-499c-9593-3c09a72e6484',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8af09a81-7538-4a7e-a62a-c1a85176291f' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'Title')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8af09a81-7538-4a7e-a62a-c1a85176291f',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'Title',
-            'Title',
-            'Title of the session. Written by the owning user or initialized by the system from the linked CalendarEventLink or host record.',
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a91e1382-0b45-4b7e-a341-9bf157acd232' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'OwnerUserID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a91e1382-0b45-4b7e-a341-9bf157acd232',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'OwnerUserID',
-            'Owner User ID',
-            'Owning MJ user who captured and controls this session. Written by the system from the creating user context.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1d5f7d42-ebe4-44c6-8f9f-68527a622ff1' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'NotetakerTypeID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '1d5f7d42-ebe4-44c6-8f9f-68527a622ff1',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'NotetakerTypeID',
-            'Notetaker Type ID',
-            'Pluggable NotetakerType driver governing enhancement and domain hooks. Written by the owning user or system at session start.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6b4a8192-45f2-443a-8c6d-f1ee15d6db70' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'TemplateID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6b4a8192-45f2-443a-8c6d-f1ee15d6db70',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'TemplateID',
-            'Template ID',
-            'Optional NotetakerTemplate selected for scratchpad layout and AI enhancement. Written by the owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '883fc8c1-7682-4860-919e-17dd8aa90b3f' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'CaptureSurface')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '883fc8c1-7682-4860-919e-17dd8aa90b3f',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'CaptureSurface',
-            'Capture Surface',
-            'Originating client surface (Desktop, Mobile, Web, Server, or Import). Written by the system/client at session creation.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Desktop',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '22181581-bfae-4a82-bf4d-ca50075af5c0' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'Status')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '22181581-bfae-4a82-bf4d-ca50075af5c0',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'Status',
-            'Status',
-            'Lifecycle state (Preparing, Recording, Paused, Transcribing, Enhancing, Completed, Failed, or Cancelled). Written by the system capture/enhancement pipeline; DB CHECK blocks leaving Preparing without disclosure.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Preparing',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '276f085c-d07a-421f-871c-2e3c57ca3e56' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'HostEntityID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '276f085c-d07a-421f-871c-2e3c57ca3e56',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'HostEntityID',
-            'Host Entity ID',
-            'Optional polymorphic Entity ID of the host domain record (e.g. Tasks Meeting); paired with HostRecordID. Written by the system or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ef6f4fc2-4801-4f0e-bfdf-104afabe2aab' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'HostRecordID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ef6f4fc2-4801-4f0e-bfdf-104afabe2aab',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'HostRecordID',
-            'Host Record ID',
-            'Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user.',
-            'nvarchar',
-            900,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ecf0470f-d969-4504-8ad7-374eca9caf35' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'CalendarEventLinkID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ecf0470f-d969-4504-8ad7-374eca9caf35',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'CalendarEventLinkID',
-            'Calendar Event Link ID',
-            'Optional CalendarEventLink associating this session with a scheduled calendar event. Written by the system or owning user.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a2e4c812-abd9-4595-a078-23bf4dc2db43' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'TranscriptID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a2e4c812-abd9-4595-a078-23bf4dc2db43',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'TranscriptID',
-            'Transcript ID',
-            'Normalized Transcript produced by or attached to this session. Written by the system.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '56a44fbd-fc98-4f64-9fc3-a6503e6aa39c' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ScratchpadMarkdown')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '56a44fbd-fc98-4f64-9fc3-a6503e6aa39c',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ScratchpadMarkdown',
-            'Scratchpad Markdown',
-            'Human-authored live scratchpad Markdown. Written strictly by the owning user; immutable to AI enhancement passes.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '351462ab-283e-41da-8da3-1af33a37d46d' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ScratchpadAnchorsJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '351462ab-283e-41da-8da3-1af33a37d46d',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ScratchpadAnchorsJSON',
-            'Scratchpad Anchors JSON',
-            'JSON array of INotetakerScratchpadAnchor timestamp anchors binding scratchpad lines to recording offsets. Written by the client scratchpad UI and enriched with transcriptSegmentId by the system.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a0804207-6ea3-468e-ae75-773fb248c3ac' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'DisclosureMethod')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a0804207-6ea3-468e-ae75-773fb248c3ac',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'DisclosureMethod',
-            'Disclosure Method',
-            'Honest disclosure method recorded before capture begins (Posted To Meeting, Calendar Invite Notice, In-Person Written Notice, Spoken Notice Confirmed By Owner, or Automated Call Announcement). Written by the system upon confirmed user/meeting disclosure.',
-            'nvarchar',
-            80,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '64ee232d-514a-4263-9641-b4cc3c61644c' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'DisclosureNoticeText')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '64ee232d-514a-4263-9641-b4cc3c61644c',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'DisclosureNoticeText',
-            'Disclosure Notice Text',
-            'Exact disclosure notice text posted or confirmed before recording began. Written by the system upon disclosure confirmation.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ff2d8779-2514-4d6d-bc32-37e51677542f' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'DisclosurePostedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ff2d8779-2514-4d6d-bc32-37e51677542f',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'DisclosurePostedAt',
-            'Disclosure Posted At',
-            'UTC timestamp when disclosure was posted or confirmed; required by DB CHECK before leaving Preparing status and verified <= shard RecordedAt by MJNotetakerRecordingShardEntityServer. Written by the system (or offline mobile client and verified by server).',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ca5346de-9407-40ef-a2f0-944f97e53406' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'AudioRetentionPolicy')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ca5346de-9407-40ef-a2f0-944f97e53406',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'AudioRetentionPolicy',
-            'Audio Retention Policy',
-            'Audio retention posture: Delete After Transcription (default, immediate shard purge), Retain Temporarily (requires AudioDeleteAfterAt), or Retain Permanently. Written by the owning user or organization default.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Delete After Transcription',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8b1dd713-18e7-4081-8a21-013619c79881' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'AudioFileID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8b1dd713-18e7-4081-8a21-013619c79881',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'AudioFileID',
-            'Audio File ID',
-            'Optional MJ Storage File ID storing assembled audio when retention is Retain Temporarily or Retain Permanently; NULL under default Delete After Transcription. Written by the system.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '29248F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '630fbb87-e266-4640-8663-bd307e14ed69' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'AudioDeleteAfterAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '630fbb87-e266-4640-8663-bd307e14ed69',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'AudioDeleteAfterAt',
-            'Audio Delete After At',
-            'Scheduled UTC expiration timestamp for temporary retained audio, enforced by the audio retention janitor. Written by the system or owning user.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '482cb88f-2958-45ca-beb9-711d202241ba' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ShardsPurgedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '482cb88f-2958-45ca-beb9-711d202241ba',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ShardsPurgedAt',
-            'Shards Purged At',
-            'UTC timestamp when all ephemeral NotetakerRecordingShard rows for this session were deleted. Written by the system after transcription purge or janitor cleanup.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8297f565-1b5b-414e-a6b6-d829b8f4185b' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'FailedShardRetentionUntil')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8297f565-1b5b-414e-a6b6-d829b8f4185b',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'FailedShardRetentionUntil',
-            'Failed Shard Retention Until',
-            'UTC expiration of the failure-path retry retention window (default 24 hours after transcription failure) after which shards are purged by the janitor. Written by the system on transcription failure.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5855eb74-2468-48a1-95ba-f261656938d8' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'VisibilityScope')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '5855eb74-2468-48a1-95ba-f261656938d8',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'VisibilityScope',
-            'Visibility Scope',
-            'Native-RLS visibility scope: Private (default, owner only), Participants (CanRead=1 participants), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Private',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3b71946f-b822-45d0-afd3-af60bc9026da' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'StartedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3b71946f-b822-45d0-afd3-af60bc9026da',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'StartedAt',
-            'Started At',
-            'UTC timestamp when audio capture began. Written by the system.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'edd2fb8f-daaa-413e-a33c-83a079614f05' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'EndedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'edd2fb8f-daaa-413e-a33c-83a079614f05',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'EndedAt',
-            'Ended At',
-            'UTC timestamp when audio capture ended. Written by the system.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '74271285-58b0-4847-84b8-43e0eb520c56' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'DurationMs')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '74271285-58b0-4847-84b8-43e0eb520c56',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'DurationMs',
-            'Duration Ms',
-            'Total captured recording duration in milliseconds. Computed by the system from StartedAt/EndedAt or assembled shard sample counts; never set by hand.',
-            'int',
-            4,
-            10,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8ad1a38c-e943-4e62-a26a-28295cc7714c' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ConfigurationJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8ad1a38c-e943-4e62-a26a-28295cc7714c',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ConfigurationJSON',
-            'Configuration JSON',
-            'Per-session non-secret configuration overrides conforming to INotetakerConfiguration. Written by the owning user or system.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cd80ae79-f4bf-4765-bd9e-ddbcb1475367' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'ErrorMessage')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cd80ae79-f4bf-4765-bd9e-ddbcb1475367',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'ErrorMessage',
-            'Error Message',
-            'Diagnostic error summary if capture, transcription, or enhancement failed. Written by the system.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6a9e65ff-5bd9-4207-aa31-9cc7ab5f3342' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6a9e65ff-5bd9-4207-aa31-9cc7ab5f3342',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e66d01d1-d850-404c-a7e6-a578ef89cf07' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e66d01d1-d850-404c-a7e6-a578ef89cf07',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '814050da-b4d7-4351-bf4b-a2ca92e7be1c' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '814050da-b4d7-4351-bf4b-a2ca92e7be1c',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '85f21bc3-9eb9-4c80-9b38-a67f99400979' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'Title')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '85f21bc3-9eb9-4c80-9b38-a67f99400979',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'Title',
-            'Title',
-            'Human-readable title of the transcript. Written by the owning user or initialized by the system from the linked session, meeting, or file name.',
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '36042c9d-3b76-462c-be2b-cb907489fb1b' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'SourceKind')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '36042c9d-3b76-462c-be2b-cb907489fb1b',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'SourceKind',
-            'Source Kind',
-            'Originating capture source (Notetaker, Telephony, LiveKit, AgentSession, ExternalImport, FileUpload, or Other). Written by the system when the transcript is created.',
-            'nvarchar',
-            80,
-            0,
-            0,
-            0,
-            'Notetaker',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a269fc03-a1cd-4568-875e-ed3ea2169637' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'OwnerUserID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a269fc03-a1cd-4568-875e-ed3ea2169637',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'OwnerUserID',
-            'Owner User ID',
-            'Owning MJ user who controls visibility, sharing, and re-transcription of this transcript. Written by the system from the creating user context.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '472d0a9f-0aaa-48f4-b3db-92132583d8e6' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'VisibilityScope')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '472d0a9f-0aaa-48f4-b3db-92132583d8e6',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'VisibilityScope',
-            'Visibility Scope',
-            'Native-RLS visibility scope: Private (owner only, default), Participants (owner plus CanRead=1 NotetakerSessionParticipant users), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user or system.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Private',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '886d1725-285f-43f4-a265-6b500121044c' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'HostEntityID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '886d1725-285f-43f4-a265-6b500121044c',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'HostEntityID',
-            'Host Entity ID',
-            'Optional polymorphic Entity ID of the domain host record (e.g. Tasks Meeting or Sales Call); paired with HostRecordID by CHECK. Written by the system or owning user when linking to a host record.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cd7d61f7-ef2c-4913-adb9-31b8e23ab40b' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'HostRecordID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cd7d61f7-ef2c-4913-adb9-31b8e23ab40b',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'HostRecordID',
-            'Host Record ID',
-            'Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user when linking to a host record.',
-            'nvarchar',
-            900,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '037e2ece-dd4c-45a4-acf5-94b73f2355ac' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'LanguageCode')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '037e2ece-dd4c-45a4-acf5-94b73f2355ac',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'LanguageCode',
-            'Language Code',
-            'Primary BCP-47 language code of the transcript (e.g. en-US). Written by the system from the active TranscriptionRun or set by the user during import.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c3e5c6ee-30da-4619-b8e0-956a85f62eb1' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'DurationMs')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c3e5c6ee-30da-4619-b8e0-956a85f62eb1',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'DurationMs',
-            'Duration Ms',
-            'Total audio duration in milliseconds. Computed by the system from assembled recording duration or max EndMs across active TranscriptSegment rows; never set by hand.',
-            'int',
-            4,
-            10,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '87ce8123-a1ac-44f7-9434-cbe70d1202ff' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'SegmentCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '87ce8123-a1ac-44f7-9434-cbe70d1202ff',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'SegmentCount',
-            'Segment Count',
-            'Count of finalized segments in the active TranscriptionRun. Computed by the system from TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '71c43485-2cb1-4a03-91bd-6d8b839dfc71' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'WordCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '71c43485-2cb1-4a03-91bd-6d8b839dfc71',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'WordCount',
-            'Word Count',
-            'Approximate word count across the active TranscriptionRun. Computed by the system by summing tokenized words across TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e8576f52-a2c1-4f0a-a609-c9561e6f5215' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'Status')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e8576f52-a2c1-4f0a-a609-c9561e6f5215',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'Status',
-            'Status',
-            'Processing lifecycle state (Pending, Streaming, Processing, Ready, Failed, or Archived). Written by the system transcription pipeline (or Archived by the owning user).',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Pending',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e8325bdd-49ee-4973-8c63-6350e133ab36' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'ActiveTranscriptionRunID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e8325bdd-49ee-4973-8c63-6350e133ab36',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'ActiveTranscriptionRunID',
-            'Active Transcription Run ID',
-            'Foreign key to the currently active TranscriptionRun. Written by the system upon run completion or re-transcription; prior runs and their TranscriptSegment rows remain intact non-destructively.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c6ba3e9f-24ed-470e-a9d6-2e5619c5774b' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'MetadataJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c6ba3e9f-24ed-470e-a9d6-2e5619c5774b',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'MetadataJSON',
-            'Metadata JSON',
-            'Non-secret source provider metadata conforming to ITranscriptMetadata (external recording ID, detected languages). Written by the system ingestion/transcription driver.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4f8557bd-c295-440d-af46-3b508f3ca9ae' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '4f8557bd-c295-440d-af46-3b508f3ca9ae',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c49bc856-0a78-4aa1-9604-ca7ed844a587' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c49bc856-0a78-4aa1-9604-ca7ed844a587',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0381ee68-6e37-420c-ac5a-245d2ef9d57d' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '0381ee68-6e37-420c-ac5a-245d2ef9d57d',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '23bf3c9b-aee6-4d58-aff1-20a2e41ffb55' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'Code')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '23bf3c9b-aee6-4d58-aff1-20a2e41ffb55',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'Code',
-            'Code',
-            'Unique stable machine identifier (e.g. Standard, TaskMeeting). Written by metadata seed or administrator.',
-            'nvarchar',
-            200,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a16e43aa-eb52-4cca-bf80-61d69599de4a' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'Name')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a16e43aa-eb52-4cca-bf80-61d69599de4a',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'Name',
-            'Name',
-            'Unique human-readable display name. Written by metadata seed or administrator.',
-            'nvarchar',
-            400,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            1,
-            1,
-            0,
-            1,
-            0,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a8e5f8cf-bcc3-45ce-90ff-793061d51f43' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'Description')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a8e5f8cf-bcc3-45ce-90ff-793061d51f43',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'Description',
-            'Description',
-            'Human-readable explanation of what capture workflow and domain hooks this notetaker type provides. Written by metadata seed or administrator.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3006c054-efb9-427b-949e-58d1e9e7a5eb' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'DriverClass')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3006c054-efb9-427b-949e-58d1e9e7a5eb',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'DriverClass',
-            'Driver Class',
-            'ClassFactory @RegisterClass key of the server subclass extending BaseNotetaker. Written by metadata seed or administrator.',
-            'nvarchar',
-            510,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bdcca98c-6903-4cc5-aaf0-ff38b6897de6' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'TargetEntityID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'bdcca98c-6903-4cc5-aaf0-ff38b6897de6',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'TargetEntityID',
-            'Target Entity ID',
-            'Optional default host Entity targeted by this notetaker type (e.g. Tasks Meetings). Written by metadata seed or administrator.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '36b59d05-526f-4042-87b3-c7c9682e1938' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'EnhancementPromptID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '36b59d05-526f-4042-87b3-c7c9682e1938',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'EnhancementPromptID',
-            'Enhancement Prompt ID',
-            'Optional default AIPrompt used for scratchpad-anchored note enhancement. Written by metadata seed or administrator.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '73AD0238-8B56-EF11-991A-6045BDEBA539',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '95de20bc-f7b6-4774-9f4b-b986477d0fd8' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'LiveAssistPromptID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '95de20bc-f7b6-4774-9f4b-b986477d0fd8',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'LiveAssistPromptID',
-            'Live Assist Prompt ID',
-            'Optional AIPrompt used for live in-meeting assistance. Written by metadata seed or administrator.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '73AD0238-8B56-EF11-991A-6045BDEBA539',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '048bd12c-d407-4e96-8c84-2780c80bde60' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'ConfigSchema')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '048bd12c-d407-4e96-8c84-2780c80bde60',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'ConfigSchema',
-            'Config Schema',
-            'Optional JSON Schema describing valid domainOptions keys for this notetaker type. Written by metadata seed or administrator.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c7156ec7-8fa7-4aa7-a559-4c92ddcef76a' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'DefaultConfiguration')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c7156ec7-8fa7-4aa7-a559-4c92ddcef76a',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'DefaultConfiguration',
-            'Default Configuration',
-            'Default non-secret configuration JSON conforming to INotetakerConfiguration (including optional allowedDisclosureMethods org policy). Written by metadata seed or administrator.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '66bd1324-f359-49ce-aad4-3f6d6e3f60f7' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'IsActive')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '66bd1324-f359-49ce-aad4-3f6d6e3f60f7',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'IsActive',
-            'Is Active',
-            'When 1, this notetaker type is enabled for new sessions. Written by metadata seed or administrator.',
-            'bit',
-            1,
-            1,
-            0,
-            0,
-            '(1)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '47f2e3d2-e620-4761-a5c3-f6e597de17d5' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '47f2e3d2-e620-4761-a5c3-f6e597de17d5',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4da8001f-8df4-4008-9100-7cce80d6f8d1' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '4da8001f-8df4-4008-9100-7cce80d6f8d1',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '44482741-95dd-47cc-875e-50369c2c5917' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '44482741-95dd-47cc-875e-50369c2c5917',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '29c75563-4ad1-4aa9-9e57-2bbe90c7ec47' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'TranscriptID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '29c75563-4ad1-4aa9-9e57-2bbe90c7ec47',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '80337478-d12f-48e2-980a-70e59acf2e49',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'TranscriptID',
             'Transcript ID',
             'Denormalized parent Transcript ID for indexed parent-following RLS seeks. Written by the system (must match TranscriptionRun.TranscriptID).',
@@ -10477,7 +4442,7 @@ GO
             1,
             0,
             0,
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1',
+            '639299CB-831A-4673-8F6E-7366F6986ACD',
             'ID',
             0,
             0,
@@ -10491,7 +4456,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd5c41ae9-b2e5-4aaa-9c94-653dc87e926f' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'TranscriptionRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '10a3b981-8cb9-454d-a570-cf7d21ccb593' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'TranscriptionRunID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10524,9 +4489,9 @@ GO
          )
          VALUES
          (
-            'd5c41ae9-b2e5-4aaa-9c94-653dc87e926f',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '10a3b981-8cb9-454d-a570-cf7d21ccb593',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'TranscriptionRunID',
             'Transcription Run ID',
             'Specific TranscriptionRun that produced this utterance. Written by the system.',
@@ -10540,7 +4505,7 @@ GO
             1,
             0,
             0,
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4',
             'ID',
             0,
             0,
@@ -10554,7 +4519,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '17a4c735-441e-40ad-b789-9521dd84eb8b' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'Sequence')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ac4e8be6-49d8-49a5-aed1-2b7d6ff5237d' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'Sequence')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10587,9 +4552,9 @@ GO
          )
          VALUES
          (
-            '17a4c735-441e-40ad-b789-9521dd84eb8b',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'ac4e8be6-49d8-49a5-aed1-2b7d6ff5237d',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'Sequence',
             'Sequence',
             'Zero-based monotonic ordering of this utterance within its TranscriptionRun. Written by the system.',
@@ -10617,7 +4582,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '16100e41-39aa-4dd0-adc3-297efe605267' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'StartMs')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7285d26e-670a-48af-ba42-95b5b04e3896' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'StartMs')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10650,9 +4615,9 @@ GO
          )
          VALUES
          (
-            '16100e41-39aa-4dd0-adc3-297efe605267',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '7285d26e-670a-48af-ba42-95b5b04e3896',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'StartMs',
             'Start Ms',
             'Start offset in milliseconds from the beginning of the recording. Written by the system STT/diarization engine.',
@@ -10680,7 +4645,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '05598afd-bd6c-47be-9b0c-3ce5e7d394c2' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'EndMs')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4cda7a32-609f-4f6b-9d09-26e12618a78b' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'EndMs')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10713,9 +4678,9 @@ GO
          )
          VALUES
          (
-            '05598afd-bd6c-47be-9b0c-3ce5e7d394c2',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '4cda7a32-609f-4f6b-9d09-26e12618a78b',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'EndMs',
             'End Ms',
             'End offset in milliseconds from the beginning of the recording (enforced >= StartMs). Written by the system STT/diarization engine.',
@@ -10743,7 +4708,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cd0a1037-e85a-462d-ae61-f384d026862c' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'AudioChannel')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'da24bda2-a4a1-4326-bb5c-408cc3a6b81d' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'AudioChannel')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10776,9 +4741,9 @@ GO
          )
          VALUES
          (
-            'cd0a1037-e85a-462d-ae61-f384d026862c',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'da24bda2-a4a1-4326-bb5c-408cc3a6b81d',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'AudioChannel',
             'Audio Channel',
             'Captured source track (Mic for local owner microphone, System for OS loopback, Mixed, or External). Written by the system capture/transcription pipeline.',
@@ -10806,7 +4771,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '608ee16d-c9d6-4066-8dfd-7568fbe610de' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerKey')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b7414ed7-503e-4273-9543-d2ff987a35f7' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerKey')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10839,9 +4804,9 @@ GO
          )
          VALUES
          (
-            '608ee16d-c9d6-4066-8dfd-7568fbe610de',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'b7414ed7-503e-4273-9543-d2ff987a35f7',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerKey',
             'Speaker Key',
             'Stable machine speaker identifier emitted by diarization or dual-track attribution (e.g. MIC_OWNER, SPEAKER_01). Written by the system.',
@@ -10869,7 +4834,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6c71adfc-9725-4dcc-8974-4ac49e99562e' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerLabel')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7a9b6eac-5132-4484-a437-3780b4df0a5f' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerLabel')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10902,9 +4867,9 @@ GO
          )
          VALUES
          (
-            '6c71adfc-9725-4dcc-8974-4ac49e99562e',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '7a9b6eac-5132-4484-a437-3780b4df0a5f',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerLabel',
             'Speaker Label',
             'Human-readable speaker display name. Initialized by the system and editable by the parent transcript owner.',
@@ -10932,7 +4897,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13cba4b0-5fcf-4da1-88b6-70d6605327e4' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerUserID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b65916aa-62ed-4514-ab4d-fa31c85eddb7' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerUserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -10965,9 +4930,9 @@ GO
          )
          VALUES
          (
-            '13cba4b0-5fcf-4da1-88b6-70d6605327e4',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'b65916aa-62ed-4514-ab4d-fa31c85eddb7',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerUserID',
             'Speaker User ID',
             'Optional MJ User resolved as the speaker of this utterance (deterministically set to OwnerUserID on Mic track). Written by the system or parent transcript owner.',
@@ -10995,7 +4960,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '12a282ec-4646-44fa-a3a7-513983cf1148' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerEntityID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '743a7cbd-0f47-4903-be9c-dd3d5ae2dbdc' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerEntityID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11028,9 +4993,9 @@ GO
          )
          VALUES
          (
-            '12a282ec-4646-44fa-a3a7-513983cf1148',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '743a7cbd-0f47-4903-be9c-dd3d5ae2dbdc',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerEntityID',
             'Speaker Entity ID',
             'Optional polymorphic Entity ID of the resolved external speaker (e.g. bizapps-common Person); paired with SpeakerRecordID. Written by the system or parent transcript owner.',
@@ -11058,7 +5023,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '38eca64d-1258-4401-8a4c-b48d626cf8fe' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerRecordID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '20a29b2f-6541-4804-8c61-4c3a77e7123c' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerRecordID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11091,9 +5056,9 @@ GO
          )
          VALUES
          (
-            '38eca64d-1258-4401-8a4c-b48d626cf8fe',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '20a29b2f-6541-4804-8c61-4c3a77e7123c',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerRecordID',
             'Speaker Record ID',
             'Optional primary key string of the polymorphic speaker record identified by SpeakerEntityID. Written by the system or parent transcript owner.',
@@ -11121,7 +5086,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7cb4c8b9-8d16-436c-84b2-db2ad4065d72' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'Text')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '56ce2bd4-3bc6-45cc-8655-62cd46858059' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'Text')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11154,9 +5119,9 @@ GO
          )
          VALUES
          (
-            '7cb4c8b9-8d16-436c-84b2-db2ad4065d72',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '56ce2bd4-3bc6-45cc-8655-62cd46858059',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'Text',
             'Text',
             'Transcribed utterance text. Written by the system STT engine (or corrected by the parent transcript owner).',
@@ -11184,7 +5149,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '56c16b60-af70-47dd-a7bb-c731aab3faa5' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'Confidence')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd7486349-5ed6-4c3f-8877-7027632ac8c6' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'Confidence')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11217,9 +5182,9 @@ GO
          )
          VALUES
          (
-            '56c16b60-af70-47dd-a7bb-c731aab3faa5',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'd7486349-5ed6-4c3f-8877-7027632ac8c6',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'Confidence',
             'Confidence',
             'Optional STT confidence score between 0.0000 and 1.0000. Written by the system STT engine.',
@@ -11247,7 +5212,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1c2d9e1d-7216-4f71-a107-1f361dedf646' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'WordsJSON')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc21e2a3-3b37-4bab-8eb8-1b417731d02d' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'WordsJSON')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11280,9 +5245,9 @@ GO
          )
          VALUES
          (
-            '1c2d9e1d-7216-4f71-a107-1f361dedf646',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'bc21e2a3-3b37-4bab-8eb8-1b417731d02d',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'WordsJSON',
             'Words JSON',
             'Optional JSON array of word-level timestamps conforming to ITranscriptSegmentWord. Written by the system STT engine.',
@@ -11310,7 +5275,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3efeb717-fc35-4613-8b15-70b9af7812be' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'IsFinal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2f0576bb-2602-40c5-9357-6453c13ee681' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'IsFinal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11343,9 +5308,9 @@ GO
          )
          VALUES
          (
-            '3efeb717-fc35-4613-8b15-70b9af7812be',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '2f0576bb-2602-40c5-9357-6453c13ee681',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'IsFinal',
             'Is Final',
             'When 1, marks a finalized utterance rather than a provisional streaming hypothesis. Written by the system STT engine.',
@@ -11373,7 +5338,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8529738c-1f6b-41e8-a7cf-d8c9b3ebecbe' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b2473281-523a-4250-a75c-acba7a1e6e09' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11406,9 +5371,9 @@ GO
          )
          VALUES
          (
-            '8529738c-1f6b-41e8-a7cf-d8c9b3ebecbe',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            'b2473281-523a-4250-a75c-acba7a1e6e09',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -11436,7 +5401,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd8bf332c-a152-4e20-a253-60c4e94f8b6a' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '64f39c3d-490f-49d1-8f24-29b54eba99e3' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -11469,9 +5434,9 @@ GO
          )
          VALUES
          (
-            'd8bf332c-a152-4e20-a253-60c4e94f8b6a',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '64f39c3d-490f-49d1-8f24-29b54eba99e3',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -11499,469 +5464,6528 @@ GO
          )
       END;
 
-/* SQL text to sync entity unique keys (5 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('65dc6f11-318a-46f5-86e6-f96bd3e70bde', '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', 'UQ_NotetakerRecordingShard_Session_Channel_Index', 'NotetakerSessionID,AudioChannel,ShardIndex', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('e5ca1247-036b-4a46-a08e-c6d1ec2ffb81', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'UQ_TranscriptionRun_Transcript_RunNumber', 'TranscriptID,RunNumber', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('61db2329-c002-4725-992e-308f46149b7c', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'UQ_TranscriptSegment_Run_Sequence', 'TranscriptionRunID,Sequence', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('bdf8cad1-9a5b-48f0-957f-2f8034858ddd', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'UQ_NotetakerType_Code', 'Code', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('6f2f3bda-c64b-46a2-8f82-33068d377362', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'UQ_NotetakerType_Name', 'Name', NULL);
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f81e48f5-791f-44eb-9e18-2d225802aa87' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f81e48f5-791f-44eb-9e18-2d225802aa87',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync entity indexes (22 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1ea91cb7-93ab-43c3-b261-8df1ca88de54', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'PK_NotetakerTemplate', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND existing.[Name] = 'PK_NotetakerTemplate');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '248f5288-c9ea-45f6-8724-004d38d85f6d', ei.[ID], 'A0AADCF5-4D07-4269-AE68-6EDFDA2B7E1B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND ei.[Name] = 'PK_NotetakerTemplate' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '67fa69bb-bee5-472c-9e9c-a004bebe8163', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'IDX_NotetakerSessionParticipant_Session_User_CanRead', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND existing.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd59c291b-8652-44ef-a88b-2fcc87269175', ei.[ID], '13323E67-A615-42A5-9E2A-600E2D72350A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9794525a-3de9-42fb-b94d-7f307cd562bf', ei.[ID], '0F629D07-0493-4D10-A1EC-C0601B916F52', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a42f4a21-d982-4e4e-a965-8d73fd5cd568', ei.[ID], '2AC1799B-2B97-4024-81B7-5B24267FC80E', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '017e652f-f81f-41ee-8a59-ac943fa02f9b', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'IDX_NotetakerSessionParticipant_User_CanRead_Session', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND existing.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '62db15d4-6be3-4cc8-9376-293303103dac', ei.[ID], '0F629D07-0493-4D10-A1EC-C0601B916F52', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'eec1fd9b-7716-4b74-9c60-e4e34c2e6ecc', ei.[ID], '2AC1799B-2B97-4024-81B7-5B24267FC80E', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f378cbeb-02e8-4a35-96b5-fdcda90d975b', ei.[ID], '13323E67-A615-42A5-9E2A-600E2D72350A', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1fe6f1e4-7388-4e89-b614-e380d0904571', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'PK_NotetakerSessionParticipant', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND existing.[Name] = 'PK_NotetakerSessionParticipant');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ce48a1f5-3c6b-400a-8586-fe902b6f0b3d', ei.[ID], '13200348-537A-4A32-9B2F-9E1805AC426D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'PK_NotetakerSessionParticipant' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'e832171d-3db2-495c-bdfd-aaea969ae581', '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', 'PK_NotetakerRecordingShard', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND existing.[Name] = 'PK_NotetakerRecordingShard');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9b30aab6-2c94-41dd-a7f1-483ee4d57a1c', ei.[ID], '492CBECB-374B-4460-BA82-02A75FFF5C96', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND ei.[Name] = 'PK_NotetakerRecordingShard' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '926f7417-2fc4-405a-a412-c1231bc4ae52', '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', 'UQ_NotetakerRecordingShard_Session_Channel_Index', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND existing.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '17ea61cb-b6e7-4798-834e-e64949d9a822', ei.[ID], 'FCDF0A90-86E7-4209-BF5F-12F1DC75C420', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1c29aedf-48e6-4572-a604-178928c401a8', ei.[ID], '0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c62567cf-0638-47eb-9c9a-3022ee63f399', ei.[ID], '695C4F19-BB82-4442-A837-1358A821192F', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '676a04a7-25eb-41c0-890b-746cdb340599', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'PK_TranscriptionRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND existing.[Name] = 'PK_TranscriptionRun');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9b5ffb6f-d01a-4a6e-9ea4-fa45f467a176', ei.[ID], 'D1DBCC56-E34A-4137-AD7E-994E67E7EB82', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND ei.[Name] = 'PK_TranscriptionRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '687c53fe-75c0-4012-99b5-32c040a64f99', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'UQ_TranscriptionRun_Transcript_RunNumber', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND existing.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '23d1016d-ad31-477d-91d5-8b81ba0c127f', ei.[ID], 'F0EB26DF-CDF1-41DD-868C-37C409DD1208', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND ei.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd1f257ff-6acd-4f39-b702-92a0df8d4145', ei.[ID], '53B412CD-1259-4F69-94BD-1E43F9BAC1AC', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND ei.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a82c2f98-572a-430f-bc51-25b9307b4ce5', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'IDX_TranscriptSegment_TranscriptID_Run_Sequence', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND existing.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e081a158-237e-4598-a72a-5181f4cee298', ei.[ID], '29C75563-4AD1-4AA9-9E57-2BBE90C7EC47', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e1a70485-7893-4344-9227-6fd2d68509fe', ei.[ID], 'D5C41AE9-B2E5-4AAA-9C94-653DC87E926F', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '596b1b95-9dc2-47f9-96c4-5ccf991f3e14', ei.[ID], '17A4C735-441E-40AD-B789-9521DD84EB8B', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '31473c4a-a8da-404b-bd04-6c15bd15f2ec', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'PK_TranscriptSegment', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND existing.[Name] = 'PK_TranscriptSegment');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2ce5c403-773b-4a3b-8cdf-5ea75eebac46', ei.[ID], '44482741-95DD-47CC-875E-50369C2C5917', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'PK_TranscriptSegment' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1694faa7-788c-42e8-9b7b-e36e6a43fd30', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'UQ_TranscriptSegment_Run_Sequence', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND existing.[Name] = 'UQ_TranscriptSegment_Run_Sequence');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '066481a9-6e83-4568-8193-887b4b2b5826', ei.[ID], 'D5C41AE9-B2E5-4AAA-9C94-653DC87E926F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'UQ_TranscriptSegment_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f165263e-ce38-4f4f-a901-a883232c5081', ei.[ID], '17A4C735-441E-40AD-B789-9521DD84EB8B', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'UQ_TranscriptSegment_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '62768c5b-3c35-490c-aba0-f64232da8514', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'IDX_Transcript_OwnerUserID_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND existing.[Name] = 'IDX_Transcript_OwnerUserID_Status');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e64a83bd-65ce-48d9-aed0-a09342759a7c', ei.[ID], 'A269FC03-A1CD-4568-875E-ED3EA2169637', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND ei.[Name] = 'IDX_Transcript_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a2552d40-c73c-4dd2-a30b-50976c624fc8', ei.[ID], 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND ei.[Name] = 'IDX_Transcript_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c73b9588-7c74-4c60-b694-a3e48fac75aa', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'PK_Transcript', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND existing.[Name] = 'PK_Transcript');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'bbef3158-edbf-4879-a253-121e0fe8fa2d', ei.[ID], '814050DA-B4D7-4351-BF4B-A2CA92E7BE1C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND ei.[Name] = 'PK_Transcript' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'efe597c0-bc17-470d-8e50-65cf3b730ff2', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'IDX_NotetakerNote_Session_Current_Version', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND existing.[Name] = 'IDX_NotetakerNote_Session_Current_Version');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ec87747f-882d-4c77-b814-94dc3a105377', ei.[ID], '6C3BBC21-ADD3-4F96-BD4E-E68F7982FC4C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '41a383ba-1a60-4ce3-b17d-8ff63bf14384', ei.[ID], 'BC80A4D2-F5A9-4582-B697-724CA3B732F2', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '91bcc9b4-4848-4298-b821-c4d66ea9c31a', ei.[ID], 'C688F170-A1A8-4FE6-946A-D4EAD58655A3', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '383486e2-d7bf-403a-86e7-6f34affc0a1c', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'PK_NotetakerNote', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND existing.[Name] = 'PK_NotetakerNote');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7e6faa77-13c4-4047-8981-048224c39d78', ei.[ID], '6BC285AE-0FAC-4EA7-B22B-691EECD9C696', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'PK_NotetakerNote' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1cedfab7-b850-41eb-9d8d-ab25e1fd2c2f', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'PK_NotetakerType', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'PK_NotetakerType');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b3c6fad5-911d-43cc-8fcd-c74270dd4879', ei.[ID], '0381EE68-6E37-420C-AC5A-245D2EF9D57D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'PK_NotetakerType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'f9b45fd7-c2a4-4031-9d66-4dcb30b2670b', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'UQ_NotetakerType_Code', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'UQ_NotetakerType_Code');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8b81727c-221d-4e33-b4c9-769b55d52dac', ei.[ID], '23BF3C9B-AEE6-4D58-AFF1-20A2E41FFB55', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'UQ_NotetakerType_Code' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1a5466f7-dc3f-48a1-a235-b82fc3e166cb', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'UQ_NotetakerType_Name', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'UQ_NotetakerType_Name');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c880e379-7460-4286-9be8-2a575f4ecd56', ei.[ID], 'A16E43AA-EB52-4CCA-BF80-61D69599DE4A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'UQ_NotetakerType_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9ea6ceb8-d1f7-41f4-9b2f-8ef4e44ec28b', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_NotetakerSession_AudioDeleteAfterAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([AudioDeleteAfterAt] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_NotetakerSession_AudioDeleteAfterAt');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '86e7c959-ef25-419e-acb9-5170c521faa5', ei.[ID], '630FBB87-E266-4640-8663-BD307E14ED69', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_NotetakerSession_AudioDeleteAfterAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7fee6076-3ab0-410e-b9e2-8d3171462bc3', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_NotetakerSession_FailedShardRetentionUntil', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([FailedShardRetentionUntil] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_NotetakerSession_FailedShardRetentionUntil');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '62c815a8-7f53-4326-92ab-5d162a1f6d8f', ei.[ID], '8297F565-1B5B-414E-A6B6-D829B8F4185B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_NotetakerSession_FailedShardRetentionUntil' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'f268f7b9-4e5a-443f-856e-486535b16b1a', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_NotetakerSession_OwnerUserID_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b9dc3988-0afe-4f02-8331-99623bd30d6f', ei.[ID], 'A91E1382-0B45-4B7E-A341-9BF157ACD232', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '862a89f5-6db2-4fc9-8e74-b3b5fde88ac2', ei.[ID], '22181581-BFAE-4A82-BF4D-CA50075AF5C0', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0384c054-3144-4f41-84f9-1a578e6f3833', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'PK_NotetakerSession', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'PK_NotetakerSession');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '370a9c2a-1e39-4691-b5c4-d746345ae9e5', ei.[ID], 'D87470D5-EE0C-499C-9593-3C09A72E6484', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'PK_NotetakerSession' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '87edfab3-ad9b-4f14-a2bb-5ee61d40f1e7' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'NotetakerSessionID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '87edfab3-ad9b-4f14-a2bb-5ee61d40f1e7',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'NotetakerSessionID',
+            'Notetaker Session ID',
+            'Parent NotetakerSession (must be disclosed and past Preparing status before shards are accepted by MJNotetakerRecordingShardEntityServer). Written by the system capture ingestion endpoint.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 7 entity field value row(s) for entity field ID 36042C9D-3B76-462C-BE2B-CB907489FB1B */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1636a1e8-04a0-4190-8135-125a3359b6cc', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 1, 'AgentSession', 'AgentSession', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('25410808-ea18-4db8-9911-0fc58176b04e', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 2, 'ExternalImport', 'ExternalImport', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('c548813c-2afe-4c9d-8e84-2fed52cc65c4', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 3, 'FileUpload', 'FileUpload', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('e2d74fd7-0806-4cfe-9cc1-01597fe209b1', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 4, 'LiveKit', 'LiveKit', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('5ad5827a-b8c4-48d8-b290-66578ee3c4c9', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 5, 'Notetaker', 'Notetaker', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8c071173-71f2-497f-bdec-1fab2244b9ac', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 6, 'Other', 'Other', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2ba4e13d-1835-4f30-aaec-42b57854173b', '36042C9D-3B76-462C-BE2B-CB907489FB1B', 7, 'Telephony', 'Telephony', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7ec19db7-2498-4c6e-946b-30fc84c98f7a' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'AudioChannel')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7ec19db7-2498-4c6e-946b-30fc84c98f7a',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'AudioChannel',
+            'Audio Channel',
+            'Captured audio track (Mic for local owner, System for OS loopback, or Mixed). Written by the system capture ingestion endpoint.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            'Mixed',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 36042C9D-3B76-462C-BE2B-CB907489FB1B */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='36042C9D-3B76-462C-BE2B-CB907489FB1B';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '48414304-5176-4311-83d2-283dab940845' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'ShardIndex')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '48414304-5176-4311-83d2-283dab940845',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'ShardIndex',
+            'Shard Index',
+            'Zero-based monotonic shard sequence number unique per (NotetakerSessionID, AudioChannel). Written by the system capture ingestion endpoint.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 472D0A9F-0AAA-48F4-B3DB-92132583D8E6 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('e850a1cd-9e28-483e-81dd-6bba09f81860', '472D0A9F-0AAA-48F4-B3DB-92132583D8E6', 1, 'Participants', 'Participants', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('40be6a07-f0ce-496d-966e-219867853551', '472D0A9F-0AAA-48F4-B3DB-92132583D8E6', 2, 'Private', 'Private', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('9e8fc10c-9b6b-4f1c-bf6b-ef55fb754845', '472D0A9F-0AAA-48F4-B3DB-92132583D8E6', 3, 'Shared', 'Shared', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cbf40859-9f45-4e8a-917f-7b273c449271' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'StartSample')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'cbf40859-9f45-4e8a-917f-7b273c449271',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'StartSample',
+            'Start Sample',
+            '48 kHz sample offset where this shard starts in the stream. Written by the system capture ingestion endpoint.',
+            'bigint',
+            8,
+            19,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 472D0A9F-0AAA-48F4-B3DB-92132583D8E6 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='472D0A9F-0AAA-48F4-B3DB-92132583D8E6';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7f16254e-a17b-4a57-bd2c-2374200bd680' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'SampleCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7f16254e-a17b-4a57-bd2c-2374200bd680',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'SampleCount',
+            'Sample Count',
+            'Number of 48 kHz audio samples contained in this shard. Written by the system capture ingestion endpoint.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 6 entity field value row(s) for entity field ID E8576F52-A2C1-4F0A-A609-C9561E6F5215 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1bb6506e-96b2-4313-b93c-df09c26695c2', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 1, 'Archived', 'Archived', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('bc3d32c5-ecf6-4f2f-8bba-aa9870c41666', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('f858c662-5837-46fc-a48b-85b2783799bd', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0ffec543-153e-4673-a94a-c38f5e7d5161', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 4, 'Processing', 'Processing', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('658b5c2a-8aeb-4582-baeb-0319be66593a', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 5, 'Ready', 'Ready', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0abb6d5d-4258-481b-947d-449ec4dc84db', 'E8576F52-A2C1-4F0A-A609-C9561E6F5215', 6, 'Streaming', 'Streaming', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f4f38453-5104-4c53-ba35-cd628a803d41' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'Bytes')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f4f38453-5104-4c53-ba35-cd628a803d41',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'Bytes',
+            'Bytes',
+            'Payload byte length of Data (enforced > 0 and <= 2,097,152 bytes / 2 MiB by DB CHECK and server entity subclass). Computed and written by the system ingestion endpoint from Data length.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID E8576F52-A2C1-4F0A-A609-C9561E6F5215 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E8576F52-A2C1-4F0A-A609-C9561E6F5215';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2d3e41e0-c363-4382-8331-4cf57a2f149b' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'Sha256')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '2d3e41e0-c363-4382-8331-4cf57a2f149b',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'Sha256',
+            'Sha 256',
+            'Lowercase hex SHA-256 digest of Data for idempotent retry vs conflict detection. Computed and written by the system ingestion endpoint.',
+            'nvarchar',
+            128,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 3EA6E4D7-060A-496D-8715-002F3505633F */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1c450c53-b303-4f05-b206-3656eeecfbdc', '3EA6E4D7-060A-496D-8715-002F3505633F', 1, 'DiarizationRelabel', 'DiarizationRelabel', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('dd87d89c-e21e-4673-9198-e10843179dee', '3EA6E4D7-060A-496D-8715-002F3505633F', 2, 'Import', 'Import', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('3b6386ef-f428-4480-817f-28aecd613962', '3EA6E4D7-060A-496D-8715-002F3505633F', 3, 'Initial', 'Initial', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('f6d1a460-9981-42d1-96ae-a0b9721ef146', '3EA6E4D7-060A-496D-8715-002F3505633F', 4, 'Retranscription', 'Retranscription', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '11b00000-d11c-43c8-bd22-235dcf60d7a9' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'Data')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '11b00000-d11c-43c8-bd22-235dcf60d7a9',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'Data',
+            'Data',
+            'Raw MJOPUS1 encoded audio shard bytes staged ephemerally until transcription completes. Written by the system capture ingestion endpoint.',
+            'varbinary',
+            -1,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 3EA6E4D7-060A-496D-8715-002F3505633F */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='3EA6E4D7-060A-496D-8715-002F3505633F';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cf18e885-7f62-4650-b644-c47f78a8b845' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'RecordedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'cf18e885-7f62-4650-b644-c47f78a8b845',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'RecordedAt',
+            'Recorded At',
+            'Device/client UTC capture timestamp of this shard; MJNotetakerRecordingShardEntityServer verifies parent DisclosurePostedAt <= RecordedAt (covering offline mobile sync). Written by the capture surface and verified by the server.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('d48e7109-44e9-44b0-826b-1eb7c8f85d00', '10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD', 1, 'Cloud', 'Cloud', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('5fc93d63-21c0-4af1-8880-30662dc2dbe1', '10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD', 2, 'ExternalProvider', 'ExternalProvider', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('a53bdeff-5094-45ed-ac0d-6fa798e018e7', '10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD', 3, 'LocalDevice', 'LocalDevice', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('4c4c62fe-37dc-477f-ac39-48921575e6d9', '10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD', 4, 'LocalServer', 'LocalServer', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4d0c39f5-1b2f-4d26-af2a-8445b3635366' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = 'ReceivedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4d0c39f5-1b2f-4d26-af2a-8445b3635366',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            'ReceivedAt',
+            'Received At',
+            'UTC timestamp when the server persisted this shard. Written by the database default / system.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'sysdatetimeoffset()',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='10E0DBF2-6E19-4F71-A6B3-F0E8BF1166AD';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '49a68028-79ac-48f6-a210-d0571ecdc204' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '49a68028-79ac-48f6-a210-d0571ecdc204',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 6 entity field value row(s) for entity field ID 13745FE5-A95B-42E7-8252-F890CF62AFBC */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1af024b5-d09b-4885-8c03-dde88fe9d4c3', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 1, 'CloudDiarization', 'CloudDiarization', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('9c5f89a7-2314-44bb-a67d-237f12cd344c', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 2, 'DualTrack', 'DualTrack', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('96225e6e-5449-4eb5-ba2e-366ded3a10e2', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 3, 'LocalDiarization', 'LocalDiarization', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('a5978b3e-f903-4863-bede-ba0648348ff1', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 4, 'None', 'None', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2a04db9e-9f20-4dd9-82cb-b48147dea534', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 5, 'ProviderLabels', 'ProviderLabels', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('d6a270c3-3fd1-4f2c-9b21-89dca3157b7f', '13745FE5-A95B-42E7-8252-F890CF62AFBC', 6, 'SingleSpeaker', 'SingleSpeaker', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7a396882-9358-411d-929b-4f529d8740c6' OR (EntityID = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7a396882-9358-411d-929b-4f529d8740c6',
+            'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', -- Entity: MJ: Notetaker Recording Shards
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 13745FE5-A95B-42E7-8252-F890CF62AFBC */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='13745FE5-A95B-42E7-8252-F890CF62AFBC';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e4cb8938-bd69-4969-8969-1d0c5d4e6dee' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e4cb8938-bd69-4969-8969-1d0c5d4e6dee',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID 0531FC77-8A98-42D2-8BE6-4C2B41494F55 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('92c89d37-90f6-40a0-b434-6bde3fa8dd6f', '0531FC77-8A98-42D2-8BE6-4C2B41494F55', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8639cd14-0fc4-478b-b61e-aee2bfb2c349', '0531FC77-8A98-42D2-8BE6-4C2B41494F55', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8d0565f1-52cf-41a3-b137-400b9139174b', '0531FC77-8A98-42D2-8BE6-4C2B41494F55', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('d97579dc-33ab-41b0-8f1e-637d00dfeff8', '0531FC77-8A98-42D2-8BE6-4C2B41494F55', 4, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('019dfad3-0fcf-4cf8-b7ee-636519693ed1', '0531FC77-8A98-42D2-8BE6-4C2B41494F55', 5, 'Superseded', 'Superseded', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '824f8965-0e80-44c6-924d-249e7959ff80' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'Name')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '824f8965-0e80-44c6-924d-249e7959ff80',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'Name',
+            'Name',
+            'Display name of the note template. Written by metadata seed, administrator (System/Organization), or owning user (Personal).',
+            'nvarchar',
+            400,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            1,
+            1,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 0531FC77-8A98-42D2-8BE6-4C2B41494F55 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='0531FC77-8A98-42D2-8BE6-4C2B41494F55';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'adc9329f-78e7-409b-9080-f342e9ac57e9' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'Description')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'adc9329f-78e7-409b-9080-f342e9ac57e9',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'Description',
+            'Description',
+            'Summary of when to use this note template. Written by metadata seed, administrator, or owning user.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID CD0A1037-E85A-462D-AE61-F384D026862C */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('9249be68-e51a-42a2-8643-a4da3126e66a', 'CD0A1037-E85A-462D-AE61-F384D026862C', 1, 'External', 'External', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('778c8149-5261-4974-8cff-6bbfb7232a66', 'CD0A1037-E85A-462D-AE61-F384D026862C', 2, 'Mic', 'Mic', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('089f81a2-3d57-41d1-9fa7-5da7bbe8ddb6', 'CD0A1037-E85A-462D-AE61-F384D026862C', 3, 'Mixed', 'Mixed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('6f7ef953-9bb6-4606-b53d-6c07f2c9269c', 'CD0A1037-E85A-462D-AE61-F384D026862C', 4, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7f213583-d906-4632-9b0c-db808487484c' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'Scope')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7f213583-d906-4632-9b0c-db808487484c',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'Scope',
+            'Scope',
+            'Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). System and Organization templates are readable by all UI users and may only be created, modified, or deleted by System / authorized administrators; UI role writes are restricted by RLS to Personal templates owned by the caller.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            'Personal',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID CD0A1037-E85A-462D-AE61-F384D026862C */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='CD0A1037-E85A-462D-AE61-F384D026862C';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd6f61297-d366-43c4-804b-f2dbfa835467' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'OwnerUserID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd6f61297-d366-43c4-804b-f2dbfa835467',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'OwnerUserID',
+            'Owner User ID',
+            'Owning MJ user for Personal templates; NULL for System or Organization templates. Written by the system from creating user context for Personal templates.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID F0D69631-B86E-40FE-BEF5-49B9CA6C3D23 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1364b767-800a-41c5-8c0c-eb0b3589624b', 'F0D69631-B86E-40FE-BEF5-49B9CA6C3D23', 1, 'Organization', 'Organization', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b5f9076b-b3af-4b64-bb21-91efc433744e', 'F0D69631-B86E-40FE-BEF5-49B9CA6C3D23', 2, 'Personal', 'Personal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b6ebf00e-5d20-492e-b4e1-aafc7fa7fb1a', 'F0D69631-B86E-40FE-BEF5-49B9CA6C3D23', 3, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'acecbc5d-032f-4183-8c3f-390934c8c7c5' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'NotetakerTypeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'acecbc5d-032f-4183-8c3f-390934c8c7c5',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'NotetakerTypeID',
+            'Notetaker Type ID',
+            'Optional NotetakerType this template is specialized for; NULL applies across all types. Written by metadata seed, administrator, or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID F0D69631-B86E-40FE-BEF5-49B9CA6C3D23 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F0D69631-B86E-40FE-BEF5-49B9CA6C3D23';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '14de8e90-5728-4ea2-b358-986ad324d093' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'SectionsJSON')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '14de8e90-5728-4ea2-b358-986ad324d093',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'SectionsJSON',
+            'Sections JSON',
+            'JSON array of INotetakerTemplateSection blueprints defining note headings and enhancement instructions. Written by metadata seed, administrator, or owning user.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID 883FC8C1-7682-4860-919E-17DD8AA90B3F */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('e93a333a-db82-42eb-9194-17ff690dbe73', '883FC8C1-7682-4860-919E-17DD8AA90B3F', 1, 'Desktop', 'Desktop', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('80bbc889-c15c-4c60-b086-601c6bd3dfec', '883FC8C1-7682-4860-919E-17DD8AA90B3F', 2, 'Import', 'Import', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('40d6de85-dbf9-44a5-8b75-ba3b51c5ea5d', '883FC8C1-7682-4860-919E-17DD8AA90B3F', 3, 'Mobile', 'Mobile', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('41295642-e61a-4ca8-a2b6-ecec511564b3', '883FC8C1-7682-4860-919E-17DD8AA90B3F', 4, 'Server', 'Server', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2ccb01bc-f238-4485-a446-b9a5882ba1d6', '883FC8C1-7682-4860-919E-17DD8AA90B3F', 5, 'Web', 'Web', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19d42f7d-d771-4546-b3b7-1824c3bd3b85' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'ScratchpadPlaceholderMarkdown')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '19d42f7d-d771-4546-b3b7-1824c3bd3b85',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'ScratchpadPlaceholderMarkdown',
+            'Scratchpad Placeholder Markdown',
+            'Starter Markdown outline prefilled into the live scratchpad when a session uses this template. Written by metadata seed, administrator, or owning user.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 883FC8C1-7682-4860-919E-17DD8AA90B3F */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='883FC8C1-7682-4860-919E-17DD8AA90B3F';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f5531b16-95b7-4f0a-a79e-f614bd004720' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'PromptInstructions')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f5531b16-95b7-4f0a-a79e-f614bd004720',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'PromptInstructions',
+            'Prompt Instructions',
+            'Additional prompt guidance appended during AI note enhancement. Written by metadata seed, administrator, or owning user.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 8 entity field value row(s) for entity field ID 22181581-BFAE-4A82-BF4D-CA50075AF5C0 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('29d58f5d-a517-4114-a876-1afe6170c50f', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 1, 'Cancelled', 'Cancelled', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('5b76107e-76bd-49b8-aecb-545dc48112a3', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 2, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2ac97356-8fe0-4f06-b5e1-558212118c22', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 3, 'Enhancing', 'Enhancing', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0a7a4484-a5a4-47ea-8e72-0b509b0de826', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 4, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('d1f33dd5-bf33-48a8-a8ea-961aff0990cf', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 5, 'Paused', 'Paused', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('375fcb7b-aa9e-4d85-b62c-df9e35508d9d', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 6, 'Preparing', 'Preparing', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('3dbb65a8-24e0-4d07-b2de-9c152b1813fe', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 7, 'Recording', 'Recording', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('9133a39b-8f98-4001-9f51-91554e425923', '22181581-BFAE-4A82-BF4D-CA50075AF5C0', 8, 'Transcribing', 'Transcribing', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b79e085d-86ea-4a3a-9329-40b9621f0415' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'IsDefault')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b79e085d-86ea-4a3a-9329-40b9621f0415',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'IsDefault',
+            'Is Default',
+            'When 1, marks the default template within its scope/type. Written by metadata seed, administrator, or owning user.',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 22181581-BFAE-4A82-BF4D-CA50075AF5C0 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='22181581-BFAE-4A82-BF4D-CA50075AF5C0';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0ed2e8e-25ab-4e04-bc40-dbce8cb16457' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'IsActive')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f0ed2e8e-25ab-4e04-bc40-dbce8cb16457',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'IsActive',
+            'Is Active',
+            'When 1, this template is available for selection in new sessions. Written by metadata seed, administrator, or owning user.',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(1)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID A0804207-6EA3-468E-AE75-773FB248C3AC */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('44ca6388-dae3-4395-ad9c-25ee4cd0f9d2', 'A0804207-6EA3-468E-AE75-773FB248C3AC', 1, 'Automated Call Announcement', 'Automated Call Announcement', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('dfd3afac-5404-4220-854b-359178ccbeb2', 'A0804207-6EA3-468E-AE75-773FB248C3AC', 2, 'Calendar Invite Notice', 'Calendar Invite Notice', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('68b64942-ae1a-40e6-9266-bee4e039827f', 'A0804207-6EA3-468E-AE75-773FB248C3AC', 3, 'In-Person Written Notice', 'In-Person Written Notice', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('6accdc8a-ab0d-45bb-8a56-8173a7033f5f', 'A0804207-6EA3-468E-AE75-773FB248C3AC', 4, 'Posted To Meeting', 'Posted To Meeting', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0e6ce285-64ac-40c1-98c4-fb6a9793126d', 'A0804207-6EA3-468E-AE75-773FB248C3AC', 5, 'Spoken Notice Confirmed By Owner', 'Spoken Notice Confirmed By Owner', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8bda67e5-ffa6-4fb3-ae75-961aeea6e8c7' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '8bda67e5-ffa6-4fb3-ae75-961aeea6e8c7',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID A0804207-6EA3-468E-AE75-773FB248C3AC */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='A0804207-6EA3-468E-AE75-773FB248C3AC';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2b014f4e-8fda-4720-9b4d-37779d9fa0bb' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '2b014f4e-8fda-4720-9b4d-37779d9fa0bb',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID CA5346DE-9407-40EF-A2F0-944F97E53406 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1ef1907b-e106-43ea-8e29-348823e3ad1f', 'CA5346DE-9407-40EF-A2F0-944F97E53406', 1, 'Delete After Transcription', 'Delete After Transcription', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('e53c7f41-9253-4308-9280-9c391c211598', 'CA5346DE-9407-40EF-A2F0-944F97E53406', 2, 'Retain Permanently', 'Retain Permanently', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b4261265-b861-4942-bc2b-518885574336', 'CA5346DE-9407-40EF-A2F0-944F97E53406', 3, 'Retain Temporarily', 'Retain Temporarily', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '82bc9183-cdda-468e-aa5f-d6568c676f6a' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '82bc9183-cdda-468e-aa5f-d6568c676f6a',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID CA5346DE-9407-40EF-A2F0-944F97E53406 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='CA5346DE-9407-40EF-A2F0-944F97E53406';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e09d0458-faf8-4755-ace1-fb13b4713f0e' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'Title')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e09d0458-faf8-4755-ace1-fb13b4713f0e',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'Title',
+            'Title',
+            'Human-readable title of the transcript. Written by the owning user or initialized by the system from the linked session, meeting, or file name.',
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 5855EB74-2468-48A1-95BA-F261656938D8 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('930fcc71-5b9c-49c5-8367-4146e6ec4f2f', '5855EB74-2468-48A1-95BA-F261656938D8', 1, 'Participants', 'Participants', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b4ee16db-d935-4008-ab12-a6b1c2001cd3', '5855EB74-2468-48A1-95BA-F261656938D8', 2, 'Private', 'Private', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('9a024920-2479-48c9-ae6c-820e15e1902c', '5855EB74-2468-48A1-95BA-F261656938D8', 3, 'Shared', 'Shared', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f3f6fed6-0a88-4452-92a5-1bb0c4c65c1a' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'SourceKind')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f3f6fed6-0a88-4452-92a5-1bb0c4c65c1a',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'SourceKind',
+            'Source Kind',
+            'Originating capture source (Notetaker, Telephony, LiveKit, AgentSession, ExternalImport, FileUpload, or Other). Written by the system when the transcript is created.',
+            'nvarchar',
+            80,
+            0,
+            0,
+            0,
+            'Notetaker',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 5855EB74-2468-48A1-95BA-F261656938D8 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='5855EB74-2468-48A1-95BA-F261656938D8';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7954e552-e3da-4529-9453-d052b2a2cc9a' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'OwnerUserID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7954e552-e3da-4529-9453-d052b2a2cc9a',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'OwnerUserID',
+            'Owner User ID',
+            'Owning MJ user who controls visibility, sharing, and re-transcription of this transcript. Written by the system from the creating user context.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 79937255-F286-4A14-AFA2-0D996382E0D7 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b04250cb-c56b-4d5c-a8d9-340709e94588', '79937255-F286-4A14-AFA2-0D996382E0D7', 1, 'Attendee', 'Attendee', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('09fd288b-5572-4e13-b3d2-017136e90408', '79937255-F286-4A14-AFA2-0D996382E0D7', 2, 'Guest', 'Guest', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('03d5e1ae-3740-4357-9c86-0bef3a7e1bef', '79937255-F286-4A14-AFA2-0D996382E0D7', 3, 'Organizer', 'Organizer', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('7b565c67-b8d1-4ec2-ab9b-067911e23bde', '79937255-F286-4A14-AFA2-0D996382E0D7', 4, 'Owner', 'Owner', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aa34b2df-55c5-4217-9a6f-92de2852fb01' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'VisibilityScope')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'aa34b2df-55c5-4217-9a6f-92de2852fb01',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'VisibilityScope',
+            'Visibility Scope',
+            'Native-RLS visibility scope: Private (owner only, default), Participants (owner plus CanRead=1 NotetakerSessionParticipant users), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user or system.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Private',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 79937255-F286-4A14-AFA2-0D996382E0D7 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='79937255-F286-4A14-AFA2-0D996382E0D7';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3e51a58a-f590-4ca7-88d8-97f03abd80af' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'HostEntityID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '3e51a58a-f590-4ca7-88d8-97f03abd80af',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'HostEntityID',
+            'Host Entity ID',
+            'Optional polymorphic Entity ID of the domain host record (e.g. Tasks Meeting or Sales Call); paired with HostRecordID by CHECK. Written by the system or owning user when linking to a host record.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('027d0c78-2205-4a4e-91f3-baf15563161a', '0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE', 1, 'Mic', 'Mic', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('23da8631-41ec-47c7-a093-b99454299478', '0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE', 2, 'Mixed', 'Mixed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('dcd9d3a8-da6d-48a0-bfb3-407f26ebede2', '0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE', 3, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '026c2b2b-5ce9-4d64-999f-193da0800f94' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'HostRecordID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '026c2b2b-5ce9-4d64-999f-193da0800f94',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'HostRecordID',
+            'Host Record ID',
+            'Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user when linking to a host record.',
+            'nvarchar',
+            900,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID 0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='0C83D3E5-B2C4-4142-8DE8-DA7C9CD55BAE';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4521bc4e-18d1-4fc9-8bb1-ac0c0bec3409' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'LanguageCode')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4521bc4e-18d1-4fc9-8bb1-ac0c0bec3409',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'LanguageCode',
+            'Language Code',
+            'Primary BCP-47 language code of the transcript (e.g. en-US). Written by the system from the active TranscriptionRun or set by the user during import.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID B47025D7-DE80-4392-9DE2-199916101C0F */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0b06a030-42a2-4534-9cd7-e13d52d77238', 'B47025D7-DE80-4392-9DE2-199916101C0F', 1, 'ActionItems', 'ActionItems', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('83640cb8-9c12-41ea-80fb-b5b8525d3b5a', 'B47025D7-DE80-4392-9DE2-199916101C0F', 2, 'Custom', 'Custom', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8aba2d7a-ccd8-4dda-a7bb-b040f7877b17', 'B47025D7-DE80-4392-9DE2-199916101C0F', 3, 'Enhanced', 'Enhanced', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('77c243c9-fc99-4c2b-a859-0c295028fabc', 'B47025D7-DE80-4392-9DE2-199916101C0F', 4, 'FollowUpEmail', 'FollowUpEmail', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('de8015d4-c0f4-4d23-a8bf-93060fca7f09', 'B47025D7-DE80-4392-9DE2-199916101C0F', 5, 'Summary', 'Summary', 'Check', GETUTCDATE(), GETUTCDATE());
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3fdc0fa6-da17-4e7b-baba-0ad4a5414ef3' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'DurationMs')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '3fdc0fa6-da17-4e7b-baba-0ad4a5414ef3',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'DurationMs',
+            'Duration Ms',
+            'Total audio duration in milliseconds. Computed by the system from assembled recording duration or max EndMs across active TranscriptSegment rows; never set by hand.',
+            'int',
+            4,
+            10,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
 
-/* SQL text to update ValueListType for entity field ID B47025D7-DE80-4392-9DE2-199916101C0F */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='B47025D7-DE80-4392-9DE2-199916101C0F';
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b332253d-784d-4f20-99b6-a8c58c98bc0b' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'SegmentCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b332253d-784d-4f20-99b6-a8c58c98bc0b',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'SegmentCount',
+            'Segment Count',
+            'Count of finalized segments in the active TranscriptionRun. Computed by the system from TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd4cc7ddb-5cff-4f41-8f42-292dba1a2e80' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'WordCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd4cc7ddb-5cff-4f41-8f42-292dba1a2e80',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'WordCount',
+            'Word Count',
+            'Approximate word count across the active TranscriptionRun. Computed by the system by summing tokenized words across TranscriptSegment rows belonging to ActiveTranscriptionRunID; never set by hand.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '42d38db5-f3b8-413b-8edd-6b3d0791600b' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'Status')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '42d38db5-f3b8-413b-8edd-6b3d0791600b',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'Status',
+            'Status',
+            'Processing lifecycle state (Pending, Streaming, Processing, Ready, Failed, or Archived). Written by the system transcription pipeline (or Archived by the owning user).',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Pending',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5ef75459-25e4-4032-9d86-f3177e5c7f34' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'ActiveTranscriptionRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5ef75459-25e4-4032-9d86-f3177e5c7f34',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'ActiveTranscriptionRunID',
+            'Active Transcription Run ID',
+            'Foreign key to the currently active TranscriptionRun. Written by the system upon run completion or re-transcription; prior runs and their TranscriptSegment rows remain intact non-destructively.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '65b0e1f9-b586-4091-b40a-c904f53cefe6' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'MetadataJSON')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '65b0e1f9-b586-4091-b40a-c904f53cefe6',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'MetadataJSON',
+            'Metadata JSON',
+            'Non-secret source provider metadata conforming to ITranscriptMetadata (external recording ID, detected languages). Written by the system ingestion/transcription driver.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0c6ce62d-36cc-44b1-a220-4d90d8a456a6' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0c6ce62d-36cc-44b1-a220-4d90d8a456a6',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6d1f13e8-80d2-4254-b1ec-662975830617' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '6d1f13e8-80d2-4254-b1ec-662975830617',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5638dbab-7a04-4a06-9f2b-90b6f6b42f34' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5638dbab-7a04-4a06-9f2b-90b6f6b42f34',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2f896242-d3cb-42ae-b507-05c4d83ebebc' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'NotetakerSessionID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '2f896242-d3cb-42ae-b507-05c4d83ebebc',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'NotetakerSessionID',
+            'Notetaker Session ID',
+            'Parent NotetakerSession. Written by the system or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1afb8cb3-f962-471e-852c-bef777e3af23' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'UserID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '1afb8cb3-f962-471e-852c-bef777e3af23',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'UserID',
+            'User ID',
+            'Optional MJ User corresponding to this participant (matched directly by native DB RLS when CanRead = 1). Written by the system or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2a9a72cd-1d04-4949-bc33-32d4faea22bc' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'ParticipantEntityID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '2a9a72cd-1d04-4949-bc33-32d4faea22bc',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'ParticipantEntityID',
+            'Participant Entity ID',
+            'Optional polymorphic Entity ID (e.g. bizapps-common Person); paired with ParticipantRecordID. Written by the system or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aa1cb49a-dc4e-4580-93d9-6d72a919f753' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'ParticipantRecordID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'aa1cb49a-dc4e-4580-93d9-6d72a919f753',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'ParticipantRecordID',
+            'Participant Record ID',
+            'Optional primary key string of the polymorphic participant record identified by ParticipantEntityID. Written by the system or owning user.',
+            'nvarchar',
+            900,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '09e2998d-de54-4b1e-9682-18660fb0467d' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'DisplayName')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '09e2998d-de54-4b1e-9682-18660fb0467d',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'DisplayName',
+            'Display Name',
+            'Participant display name. Written by the system from calendar/invite metadata or by the owning user.',
+            'nvarchar',
+            400,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ee0ade52-727c-4995-b42b-1e95430594e7' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'Email')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ee0ade52-727c-4995-b42b-1e95430594e7',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'Email',
+            'Email',
+            'Optional participant email address for matching attendees to users/contacts. Written by the system or owning user.',
+            'nvarchar',
+            640,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bb661a25-94ad-4b13-8c8f-814ab7f2075f' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'Role')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'bb661a25-94ad-4b13-8c8f-814ab7f2075f',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'Role',
+            'Role',
+            'Participant role (Owner, Organizer, Attendee, or Guest). Written by the system or owning user.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Attendee',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd25fb821-275c-4591-8040-56cc2a6d5d73' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'MappedSpeakerKey')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd25fb821-275c-4591-8040-56cc2a6d5d73',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'MappedSpeakerKey',
+            'Mapped Speaker Key',
+            'SpeakerKey in TranscriptSegment mapped to this participant for speaker attribution. Written by the system or owning user.',
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '228c811b-3016-453a-939f-0392570b07a5' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'CanRead')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '228c811b-3016-453a-939f-0392570b07a5',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'CanRead',
+            'Can Read',
+            'When 1 and parent VisibilityScope is Participants or Shared, grants native DB RLS read access to UserID. Written strictly by the parent session owner (enforced by owner-only RLS).',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0a1f64e3-7154-46a4-a00c-3e5a12a09be9' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0a1f64e3-7154-46a4-a00c-3e5a12a09be9',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dec8c7d1-5537-4651-acd1-2f0ee5857580' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'dec8c7d1-5537-4651-acd1-2f0ee5857580',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd0141ebc-2646-4fd3-940f-4c712923ef17' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd0141ebc-2646-4fd3-940f-4c712923ef17',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6e1b6518-cb9c-41c7-8aaf-c0606e7768f7' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'Code')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '6e1b6518-cb9c-41c7-8aaf-c0606e7768f7',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'Code',
+            'Code',
+            'Unique stable machine identifier (e.g. Standard, TaskMeeting). Written by metadata seed or administrator.',
+            'nvarchar',
+            200,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f1b7b1d6-00a6-45f6-a9bc-f57c942f3ae6' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'Name')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f1b7b1d6-00a6-45f6-a9bc-f57c942f3ae6',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'Name',
+            'Name',
+            'Unique human-readable display name. Written by metadata seed or administrator.',
+            'nvarchar',
+            400,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5f0881fa-0800-4faf-b1ca-8f9098d85d82' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'Description')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5f0881fa-0800-4faf-b1ca-8f9098d85d82',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'Description',
+            'Description',
+            'Human-readable explanation of what capture workflow and domain hooks this notetaker type provides. Written by metadata seed or administrator.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'facc2491-fb6b-41df-8420-b3d09f8dbc87' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'DriverClass')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'facc2491-fb6b-41df-8420-b3d09f8dbc87',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'DriverClass',
+            'Driver Class',
+            'ClassFactory @RegisterClass key of the server subclass extending BaseNotetaker. Written by metadata seed or administrator.',
+            'nvarchar',
+            510,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e21ee485-af5c-45b4-b1af-15d3e179c24a' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'TargetEntityID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e21ee485-af5c-45b4-b1af-15d3e179c24a',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'TargetEntityID',
+            'Target Entity ID',
+            'Optional default host Entity targeted by this notetaker type (e.g. Tasks Meetings). Written by metadata seed or administrator.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eada349d-9649-44e4-9250-55da53230c6d' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'EnhancementPromptID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'eada349d-9649-44e4-9250-55da53230c6d',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'EnhancementPromptID',
+            'Enhancement Prompt ID',
+            'Optional default AIPrompt used for scratchpad-anchored note enhancement. Written by metadata seed or administrator.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '73AD0238-8B56-EF11-991A-6045BDEBA539',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8dd9d868-a054-44f7-9697-b4ffdc9a14df' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'LiveAssistPromptID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '8dd9d868-a054-44f7-9697-b4ffdc9a14df',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'LiveAssistPromptID',
+            'Live Assist Prompt ID',
+            'Optional AIPrompt used for live in-meeting assistance. Written by metadata seed or administrator.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '73AD0238-8B56-EF11-991A-6045BDEBA539',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b6fc116f-1c99-4f43-8192-9be7728040df' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'ConfigSchema')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b6fc116f-1c99-4f43-8192-9be7728040df',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'ConfigSchema',
+            'Config Schema',
+            'Optional JSON Schema describing valid domainOptions keys for this notetaker type. Written by metadata seed or administrator.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e7a4fd76-37e6-4fff-9a3b-760a648141c8' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'DefaultConfiguration')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e7a4fd76-37e6-4fff-9a3b-760a648141c8',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'DefaultConfiguration',
+            'Default Configuration',
+            'Default non-secret configuration JSON conforming to INotetakerConfiguration (including optional allowedDisclosureMethods org policy). Written by metadata seed or administrator.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dc11b06f-5f4a-40b5-9cee-d83c655fc280' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'IsActive')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'dc11b06f-5f4a-40b5-9cee-d83c655fc280',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'IsActive',
+            'Is Active',
+            'When 1, this notetaker type is enabled for new sessions. Written by metadata seed or administrator.',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(1)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '81a0d937-d3fa-4c56-b7f4-c70a63183380' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '81a0d937-d3fa-4c56-b7f4-c70a63183380',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '29abfea2-4c63-4d3d-b52f-d3b17093dc24' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '29abfea2-4c63-4d3d-b52f-d3b17093dc24',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd6a3720f-f405-4557-bc64-d14e9a5cef1a' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd6a3720f-f405-4557-bc64-d14e9a5cef1a',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7924f18d-8805-4096-b6a5-4e3445f8102f' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'Title')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7924f18d-8805-4096-b6a5-4e3445f8102f',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'Title',
+            'Title',
+            'Title of the session. Written by the owning user or initialized by the system from the linked CalendarEventLink or host record.',
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '819816e6-ea26-49e8-a8f4-b60f164dc430' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'OwnerUserID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '819816e6-ea26-49e8-a8f4-b60f164dc430',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'OwnerUserID',
+            'Owner User ID',
+            'Owning MJ user who captured and controls this session. Written by the system from the creating user context.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aae44240-8714-4c28-ab62-77ff350a280f' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'NotetakerTypeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'aae44240-8714-4c28-ab62-77ff350a280f',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'NotetakerTypeID',
+            'Notetaker Type ID',
+            'Pluggable NotetakerType driver governing enhancement and domain hooks. Written by the owning user or system at session start.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '89d99425-4210-49b8-82f2-c1ad850c78d4' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'TemplateID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '89d99425-4210-49b8-82f2-c1ad850c78d4',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'TemplateID',
+            'Template ID',
+            'Optional NotetakerTemplate selected for scratchpad layout and AI enhancement. Written by the owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '838842B0-BA47-4A3A-AD61-502F795A7D63',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fb971fcc-f4a2-4db9-8135-ff874e1afc4c' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'CaptureSurface')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'fb971fcc-f4a2-4db9-8135-ff874e1afc4c',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'CaptureSurface',
+            'Capture Surface',
+            'Originating client surface (Desktop, Mobile, Web, Server, or Import). Written by the system/client at session creation.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Desktop',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f87db7f1-859e-49fb-909b-1afb19a525b1' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'Status')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f87db7f1-859e-49fb-909b-1afb19a525b1',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'Status',
+            'Status',
+            'Lifecycle state (Preparing, Recording, Paused, Transcribing, Enhancing, Completed, Failed, or Cancelled). Written by the system capture/enhancement pipeline; DB CHECK blocks leaving Preparing without disclosure.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Preparing',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '30dfcce5-ef7e-4d3e-beb7-ecbd80aaa35f' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'HostEntityID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '30dfcce5-ef7e-4d3e-beb7-ecbd80aaa35f',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'HostEntityID',
+            'Host Entity ID',
+            'Optional polymorphic Entity ID of the host domain record (e.g. Tasks Meeting); paired with HostRecordID. Written by the system or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '84257ec7-34c7-4b71-bd9a-2d97b820d78f' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'HostRecordID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '84257ec7-34c7-4b71-bd9a-2d97b820d78f',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'HostRecordID',
+            'Host Record ID',
+            'Optional primary key string of the polymorphic host record identified by HostEntityID. Written by the system or owning user.',
+            'nvarchar',
+            900,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '37279ee0-2f07-4017-a074-de5d9b88ebce' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'CalendarEventLinkID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '37279ee0-2f07-4017-a074-de5d9b88ebce',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'CalendarEventLinkID',
+            'Calendar Event Link ID',
+            'Optional CalendarEventLink associating this session with a scheduled calendar event. Written by the system or owning user.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c5c62cba-6694-4926-9336-19436acd5a63' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'TranscriptID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'c5c62cba-6694-4926-9336-19436acd5a63',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'TranscriptID',
+            'Transcript ID',
+            'Normalized Transcript produced by or attached to this session. Written by the system.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '639299CB-831A-4673-8F6E-7366F6986ACD',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '43ea09c1-4ff0-41c5-ae8d-1822444132f8' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ScratchpadMarkdown')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '43ea09c1-4ff0-41c5-ae8d-1822444132f8',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ScratchpadMarkdown',
+            'Scratchpad Markdown',
+            'Human-authored live scratchpad Markdown. Written strictly by the owning user; immutable to AI enhancement passes.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '16f0421f-954a-4f3f-83d0-8b86b3eec28a' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ScratchpadAnchorsJSON')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '16f0421f-954a-4f3f-83d0-8b86b3eec28a',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ScratchpadAnchorsJSON',
+            'Scratchpad Anchors JSON',
+            'JSON array of INotetakerScratchpadAnchor timestamp anchors binding scratchpad lines to recording offsets. Written by the client scratchpad UI and enriched with transcriptSegmentId by the system.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '21ecd5c5-f8ad-4bba-9a7c-9095e5267509' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'DisclosureMethod')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '21ecd5c5-f8ad-4bba-9a7c-9095e5267509',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'DisclosureMethod',
+            'Disclosure Method',
+            'Honest disclosure method recorded before capture begins (Posted To Meeting, Calendar Invite Notice, In-Person Written Notice, Spoken Notice Confirmed By Owner, or Automated Call Announcement). Written by the system upon confirmed user/meeting disclosure.',
+            'nvarchar',
+            80,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f1b96f11-abd6-479e-8ef9-3385cf0072a5' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'DisclosureNoticeText')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f1b96f11-abd6-479e-8ef9-3385cf0072a5',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'DisclosureNoticeText',
+            'Disclosure Notice Text',
+            'Exact disclosure notice text posted or confirmed before recording began. Written by the system upon disclosure confirmation.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0d32bdfa-8c76-4533-8cda-3945dc580496' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'DisclosurePostedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0d32bdfa-8c76-4533-8cda-3945dc580496',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'DisclosurePostedAt',
+            'Disclosure Posted At',
+            'UTC timestamp when disclosure was posted or confirmed; required by DB CHECK before leaving Preparing status and verified <= shard RecordedAt by MJNotetakerRecordingShardEntityServer. Written by the system (or offline mobile client and verified by server).',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5641dbb5-ed45-4c11-9672-03f592457947' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'AudioRetentionPolicy')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5641dbb5-ed45-4c11-9672-03f592457947',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'AudioRetentionPolicy',
+            'Audio Retention Policy',
+            'Audio retention posture: Delete After Transcription (default, immediate shard purge), Retain Temporarily (requires AudioDeleteAfterAt), or Retain Permanently. Written by the owning user or organization default.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Delete After Transcription',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '088bc33b-8818-4eb2-a3d4-25d3e5c5d01b' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'AudioFileID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '088bc33b-8818-4eb2-a3d4-25d3e5c5d01b',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'AudioFileID',
+            'Audio File ID',
+            'Optional MJ Storage File ID storing assembled audio when retention is Retain Temporarily or Retain Permanently; NULL under default Delete After Transcription. Written by the system.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '29248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '84a6e85e-9b02-4d93-b337-d81072a964ac' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'AudioDeleteAfterAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '84a6e85e-9b02-4d93-b337-d81072a964ac',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'AudioDeleteAfterAt',
+            'Audio Delete After At',
+            'Scheduled UTC expiration timestamp for temporary retained audio, enforced by the audio retention janitor. Written by the system or owning user.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4bbdff11-e2c8-4ff3-bc98-7547da0fc20a' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ShardsPurgedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4bbdff11-e2c8-4ff3-bc98-7547da0fc20a',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ShardsPurgedAt',
+            'Shards Purged At',
+            'UTC timestamp when all ephemeral NotetakerRecordingShard rows for this session were deleted. Written by the system after transcription purge or janitor cleanup.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e9226eee-4888-43a2-a967-e8ff7b5646b1' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'FailedShardRetentionUntil')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e9226eee-4888-43a2-a967-e8ff7b5646b1',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'FailedShardRetentionUntil',
+            'Failed Shard Retention Until',
+            'UTC expiration of the failure-path retry retention window (default 24 hours after transcription failure) after which shards are purged by the janitor. Written by the system on transcription failure.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ed18ca9a-a099-43ee-93af-9177dbc462fb' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'VisibilityScope')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ed18ca9a-a099-43ee-93af-9177dbc462fb',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'VisibilityScope',
+            'Visibility Scope',
+            'Native-RLS visibility scope: Private (default, owner only), Participants (CanRead=1 participants), or Shared (adds explicit approved ResourcePermission shares). Written by the owning user.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Private',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5e0dc080-295a-459f-8365-fdde8813a7c0' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'StartedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5e0dc080-295a-459f-8365-fdde8813a7c0',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'StartedAt',
+            'Started At',
+            'UTC timestamp when audio capture began. Written by the system.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2f4c2043-f625-4f94-a774-12f364c5858e' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'EndedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '2f4c2043-f625-4f94-a774-12f364c5858e',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'EndedAt',
+            'Ended At',
+            'UTC timestamp when audio capture ended. Written by the system.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd1207111-22f7-4034-9ee2-b15c45ab0b02' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'DurationMs')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd1207111-22f7-4034-9ee2-b15c45ab0b02',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'DurationMs',
+            'Duration Ms',
+            'Total captured recording duration in milliseconds. Computed by the system from StartedAt/EndedAt or assembled shard sample counts; never set by hand.',
+            'int',
+            4,
+            10,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3844149c-85de-4504-bc4e-0812fba6e026' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ConfigurationJSON')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '3844149c-85de-4504-bc4e-0812fba6e026',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ConfigurationJSON',
+            'Configuration JSON',
+            'Per-session non-secret configuration overrides conforming to INotetakerConfiguration. Written by the owning user or system.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5d32f87b-e936-478b-91ac-cf3941d9cbee' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'ErrorMessage')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5d32f87b-e936-478b-91ac-cf3941d9cbee',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'ErrorMessage',
+            'Error Message',
+            'Diagnostic error summary if capture, transcription, or enhancement failed. Written by the system.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8c31c572-2905-4d76-aa97-993de79cce93' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '8c31c572-2905-4d76-aa97-993de79cce93',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3940007d-a228-429e-84d9-12f228e28fbe' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '3940007d-a228-429e-84d9-12f228e28fbe',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+/* SQL text to sync entity unique keys (8 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('f6798475-4834-4955-88cb-a8c2344dc119', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'UQ_NotetakerType_Code', 'Code', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('da8d9784-5db9-4f83-9e87-3d6226e597a0', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'UQ_NotetakerType_Name', 'Name', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('eaf2c201-021f-4e42-a97f-46b7419e5451', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'UQ_TranscriptSegment_Run_Sequence', 'TranscriptionRunID,Sequence', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('69282c88-c87d-4a5e-bc22-a2ce8bc5712c', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'UQ_TranscriptionRun_ID_TranscriptID', 'ID,TranscriptID', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('a48823b6-9c44-443a-b858-51412bc044aa', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'UQ_TranscriptionRun_Transcript_RunNumber', 'TranscriptID,RunNumber', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('a9b576cd-3fc7-4e9f-b2d7-da8131f1db82', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'UX_NotetakerSessionParticipant_Session_User', 'NotetakerSessionID,UserID', '([UserID] IS NOT NULL)');
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('14f17f20-5093-451c-9034-fc0bc46d62d6', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'UQ_NotetakerRecordingShard_Session_Channel_Index', 'NotetakerSessionID,AudioChannel,ShardIndex', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('cae97677-95d1-4b7d-bd84-4b8534884f00', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'UX_NotetakerSession_TranscriptID', 'TranscriptID', '([TranscriptID] IS NOT NULL)');
+
+/* SQL text to sync entity indexes (25 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '742ee948-9279-454b-8e16-f59a7dbbf66f', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'PK_NotetakerType', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'PK_NotetakerType');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2b217a5a-5294-46e1-b9f6-c8e2fad83189', ei.[ID], 'D0141EBC-2646-4FD3-940F-4C712923EF17', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'PK_NotetakerType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b8f2f50f-98c8-49b8-8bb1-51716cba792a', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'UQ_NotetakerType_Code', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'UQ_NotetakerType_Code');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd4ebec59-4cf8-440b-a112-d78969ce8264', ei.[ID], '6E1B6518-CB9C-41C7-8AAF-C0606E7768F7', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'UQ_NotetakerType_Code' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '5dd8ac99-7104-499d-96c1-d242ace27a9e', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'UQ_NotetakerType_Name', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'UQ_NotetakerType_Name');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '25c55ee4-519d-4566-95da-51329007c50d', ei.[ID], 'F1B7B1D6-00A6-45F6-A9BC-F57C942F3AE6', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'UQ_NotetakerType_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c97fcdb5-dd3a-4262-ba80-a87f6ffde739', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'IDX_NotetakerNote_Session_Current_Version', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND existing.[Name] = 'IDX_NotetakerNote_Session_Current_Version');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b5b1ec87-2828-4d7d-9f4e-5f48fd10c578', ei.[ID], '59F9D0C1-1D21-4D3E-AB0B-F7B3A5051C6A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0ba08e98-94ef-4091-94ea-c752b71a4142', ei.[ID], '991CE053-FF1B-4BB2-B163-E4461347896C', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e6cc8d5d-7a37-43ea-ba2f-df6afa77b627', ei.[ID], '13984B6B-73A6-4018-B4DB-5A8C9FC2D6D9', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_NotetakerNote_Session_Current_Version' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'dbb5fcf4-e84c-455b-a452-0c5b79c85351', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'PK_NotetakerNote', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND existing.[Name] = 'PK_NotetakerNote');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '94aa6bda-2403-4cd1-85c7-e65113fe27e9', ei.[ID], '9161ED20-6435-4777-9ADF-345B65518A6A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'PK_NotetakerNote' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ed6b668b-3020-4f84-b435-646cebc6ff25', '639299CB-831A-4673-8F6E-7366F6986ACD', 'IDX_Transcript_OwnerUserID_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND existing.[Name] = 'IDX_Transcript_OwnerUserID_Status');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '243cd206-965e-441d-9c0e-0b05ba605c3d', ei.[ID], '7954E552-E3DA-4529-9453-D052B2A2CC9A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND ei.[Name] = 'IDX_Transcript_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'eb0a55a5-a8a5-4d55-83d0-c88e137da43e', ei.[ID], '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND ei.[Name] = 'IDX_Transcript_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '28a50dbe-1b9a-47dc-acc1-84b41181cacc', '639299CB-831A-4673-8F6E-7366F6986ACD', 'PK_Transcript', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND existing.[Name] = 'PK_Transcript');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '89688ff7-d3dd-40d9-a2c6-63157426b619', ei.[ID], '82BC9183-CDDA-468E-AA5F-D6568C676F6A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND ei.[Name] = 'PK_Transcript' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c480c649-fdb5-4fbf-b533-44c02920a6f5', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'IDX_TranscriptSegment_TranscriptID_Run_Sequence', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND existing.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c97ae17f-b845-428e-824c-81bcf01ce112', ei.[ID], '80337478-D12F-48E2-980A-70E59ACF2E49', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b3354570-c9d0-4042-a829-209bd851dd3e', ei.[ID], '10A3B981-8CB9-454D-A570-CF7D21CCB593', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c1cd5172-569b-488d-9096-a7eff011b0f2', ei.[ID], 'AC4E8BE6-49D8-49A5-AED1-2B7D6FF5237D', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'IDX_TranscriptSegment_TranscriptID_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7ff88192-7c98-4fe4-8959-8303100f137b', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'PK_TranscriptSegment', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND existing.[Name] = 'PK_TranscriptSegment');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9a40874f-e8aa-4dc0-9204-add9772811ec', ei.[ID], '635947DA-7865-4B9B-BB9C-68BC04C7528D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'PK_TranscriptSegment' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '08254f79-c4de-45ef-98a1-92e68405c0e1', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'UQ_TranscriptSegment_Run_Sequence', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND existing.[Name] = 'UQ_TranscriptSegment_Run_Sequence');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8747aad7-442c-4039-895f-b8a853492ae9', ei.[ID], '10A3B981-8CB9-454D-A570-CF7D21CCB593', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'UQ_TranscriptSegment_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e568bd51-34d9-4f94-9909-8f8352e64cab', ei.[ID], 'AC4E8BE6-49D8-49A5-AED1-2B7D6FF5237D', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'UQ_TranscriptSegment_Run_Sequence' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c30c06bf-f0c9-469d-ae67-5d76c6fade97', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'PK_NotetakerTemplate', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND existing.[Name] = 'PK_NotetakerTemplate');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'af9e2679-33d1-47ff-8ba1-33f670623dd3', ei.[ID], 'E4CB8938-BD69-4969-8969-1D0C5D4E6DEE', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND ei.[Name] = 'PK_NotetakerTemplate' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'd546f4ce-bcd0-4fed-b02b-fe56fd4e0287', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'PK_TranscriptionRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND existing.[Name] = 'PK_TranscriptionRun');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3db38e20-17d1-43da-8bc5-3fdc8898ce65', ei.[ID], '991170C8-1A9E-479F-8281-982A30153309', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'PK_TranscriptionRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3769e831-0e05-41e9-a9c6-81216d912838', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'UQ_TranscriptionRun_ID_TranscriptID', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND existing.[Name] = 'UQ_TranscriptionRun_ID_TranscriptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6cd15e1a-78cb-420b-a368-35a23a5e7697', ei.[ID], '991170C8-1A9E-479F-8281-982A30153309', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'UQ_TranscriptionRun_ID_TranscriptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '817fa943-afba-49e7-816f-8a8fc19984d0', ei.[ID], '8A6BD11F-AB0B-4557-912C-C1FD1DD57222', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'UQ_TranscriptionRun_ID_TranscriptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b651f013-155c-4c52-b7ad-98ead40fa623', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'UQ_TranscriptionRun_Transcript_RunNumber', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND existing.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ed498cdd-cd5b-4adb-adfb-3732faf96e89', ei.[ID], '8A6BD11F-AB0B-4557-912C-C1FD1DD57222', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '56c259e7-cff2-42d5-b6e0-a50597ebdd04', ei.[ID], '42910979-DA80-44CE-A72C-675246850CC4', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'UQ_TranscriptionRun_Transcript_RunNumber' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '64bad6df-c238-4466-83fe-8dcc8692acc1', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'IDX_NotetakerSessionParticipant_Session_User_CanRead', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND existing.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0859d270-06fa-4d42-b3eb-0cebb174dfb3', ei.[ID], '2F896242-D3CB-42AE-B507-05C4D83EBEBC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '48d544ea-164e-4007-98bb-6319342b7a89', ei.[ID], '1AFB8CB3-F962-471E-852C-BEF777E3AF23', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '29c54809-f294-4ead-8bb0-b92fd7347aed', ei.[ID], '228C811B-3016-453A-939F-0392570B07A5', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_Session_User_CanRead' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ae8efefc-3d6b-4070-9278-e80ff51ae630', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'IDX_NotetakerSessionParticipant_User_CanRead_Session', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND existing.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '69c66fe0-f124-48b9-99cf-daefb2a21531', ei.[ID], '1AFB8CB3-F962-471E-852C-BEF777E3AF23', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8066302d-e3fe-4c5c-9003-557fc60953db', ei.[ID], '228C811B-3016-453A-939F-0392570B07A5', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a9682c38-6e0e-4ff1-a616-ccb960d4f6c7', ei.[ID], '2F896242-D3CB-42AE-B507-05C4D83EBEBC', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_NotetakerSessionParticipant_User_CanRead_Session' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c25a8083-ba82-49c0-80e8-d292a425cbf2', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'PK_NotetakerSessionParticipant', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND existing.[Name] = 'PK_NotetakerSessionParticipant');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6f472e30-e344-4c77-9a56-0a1a6c431419', ei.[ID], '5638DBAB-7A04-4A06-9F2B-90B6F6B42F34', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'PK_NotetakerSessionParticipant' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '98fa44e8-a8d3-4e51-a096-8d4c9be6c458', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'UX_NotetakerSessionParticipant_Session_User', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([UserID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND existing.[Name] = 'UX_NotetakerSessionParticipant_Session_User');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd9ff16e2-eab3-4777-a433-1413570bd659', ei.[ID], '2F896242-D3CB-42AE-B507-05C4D83EBEBC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'UX_NotetakerSessionParticipant_Session_User' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7c375262-822f-4195-ad10-13353e92c269', ei.[ID], '1AFB8CB3-F962-471E-852C-BEF777E3AF23', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'UX_NotetakerSessionParticipant_Session_User' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '58007668-bb15-481c-9979-5ef65f60f71e', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'PK_NotetakerRecordingShard', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND existing.[Name] = 'PK_NotetakerRecordingShard');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f6f2a1e4-6efe-4903-9aec-dcb032b3febd', ei.[ID], 'F81E48F5-791F-44EB-9E18-2D225802AA87', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND ei.[Name] = 'PK_NotetakerRecordingShard' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '2347dddb-b122-4886-86c0-3e12623e7d88', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'UQ_NotetakerRecordingShard_Session_Channel_Index', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND existing.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '31862e2e-e889-48da-bd4c-f1c2f0eb45eb', ei.[ID], '87EDFAB3-AD9B-4F14-A2BB-5EE61D40F1E7', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '244240e5-045e-4899-b56b-45b945ee2ad8', ei.[ID], '7EC19DB7-2498-4C6E-946B-30FC84C98F7A', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5c3732b2-ed73-48b0-8584-8a9631455b34', ei.[ID], '48414304-5176-4311-83D2-283DAB940845', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND ei.[Name] = 'UQ_NotetakerRecordingShard_Session_Channel_Index' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '06d8f2ed-46ce-48fc-b065-fe4a38a50bec', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_NotetakerSession_AudioDeleteAfterAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([AudioDeleteAfterAt] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_NotetakerSession_AudioDeleteAfterAt');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ae9d5c5a-47a4-491f-8d86-11222b5703fb', ei.[ID], '84A6E85E-9B02-4D93-B337-D81072A964AC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_NotetakerSession_AudioDeleteAfterAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9b9bd0c3-5fcc-4383-8c18-85b9b4fb6ace', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_NotetakerSession_FailedShardRetentionUntil', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([FailedShardRetentionUntil] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_NotetakerSession_FailedShardRetentionUntil');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e5d82f20-54c4-4f76-9e66-5fbe93e540af', ei.[ID], 'E9226EEE-4888-43A2-A967-E8FF7B5646B1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_NotetakerSession_FailedShardRetentionUntil' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8de60314-e198-4bae-8464-51d03cebd7f7', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_NotetakerSession_OwnerUserID_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'cb4fcfd2-9619-435b-9d11-681e45a1e941', ei.[ID], '819816E6-EA26-49E8-A8F4-B60F164DC430', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b718a800-c6e3-451c-8187-efc1d30667ec', ei.[ID], 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_NotetakerSession_OwnerUserID_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7b0993b6-7b2d-47bc-bc6a-2da18a9d7943', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'PK_NotetakerSession', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'PK_NotetakerSession');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f797bbc0-29f5-41ec-8503-5fae4ebd29b3', ei.[ID], 'D6A3720F-F405-4557-BC64-D14E9A5CEF1A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'PK_NotetakerSession' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'f90edca3-5041-436b-9778-95de48e0aef6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'UX_NotetakerSession_TranscriptID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([TranscriptID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'UX_NotetakerSession_TranscriptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0a880082-164c-4c67-a13d-3840d922bf58', ei.[ID], 'C5C62CBA-6694-4926-9336-19436ACD5A63', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'UX_NotetakerSession_TranscriptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+
+/* SQL text to sync 7 entity field value row(s) for entity field ID F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('028637f1-8302-4441-86a3-30ca72fefdfb', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 1, 'AgentSession', 'AgentSession', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c07761db-4218-467d-9bb3-7b0220b105c0', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 2, 'ExternalImport', 'ExternalImport', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('cb1834fb-245f-4e47-a8f5-1164ae79d68f', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 3, 'FileUpload', 'FileUpload', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('7439808c-e569-4ea8-bd72-e6c245ea6456', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 4, 'LiveKit', 'LiveKit', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('7dc7d792-ead8-4cd1-9118-0716637d4c56', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 5, 'Notetaker', 'Notetaker', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('a622a9e1-a01b-45b7-9ab4-47cb470eed9f', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 6, 'Other', 'Other', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('5edffc65-bc54-4ffe-a42b-5fc6100c889c', 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A', 7, 'Telephony', 'Telephony', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A';
+
+/* SQL text to sync 3 entity field value row(s) for entity field ID AA34B2DF-55C5-4217-9A6F-92DE2852FB01 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('339c0361-e27e-4ffc-abc4-4412b636d119', 'AA34B2DF-55C5-4217-9A6F-92DE2852FB01', 1, 'Participants', 'Participants', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c96237e6-c055-4afa-b357-a57aded2ba54', 'AA34B2DF-55C5-4217-9A6F-92DE2852FB01', 2, 'Private', 'Private', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('a015771c-178d-44f4-958b-f0af4aadfa91', 'AA34B2DF-55C5-4217-9A6F-92DE2852FB01', 3, 'Shared', 'Shared', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID AA34B2DF-55C5-4217-9A6F-92DE2852FB01 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='AA34B2DF-55C5-4217-9A6F-92DE2852FB01';
+
+/* SQL text to sync 6 entity field value row(s) for entity field ID 42D38DB5-F3B8-413B-8EDD-6B3D0791600B */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('fe3f7aa9-a8b3-421f-bab0-36fbc59dc273', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 1, 'Archived', 'Archived', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('586f4780-7f6b-4422-88e7-8cee700af2a3', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('3dfbbfd6-91a1-430f-82e5-98b944b8d384', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('e6454d19-5b91-4b37-9b66-ef3ce3100fff', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 4, 'Processing', 'Processing', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0b0d270c-b880-4292-bc5f-62697dbd2972', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 5, 'Ready', 'Ready', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('b71cc17c-a85e-487a-a7de-26ba42a3b235', '42D38DB5-F3B8-413B-8EDD-6B3D0791600B', 6, 'Streaming', 'Streaming', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 42D38DB5-F3B8-413B-8EDD-6B3D0791600B */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='42D38DB5-F3B8-413B-8EDD-6B3D0791600B';
+
+/* SQL text to sync 4 entity field value row(s) for entity field ID 12B13FA6-B917-4806-89F7-4F99A5E8DD22 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('954d9826-914d-4620-bbba-71a50f031f73', '12B13FA6-B917-4806-89F7-4F99A5E8DD22', 1, 'DiarizationRelabel', 'DiarizationRelabel', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('85fb8aae-0fbb-44de-ae79-10a7c47081e3', '12B13FA6-B917-4806-89F7-4F99A5E8DD22', 2, 'Import', 'Import', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('710a9249-15b4-4a8a-9467-aecc628ff113', '12B13FA6-B917-4806-89F7-4F99A5E8DD22', 3, 'Initial', 'Initial', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c963e75d-c296-4876-8b8e-72e4db1b41ee', '12B13FA6-B917-4806-89F7-4F99A5E8DD22', 4, 'Retranscription', 'Retranscription', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 12B13FA6-B917-4806-89F7-4F99A5E8DD22 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='12B13FA6-B917-4806-89F7-4F99A5E8DD22';
+
+/* SQL text to sync 4 entity field value row(s) for entity field ID 0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('41a2516c-633c-41ed-895a-c4f81e2bb213', '0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457', 1, 'Cloud', 'Cloud', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c2ba4b2e-b474-4ff5-9ffa-48178ebbf10b', '0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457', 2, 'ExternalProvider', 'ExternalProvider', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('87947145-1f66-4d1a-9244-4ebb531bc9c0', '0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457', 3, 'LocalDevice', 'LocalDevice', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('ce609f20-56a8-4655-8b88-597742a15ff5', '0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457', 4, 'LocalServer', 'LocalServer', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457';
+
+/* SQL text to sync 6 entity field value row(s) for entity field ID 281B6CAA-9363-4896-B091-5AC923B38AAB */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('7619d65c-8366-4ea0-a3aa-778cbcae86bc', '281B6CAA-9363-4896-B091-5AC923B38AAB', 1, 'CloudDiarization', 'CloudDiarization', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('3e227788-29f4-4c54-b50d-ff91e6c5c369', '281B6CAA-9363-4896-B091-5AC923B38AAB', 2, 'DualTrack', 'DualTrack', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('438adaa8-4392-4d1f-b574-1116eb1f4e4b', '281B6CAA-9363-4896-B091-5AC923B38AAB', 3, 'LocalDiarization', 'LocalDiarization', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('720d426c-8b6a-48e3-9200-43c1403cc1ab', '281B6CAA-9363-4896-B091-5AC923B38AAB', 4, 'None', 'None', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2b17a47f-3f92-4167-8e3b-7aab344a7bd2', '281B6CAA-9363-4896-B091-5AC923B38AAB', 5, 'ProviderLabels', 'ProviderLabels', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('de7bad7d-c096-4808-ba01-7c5144f6367a', '281B6CAA-9363-4896-B091-5AC923B38AAB', 6, 'SingleSpeaker', 'SingleSpeaker', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 281B6CAA-9363-4896-B091-5AC923B38AAB */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='281B6CAA-9363-4896-B091-5AC923B38AAB';
+
+/* SQL text to sync 5 entity field value row(s) for entity field ID 324B7784-15C8-4012-B03C-066802FF587A */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('d3e9623b-5daa-4f36-8e07-fd6df25fb7cc', '324B7784-15C8-4012-B03C-066802FF587A', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('6c37220e-08d5-4d6b-b974-1e4fe8e02b4e', '324B7784-15C8-4012-B03C-066802FF587A', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('be5b2204-927a-4224-b8ab-6dbe53ffec2e', '324B7784-15C8-4012-B03C-066802FF587A', 3, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('712b94c8-ab78-4dc9-a52e-8ecbc2e65161', '324B7784-15C8-4012-B03C-066802FF587A', 4, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('a0155dcd-4877-4d58-b640-126a1ab8314d', '324B7784-15C8-4012-B03C-066802FF587A', 5, 'Superseded', 'Superseded', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 324B7784-15C8-4012-B03C-066802FF587A */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='324B7784-15C8-4012-B03C-066802FF587A';
+
+/* SQL text to sync 4 entity field value row(s) for entity field ID DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c1d185dd-3834-4cbd-bcf0-53cd6961c48e', 'DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D', 1, 'External', 'External', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('31b9a9b5-48ba-49c4-948f-978b5a9366ee', 'DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D', 2, 'Mic', 'Mic', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('282bd1e9-ec4c-4a20-94b5-500ddef63110', 'DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D', 3, 'Mixed', 'Mixed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('3d8d22be-1c72-44c9-8fca-ac12b927888e', 'DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D', 4, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D';
+
+/* SQL text to sync 3 entity field value row(s) for entity field ID 7F213583-D906-4632-9B0C-DB808487484C */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2bb7b8b0-fa09-4518-87fd-35c6db5257a5', '7F213583-D906-4632-9B0C-DB808487484C', 1, 'Organization', 'Organization', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('5a8e5de1-5acb-4626-970c-6a11f0befdeb', '7F213583-D906-4632-9B0C-DB808487484C', 2, 'Personal', 'Personal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0898eaad-5407-4a89-b1d9-6a34958c97a5', '7F213583-D906-4632-9B0C-DB808487484C', 3, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 7F213583-D906-4632-9B0C-DB808487484C */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='7F213583-D906-4632-9B0C-DB808487484C';
+
+/* SQL text to sync 5 entity field value row(s) for entity field ID FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('063e5b60-dd93-4d7d-b04d-ee93f2866796', 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C', 1, 'Desktop', 'Desktop', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('557d8234-ef88-4d2b-ad7f-44d83edf0e45', 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C', 2, 'Import', 'Import', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('179570bb-35aa-4c4f-9d04-d7201b43a797', 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C', 3, 'Mobile', 'Mobile', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('746b18ff-21a3-43d8-a6ef-4157ed615516', 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C', 4, 'Server', 'Server', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('31263e1b-af6e-4b6a-912e-03c55886d91f', 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C', 5, 'Web', 'Web', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C';
+
+/* SQL text to sync 8 entity field value row(s) for entity field ID F87DB7F1-859E-49FB-909B-1AFB19A525B1 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c7d0449c-5eea-4771-b2ca-8fe026d0123b', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 1, 'Cancelled', 'Cancelled', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('d14a13d5-f906-471d-bb65-8d43baabc119', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 2, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('77191c5d-b7b1-440e-817d-2f714d86b2e2', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 3, 'Enhancing', 'Enhancing', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('dcd476c8-6f24-4968-8c4c-ef79e0c7fb04', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 4, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('dc6e7b9d-a41f-4795-8781-0293989f9bd0', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 5, 'Paused', 'Paused', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('283bb74c-2581-4295-a20a-550c75d8168a', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 6, 'Preparing', 'Preparing', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('962531e4-de64-4192-b7b7-536abfba81b8', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 7, 'Recording', 'Recording', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('67005fc0-f485-4609-88a4-5c21ff503440', 'F87DB7F1-859E-49FB-909B-1AFB19A525B1', 8, 'Transcribing', 'Transcribing', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID F87DB7F1-859E-49FB-909B-1AFB19A525B1 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F87DB7F1-859E-49FB-909B-1AFB19A525B1';
+
+/* SQL text to sync 5 entity field value row(s) for entity field ID 21ECD5C5-F8AD-4BBA-9A7C-9095E5267509 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('76e787e1-dfa6-44fe-bb31-ca74457bfb41', '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509', 1, 'Automated Call Announcement', 'Automated Call Announcement', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('8ec9c3d9-90ed-420f-9a6f-0cb3820fc88b', '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509', 2, 'Calendar Invite Notice', 'Calendar Invite Notice', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('5721162f-c2f0-45c0-ba86-530459011227', '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509', 3, 'In-Person Written Notice', 'In-Person Written Notice', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('635579e3-5d42-4cc4-ab4c-e655647e54cd', '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509', 4, 'Posted To Meeting', 'Posted To Meeting', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('1b275f79-1d0b-4b53-ada9-652f3c886e2a', '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509', 5, 'Spoken Notice Confirmed By Owner', 'Spoken Notice Confirmed By Owner', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 21ECD5C5-F8AD-4BBA-9A7C-9095E5267509 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='21ECD5C5-F8AD-4BBA-9A7C-9095E5267509';
+
+/* SQL text to sync 3 entity field value row(s) for entity field ID 5641DBB5-ED45-4C11-9672-03F592457947 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('8d05800a-8e6c-42c1-8a9c-c995556510fe', '5641DBB5-ED45-4C11-9672-03F592457947', 1, 'Delete After Transcription', 'Delete After Transcription', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('206f3263-972d-4081-8e25-c2d23511fd2f', '5641DBB5-ED45-4C11-9672-03F592457947', 2, 'Retain Permanently', 'Retain Permanently', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('1356111f-dade-49dc-830d-0bd5d2ecd33a', '5641DBB5-ED45-4C11-9672-03F592457947', 3, 'Retain Temporarily', 'Retain Temporarily', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 5641DBB5-ED45-4C11-9672-03F592457947 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='5641DBB5-ED45-4C11-9672-03F592457947';
+
+/* SQL text to sync 3 entity field value row(s) for entity field ID ED18CA9A-A099-43EE-93AF-9177DBC462FB */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('91951723-4e59-49a9-bf22-4c284fba5004', 'ED18CA9A-A099-43EE-93AF-9177DBC462FB', 1, 'Participants', 'Participants', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0aed9b09-1bdd-4518-b2d5-fa73da3f2d7d', 'ED18CA9A-A099-43EE-93AF-9177DBC462FB', 2, 'Private', 'Private', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('d9faec47-7ac3-40c2-a79f-b2c631b5b5c4', 'ED18CA9A-A099-43EE-93AF-9177DBC462FB', 3, 'Shared', 'Shared', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID ED18CA9A-A099-43EE-93AF-9177DBC462FB */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='ED18CA9A-A099-43EE-93AF-9177DBC462FB';
+
+/* SQL text to sync 4 entity field value row(s) for entity field ID BB661A25-94AD-4B13-8C8F-814AB7F2075F */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('eb822639-0f92-437e-b32a-12af30fc559b', 'BB661A25-94AD-4B13-8C8F-814AB7F2075F', 1, 'Attendee', 'Attendee', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('c4f69acd-f890-436f-ab03-a3bd9bbf338c', 'BB661A25-94AD-4B13-8C8F-814AB7F2075F', 2, 'Guest', 'Guest', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('82a3e661-f74c-4ab4-9444-e8f75e989c35', 'BB661A25-94AD-4B13-8C8F-814AB7F2075F', 3, 'Organizer', 'Organizer', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('a5dff137-817b-4a6e-a677-d20d0ee2e94c', 'BB661A25-94AD-4B13-8C8F-814AB7F2075F', 4, 'Owner', 'Owner', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID BB661A25-94AD-4B13-8C8F-814AB7F2075F */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='BB661A25-94AD-4B13-8C8F-814AB7F2075F';
+
+/* SQL text to sync 3 entity field value row(s) for entity field ID 7EC19DB7-2498-4C6E-946B-30FC84C98F7A */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2e0dca79-7f4f-43d6-a2e6-d1cd5c2b69a0', '7EC19DB7-2498-4C6E-946B-30FC84C98F7A', 1, 'Mic', 'Mic', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2ca65917-e9e3-4b5f-9c4d-e83e2ff3145b', '7EC19DB7-2498-4C6E-946B-30FC84C98F7A', 2, 'Mixed', 'Mixed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('5dadb296-06be-43de-b019-17272fd9c8a6', '7EC19DB7-2498-4C6E-946B-30FC84C98F7A', 3, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID 7EC19DB7-2498-4C6E-946B-30FC84C98F7A */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='7EC19DB7-2498-4C6E-946B-30FC84C98F7A';
+
+/* SQL text to sync 5 entity field value row(s) for entity field ID D1CBF210-B411-48F9-81C6-3B05EA5203A6 */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('6e157d11-cddb-47b0-a851-84a140387a55', 'D1CBF210-B411-48F9-81C6-3B05EA5203A6', 1, 'ActionItems', 'ActionItems', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0e9f8766-f121-4f38-bbed-7691cbcbc7d6', 'D1CBF210-B411-48F9-81C6-3B05EA5203A6', 2, 'Custom', 'Custom', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('04e9af72-4e0d-4b9b-b3b5-1397b5fcbfb8', 'D1CBF210-B411-48F9-81C6-3B05EA5203A6', 3, 'Enhanced', 'Enhanced', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('9f11af7d-66a3-4fb5-8218-2f2b70967665', 'D1CBF210-B411-48F9-81C6-3B05EA5203A6', 4, 'FollowUpEmail', 'FollowUpEmail', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('8ac988b6-43dd-4050-a28d-02b6e80ebf51', 'D1CBF210-B411-48F9-81C6-3B05EA5203A6', 5, 'Summary', 'Summary', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID D1CBF210-B411-48F9-81C6-3B05EA5203A6 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='D1CBF210-B411-48F9-81C6-3B05EA5203A6';
 
 /* Deterministic search-flag hygiene — seed name fields */
 
@@ -12018,311 +12042,313 @@ UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID
          );
 
 
-/* Create Entity Relationship: MJ: Calendar Event Links -> MJ: Notetaker Sessions (One To Many via CalendarEventLinkID) */
+/* Create Entity Relationship: MJ: Transcription Runs -> MJ: Transcript Segments (One To Many via TranscriptionRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '6c156836-b63b-4fee-8bb1-0b0726269857' OR ([EntityID] = 'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'CalendarEventLinkID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '55d35b00-b8f6-41db-ac27-8bf5d6e87007' OR ([EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [RelatedEntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [RelatedEntityJoinField] = 'TranscriptionRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('6c156836-b63b-4fee-8bb1-0b0726269857', 'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'CalendarEventLinkID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('55d35b00-b8f6-41db-ac27-8bf5d6e87007', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'TranscriptionRunID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Transcription Runs -> MJ: Transcripts (One To Many via ActiveTranscriptionRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '50a1c4e4-2f30-4298-b497-446ae470ce32' OR ([EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND [RelatedEntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityJoinField] = 'ActiveTranscriptionRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '9f3aece5-da1c-4415-9308-04deb19cc3fa' OR ([EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [RelatedEntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityJoinField] = 'ActiveTranscriptionRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('50a1c4e4-2f30-4298-b497-446ae470ce32', '603A95CB-2FF5-4179-BB54-5FCBC966882E', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'ActiveTranscriptionRunID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: Transcription Runs -> MJ: Transcript Segments (One To Many via TranscriptionRunID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '23da8115-2cd3-4189-b3d1-c4ba13b6f501' OR ([EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND [RelatedEntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND [RelatedEntityJoinField] = 'TranscriptionRunID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('23da8115-2cd3-4189-b3d1-c4ba13b6f501', '603A95CB-2FF5-4179-BB54-5FCBC966882E', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'TranscriptionRunID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('9f3aece5-da1c-4415-9308-04deb19cc3fa', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', '639299CB-831A-4673-8F6E-7366F6986ACD', 'ActiveTranscriptionRunID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: AI Prompts -> MJ: Notetaker Types (One To Many via EnhancementPromptID) */
+/* Create Entity Relationship: MJ: Calendar Event Links -> MJ: Notetaker Sessions (One To Many via CalendarEventLinkID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0d54001d-8718-4a71-9537-a1260f67c252' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND [RelatedEntityJoinField] = 'EnhancementPromptID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'cf418dae-95e1-4571-9d1c-5a7baa7942f8' OR ([EntityID] = 'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'CalendarEventLinkID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('0d54001d-8718-4a71-9537-a1260f67c252', '73AD0238-8B56-EF11-991A-6045BDEBA539', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'EnhancementPromptID', 'One To Many', 1, 1, 26, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: AI Prompts -> MJ: Notetaker Types (One To Many via LiveAssistPromptID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '22381804-2391-491e-ae54-fa34a84359a3' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND [RelatedEntityJoinField] = 'LiveAssistPromptID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('22381804-2391-491e-ae54-fa34a84359a3', '73AD0238-8B56-EF11-991A-6045BDEBA539', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'LiveAssistPromptID', 'One To Many', 1, 1, 27, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Session Participants (One To Many via ParticipantEntityID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a7326173-7a92-42bc-b399-ad58a064bc29' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND [RelatedEntityJoinField] = 'ParticipantEntityID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('a7326173-7a92-42bc-b399-ad58a064bc29', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'ParticipantEntityID', 'One To Many', 1, 1, 111, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Sessions (One To Many via HostEntityID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c954cebb-6b7c-4bbe-a44e-f6e5b58b1dcf' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'HostEntityID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('c954cebb-6b7c-4bbe-a44e-f6e5b58b1dcf', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'HostEntityID', 'One To Many', 1, 1, 112, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Entities -> MJ: Transcripts (One To Many via HostEntityID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '1ad983f4-4a9b-4434-89e6-84b7c02e2f48' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityJoinField] = 'HostEntityID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('1ad983f4-4a9b-4434-89e6-84b7c02e2f48', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'HostEntityID', 'One To Many', 1, 1, 113, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Types (One To Many via TargetEntityID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '47aced4f-4a1d-4248-a8cd-d5fc465be850' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND [RelatedEntityJoinField] = 'TargetEntityID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('47aced4f-4a1d-4248-a8cd-d5fc465be850', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'TargetEntityID', 'One To Many', 1, 1, 114, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Entities -> MJ: Transcript Segments (One To Many via SpeakerEntityID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '2ca046ea-e114-416f-8e28-f7aa9e19e5f8' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND [RelatedEntityJoinField] = 'SpeakerEntityID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('2ca046ea-e114-416f-8e28-f7aa9e19e5f8', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'SpeakerEntityID', 'One To Many', 1, 1, 115, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Session Participants (One To Many via UserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '9b676e69-fc9f-4212-87b7-cb8b3a371956' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND [RelatedEntityJoinField] = 'UserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('9b676e69-fc9f-4212-87b7-cb8b3a371956', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'UserID', 'One To Many', 1, 1, 154, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Templates (One To Many via OwnerUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '66a917a1-06ae-4e59-a448-ed430ace152b' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND [RelatedEntityJoinField] = 'OwnerUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('66a917a1-06ae-4e59-a448-ed430ace152b', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'OwnerUserID', 'One To Many', 1, 1, 155, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Sessions (One To Many via OwnerUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'cae4dea3-a1e3-4852-a810-b2b0aa16c4c2' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'OwnerUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('cae4dea3-a1e3-4852-a810-b2b0aa16c4c2', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'OwnerUserID', 'One To Many', 1, 1, 156, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Transcripts (One To Many via OwnerUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c4bb3a81-64b3-4fd4-825d-7de075210b0b' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityJoinField] = 'OwnerUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('c4bb3a81-64b3-4fd4-825d-7de075210b0b', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'OwnerUserID', 'One To Many', 1, 1, 157, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Transcript Segments (One To Many via SpeakerUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '499cb95b-e667-46e7-babf-8161d6416475' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND [RelatedEntityJoinField] = 'SpeakerUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('499cb95b-e667-46e7-babf-8161d6416475', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'SpeakerUserID', 'One To Many', 1, 1, 158, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: AI Models -> MJ: Transcription Runs (One To Many via AIModelID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a6e2abbf-836c-4e2a-b446-dc2a3dab2fa3' OR ([EntityID] = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND [RelatedEntityJoinField] = 'AIModelID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('a6e2abbf-836c-4e2a-b446-dc2a3dab2fa3', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'AIModelID', 'One To Many', 1, 1, 34, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Files -> MJ: Notetaker Sessions (One To Many via AudioFileID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '65502917-e0dd-499e-884e-3219ee59136c' OR ([EntityID] = '29248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'AudioFileID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('65502917-e0dd-499e-884e-3219ee59136c', '29248F34-2837-EF11-86D4-6045BDEE16E6', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'AudioFileID', 'One To Many', 1, 1, 15, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Artifacts -> MJ: Notetaker Notes (One To Many via ArtifactID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'caf19f37-bdfc-47e6-889a-571bdea8fb2e' OR ([EntityID] = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD' AND [RelatedEntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND [RelatedEntityJoinField] = 'ArtifactID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('caf19f37-bdfc-47e6-889a-571bdea8fb2e', 'F48D2341-8667-40BB-BCA8-87D7F80E16CD', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'ArtifactID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('cf418dae-95e1-4571-9d1c-5a7baa7942f8', 'BD4B67C8-001B-4CD3-AF76-29F56B9F28B9', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'CalendarEventLinkID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Notetaker Templates -> MJ: Notetaker Notes (One To Many via TemplateID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b8d7ecd5-7d2f-4fea-83b5-b2405ed0fb41' OR ([EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND [RelatedEntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND [RelatedEntityJoinField] = 'TemplateID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '64ce2b20-23cd-4c6b-9e85-b8cb9250f45a' OR ([EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [RelatedEntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [RelatedEntityJoinField] = 'TemplateID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('b8d7ecd5-7d2f-4fea-83b5-b2405ed0fb41', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'TemplateID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('64ce2b20-23cd-4c6b-9e85-b8cb9250f45a', '838842B0-BA47-4A3A-AD61-502F795A7D63', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'TemplateID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
-
-
+                    
 /* Create Entity Relationship: MJ: Notetaker Templates -> MJ: Notetaker Sessions (One To Many via TemplateID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '66925cd5-a070-42c5-b434-2da2d8dcb72e' OR ([EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'TemplateID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '257a50da-300a-4196-98a4-7a890d485631' OR ([EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'TemplateID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('66925cd5-a070-42c5-b434-2da2d8dcb72e', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'TemplateID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('257a50da-300a-4196-98a4-7a890d485631', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'TemplateID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: AI Prompt Runs -> MJ: Notetaker Notes (One To Many via AIPromptRunID) */
+/* Create Entity Relationship: MJ: AI Prompts -> MJ: Notetaker Types (One To Many via EnhancementPromptID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '39ca37ed-f76d-41f7-b22c-c72f4afbc6f9' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND [RelatedEntityJoinField] = 'AIPromptRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '287a3ff9-20fa-4402-9c09-f007b46c2e89' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [RelatedEntityJoinField] = 'EnhancementPromptID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('39ca37ed-f76d-41f7-b22c-c72f4afbc6f9', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'AIPromptRunID', 'One To Many', 1, 1, 13, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: AI Prompt Runs -> MJ: Transcription Runs (One To Many via AIPromptRunID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '52295c47-de78-4fac-9f67-94617c0708c3' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND [RelatedEntityJoinField] = 'AIPromptRunID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('52295c47-de78-4fac-9f67-94617c0708c3', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'AIPromptRunID', 'One To Many', 1, 1, 14, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Recording Shards (One To Many via NotetakerSessionID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '6017890d-e086-418d-a1e7-630707f5c6f3' OR ([EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityID] = '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('6017890d-e086-418d-a1e7-630707f5c6f3', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', '5F17A4DE-0A05-459B-81E5-0926ECE8DA1A', 'NotetakerSessionID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('287a3ff9-20fa-4402-9c09-f007b46c2e89', '73AD0238-8B56-EF11-991A-6045BDEBA539', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'EnhancementPromptID', 'One To Many', 1, 1, 26, GETUTCDATE(), GETUTCDATE())
    END;
                     
-/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Session Participants (One To Many via NotetakerSessionID) */
+/* Create Entity Relationship: MJ: AI Prompts -> MJ: Notetaker Types (One To Many via LiveAssistPromptID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b2695943-33a7-4264-a99a-22cc06f4b5ca' OR ([EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c8ed8dc9-2618-41bb-b07b-faebce4878cc' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [RelatedEntityJoinField] = 'LiveAssistPromptID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('b2695943-33a7-4264-a99a-22cc06f4b5ca', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'NotetakerSessionID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('c8ed8dc9-2618-41bb-b07b-faebce4878cc', '73AD0238-8B56-EF11-991A-6045BDEBA539', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'LiveAssistPromptID', 'One To Many', 1, 1, 27, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Notes (One To Many via NotetakerSessionID) */
+/* Create Entity Relationship: MJ: Entities -> MJ: Transcript Segments (One To Many via SpeakerEntityID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '4d5c3ac8-0e03-4f93-a27b-9f70e258ecfd' OR ([EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b7878572-af86-46c0-8d4f-207c765e6393' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [RelatedEntityJoinField] = 'SpeakerEntityID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('4d5c3ac8-0e03-4f93-a27b-9f70e258ecfd', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'NotetakerSessionID', 'One To Many', 1, 1, 3, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('b7878572-af86-46c0-8d4f-207c765e6393', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'SpeakerEntityID', 'One To Many', 1, 1, 111, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Entities -> MJ: Transcripts (One To Many via HostEntityID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '5a57a37e-8398-4316-9df0-06e3222b0aef' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityJoinField] = 'HostEntityID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('5a57a37e-8398-4316-9df0-06e3222b0aef', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '639299CB-831A-4673-8F6E-7366F6986ACD', 'HostEntityID', 'One To Many', 1, 1, 112, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Session Participants (One To Many via ParticipantEntityID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b6b78b87-c82f-482d-ab03-a2d5e98f921f' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [RelatedEntityJoinField] = 'ParticipantEntityID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('b6b78b87-c82f-482d-ab03-a2d5e98f921f', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'ParticipantEntityID', 'One To Many', 1, 1, 113, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Types (One To Many via TargetEntityID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '48335bcf-857d-49a8-80cc-ec1bc41af326' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [RelatedEntityJoinField] = 'TargetEntityID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('48335bcf-857d-49a8-80cc-ec1bc41af326', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'TargetEntityID', 'One To Many', 1, 1, 114, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Sessions (One To Many via HostEntityID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '1a297181-710c-4b7d-9752-825c0f6fc3b1' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'HostEntityID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('1a297181-710c-4b7d-9752-825c0f6fc3b1', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'HostEntityID', 'One To Many', 1, 1, 115, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Transcript Segments (One To Many via SpeakerUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b0c38a05-d7a1-4fe0-afe1-4199c31e8389' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [RelatedEntityJoinField] = 'SpeakerUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('b0c38a05-d7a1-4fe0-afe1-4199c31e8389', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'SpeakerUserID', 'One To Many', 1, 1, 154, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Templates (One To Many via OwnerUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'e1e22ac4-7c5c-4639-9e6d-f044ae0e4639' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [RelatedEntityJoinField] = 'OwnerUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('e1e22ac4-7c5c-4639-9e6d-f044ae0e4639', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'OwnerUserID', 'One To Many', 1, 1, 155, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Transcripts (One To Many via OwnerUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '5b977484-2547-42b8-96ad-c77b9bff51db' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityJoinField] = 'OwnerUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('5b977484-2547-42b8-96ad-c77b9bff51db', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '639299CB-831A-4673-8F6E-7366F6986ACD', 'OwnerUserID', 'One To Many', 1, 1, 156, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Session Participants (One To Many via UserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c1b56955-7dbb-45ac-a0c4-0d816c0a1f67' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [RelatedEntityJoinField] = 'UserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('c1b56955-7dbb-45ac-a0c4-0d816c0a1f67', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'UserID', 'One To Many', 1, 1, 157, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Sessions (One To Many via OwnerUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '17a3e069-2e62-4bab-8468-f4d2db6fbc25' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'OwnerUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('17a3e069-2e62-4bab-8468-f4d2db6fbc25', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'OwnerUserID', 'One To Many', 1, 1, 158, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Models -> MJ: Transcription Runs (One To Many via AIModelID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '7f11b214-855f-41cd-b74f-c4418e4291e0' OR ([EntityID] = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [RelatedEntityJoinField] = 'AIModelID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('7f11b214-855f-41cd-b74f-c4418e4291e0', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'AIModelID', 'One To Many', 1, 1, 34, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Files -> MJ: Notetaker Sessions (One To Many via AudioFileID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'bb9af648-4e4f-45b7-8df4-7a5149c09b37' OR ([EntityID] = '29248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'AudioFileID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('bb9af648-4e4f-45b7-8df4-7a5149c09b37', '29248F34-2837-EF11-86D4-6045BDEE16E6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'AudioFileID', 'One To Many', 1, 1, 15, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Transcripts -> MJ: Transcription Runs (One To Many via TranscriptID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '25f33cb8-de3a-41c5-9e4e-e522882149cb' OR ([EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND [RelatedEntityJoinField] = 'TranscriptID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '9cff8178-4bb3-48fe-91b6-ae8c5126fa5f' OR ([EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [RelatedEntityJoinField] = 'TranscriptID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('25f33cb8-de3a-41c5-9e4e-e522882149cb', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'TranscriptID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('9cff8178-4bb3-48fe-91b6-ae8c5126fa5f', '639299CB-831A-4673-8F6E-7366F6986ACD', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'TranscriptID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Transcripts -> MJ: Transcript Segments (One To Many via TranscriptID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '77c5e53c-e976-4db8-9a6d-de15bac3d9a6' OR ([EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [RelatedEntityJoinField] = 'TranscriptID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('77c5e53c-e976-4db8-9a6d-de15bac3d9a6', '639299CB-831A-4673-8F6E-7366F6986ACD', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'TranscriptID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Transcripts -> MJ: Notetaker Sessions (One To Many via TranscriptID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '073531cf-9bd0-4532-9c48-160ceb79e097' OR ([EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'TranscriptID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '80e333cb-7cc0-415f-8562-9dc9755d51a7' OR ([EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'TranscriptID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('073531cf-9bd0-4532-9c48-160ceb79e097', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'TranscriptID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('80e333cb-7cc0-415f-8562-9dc9755d51a7', '639299CB-831A-4673-8F6E-7366F6986ACD', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'TranscriptID', 'One To Many', 1, 1, 3, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: Transcripts -> MJ: Transcript Segments (One To Many via TranscriptID) */
+/* Create Entity Relationship: MJ: Artifacts -> MJ: Notetaker Notes (One To Many via ArtifactID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '69fb6a29-c5db-4a8c-a541-157047673bd3' OR ([EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND [RelatedEntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND [RelatedEntityJoinField] = 'TranscriptID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '3b9444bd-1061-497b-8915-9faaabaa95af' OR ([EntityID] = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD' AND [RelatedEntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [RelatedEntityJoinField] = 'ArtifactID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('69fb6a29-c5db-4a8c-a541-157047673bd3', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'TranscriptID', 'One To Many', 1, 1, 3, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('3b9444bd-1061-497b-8915-9faaabaa95af', 'F48D2341-8667-40BB-BCA8-87D7F80E16CD', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'ArtifactID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
    END;
-                    
+
+
 /* Create Entity Relationship: MJ: Notetaker Types -> MJ: Notetaker Templates (One To Many via NotetakerTypeID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'aed76d09-2312-4ee3-aee6-e6e35e73d117' OR ([EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND [RelatedEntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND [RelatedEntityJoinField] = 'NotetakerTypeID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'e99e1ead-74b4-42ee-8272-fe0cfebcaccc' OR ([EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [RelatedEntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [RelatedEntityJoinField] = 'NotetakerTypeID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('aed76d09-2312-4ee3-aee6-e6e35e73d117', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'NotetakerTypeID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('e99e1ead-74b4-42ee-8272-fe0cfebcaccc', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'NotetakerTypeID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Notetaker Types -> MJ: Notetaker Sessions (One To Many via NotetakerTypeID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '727dbd5e-e18f-482b-ba34-acfb6373e6b4' OR ([EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND [RelatedEntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND [RelatedEntityJoinField] = 'NotetakerTypeID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'db507ba9-6bac-4a11-b9a5-c9d7dda22ec7' OR ([EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [RelatedEntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityJoinField] = 'NotetakerTypeID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('727dbd5e-e18f-482b-ba34-acfb6373e6b4', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'NotetakerTypeID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('db507ba9-6bac-4a11-b9a5-c9d7dda22ec7', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'NotetakerTypeID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
    END;
 
-/* SQL text to update entity field related entity name field map for entity field ID 1E48A6D5-8ACB-41AA-89C1-E6E36A77F81A */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='1E48A6D5-8ACB-41AA-89C1-E6E36A77F81A', @RelatedEntityNameFieldMap='Template';
 
-/* SQL text to update entity field related entity name field map for entity field ID 0F629D07-0493-4D10-A1EC-C0601B916F52 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='0F629D07-0493-4D10-A1EC-C0601B916F52', @RelatedEntityNameFieldMap='User';
+/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Notes (One To Many via NotetakerSessionID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '6c8e82ff-dc45-4781-838a-d23abaa7ea13' OR ([EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('6c8e82ff-dc45-4781-838a-d23abaa7ea13', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'NotetakerSessionID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Recording Shards (One To Many via NotetakerSessionID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c7767ea7-ae7c-4829-af4f-99878c1e4fc0' OR ([EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('c7767ea7-ae7c-4829-af4f-99878c1e4fc0', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'NotetakerSessionID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+   END;
 
-/* SQL text to update entity field related entity name field map for entity field ID DDCC80FB-4E15-4A7C-BB3A-E43DBAA59891 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='DDCC80FB-4E15-4A7C-BB3A-E43DBAA59891', @RelatedEntityNameFieldMap='ParticipantEntity';
 
-/* SQL text to update entity field related entity name field map for entity field ID D8B22A58-8E0A-4DA5-BA1A-EC7ABE9EB9C9 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='D8B22A58-8E0A-4DA5-BA1A-EC7ABE9EB9C9', @RelatedEntityNameFieldMap='AIPromptRun';
+/* Create Entity Relationship: MJ: Notetaker Sessions -> MJ: Notetaker Session Participants (One To Many via NotetakerSessionID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'db6507e9-94b6-4d49-83e6-c7a9e4e144c1' OR ([EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [RelatedEntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [RelatedEntityJoinField] = 'NotetakerSessionID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('db6507e9-94b6-4d49-83e6-c7a9e4e144c1', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'NotetakerSessionID', 'One To Many', 1, 1, 3, GETUTCDATE(), GETUTCDATE())
+   END;
 
-/* SQL text to update entity field related entity name field map for entity field ID 6780A360-02BD-4315-BEC8-CADE1E2B6FA1 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='6780A360-02BD-4315-BEC8-CADE1E2B6FA1', @RelatedEntityNameFieldMap='Artifact';
+
+/* Create Entity Relationship: MJ: AI Prompt Runs -> MJ: Notetaker Notes (One To Many via AIPromptRunID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '991aae2d-7b7c-4327-8c15-a6314f2cf6bf' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [RelatedEntityJoinField] = 'AIPromptRunID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('991aae2d-7b7c-4327-8c15-a6314f2cf6bf', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'AIPromptRunID', 'One To Many', 1, 1, 13, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Prompt Runs -> MJ: Transcription Runs (One To Many via AIPromptRunID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '4729f67d-622d-47ab-b80f-3c4c5596fda8' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [RelatedEntityJoinField] = 'AIPromptRunID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('4729f67d-622d-47ab-b80f-3c4c5596fda8', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'AIPromptRunID', 'One To Many', 1, 1, 14, GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* SQL text to update entity field related entity name field map for entity field ID 940F813C-C7AA-4D4E-84C1-E82F78A94620 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='940F813C-C7AA-4D4E-84C1-E82F78A94620', @RelatedEntityNameFieldMap='Template';
+
+/* SQL text to update entity field related entity name field map for entity field ID 1AFB8CB3-F962-471E-852C-BEF777E3AF23 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='1AFB8CB3-F962-471E-852C-BEF777E3AF23', @RelatedEntityNameFieldMap='User';
+
+/* SQL text to update entity field related entity name field map for entity field ID 912E9DDC-E216-42A5-BDDB-491F25FA1010 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='912E9DDC-E216-42A5-BDDB-491F25FA1010', @RelatedEntityNameFieldMap='AIPromptRun';
+
+/* SQL text to update entity field related entity name field map for entity field ID 2A9A72CD-1D04-4949-BC33-32D4FAEA22BC */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='2A9A72CD-1D04-4949-BC33-32D4FAEA22BC', @RelatedEntityNameFieldMap='ParticipantEntity';
+
+/* SQL text to update entity field related entity name field map for entity field ID 04F680B7-7E45-414B-A1BC-3EB00225209B */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='04F680B7-7E45-414B-A1BC-3EB00225209B', @RelatedEntityNameFieldMap='Artifact';
 
 /* Index for Foreign Keys for NotetakerNote */
 -----------------------------------------------------------------
@@ -13459,35 +13485,35 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerSessionParticipant]
 
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerSessionParticipant] TO [cdp_Developer], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID A91E1382-0B45-4B7E-A341-9BF157ACD232 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='A91E1382-0B45-4B7E-A341-9BF157ACD232', @RelatedEntityNameFieldMap='OwnerUser';
+/* SQL text to update entity field related entity name field map for entity field ID 819816E6-EA26-49E8-A8F4-B60F164DC430 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='819816E6-EA26-49E8-A8F4-B60F164DC430', @RelatedEntityNameFieldMap='OwnerUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID 71B4AE38-104B-47FA-8EAC-C39800A0B78D */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='71B4AE38-104B-47FA-8EAC-C39800A0B78D', @RelatedEntityNameFieldMap='OwnerUser';
+/* SQL text to update entity field related entity name field map for entity field ID D6F61297-D366-43C4-804B-F2DBFA835467 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='D6F61297-D366-43C4-804B-F2DBFA835467', @RelatedEntityNameFieldMap='OwnerUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID BDCCA98C-6903-4CC5-AAF0-FF38B6897DE6 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='BDCCA98C-6903-4CC5-AAF0-FF38B6897DE6', @RelatedEntityNameFieldMap='TargetEntity';
+/* SQL text to update entity field related entity name field map for entity field ID E21EE485-AF5C-45B4-B1AF-15D3E179C24A */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='E21EE485-AF5C-45B4-B1AF-15D3E179C24A', @RelatedEntityNameFieldMap='TargetEntity';
 
-/* SQL text to update entity field related entity name field map for entity field ID 36B59D05-526F-4042-87B3-C7C9682E1938 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='36B59D05-526F-4042-87B3-C7C9682E1938', @RelatedEntityNameFieldMap='EnhancementPrompt';
+/* SQL text to update entity field related entity name field map for entity field ID EADA349D-9649-44E4-9250-55DA53230C6D */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='EADA349D-9649-44E4-9250-55DA53230C6D', @RelatedEntityNameFieldMap='EnhancementPrompt';
 
-/* SQL text to update entity field related entity name field map for entity field ID E8E07335-7A2F-4BBA-9106-01333EEB5922 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='E8E07335-7A2F-4BBA-9106-01333EEB5922', @RelatedEntityNameFieldMap='NotetakerType';
+/* SQL text to update entity field related entity name field map for entity field ID AAE44240-8714-4C28-AB62-77FF350A280F */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='AAE44240-8714-4C28-AB62-77FF350A280F', @RelatedEntityNameFieldMap='NotetakerType';
 
-/* SQL text to update entity field related entity name field map for entity field ID 1D5F7D42-EBE4-44C6-8F9F-68527A622FF1 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='1D5F7D42-EBE4-44C6-8F9F-68527A622FF1', @RelatedEntityNameFieldMap='NotetakerType';
+/* SQL text to update entity field related entity name field map for entity field ID ACECBC5D-032F-4183-8C3F-390934C8C7C5 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='ACECBC5D-032F-4183-8C3F-390934C8C7C5', @RelatedEntityNameFieldMap='NotetakerType';
 
-/* SQL text to update entity field related entity name field map for entity field ID 95DE20BC-F7B6-4774-9F4B-B986477D0FD8 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='95DE20BC-F7B6-4774-9F4B-B986477D0FD8', @RelatedEntityNameFieldMap='LiveAssistPrompt';
+/* SQL text to update entity field related entity name field map for entity field ID 89D99425-4210-49B8-82F2-C1AD850C78D4 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='89D99425-4210-49B8-82F2-C1AD850C78D4', @RelatedEntityNameFieldMap='Template';
 
-/* SQL text to update entity field related entity name field map for entity field ID 6B4A8192-45F2-443A-8C6D-F1EE15D6DB70 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='6B4A8192-45F2-443A-8C6D-F1EE15D6DB70', @RelatedEntityNameFieldMap='Template';
+/* SQL text to update entity field related entity name field map for entity field ID 8DD9D868-A054-44F7-9697-B4FFDC9A14DF */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='8DD9D868-A054-44F7-9697-B4FFDC9A14DF', @RelatedEntityNameFieldMap='LiveAssistPrompt';
 
-/* SQL text to update entity field related entity name field map for entity field ID 276F085C-D07A-421F-871C-2E3C57CA3E56 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='276F085C-D07A-421F-871C-2E3C57CA3E56', @RelatedEntityNameFieldMap='HostEntity';
+/* SQL text to update entity field related entity name field map for entity field ID 30DFCCE5-EF7E-4D3E-BEB7-ECBD80AAA35F */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='30DFCCE5-EF7E-4D3E-BEB7-ECBD80AAA35F', @RelatedEntityNameFieldMap='HostEntity';
 
-/* SQL text to update entity field related entity name field map for entity field ID 8B1DD713-18E7-4081-8A21-013619C79881 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='8B1DD713-18E7-4081-8A21-013619C79881', @RelatedEntityNameFieldMap='AudioFile';
+/* SQL text to update entity field related entity name field map for entity field ID 088BC33B-8818-4EB2-A3D4-25D3E5C5D01B */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='088BC33B-8818-4EB2-A3D4-25D3E5C5D01B', @RelatedEntityNameFieldMap='AudioFile';
 
 /* Index for Foreign Keys for NotetakerSession */
 -----------------------------------------------------------------
@@ -14912,23 +14938,23 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerType] TO [cdp_Devel
 
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerType] TO [cdp_Developer], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID 13CBA4B0-5FCF-4DA1-88B6-70D6605327E4 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='13CBA4B0-5FCF-4DA1-88B6-70D6605327E4', @RelatedEntityNameFieldMap='SpeakerUser';
+/* SQL text to update entity field related entity name field map for entity field ID B65916AA-62ED-4514-AB4D-FA31C85EDDB7 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='B65916AA-62ED-4514-AB4D-FA31C85EDDB7', @RelatedEntityNameFieldMap='SpeakerUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID 67790507-D8A3-4E2B-8FA7-F4FC7EF0B867 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='67790507-D8A3-4E2B-8FA7-F4FC7EF0B867', @RelatedEntityNameFieldMap='AIModel';
+/* SQL text to update entity field related entity name field map for entity field ID 76993E72-E5C4-4F86-87F2-08F4E8912FB4 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='76993E72-E5C4-4F86-87F2-08F4E8912FB4', @RelatedEntityNameFieldMap='AIModel';
 
-/* SQL text to update entity field related entity name field map for entity field ID A269FC03-A1CD-4568-875E-ED3EA2169637 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='A269FC03-A1CD-4568-875E-ED3EA2169637', @RelatedEntityNameFieldMap='OwnerUser';
+/* SQL text to update entity field related entity name field map for entity field ID 7954E552-E3DA-4529-9453-D052B2A2CC9A */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='7954E552-E3DA-4529-9453-D052B2A2CC9A', @RelatedEntityNameFieldMap='OwnerUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID 37E10B8F-BC60-4A39-9BC2-E77D613AD7CA */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='37E10B8F-BC60-4A39-9BC2-E77D613AD7CA', @RelatedEntityNameFieldMap='AIPromptRun';
+/* SQL text to update entity field related entity name field map for entity field ID 3E51A58A-F590-4CA7-88D8-97F03ABD80AF */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='3E51A58A-F590-4CA7-88D8-97F03ABD80AF', @RelatedEntityNameFieldMap='HostEntity';
 
-/* SQL text to update entity field related entity name field map for entity field ID 886D1725-285F-43F4-A265-6B500121044C */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='886D1725-285F-43F4-A265-6B500121044C', @RelatedEntityNameFieldMap='HostEntity';
+/* SQL text to update entity field related entity name field map for entity field ID B6F2A42D-83D1-47D2-A122-8E465D659583 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='B6F2A42D-83D1-47D2-A122-8E465D659583', @RelatedEntityNameFieldMap='AIPromptRun';
 
-/* SQL text to update entity field related entity name field map for entity field ID 12A282EC-4646-44FA-A3A7-513983CF1148 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='12A282EC-4646-44FA-A3A7-513983CF1148', @RelatedEntityNameFieldMap='SpeakerEntity';
+/* SQL text to update entity field related entity name field map for entity field ID 743A7CBD-0F47-4903-BE9C-DD3D5AE2DBDC */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='743A7CBD-0F47-4903-BE9C-DD3D5AE2DBDC', @RelatedEntityNameFieldMap='SpeakerEntity';
 
 /* Index for Foreign Keys for TranscriptSegment */
 -----------------------------------------------------------------
@@ -18269,7 +18295,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
 
 /* SQL text to insert 21 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '09588477-8828-4b07-8eeb-559491966bf0' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'User')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '957a6e51-3e9d-44f1-85ab-89866fd552bd' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'Template')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18302,135 +18328,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '09588477-8828-4b07-8eeb-559491966bf0',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'User',
-            'User',
-            NULL,
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5cf325e7-b740-426a-8a96-e66a2d36e3ee' OR (EntityID = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND Name = 'ParticipantEntity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '5cf325e7-b740-426a-8a96-e66a2d36e3ee',
-            '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', -- Entity: MJ: Notetaker Session Participants
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97'),
-            'ParticipantEntity',
-            'Participant Entity',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '44cf9ea9-0829-45a8-8faf-2a3b86ca0899' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'Template')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '44cf9ea9-0829-45a8-8faf-2a3b86ca0899',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '957a6e51-3e9d-44f1-85ab-89866fd552bd',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'Template',
             'Template',
             NULL,
@@ -18458,7 +18358,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '99a3bfbc-f2ba-4e09-8b9a-8f90a26758fd' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'AIPromptRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ab10a1eb-550b-4040-93f5-40ee0aca5fbd' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'AIPromptRun')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18491,9 +18391,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '99a3bfbc-f2ba-4e09-8b9a-8f90a26758fd',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            'ab10a1eb-550b-4040-93f5-40ee0aca5fbd',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'AIPromptRun',
             'AI Prompt Run',
             NULL,
@@ -18521,7 +18421,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2c67a306-605e-4bde-b85f-5999165e127f' OR (EntityID = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND Name = 'Artifact')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '52ecd7f8-1501-461c-bc33-6e44ddbb0e78' OR (EntityID = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND Name = 'Artifact')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18554,9 +18454,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '2c67a306-605e-4bde-b85f-5999165e127f',
-            'BB2D871A-6A6B-4A45-A591-459F25CE1D78', -- Entity: MJ: Notetaker Notes
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78'),
+            '52ecd7f8-1501-461c-bc33-6e44ddbb0e78',
+            '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', -- Entity: MJ: Notetaker Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6'),
             'Artifact',
             'Artifact',
             NULL,
@@ -18584,7 +18484,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '00642697-326d-4242-a436-860fd852b282' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'AIModel')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd2f7d3c4-824b-4f84-8d51-c240de27f897' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'AIModel')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18617,9 +18517,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '00642697-326d-4242-a436-860fd852b282',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'd2f7d3c4-824b-4f84-8d51-c240de27f897',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'AIModel',
             'AI Model',
             NULL,
@@ -18647,7 +18547,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '22bee1af-cfcf-4c16-81d9-45c77869bff7' OR (EntityID = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND Name = 'AIPromptRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e9226eca-da55-457a-ad85-c5c96b63d012' OR (EntityID = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND Name = 'AIPromptRun')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18680,9 +18580,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '22bee1af-cfcf-4c16-81d9-45c77869bff7',
-            '603A95CB-2FF5-4179-BB54-5FCBC966882E', -- Entity: MJ: Transcription Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E'),
+            'e9226eca-da55-457a-ad85-c5c96b63d012',
+            '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', -- Entity: MJ: Transcription Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4'),
             'AIPromptRun',
             'AI Prompt Run',
             NULL,
@@ -18710,7 +18610,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3b110385-19ec-4924-a51a-b24c51df95e7' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'OwnerUser')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '399a08c4-94d8-4335-bdac-89a390476eb9' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -18743,765 +18643,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '3b110385-19ec-4924-a51a-b24c51df95e7',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'OwnerUser',
-            'Owner User',
-            NULL,
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '807a8453-a4d3-460a-b276-199847723a16' OR (EntityID = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND Name = 'NotetakerType')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '807a8453-a4d3-460a-b276-199847723a16',
-            '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', -- Entity: MJ: Notetaker Templates
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0'),
-            'NotetakerType',
-            'Notetaker Type',
-            NULL,
-            'nvarchar',
-            400,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6ce34707-425e-401c-aa44-93724406a1c9' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'OwnerUser')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6ce34707-425e-401c-aa44-93724406a1c9',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'OwnerUser',
-            'Owner User',
-            NULL,
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '423b9b72-87d5-4d61-9ab4-20fd0d9f492c' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'NotetakerType')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '423b9b72-87d5-4d61-9ab4-20fd0d9f492c',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'NotetakerType',
-            'Notetaker Type',
-            NULL,
-            'nvarchar',
-            400,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dde93d80-d459-4342-aabf-c5371671aaea' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'Template')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'dde93d80-d459-4342-aabf-c5371671aaea',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'Template',
-            'Template',
-            NULL,
-            'nvarchar',
-            400,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cda42295-d621-4ec4-bf3e-56253dfe5cd4' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'HostEntity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cda42295-d621-4ec4-bf3e-56253dfe5cd4',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'HostEntity',
-            'Host Entity',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '348d29ee-ecdf-4aef-bc0e-e5f25c7c0168' OR (EntityID = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND Name = 'AudioFile')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '348d29ee-ecdf-4aef-bc0e-e5f25c7c0168',
-            'F89B45D0-ADF1-4168-B60F-D62D62B94822', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822'),
-            'AudioFile',
-            'Audio File',
-            NULL,
-            'nvarchar',
-            1000,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '179f0f7f-d007-4a39-be4d-43509a6b6cd3' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'OwnerUser')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '179f0f7f-d007-4a39-be4d-43509a6b6cd3',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'OwnerUser',
-            'Owner User',
-            NULL,
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '53e4f0de-1f2f-4741-aa9e-aef1374bce8b' OR (EntityID = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND Name = 'HostEntity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '53e4f0de-1f2f-4741-aa9e-aef1374bce8b',
-            '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', -- Entity: MJ: Transcripts
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1'),
-            'HostEntity',
-            'Host Entity',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '92d13410-aaa9-440b-bfbc-5b56149ab056' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'TargetEntity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '92d13410-aaa9-440b-bfbc-5b56149ab056',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'TargetEntity',
-            'Target Entity',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7709d2d0-3589-4ccf-b8bf-ca4844feed8c' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'EnhancementPrompt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7709d2d0-3589-4ccf-b8bf-ca4844feed8c',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'EnhancementPrompt',
-            'Enhancement Prompt',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '139ab11a-bd2a-4aa3-b656-22d6263ff100' OR (EntityID = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND Name = 'LiveAssistPrompt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '139ab11a-bd2a-4aa3-b656-22d6263ff100',
-            'CEDAE8CC-6933-4111-B50F-EA1A29240A09', -- Entity: MJ: Notetaker Types
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09'),
-            'LiveAssistPrompt',
-            'Live Assist Prompt',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a25df36e-7b2b-4d7a-a52b-424430f302be' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerUser')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a25df36e-7b2b-4d7a-a52b-424430f302be',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '399a08c4-94d8-4335-bdac-89a390476eb9',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerUser',
             'Speaker User',
             NULL,
@@ -19529,7 +18673,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19c7d73e-1010-440a-af5e-4c19c7e2ddec' OR (EntityID = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND Name = 'SpeakerEntity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '299396fb-95a7-43f1-becf-a91f095a0b06' OR (EntityID = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND Name = 'SpeakerEntity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -19562,9 +18706,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '19c7d73e-1010-440a-af5e-4c19c7e2ddec',
-            '7532F81D-FD61-4A7B-9039-FCC6900287A7', -- Entity: MJ: Transcript Segments
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7'),
+            '299396fb-95a7-43f1-becf-a91f095a0b06',
+            '669F9AC2-2A15-4EE0-8012-3709CD861B7C', -- Entity: MJ: Transcript Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C'),
             'SpeakerEntity',
             'Speaker Entity',
             NULL,
@@ -19592,47 +18736,3434 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b5d0918e-a726-40e2-b867-ae7c1aed0306' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'OwnerUser')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b5d0918e-a726-40e2-b867-ae7c1aed0306',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'OwnerUser',
+            'Owner User',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4aca0503-1d34-4774-94fb-3960f9a02472' OR (EntityID = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND Name = 'NotetakerType')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4aca0503-1d34-4774-94fb-3960f9a02472',
+            '838842B0-BA47-4A3A-AD61-502F795A7D63', -- Entity: MJ: Notetaker Templates
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63'),
+            'NotetakerType',
+            'Notetaker Type',
+            NULL,
+            'nvarchar',
+            400,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f898fc0b-561c-48d3-a749-e16274f64628' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'OwnerUser')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f898fc0b-561c-48d3-a749-e16274f64628',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'OwnerUser',
+            'Owner User',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5b0fd62a-7f3d-4a61-828a-63e2cd801347' OR (EntityID = '639299CB-831A-4673-8F6E-7366F6986ACD' AND Name = 'HostEntity')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '5b0fd62a-7f3d-4a61-828a-63e2cd801347',
+            '639299CB-831A-4673-8F6E-7366F6986ACD', -- Entity: MJ: Transcripts
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD'),
+            'HostEntity',
+            'Host Entity',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '09412d01-cbfe-46bb-8480-d3d0a4441f83' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'User')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '09412d01-cbfe-46bb-8480-d3d0a4441f83',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'User',
+            'User',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '08f68db8-7a43-4801-a1ba-349e465e67c3' OR (EntityID = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND Name = 'ParticipantEntity')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '08f68db8-7a43-4801-a1ba-349e465e67c3',
+            'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', -- Entity: MJ: Notetaker Session Participants
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E'),
+            'ParticipantEntity',
+            'Participant Entity',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4a452869-5018-481a-971f-c8f6419f52c1' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'TargetEntity')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4a452869-5018-481a-971f-c8f6419f52c1',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'TargetEntity',
+            'Target Entity',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '59a05f57-9e96-4252-b6ed-a0898aee73b5' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'EnhancementPrompt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '59a05f57-9e96-4252-b6ed-a0898aee73b5',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'EnhancementPrompt',
+            'Enhancement Prompt',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '534ff4c8-9e74-4cac-b4ac-4d5c0a6c5736' OR (EntityID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND Name = 'LiveAssistPrompt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '534ff4c8-9e74-4cac-b4ac-4d5c0a6c5736',
+            '278B09E9-18A2-4D7D-99A6-A5D2F2209452', -- Entity: MJ: Notetaker Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'),
+            'LiveAssistPrompt',
+            'Live Assist Prompt',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0bd612f9-c93c-4bb5-b57e-8f0a04e72e2b' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'OwnerUser')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0bd612f9-c93c-4bb5-b57e-8f0a04e72e2b',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'OwnerUser',
+            'Owner User',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b277127a-40aa-41e6-8f45-1cc5abf9781e' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'NotetakerType')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b277127a-40aa-41e6-8f45-1cc5abf9781e',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'NotetakerType',
+            'Notetaker Type',
+            NULL,
+            'nvarchar',
+            400,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '684798d0-2cc1-43e4-9527-b0e6c39053c7' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'Template')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '684798d0-2cc1-43e4-9527-b0e6c39053c7',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'Template',
+            'Template',
+            NULL,
+            'nvarchar',
+            400,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b9702a18-3fd6-4a0d-ae3a-69f01994c3c0' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'HostEntity')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b9702a18-3fd6-4a0d-ae3a-69f01994c3c0',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'HostEntity',
+            'Host Entity',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '42a0c2fc-8d62-4e75-bffa-d657910f560d' OR (EntityID = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND Name = 'AudioFile')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '42a0c2fc-8d62-4e75-bffa-d657910f560d',
+            'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', -- Entity: MJ: Notetaker Sessions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC'),
+            'AudioFile',
+            'Audio File',
+            NULL,
+            'nvarchar',
+            1000,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
 /* SQL text to sync entity indexes (21 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9c9bc47d-b595-47ea-805a-895e44af357e', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '77fa3edf-b504-4185-950a-8eae5f0502bc', ei.[ID], 'E8E07335-7A2F-4BBA-9106-01333EEB5922', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '297f7785-b6af-4a28-a128-14cd5bcb78d7', '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0', 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2f2d9ab0-6f90-4d8f-943c-4328d24c9c61', ei.[ID], '71B4AE38-104B-47FA-8EAC-C39800A0B78D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3E8F0511-B777-491B-8F20-B4F7DDD9C2F0' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9f1fec4b-95ad-4de8-8769-d48237787652', '3F0D6CE5-AC53-4BBA-874A-3161B480CD97', 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f28dce99-f650-4441-ae86-63abe680514b', ei.[ID], 'DDCC80FB-4E15-4A7C-BB3A-E43DBAA59891', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0a0c4dc0-b175-4c4b-88ce-208f1655280a', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7967756a-094d-4b2c-bbbd-da6161e03515', ei.[ID], '67790507-D8A3-4E2B-8FA7-F4FC7EF0B867', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9d878ff1-fc8f-4afd-b4ca-5b5258c74ab5', '603A95CB-2FF5-4179-BB54-5FCBC966882E', 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '63aed7b4-9be8-4b2e-a9bb-3808865cce61', ei.[ID], '37E10B8F-BC60-4A39-9BC2-E77D613AD7CA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '603A95CB-2FF5-4179-BB54-5FCBC966882E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7c53782d-eb59-4033-b411-64fbaa593cea', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a3baff21-edb6-49eb-9195-1948fcc8a438', ei.[ID], '12A282EC-4646-44FA-A3A7-513983CF1148', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1e1cb280-8ae3-494b-8311-a6f0438667a9', '7532F81D-FD61-4A7B-9039-FCC6900287A7', 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd86e148d-eb39-42cb-b4a9-80e26f536330', ei.[ID], '13CBA4B0-5FCF-4DA1-88B6-70D6605327E4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '7532F81D-FD61-4A7B-9039-FCC6900287A7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'facaecd0-1ef0-422b-842a-1df5790075c1', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '546f71df-a856-4718-9d4e-68b03408fddf', ei.[ID], 'E8325BDD-49EE-4973-8C63-6350E133AB36', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'cb2b2b94-c3a2-4c3b-9c8e-d11162c6917a', '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1', 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '427e4e30-f38c-4f75-82de-cd721c665ce6', ei.[ID], '886D1725-285F-43F4-A265-6B500121044C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '12b26063-878f-4ab6-bbb9-ba2a03fb0487', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b527a905-0a28-4d66-8ede-13b3f58be83a', ei.[ID], 'D8B22A58-8E0A-4DA5-BA1A-EC7ABE9EB9C9', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ceda35c6-92bd-4790-962f-5bb24c91baac', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6bbee50c-134f-4e3e-8908-acc6876da457', ei.[ID], '6780A360-02BD-4315-BEC8-CADE1E2B6FA1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '40e1f0d7-250c-459f-aa0d-3565c52bc19a', 'BB2D871A-6A6B-4A45-A591-459F25CE1D78', 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '10ad979a-b5f5-43c6-9e91-d20574efd843', ei.[ID], '1E48A6D5-8ACB-41AA-89C1-E6E36A77F81A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'BB2D871A-6A6B-4A45-A591-459F25CE1D78' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c9b4ad58-ce8a-40af-a5d7-498a9a81c463', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '18b0ff23-4db1-479d-92e7-22cb513b5743', ei.[ID], '36B59D05-526F-4042-87B3-C7C9682E1938', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'eac04057-13ea-4466-837f-a42cde54375f', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '29c2bdb5-c204-4849-b75d-61d8ce4d537b', ei.[ID], '95DE20BC-F7B6-4774-9F4B-B986477D0FD8', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b9f55a60-bcda-4d43-89e0-285386b08127', 'CEDAE8CC-6933-4111-B50F-EA1A29240A09', 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '71730ff3-e561-4f32-9dda-0794bb2d6d16', ei.[ID], 'BDCCA98C-6903-4CC5-AAF0-FF38B6897DE6', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'CEDAE8CC-6933-4111-B50F-EA1A29240A09' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'bcfe55c0-b6f5-408f-85a6-cf207c210338', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '81420e34-3b8e-4ca3-acf4-bc0e7df52afa', ei.[ID], '8B1DD713-18E7-4081-8A21-013619C79881', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c9e608fc-9279-470b-907a-da4cdf4ed464', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b8405e20-050e-4797-b74c-6ae180eb3bca', ei.[ID], 'ECF0470F-D969-4504-8AD7-374ECA9CAF35', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '40783fd2-96d0-4e6b-a408-31f96fd4e84f', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8386e5c5-cc2e-48bb-88d5-2ddd3bd391eb', ei.[ID], '276F085C-D07A-421F-871C-2E3C57CA3E56', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b4197b04-ba39-473b-a6ba-e74cd4b727a9', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd0eaa9b9-8d5b-4ca3-a61b-66ff54b47006', ei.[ID], '1D5F7D42-EBE4-44C6-8F9F-68527A622FF1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1ee3a4e7-941d-40d3-8bad-c46c84e5db27', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '76f4f5de-69bf-4b0f-9e91-8885c68612a1', ei.[ID], '6B4A8192-45F2-443A-8C6D-F1EE15D6DB70', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '610f907d-0549-4fa8-a98e-7ccfff94041e', 'F89B45D0-ADF1-4168-B60F-D62D62B94822', 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '68faee5c-d0e0-4106-b917-092eacca8d39', ei.[ID], 'A2E4C812-ABD9-4595-A078-23BF4DC2DB43', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F89B45D0-ADF1-4168-B60F-D62D62B94822' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6413323d-b743-4b93-8123-931f85ce50f2', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5fa4fa79-368b-43f1-a985-17fee8a61c37', ei.[ID], 'EADA349D-9649-44E4-9250-55DA53230C6D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_EnhancementPromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fe4e00ee-ca31-4d0a-a486-f40279ec8d8d', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f8f535b4-d324-4d5c-9a55-21ef8512b49f', ei.[ID], '8DD9D868-A054-44F7-9697-B4FFDC9A14DF', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_LiveAssistPromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a56b65b9-7aea-4d5c-a2ed-c22a166238c9', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8846a4f0-c2e9-434e-9a90-6205744b7d72', ei.[ID], 'E21EE485-AF5C-45B4-B1AF-15D3E179C24A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerType_TargetEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8d267cbf-df78-4cd2-aa82-3ed158348912', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'aa0f437e-1ade-494e-894c-6652b4fbe198', ei.[ID], '912E9DDC-E216-42A5-BDDB-491F25FA1010', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_AIPromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '098038ae-acc7-481c-a1fa-d685aa77c5ef', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7f84274b-980b-4d59-96c2-d212eb547480', ei.[ID], '04F680B7-7E45-414B-A1BC-3EB00225209B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_ArtifactID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '51a124b5-6f52-455d-a8f5-4b655df4e912', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f3dbeae3-4bc9-4b17-8312-ad8d6f53f5cc', ei.[ID], '940F813C-C7AA-4D4E-84C1-E82F78A94620', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerNote_TemplateID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c7610e88-599a-4314-83a0-84bf6b797c92', '639299CB-831A-4673-8F6E-7366F6986ACD', 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '22c7b65e-e4bd-42de-bd55-45131ae5f608', ei.[ID], '5EF75459-25E4-4032-9D86-F3177E5C7F34', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_ActiveTranscriptionRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '38c049bd-b7de-4516-bb77-feb3581a1910', '639299CB-831A-4673-8F6E-7366F6986ACD', 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '30c4be6f-0928-4bcd-8387-f9f159ecfe6d', ei.[ID], '3E51A58A-F590-4CA7-88D8-97F03ABD80AF', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_Transcript_HostEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8f330507-d63b-4d55-87c8-82963457067f', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '58b20f05-8aa9-42cb-9d81-4a904f9dc975', ei.[ID], '743A7CBD-0F47-4903-BE9C-DD3D5AE2DBDC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '5042b603-9ea7-4aa4-bc19-a10770b022cf', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4d0dde70-f75e-4888-a925-92d49e996288', ei.[ID], 'B65916AA-62ED-4514-AB4D-FA31C85EDDB7', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '01b55511-b218-4c61-ba07-dd94bd9d49c9', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd18d373b-29c3-4c4d-8a92-446a373ac681', ei.[ID], 'ACECBC5D-032F-4183-8C3F-390934C8C7C5', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_NotetakerTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7e173d4b-3672-434c-920d-514030c23dda', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '91176080-4057-4778-9109-7ea9f1bdd03f', ei.[ID], 'D6F61297-D366-43C4-804B-F2DBFA835467', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerTemplate_OwnerUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '075a2c05-9f5f-456b-81b3-71e96ad4d045', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'bc55550a-7465-4f9a-9d63-73db02e3f005', ei.[ID], '76993E72-E5C4-4F86-87F2-08F4E8912FB4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIModelID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '40fb3ddc-73df-4cae-b986-254665c4ee7e', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '09377d1e-afc8-4b0e-8d21-8d019cfca324', ei.[ID], 'B6F2A42D-83D1-47D2-A122-8E465D659583', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_TranscriptionRun_AIPromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b6dcdc68-75f9-4122-99d5-6807ad036141', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd970816a-3bbb-433f-b9b3-2e716578ad62', ei.[ID], '2A9A72CD-1D04-4949-BC33-32D4FAEA22BC', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '62b88225-57a6-4f21-ad0d-b73d9c2057f4', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3f5aed21-d5f3-4b94-865e-38fbe878485e', ei.[ID], '088BC33B-8818-4EB2-A3D4-25D3E5C5D01B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '2e8ae8c6-2e7a-4722-bd7a-b8dc7169c38b', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9677b25c-422b-4614-8028-460b9717ef68', ei.[ID], '37279EE0-2F07-4017-A074-DE5D9B88EBCE', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_CalendarEventLinkID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'dbf7ab27-8b73-45cb-b90f-c7d43fac16f7', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4e397cf6-df83-4ec5-9f96-d77d19f8a590', ei.[ID], '30DFCCE5-EF7E-4D3E-BEB7-ECBD80AAA35F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1ea99db0-b58c-49b7-a52d-fed1509f7c53', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fcdf4dff-eccf-42fd-b2f8-236a56e3aa10', ei.[ID], 'AAE44240-8714-4C28-AB62-77FF350A280F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_NotetakerTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'e6ca78a9-e2ba-42c6-bb32-ac23d88f7315', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '400c906d-ab2a-45ed-a1c1-bc19b17815ec', ei.[ID], '89D99425-4210-49B8-82F2-C1AD850C78D4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TemplateID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '5a243ebb-1de5-42a6-b9f0-23961f552b37', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5d83760a-a1ee-497a-8a2f-bc795b0a09f7', ei.[ID], 'C5C62CBA-6694-4926-9336-19436ACD5A63', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '2CEBEF58-B0B1-4706-A1F8-064044FCF451'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '13984B6B-73A6-4018-B4DB-5A8C9FC2D6D9'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '991CE053-FF1B-4BB2-B163-E4461347896C'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '1CCEBC06-DC6B-4C23-94F7-F396BCEA0B96'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '09E2998D-DE54-4B1E-9682-18660FB0467D'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '09E2998D-DE54-4B1E-9682-18660FB0467D'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'EE0ADE52-727C-4995-B42B-1E95430594E7'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'BB661A25-94AD-4B13-8C8F-814AB7F2075F'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '228C811B-3016-453A-939F-0392570B07A5'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IncludeInUserSearchAPI = 1
+               WHERE ID = 'EE0ADE52-727C-4995-B42B-1E95430594E7'
+               AND AutoUpdateIncludeInUserSearchAPI = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET UserSearchPredicateAPI = 'Exact'
+               WHERE ID = 'EE0ADE52-727C-4995-B42B-1E95430594E7'
+               AND AutoUpdateUserSearchPredicate = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'F4F38453-5104-4C53-BA35-CD628A803D41'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'CF18E885-7F62-4650-B644-C47F78A8B845'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '7924F18D-8805-4096-B6A5-4E3445F8102F'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'F87DB7F1-859E-49FB-909B-1AFB19A525B1'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '5E0DC080-295A-459F-8365-FDDE8813A7C0'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'D1207111-22F7-4034-9EE2-B15C45AB0B02'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '0BD612F9-C93C-4BB5-B57E-8F0A04E72E2B'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'B79E085D-86EA-4A3A-9329-40B9621F0415'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'F0ED2E8E-25AB-4E04-BC40-DBCE8CB16457'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4ACA0503-1D34-4774-94FB-3960F9A02472'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET UserSearchPredicateAPI = 'BeginsWith'
+               WHERE ID = '824F8965-0E80-44C6-924D-249E7959FF80'
+               AND AutoUpdateUserSearchPredicate = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = 'E09D0458-FAF8-4755-ACE1-FB13B4713F0E'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'D4CC7DDB-5CFF-4F41-8F42-292DBA1A2E80'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '42D38DB5-F3B8-413B-8EDD-6B3D0791600B'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '0C6CE62D-36CC-44B1-A220-4D90D8A456A6'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'DC11B06F-5F4A-40B5-9CEE-D83C655FC280'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4A452869-5018-481A-971F-C8F6419F52C1'
+               AND AutoUpdateDefaultInView = 1;
+
+            UPDATE [${flyway:defaultSchema}].[Entity]
+            SET AllowUserSearchAPI = 0
+            WHERE ID = '278B09E9-18A2-4D7D-99A6-A5D2F2209452'
+            AND AutoUpdateAllowUserSearchAPI = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'DB23306F-5EC1-46C7-8657-2771F7A1D29C'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '324B7784-15C8-4012-B03C-066802FF587A'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'D321DE3D-DECC-4509-A968-9308FF22CCBC'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '67E5C7EF-6A11-41CF-984A-011081884643'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4CDA7A32-609F-4F6B-9D09-26E12618A78B'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '7A9B6EAC-5132-4484-A437-3780B4DF0A5F'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '56CE2BD4-3BC6-45CC-8655-62CD46858059'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set categories for 16 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9161ED20-6435-4777-9ADF-345B65518A6A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.NotetakerSessionID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session & Versioning',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Notetaker Session'
+WHERE 
+   ID = '59F9D0C1-1D21-4D3E-AB0B-F7B3A5051C6A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.TemplateID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Template'
+WHERE 
+   ID = '940F813C-C7AA-4D4E-84C1-E82F78A94620';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.Kind 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D1CBF210-B411-48F9-81C6-3B05EA5203A6';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.Title 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2CEBEF58-B0B1-4706-A1F8-064044FCF451';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.MarkdownBody 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Markdown'
+WHERE 
+   ID = '0728916E-C3F8-4F3B-BD69-DAE867B212CA';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.CitationsJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '47A44688-9BB0-449C-ADDC-1D1C210AA2B4';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.AIPromptRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Integration References',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'AI Prompt Run'
+WHERE 
+   ID = '912E9DDC-E216-42A5-BDDB-491F25FA1010';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.ArtifactID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Integration References',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Artifact'
+WHERE 
+   ID = '04F680B7-7E45-414B-A1BC-3EB00225209B';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.VersionNumber 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session & Versioning',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '13984B6B-73A6-4018-B4DB-5A8C9FC2D6D9';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.IsCurrent 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session & Versioning',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '991CE053-FF1B-4BB2-B163-E4461347896C';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '1CCEBC06-DC6B-4C23-94F7-F396BCEA0B96';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D870B1C7-6A61-4EEF-A7E9-81C811059BEA';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.Template 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Note Content & Structure',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Template Details'
+WHERE 
+   ID = '957A6E51-3E9D-44F1-85AB-89866FD552BD';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.AIPromptRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Integration References',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'AI Prompt Run Details'
+WHERE 
+   ID = 'AB10A1EB-550B-4040-93F5-40EE0ACA5FBD';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.Artifact 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Integration References',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Artifact Details'
+WHERE 
+   ID = '52ECD7F8-1501-461C-BC33-6E44DDBB0E78';
+
+/* Set entity icon to fa fa-file-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-file-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('24792d88-3470-5326-b5a0-f5f32017262c', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'FieldCategoryInfo', '{
+  "AI & Integration References": {
+    "description": "References to AI prompt executions and published document artifacts",
+    "icon": "fa fa-robot"
+  },
+  "Note Content & Structure": {
+    "description": "Markdown body, title, kind, template, and citations comprising the note",
+    "icon": "fa fa-align-left"
+  },
+  "Session & Versioning": {
+    "description": "Session linkage, version tracking, and current active status",
+    "icon": "fa fa-code-branch"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('4beca4b7-0b63-53a9-b032-000d038f1f1d', '47805F46-7EC5-47B6-84E0-1696F4F3F0A6', 'FieldCategoryIcons', '{
+  "AI & Integration References": "fa fa-robot",
+  "Note Content & Structure": "fa fa-align-left",
+  "Session & Versioning": "fa fa-code-branch",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '47805F46-7EC5-47B6-84E0-1696F4F3F0A6';
+
+/* Set categories for 14 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5638DBAB-7A04-4A06-9F2B-90B6F6B42F34';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.NotetakerSessionID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Notetaker Session'
+WHERE 
+   ID = '2F896242-D3CB-42AE-B507-05C4D83EBEBC';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.UserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '1AFB8CB3-F962-471E-852C-BEF777E3AF23';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.ParticipantEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2A9A72CD-1D04-4949-BC33-32D4FAEA22BC';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.ParticipantRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AA1CB49A-DC4E-4580-93D9-6D72A919F753';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.DisplayName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Participant Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '09E2998D-DE54-4B1E-9682-18660FB0467D';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.Email 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Participant Details',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Email'
+WHERE 
+   ID = 'EE0ADE52-727C-4995-B42B-1E95430594E7';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.Role 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Participant Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BB661A25-94AD-4B13-8C8F-814AB7F2075F';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.MappedSpeakerKey 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D25FB821-275C-4591-8040-56CC2A6D5D73';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.CanRead 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '228C811B-3016-453A-939F-0392570B07A5';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0A1F64E3-7154-46A4-A00C-3E5A12A09BE9';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DEC8C7D1-5537-4651-ACD1-2F0EE5857580';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.User 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Participant Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '09412D01-CBFE-46BB-8480-D3D0A4441F83';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.ParticipantEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Participant Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '08F68DB8-7A43-4801-A1BA-349E465E67C3';
+
+/* Set entity icon to fa fa-users */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-users', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('713e4c56-825d-59b4-bb89-784e03d4bb30', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'FieldCategoryInfo', '{
+  "Participant Details": {
+    "description": "Information about the session attendee including name, email, and role",
+    "icon": "fa fa-user"
+  },
+  "Session and Access Configuration": {
+    "description": "Session mappings, speaker attribution, and RLS read permissions",
+    "icon": "fa fa-shield-alt"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('09144e08-8d30-53ff-98b8-ea6c487fa462', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E', 'FieldCategoryIcons', '{
+  "Participant Details": "fa fa-user",
+  "Session and Access Configuration": "fa fa-shield-alt",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E';
+
+/* Set categories for 13 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F81E48F5-791F-44EB-9E18-2D225802AA87';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.NotetakerSessionID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Notetaker Session'
+WHERE 
+   ID = '87EDFAB3-AD9B-4F14-A2BB-5EE61D40F1E7';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.AudioChannel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7EC19DB7-2498-4C6E-946B-30FC84C98F7A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.ShardIndex 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '48414304-5176-4311-83D2-283DAB940845';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.StartSample 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CBF40859-9F45-4E8A-917F-7B273C449271';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.SampleCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7F16254E-A17B-4A57-BD2C-2374200BD680';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.Bytes 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Payload',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F4F38453-5104-4C53-BA35-CD628A803D41';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.Sha256 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Payload',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'SHA-256'
+WHERE 
+   ID = '2D3E41E0-C363-4382-8331-4CF57A2F149B';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.Data 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Payload',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '11B00000-D11C-43C8-BD22-235DCF60D7A9';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.RecordedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Timing and Capture',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CF18E885-7F62-4650-B644-C47F78A8B845';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.ReceivedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Timing and Capture',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4D0C39F5-1B2F-4D26-AF2A-8445B3635366';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '49A68028-79AC-48F6-A210-D0571ECDC204';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7A396882-9358-411D-929B-4F529D8740C6';
+
+/* Set entity icon to fa fa-microphone-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-microphone-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('682108ae-d0d1-5566-8147-86cee9426f8a', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'FieldCategoryInfo', '{
+  "Audio Payload": {
+    "description": "Raw audio binary data, payload size, and cryptographic checksums",
+    "icon": "fa fa-file-audio"
+  },
+  "Audio Stream Details": {
+    "description": "Session references, channel identification, and stream positioning metrics",
+    "icon": "fa fa-wave-square"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Timing and Capture": {
+    "description": "Device capture and server receipt timestamps",
+    "icon": "fa fa-clock"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('3cc81366-96d8-5d62-9f68-2d9036c558aa', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A', 'FieldCategoryIcons', '{
+  "Audio Payload": "fa fa-file-audio",
+  "Audio Stream Details": "fa fa-wave-square",
+  "System Metadata": "fa fa-cog",
+  "Timing and Capture": "fa fa-clock"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A';
+
+/* Set categories for 16 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D0141EBC-2646-4FD3-940F-4C712923EF17';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.Code 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Type Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6E1B6518-CB9C-41C7-8AAF-C0606E7768F7';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.Name 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Type Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F1B7B1D6-00A6-45F6-A9BC-F57C942F3AE6';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.Description 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Type Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5F0881FA-0800-4FAF-B1CA-8F9098D85D82';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.DriverClass 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Type Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'FACC2491-FB6B-41DF-8420-B3D09F8DBC87';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.TargetEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E21EE485-AF5C-45B4-B1AF-15D3E179C24A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.EnhancementPromptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'EADA349D-9649-44E4-9250-55DA53230C6D';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.LiveAssistPromptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8DD9D868-A054-44F7-9697-B4FFDC9A14DF';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.ConfigSchema 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'B6FC116F-1C99-4F43-8192-9BE7728040DF';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.DefaultConfiguration 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'E7A4FD76-37E6-4FFF-9A3B-760A648141C8';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.IsActive 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Type Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DC11B06F-5F4A-40B5-9CEE-D83C655FC280';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '81A0D937-D3FA-4C56-B7F4-C70A63183380';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '29ABFEA2-4C63-4D3D-B52F-D3B17093DC24';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.TargetEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4A452869-5018-481A-971F-C8F6419F52C1';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.EnhancementPrompt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '59A05F57-9E96-4252-B6ED-A0898AEE73B5';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Types.LiveAssistPrompt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Configuration & Integrations',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '534FF4C8-9E74-4CAC-B4AC-4D5C0A6C5736';
+
+/* Set entity icon to fa fa-sliders-h */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-sliders-h', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('947256f7-bc8e-532f-91dc-5c1dcf38a963', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'FieldCategoryInfo', '{
+  "Configuration & Integrations": {
+    "description": "Schemas, default configurations, and prompt integrations",
+    "icon": "fa fa-cogs"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and identifier fields",
+    "icon": "fa fa-database"
+  },
+  "Type Information": {
+    "description": "Core descriptive details and identification for the notetaker type",
+    "icon": "fa fa-info-circle"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('3c533165-65f6-594b-a27b-91a580f2a827', '278B09E9-18A2-4D7D-99A6-A5D2F2209452', 'FieldCategoryIcons', '{
+  "Configuration & Integrations": "fa fa-cogs",
+  "System Metadata": "fa fa-database",
+  "Type Information": "fa fa-info-circle"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: reference, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '278B09E9-18A2-4D7D-99A6-A5D2F2209452';
+
+/* Set categories for 15 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E4CB8938-BD69-4969-8969-1D0C5D4E6DEE';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.Name 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '824F8965-0E80-44C6-924D-249E7959FF80';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.Description 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'ADC9329F-78E7-409B-9080-F342E9AC57E9';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.Scope 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7F213583-D906-4632-9B0C-DB808487484C';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.OwnerUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Ownership and Access',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D6F61297-D366-43C4-804B-F2DBFA835467';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.NotetakerTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'ACECBC5D-032F-4183-8C3F-390934C8C7C5';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.SectionsJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Structure and AI',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '14DE8E90-5728-4EA2-B358-986AD324D093';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.ScratchpadPlaceholderMarkdown 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Structure and AI',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Markdown'
+WHERE 
+   ID = '19D42F7D-D771-4546-B3B7-1824C3BD3B85';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.PromptInstructions 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Structure and AI',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Markdown'
+WHERE 
+   ID = 'F5531B16-95B7-4F0A-A79E-F614BD004720';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.IsDefault 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B79E085D-86EA-4A3A-9329-40B9621F0415';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.IsActive 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F0ED2E8E-25AB-4E04-BC40-DBCE8CB16457';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8BDA67E5-FFA6-4FB3-AE75-961AEEA6E8C7';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2B014F4E-8FDA-4720-9B4D-37779D9FA0BB';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.OwnerUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Ownership and Access',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B5D0918E-A726-40E2-B867-AE7C1AED0306';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Templates.NotetakerType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Template Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4ACA0503-1D34-4774-94FB-3960F9A02472';
+
+/* Set entity icon to fa fa-file-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-file-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '838842B0-BA47-4A3A-AD61-502F795A7D63';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('6791b66a-ae45-5b6e-9cf4-5dd455770cf3', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'FieldCategoryInfo', '{
+  "Ownership and Access": {
+    "description": "Information regarding template ownership and user context",
+    "icon": "fa fa-user-shield"
+  },
+  "System Metadata": {
+    "description": "System-managed identification and audit timestamps",
+    "icon": "fa fa-cog"
+  },
+  "Template Configuration": {
+    "description": "Configuration settings including scope, defaults, and active status",
+    "icon": "fa fa-sliders-h"
+  },
+  "Template Details": {
+    "description": "Core descriptive fields identifying the note template",
+    "icon": "fa fa-file-alt"
+  },
+  "Template Structure and AI": {
+    "description": "Structured JSON blueprints, Markdown outlines, and AI prompt instructions",
+    "icon": "fa fa-code"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('749da5f6-b517-57cd-8b18-2c12bab1838d', '838842B0-BA47-4A3A-AD61-502F795A7D63', 'FieldCategoryIcons', '{
+  "Ownership and Access": "fa fa-user-shield",
+  "System Metadata": "fa fa-cog",
+  "Template Configuration": "fa fa-sliders-h",
+  "Template Details": "fa fa-file-alt",
+  "Template Structure and AI": "fa fa-code"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '838842B0-BA47-4A3A-AD61-502F795A7D63';
+
+/* Set categories for 18 fields */
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.Title 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E09D0458-FAF8-4755-ACE1-FB13B4713F0E';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.SourceKind 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F3F6FED6-0A88-4452-92A5-1BB0C4C65C1A';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.LanguageCode 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4521BC4E-18D1-4FC9-8BB1-AC0C0BEC3409';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '42D38DB5-F3B8-413B-8EDD-6B3D0791600B';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.OwnerUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Ownership and Visibility',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7954E552-E3DA-4529-9453-D052B2A2CC9A';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.VisibilityScope 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Ownership and Visibility',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AA34B2DF-55C5-4217-9A6F-92DE2852FB01';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.OwnerUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Ownership and Visibility',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F898FC0B-561C-48D3-A749-E16274F64628';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.HostEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Host Context',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3E51A58A-F590-4CA7-88D8-97F03ABD80AF';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.HostRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Host Context',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '026C2B2B-5CE9-4D64-999F-193DA0800F94';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.HostEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Host Context',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5B0FD62A-7F3D-4A61-828A-63E2CD801347';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.DurationMs 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Metrics and Content',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Duration (ms)'
+WHERE 
+   ID = '3FDC0FA6-DA17-4E7B-BABA-0AD4A5414EF3';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.SegmentCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Metrics and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B332253D-784D-4F20-99B6-A8C58C98BC0B';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.WordCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Metrics and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D4CC7DDB-5CFF-4F41-8F42-292DBA1A2E80';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.ActiveTranscriptionRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Metrics and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5EF75459-25E4-4032-9D86-F3177E5C7F34';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.MetadataJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Metrics and Content',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '65B0E1F9-B586-4091-B40A-C904F53CEFE6';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '82BC9183-CDDA-468E-AA5F-D6568C676F6A';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0C6CE62D-36CC-44B1-A220-4D90D8A456A6';
+
+-- UPDATE Entity Field Category Info MJ: Transcripts.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6D1F13E8-80D2-4254-B1EC-662975830617';
+
+/* Set entity icon to fa fa-file-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-file-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '639299CB-831A-4673-8F6E-7366F6986ACD';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('beb7a444-9beb-5c2f-bb7a-96dbfcc9b5c1', '639299CB-831A-4673-8F6E-7366F6986ACD', 'FieldCategoryInfo', '{
+  "Host Context": {
+    "description": "Polymorphic associations linking the transcript to meetings, calls, or records",
+    "icon": "fa fa-link"
+  },
+  "Metrics and Content": {
+    "description": "Computed metrics, segment data, word counts, and provider metadata",
+    "icon": "fa fa-chart-bar"
+  },
+  "Ownership and Visibility": {
+    "description": "Information regarding ownership, sharing permissions, and visibility scope",
+    "icon": "fa fa-user-shield"
+  },
+  "System Metadata": {
+    "description": "System-managed identifiers and audit timestamps",
+    "icon": "fa fa-cog"
+  },
+  "Transcript Details": {
+    "description": "Core transcript identification, source, language, and status information",
+    "icon": "fa fa-file-alt"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('1e2434b2-a951-5648-a7c1-0c7ba6f18c84', '639299CB-831A-4673-8F6E-7366F6986ACD', 'FieldCategoryIcons', '{
+  "Host Context": "fa fa-link",
+  "Metrics and Content": "fa fa-chart-bar",
+  "Ownership and Visibility": "fa fa-user-shield",
+  "System Metadata": "fa fa-cog",
+  "Transcript Details": "fa fa-file-alt"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=true for NEW entity (category: primary, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 1, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '639299CB-831A-4673-8F6E-7366F6986ACD';
+
+/* Set categories for 19 fields */
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '991170C8-1A9E-479F-8281-982A30153309';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.TranscriptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Transcript'
+WHERE 
+   ID = '8A6BD11F-AB0B-4557-912C-C1FD1DD57222';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.RunNumber 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '42910979-DA80-44CE-A72C-675246850CC4';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.RunKind 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '12B13FA6-B917-4806-89F7-4F99A5E8DD22';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.ExecutionLocation 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution Environment',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0BF6FAB1-B357-4C8A-B3C5-6B4A804E6457';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.ProviderName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution Environment',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DB23306F-5EC1-46C7-8657-2771F7A1D29C';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.AIModelID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '76993E72-E5C4-4F86-87F2-08F4E8912FB4';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.AIPromptRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B6F2A42D-83D1-47D2-A122-8E465D659583';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.DiarizationMethod 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '281B6CAA-9363-4896-B091-5AC923B38AAB';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle & Performance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '324B7784-15C8-4012-B03C-066802FF587A';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.StartedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle & Performance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D321DE3D-DECC-4509-A968-9308FF22CCBC';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.CompletedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle & Performance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '10F2B8C3-153A-4CEE-A57F-F98221421D1C';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.SegmentCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle & Performance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '67E5C7EF-6A11-41CF-984A-011081884643';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.ErrorMessage 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle & Performance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E02B64EF-5618-4148-87B4-EE8BA8C012BB';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.ConfigurationJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Configuration',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '2A6EB7E9-6701-4A89-879D-30BB4F60D5FA';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A7193C1C-54EC-4A9C-BF92-7EC24A301F4F';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A032498A-5BFE-485A-A629-CFB2272207AE';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.AIModel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D2F7D3C4-824B-4F84-8D51-C240DE27F897';
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.AIPromptRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI & Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E9226ECA-DA55-457A-AD85-C5C96B63D012';
+
+/* Set entity icon to fa fa-microphone-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-microphone-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('cfdf9635-32cd-5e64-95c5-545cad9fb9fb', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'FieldCategoryInfo', '{
+  "AI & Configuration": {
+    "description": "AI models, prompt runs, and JSON configuration settings",
+    "icon": "fa fa-brain"
+  },
+  "Execution Environment": {
+    "description": "Hardware location and third-party providers used for execution",
+    "icon": "fa fa-server"
+  },
+  "Lifecycle & Performance": {
+    "description": "Execution status, timestamps, segment metrics, and error diagnostics",
+    "icon": "fa fa-clock"
+  },
+  "Run Details": {
+    "description": "Core parameters identifying the transcription pass and its purpose",
+    "icon": "fa fa-tasks"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('d7388754-cfc5-5737-9a8b-37343cd1b114', '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4', 'FieldCategoryIcons', '{
+  "AI & Configuration": "fa fa-brain",
+  "Execution Environment": "fa fa-server",
+  "Lifecycle & Performance": "fa fa-clock",
+  "Run Details": "fa fa-tasks",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '9E7091CE-D7D8-45A3-A9F4-25EF63E914A4';
+
+/* Set categories for 20 fields */
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '635947DA-7865-4B9B-BB9C-68BC04C7528D';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.TranscriptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Transcript'
+WHERE 
+   ID = '80337478-D12F-48E2-980A-70E59ACF2E49';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.TranscriptionRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Transcription Run'
+WHERE 
+   ID = '10A3B981-8CB9-454D-A570-CF7D21CCB593';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.Sequence 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AC4E8BE6-49D8-49A5-AED1-2B7D6FF5237D';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.StartMs 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Start (ms)'
+WHERE 
+   ID = '7285D26E-670A-48AF-BA42-95B5B04E3896';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.EndMs 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'End (ms)'
+WHERE 
+   ID = '4CDA7A32-609F-4F6B-9D09-26E12618A78B';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.AudioChannel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DA24BDA2-A4A1-4326-BB5C-408CC3A6B81D';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerKey 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B7414ED7-503E-4273-9543-D2FF987A35F7';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerLabel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7A9B6EAC-5132-4484-A437-3780B4DF0A5F';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B65916AA-62ED-4514-AB4D-FA31C85EDDB7';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '743A7CBD-0F47-4903-BE9C-DD3D5AE2DBDC';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '20A29B2F-6541-4804-8C61-4C3A77E7123C';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.Text 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Content and Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '56CE2BD4-3BC6-45CC-8655-62CD46858059';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.Confidence 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Content and Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D7486349-5ED6-4C3F-8877-7027632AC8C6';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.WordsJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Content and Metrics',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'BC21E2A3-3B37-4BAB-8EB8-1B417731D02D';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.IsFinal 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2F0576BB-2602-40C5-9357-6453C13EE681';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B2473281-523A-4250-A75C-ACBA7A1E6E09';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '64F39C3D-490F-49D1-8F24-29B54EBA99E3';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '399A08C4-94D8-4335-BDAC-89A390476EB9';
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.SpeakerEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Speaker Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '299396FB-95A7-43F1-BECF-A91F095A0B06';
+
+/* Set entity icon to fa fa-file-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-file-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('4be7098b-19ac-598a-a05f-6c537a8affc2', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'FieldCategoryInfo', '{
+  "Content and Metrics": {
+    "description": "Transcribed text content, confidence scores, and word-level timing data",
+    "icon": "fa fa-align-left"
+  },
+  "Speaker Information": {
+    "description": "Speaker attribution, identification keys, and user/entity mappings",
+    "icon": "fa fa-user"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Transcript and Timing": {
+    "description": "Timing offsets, sequence ordering, and run associations for the transcript segment",
+    "icon": "fa fa-clock"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('5b1d0e38-442e-5e1f-ac48-3ee7a61371e4', '669F9AC2-2A15-4EE0-8012-3709CD861B7C', 'FieldCategoryIcons', '{
+  "Content and Metrics": "fa fa-align-left",
+  "Speaker Information": "fa fa-user",
+  "System Metadata": "fa fa-cog",
+  "Transcript and Timing": "fa fa-clock"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C';
+
+/* Set categories for 34 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D6A3720F-F405-4557-BC64-D14E9A5CEF1A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.Title 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7924F18D-8805-4096-B6A5-4E3445F8102F';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.OwnerUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '819816E6-EA26-49E8-A8F4-B60F164DC430';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.NotetakerTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AAE44240-8714-4C28-AB62-77FF350A280F';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.TemplateID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '89D99425-4210-49B8-82F2-C1AD850C78D4';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.CaptureSurface 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'FB971FCC-F4A2-4DB9-8135-FF874E1AFC4C';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F87DB7F1-859E-49FB-909B-1AFB19A525B1';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.VisibilityScope 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'ED18CA9A-A099-43EE-93AF-9177DBC462FB';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ConfigurationJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Configuration',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '3844149C-85DE-4504-BC4E-0812FBA6E026';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.OwnerUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0BD612F9-C93C-4BB5-B57E-8F0A04E72E2B';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.NotetakerType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B277127A-40AA-41E6-8F45-1CC5ABF9781E';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.Template 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session Overview',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '684798D0-2CC1-43E4-9527-B0E6C39053C7';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.HostEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '30DFCCE5-EF7E-4D3E-BEB7-ECBD80AAA35F';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.HostRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '84257EC7-34C7-4B71-BD9A-2D97B820D78F';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.CalendarEventLinkID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '37279EE0-2F07-4017-A074-DE5D9B88EBCE';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.TranscriptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C5C62CBA-6694-4926-9336-19436ACD5A63';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.HostEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B9702A18-3FD6-4A0D-AE3A-69F01994C3C0';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ScratchpadMarkdown 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Markdown'
+WHERE 
+   ID = '43EA09C1-4FF0-41C5-AE8D-1822444132F8';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ScratchpadAnchorsJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scratchpad Anchors',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '16F0421F-954A-4F3F-83D0-8B86B3EEC28A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.StartedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5E0DC080-295A-459F-8365-FDDE8813A7C0';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.EndedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2F4C2043-F625-4F94-A774-12F364C5858E';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.DurationMs 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Duration (ms)'
+WHERE 
+   ID = 'D1207111-22F7-4034-9EE2-B15C45AB0B02';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ErrorMessage 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Capture and Content',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5D32F87B-E936-478B-91AC-CF3941D9CBEE';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.DisclosureMethod 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Disclosure and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '21ECD5C5-F8AD-4BBA-9A7C-9095E5267509';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.DisclosureNoticeText 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Disclosure and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F1B96F11-ABD6-479E-8EF9-3385CF0072A5';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.DisclosurePostedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Disclosure and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0D32BDFA-8C76-4533-8CDA-3945DC580496';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.AudioRetentionPolicy 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5641DBB5-ED45-4C11-9672-03F592457947';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.AudioFileID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '088BC33B-8818-4EB2-A3D4-25D3E5C5D01B';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.AudioDeleteAfterAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '84A6E85E-9B02-4D93-B337-D81072A964AC';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.ShardsPurgedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4BBDFF11-E2C8-4FF3-BC98-7547DA0FC20A';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.FailedShardRetentionUntil 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E9226EEE-4888-43A2-A967-E8FF7B5646B1';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.AudioFile 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Retention and Lifecycle',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '42A0C2FC-8D62-4E75-BFFA-D657910F560D';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8C31C572-2905-4D76-AA97-993DE79CCE93';
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3940007D-A228-429E-84D9-12F228E28FBE';
+
+/* Set entity icon to fa fa-microphone-alt */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-microphone-alt', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('25663eb7-827a-5ce8-9223-5ce7b41b0648', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'FieldCategoryInfo', '{
+  "Associations and Links": {
+    "description": "References linking the session to host records, transcripts, and calendar events",
+    "icon": "fa fa-link"
+  },
+  "Capture and Content": {
+    "description": "Live scratchpad notes, markdown content, and recording timeline metrics",
+    "icon": "fa fa-file-alt"
+  },
+  "Disclosure and Compliance": {
+    "description": "Mandatory disclosure tracking, notices, and compliance details",
+    "icon": "fa fa-shield-alt"
+  },
+  "Retention and Lifecycle": {
+    "description": "Audio retention policies, expiration schedules, and purge tracking",
+    "icon": "fa fa-archive"
+  },
+  "Session Overview": {
+    "description": "Core session properties, titles, ownership, and configuration settings",
+    "icon": "fa fa-info-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('d0762267-3a3d-57a8-994b-c4526e839724', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC', 'FieldCategoryIcons', '{
+  "Associations and Links": "fa fa-link",
+  "Capture and Content": "fa fa-file-alt",
+  "Disclosure and Compliance": "fa fa-shield-alt",
+  "Retention and Lifecycle": "fa fa-archive",
+  "Session Overview": "fa fa-info-circle",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=true for NEW entity (category: primary, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 1, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC';
+
+/* Generated Validation Functions for MJ: Notetaker Notes */
+-- CHECK constraint for MJ: Notetaker Notes: Field: VersionNumber was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '13984B6B-73A6-4018-B4DB-5A8C9FC2D6D9'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('1e5ff8db-0178-4a31-a660-df1e4bf4f73d', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([VersionNumber]>=(1))', 'public ValidateVersionNumberMinimum(result: ValidationResult) {
+	if (this.VersionNumber < 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"VersionNumber",
+			"Version number must be at least 1.",
+			this.VersionNumber,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Version number must be at least 1 to ensure valid version tracking', 'ValidateVersionNumberMinimum', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '13984B6B-73A6-4018-B4DB-5A8C9FC2D6D9')
+   END;
+
+/* Generated Validation Functions for MJ: Notetaker Recording Shards */
+-- CHECK constraint for MJ: Notetaker Recording Shards: Field: Bytes was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'F4F38453-5104-4C53-BA35-CD628A803D41'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('103021f5-cbb9-4118-b5e1-a3c3c1ba8030', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Bytes]>(0) AND [Bytes]<=(2097152))', 'public ValidateBytesRange(result: ValidationResult) {
+	if (this.Bytes != null && (this.Bytes <= 0 || this.Bytes > 2097152)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"Bytes",
+			"Bytes must be greater than 0 and less than or equal to 2,097,152.",
+			this.Bytes,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Audio shard size in bytes must be greater than 0 and no more than 2,097,152 bytes (2 MB) to ensure valid, bounded audio chunks.', 'ValidateBytesRange', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'F4F38453-5104-4C53-BA35-CD628A803D41')
+   END;
+
+-- CHECK constraint for MJ: Notetaker Recording Shards @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND [Name] = 'ValidateAudioSampleNonNegative'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('f3284844-2ca5-4b69-8148-d8db8208f878', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([ShardIndex]>=(0) AND [StartSample]>=(0) AND [SampleCount]>=(0))', 'public ValidateAudioSampleNonNegative(result: ValidationResult) {
+	if (this.ShardIndex < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ShardIndex",
+			"Shard index must be zero or greater.",
+			this.ShardIndex,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.StartSample < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"StartSample",
+			"Start sample must be zero or greater.",
+			this.StartSample,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.SampleCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"SampleCount",
+			"Sample count must be zero or greater.",
+			this.SampleCount,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Shard index, start sample, and sample count must all be zero or greater to ensure valid audio sample indexing.', 'ValidateAudioSampleNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A')
+   END;
+
+-- CHECK constraint for MJ: Notetaker Recording Shards @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A' AND [Name] = 'ValidateDataLengthMatchesBytes'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('a2e9923f-3866-4296-9c3d-96e13c3b10ff', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '(datalength([Data])=[Bytes])', 'public ValidateDataLengthMatchesBytes(result: ValidationResult) {
+	if (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {
+		result.Errors.push(new ValidationErrorInfo(
+			"Bytes",
+			"The byte count must match the actual length of the audio data.",
+			this.Bytes,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'The recorded byte count must match the actual length of the audio data to ensure data integrity.', 'ValidateDataLengthMatchesBytes', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'DCDCCDE0-2397-40A5-B610-38FC3E12EA6A')
+   END;
+
+/* Generated Validation Functions for MJ: Notetaker Session Participants */
+-- CHECK constraint for MJ: Notetaker Session Participants @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E' AND [Name] = 'ValidateParticipantEntityAndRecordPair'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('f2ecdef2-e099-465c-a899-49ad69101167', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([ParticipantEntityID] IS NULL AND [ParticipantRecordID] IS NULL OR [ParticipantEntityID] IS NOT NULL AND [ParticipantRecordID] IS NOT NULL)', 'public ValidateParticipantEntityAndRecordPair(result: ValidationResult) {
+	const hasEntity = this.ParticipantEntityID != null;
+	const hasRecord = this.ParticipantRecordID != null;
+	if (hasEntity !== hasRecord) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ParticipantEntityID",
+			"Participant entity ID and participant record ID must either both be provided or both be left blank.",
+			this.ParticipantEntityID,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Participant entity ID and participant record ID must either both be provided or both be left blank', 'ValidateParticipantEntityAndRecordPair', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'B6C212B2-332C-4D3A-8341-7D0BFB100B3E')
+   END;
+
+/* Generated Validation Functions for MJ: Notetaker Sessions */
+-- CHECK constraint for MJ: Notetaker Sessions: Field: DurationMs was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'D1207111-22F7-4034-9EE2-B15C45AB0B02'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('68c9182b-dc44-4942-951b-e1392c6476e5', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([DurationMs] IS NULL OR [DurationMs]>=(0))', 'public ValidateDurationMsNonNegative(result: ValidationResult) {
+	if (this.DurationMs != null && this.DurationMs < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"DurationMs",
+			"Duration in milliseconds must be zero or greater.",
+			this.DurationMs,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Duration in milliseconds must be zero or greater when specified.', 'ValidateDurationMsNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'D1207111-22F7-4034-9EE2-B15C45AB0B02')
+   END;
+
+-- CHECK constraint for MJ: Notetaker Sessions @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [Name] = 'ValidateDisclosurePostedAtAndMethodByStatus'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('9ddb5736-b727-47d7-8628-3a200bdcea72', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Status]=N''Cancelled'' OR [Status]=N''Preparing'' OR [DisclosurePostedAt] IS NOT NULL AND [DisclosureMethod] IS NOT NULL)', 'public ValidateDisclosurePostedAtAndMethodByStatus(result: ValidationResult) {
+	if (this.Status !== ''Cancelled'' && this.Status !== ''Preparing'') {
+		if (this.DisclosurePostedAt == null || this.DisclosureMethod == null) {
+			result.Errors.push(new ValidationErrorInfo(
+				"DisclosurePostedAt",
+				"Disclosure posted timestamp and disclosure method are required unless status is Cancelled or Preparing.",
+				this.DisclosurePostedAt,
+				ValidationErrorType.Failure
+			));
+		}
+	}
+}', 'Sessions that are not in Cancelled or Preparing status must have both a disclosure posted timestamp and a disclosure method.', 'ValidateDisclosurePostedAtAndMethodByStatus', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC')
+   END;
+
+-- CHECK constraint for MJ: Notetaker Sessions @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC' AND [Name] = 'ValidateHostEntityIDAndHostRecordID'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('0939a731-9eb9-4bd9-9a53-2021295ae229', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([HostEntityID] IS NULL AND [HostRecordID] IS NULL OR [HostEntityID] IS NOT NULL AND [HostRecordID] IS NOT NULL)', 'public ValidateHostEntityIDAndHostRecordID(result: ValidationResult) {
+	const hasHostEntity = this.HostEntityID != null;
+	const hasHostRecord = this.HostRecordID != null;
+	if (hasHostEntity !== hasHostRecord) {
+		result.Errors.push(new ValidationErrorInfo(
+			"HostEntityID",
+			"Host Entity ID and Host Record ID must either both be provided or both be empty.",
+			this.HostEntityID,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Host Entity ID and Host Record ID must either both be provided or both be left empty, ensuring a host record is always paired with its corresponding entity', 'ValidateHostEntityIDAndHostRecordID', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'E50C590A-4FA8-4697-9C21-BD6C3A37F7DC')
+   END;
+
+/* Generated Validation Functions for MJ: Notetaker Templates */
+-- CHECK constraint for MJ: Notetaker Templates @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '838842B0-BA47-4A3A-AD61-502F795A7D63' AND [Name] = 'ValidateOwnerUserIDForPersonalScope'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('bbf7d627-37bf-4c12-bfac-065c696095e6', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Scope]<>N''Personal'' OR [OwnerUserID] IS NOT NULL)', 'public ValidateOwnerUserIDForPersonalScope(result: ValidationResult) {
+	if (this.Scope === ''Personal'' && this.OwnerUserID == null) {
+		result.Errors.push(new ValidationErrorInfo(
+			"OwnerUserID",
+			"An owner user is required when the scope is set to Personal.",
+			this.OwnerUserID,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Personal scope records must have an owner user assigned', 'ValidateOwnerUserIDForPersonalScope', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '838842B0-BA47-4A3A-AD61-502F795A7D63')
+   END;
+
+/* Generated Validation Functions for MJ: Transcript Segments */
+-- CHECK constraint for MJ: Transcript Segments: Field: Confidence was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'D7486349-5ED6-4C3F-8877-7027632AC8C6'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('2f9a70b2-a26b-44f8-a810-a17ce7647be5', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Confidence] IS NULL OR [Confidence]>=(0) AND [Confidence]<=(1))', 'public ValidateConfidenceRange(result: ValidationResult) {
+	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"Confidence",
+			"Confidence must be between 0 and 1.",
+			this.Confidence,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Confidence score, when provided, must be between 0 and 1.', 'ValidateConfidenceRange', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'D7486349-5ED6-4C3F-8877-7027632AC8C6')
+   END;
+
+-- CHECK constraint for MJ: Transcript Segments: Field: Sequence was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'AC4E8BE6-49D8-49A5-AED1-2B7D6FF5237D'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('5215b31c-da30-4253-a33b-6b872b44074b', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Sequence]>=(0))', 'public ValidateSequenceNonNegative(result: ValidationResult) {
+	if (this.Sequence < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"Sequence",
+			"Sequence must be 0 or greater.",
+			this.Sequence,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Sequence must be 0 or greater to ensure transcript segments are ordered starting from a valid non-negative position.', 'ValidateSequenceNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'AC4E8BE6-49D8-49A5-AED1-2B7D6FF5237D')
+   END;
+
+-- CHECK constraint for MJ: Transcript Segments @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [Name] = 'ValidateSpeakerEntityAndRecordIDPair'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('687efa63-d40f-495f-a6de-2ba78fe0d201', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([SpeakerEntityID] IS NULL AND [SpeakerRecordID] IS NULL OR [SpeakerEntityID] IS NOT NULL AND [SpeakerRecordID] IS NOT NULL)', 'public ValidateSpeakerEntityAndRecordIDPair(result: ValidationResult) {
+	const hasEntityID = this.SpeakerEntityID != null;
+	const hasRecordID = this.SpeakerRecordID != null;
+	if (hasEntityID !== hasRecordID) {
+		result.Errors.push(new ValidationErrorInfo(
+			"SpeakerEntityID",
+			"SpeakerEntityID and SpeakerRecordID must either both be provided or both be empty.",
+			this.SpeakerEntityID,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'SpeakerEntityID and SpeakerRecordID must either both be provided or both be left empty, ensuring a speaker reference always includes both the entity type and record identifier.', 'ValidateSpeakerEntityAndRecordIDPair', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '669F9AC2-2A15-4EE0-8012-3709CD861B7C')
+   END;
+
+-- CHECK constraint for MJ: Transcript Segments @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '669F9AC2-2A15-4EE0-8012-3709CD861B7C' AND [Name] = 'ValidateStartMsAndEndMs'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('d068f35e-d5f2-4c66-9f73-e3c68ff63dbe', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([StartMs]>=(0) AND [EndMs]>=[StartMs])', 'public ValidateStartMsAndEndMs(result: ValidationResult) {
+	if (this.StartMs < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"StartMs",
+			"Start time must be 0 or greater.",
+			this.StartMs,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.EndMs < this.StartMs) {
+		result.Errors.push(new ValidationErrorInfo(
+			"EndMs",
+			"End time must be greater than or equal to start time.",
+			this.EndMs,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Start time in milliseconds must be zero or greater, and end time must be greater than or equal to start time.', 'ValidateStartMsAndEndMs', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '669F9AC2-2A15-4EE0-8012-3709CD861B7C')
+   END;
+
+/* Generated Validation Functions for MJ: Transcription Runs */
+-- CHECK constraint for MJ: Transcription Runs: Field: RunNumber was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '42910979-DA80-44CE-A72C-675246850CC4'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('a4b0eeaa-6086-471c-99fa-488df24e5f60', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([RunNumber]>=(1))', 'public ValidateRunNumberMinimum(result: ValidationResult) {
+	if (this.RunNumber < 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"RunNumber",
+			"Run number must be at least 1.",
+			this.RunNumber,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Run number must be at least 1', 'ValidateRunNumberMinimum', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '42910979-DA80-44CE-A72C-675246850CC4')
+   END;
+
+-- CHECK constraint for MJ: Transcription Runs: Field: SegmentCount was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '67E5C7EF-6A11-41CF-984A-011081884643'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('97b99b52-9b3a-44e9-badd-ca4538cd9069', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([SegmentCount]>=(0))', '	public ValidateSegmentCountNonNegative(result: ValidationResult) {
+		if (this.SegmentCount < 0) {
+			result.Errors.push(new ValidationErrorInfo(
+				"SegmentCount",
+				"Segment count must be zero or greater.",
+				this.SegmentCount,
+				ValidationErrorType.Failure
+			));
+		}
+	}', 'Segment count must be zero or greater to ensure a valid non-negative number of segments.', 'ValidateSegmentCountNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '67E5C7EF-6A11-41CF-984A-011081884643')
+   END;
+
+/* Generated Validation Functions for MJ: Transcripts */
+-- CHECK constraint for MJ: Transcripts: Field: DurationMs was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '3FDC0FA6-DA17-4E7B-BABA-0AD4A5414EF3'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('fe9aedc0-eb4f-477e-86fc-3b04e6bd0fa6', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([DurationMs] IS NULL OR [DurationMs]>=(0))', 'public ValidateDurationMsNonNegative(result: ValidationResult) {
+	if (this.DurationMs != null && this.DurationMs < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"DurationMs",
+			"Duration in milliseconds must be zero or greater.",
+			this.DurationMs,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Duration in milliseconds, when provided, must be zero or greater to ensure valid non-negative durations.', 'ValidateDurationMsNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '3FDC0FA6-DA17-4E7B-BABA-0AD4A5414EF3')
+   END;
+
+-- CHECK constraint for MJ: Transcripts @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [Name] = 'ValidateHostEntityAndRecordIDConsistency'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('3cbdd6fa-480a-47c4-8c01-9c114343a734', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([HostEntityID] IS NULL AND [HostRecordID] IS NULL OR [HostEntityID] IS NOT NULL AND [HostRecordID] IS NOT NULL)', 'public ValidateHostEntityAndRecordIDConsistency(result: ValidationResult) {
+	const hasHostEntity = this.HostEntityID != null;
+	const hasHostRecord = this.HostRecordID != null;
+	if (hasHostEntity !== hasHostRecord) {
+		result.Errors.push(new ValidationErrorInfo(
+			"HostEntityID",
+			"Host Entity ID and Host Record ID must either both be provided or both be empty.",
+			this.HostEntityID,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Host Entity ID and Host Record ID must either both be provided or both be empty so that a host record reference is always complete.', 'ValidateHostEntityAndRecordIDConsistency', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '639299CB-831A-4673-8F6E-7366F6986ACD')
+   END;
+
+-- CHECK constraint for MJ: Transcripts @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '639299CB-831A-4673-8F6E-7366F6986ACD' AND [Name] = 'ValidateSegmentCountAndWordCountNonNegative'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('a902ca3e-c542-44b9-a364-e8e03f4d77da', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([SegmentCount]>=(0) AND [WordCount]>=(0))', 'public ValidateSegmentCountAndWordCountNonNegative(result: ValidationResult) {
+	if (this.SegmentCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"SegmentCount",
+			"Segment count must be zero or greater.",
+			this.SegmentCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.WordCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"WordCount",
+			"Word count must be zero or greater.",
+			this.WordCount,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Segment count and word count must each be zero or greater to ensure valid counts.', 'ValidateSegmentCountAndWordCountNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '639299CB-831A-4673-8F6E-7366F6986ACD')
+   END;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '7A9B6EAC-5132-4484-A437-3780B4DF0A5F'
+               AND AutoUpdateIsNameField = 1;
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Sessions.Transcript 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Associations and Links',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BB5DA25A-0657-41F8-A80F-26FE05834C63';
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '934E7659-68BA-4BF2-B980-74165AA4207E'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Recording Shards.NotetakerSession 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audio Stream Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7BFB9627-D332-4136-89A9-D642A973E0EC';
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Transcript Segments.Transcript 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Transcript and Timing',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9B9C6D78-CD48-4D96-BDC7-ECC5FA66F5DD';
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Transcription Runs.Transcript 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4FA79EB5-B590-4BB8-9F0E-AA5C3C90E5EC';
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Session Participants.NotetakerSession 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session and Access Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '934E7659-68BA-4BF2-B980-74165AA4207E';
+
+/* Set categories for 1 fields */
+
+-- UPDATE Entity Field Category Info MJ: Notetaker Notes.NotetakerSession 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Session & Versioning',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BBDA87CA-837B-4119-AE2C-CB17D63A1790';
 

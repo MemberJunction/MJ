@@ -12,6 +12,8 @@ import { Base64ToBytes, EscapeSQLString, RegisterClass, UUIDsEqual } from '@memb
 import {
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
+    MJNotetakerTypeEntity,
+    MJNotetakerTypeEntity_INotetakerConfiguration,
 } from '@memberjunction/core-entities';
 
 /**
@@ -43,7 +45,9 @@ export interface NotetakerShardPurgeResult {
  * 1. Shard byte size is strictly within `(0, MAX_NOTETAKER_RECORDING_SHARD_BYTES]` (and matches `Data` bytes if present).
  * 2. Parent `NotetakerSession` exists and is not `Preparing` or `Cancelled`.
  * 3. Parent `NotetakerSession` has both `DisclosurePostedAt` and `DisclosureMethod` recorded.
- * 4. If parent `ConfigurationJSONObject?.allowedDisclosureMethods` is configured, `DisclosureMethod` is allowed.
+ * 4. Organization policy (`allowedDisclosureMethods` and `maxShardBytes`) is read STRICTLY from the
+ *    server/admin-owned `NotetakerType.DefaultConfigurationObject` (or org settings) — NEVER from
+ *    user-writable `NotetakerSession.ConfigurationJSON` (B3).
  * 5. `shard.RecordedAt >= parent.DisclosurePostedAt` (covers offline mobile capture synced after reconnect).
  * 6. Non-System callers must match `parent.OwnerUserID`.
  */
@@ -53,12 +57,21 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
     shardRecordedAt: Date | string | null | undefined;
     parentSession: Pick<
         MJNotetakerSessionEntity,
-        'ID' | 'OwnerUserID' | 'Status' | 'DisclosureMethod' | 'DisclosurePostedAt' | 'ConfigurationJSONObject'
+        'ID' | 'OwnerUserID' | 'Status' | 'DisclosureMethod' | 'DisclosurePostedAt'
     > | null;
+    notetakerTypeConfig?: MJNotetakerTypeEntity_INotetakerConfiguration | null;
     contextUser: UserInfo | null | undefined;
     isSystemUser: boolean;
 }): string | null {
-    const { shardBytes, shardDataBase64, shardRecordedAt, parentSession, contextUser, isSystemUser } = params;
+    const {
+        shardBytes,
+        shardDataBase64,
+        shardRecordedAt,
+        parentSession,
+        notetakerTypeConfig,
+        contextUser,
+        isSystemUser,
+    } = params;
 
     if (shardBytes == null || shardBytes <= 0 || shardBytes > MAX_NOTETAKER_RECORDING_SHARD_BYTES) {
         return `Recording shard size must be between 1 and ${MAX_NOTETAKER_RECORDING_SHARD_BYTES} bytes (2 MiB).`;
@@ -90,16 +103,16 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
         return 'Mandatory disclosure must be recorded on the notetaker session before recording shards are accepted.';
     }
 
-    const allowedMethods = parentSession.ConfigurationJSONObject?.allowedDisclosureMethods;
+    const allowedMethods = notetakerTypeConfig?.allowedDisclosureMethods;
     if (Array.isArray(allowedMethods) && allowedMethods.length > 0) {
         if (!allowedMethods.includes(parentSession.DisclosureMethod)) {
             return `Disclosure method '${parentSession.DisclosureMethod}' is disallowed by organization policy.`;
         }
     }
 
-    const maxConfigBytes = parentSession.ConfigurationJSONObject?.maxShardBytes;
+    const maxConfigBytes = notetakerTypeConfig?.maxShardBytes;
     if (typeof maxConfigBytes === 'number' && maxConfigBytes > 0 && shardBytes > maxConfigBytes) {
-        return `Recording shard size (${shardBytes}) exceeds session maxShardBytes limit (${maxConfigBytes}).`;
+        return `Recording shard size (${shardBytes}) exceeds organization maxShardBytes limit (${maxConfigBytes}).`;
     }
 
     const disclosureMs = toEpochMs(parentSession.DisclosurePostedAt);
@@ -225,11 +238,23 @@ export class MJNotetakerRecordingShardEntityServer extends MJNotetakerRecordingS
                 lookupUser
             );
             const loaded = await session.Load(this.NotetakerSessionID);
+            let typeConfig: MJNotetakerTypeEntity_INotetakerConfiguration | null = null;
+            if (loaded && session.NotetakerTypeID) {
+                const ntType = await provider.GetEntityObject<MJNotetakerTypeEntity>(
+                    'MJ: Notetaker Types',
+                    lookupUser
+                );
+                const typeLoaded = await ntType.Load(session.NotetakerTypeID);
+                if (typeLoaded) {
+                    typeConfig = ntType.DefaultConfigurationObject ?? null;
+                }
+            }
             return ValidateNotetakerRecordingShardAgainstSession({
                 shardBytes: this.Bytes,
                 shardDataBase64: this.Data,
                 shardRecordedAt: this.RecordedAt,
                 parentSession: loaded ? session : null,
+                notetakerTypeConfig: typeConfig,
                 contextUser: user,
                 isSystemUser,
             });

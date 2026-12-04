@@ -135,11 +135,11 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJEntityIndices', sectionName: 'Entity Indices', isExpanded: false },
             { sectionKey: 'mJConversationDetails', sectionName: 'Conversation Details', isExpanded: false },
             { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
             { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
             { sectionKey: 'mJNotetakerTypes', sectionName: 'Notetaker Types', isExpanded: false },
-            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false }
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
         ]);
     }
 }

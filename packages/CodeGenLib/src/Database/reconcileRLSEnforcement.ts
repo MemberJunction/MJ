@@ -473,9 +473,11 @@ export async function ReconcileRLSEnforcement(
                 const liveNativeHash = liveState?.PolicyHashesByTable.get(tableKey) ?? null;
                 const liveViewHash = liveState?.ViewWrapperHashesByView.get(viewKey) ?? null;
                 const tableIntegrityViolations = liveState?.IntegrityViolationsByTable.get(tableKey) ?? [];
+                const viewIntegrityViolations = liveState?.IntegrityViolationsByTable.get(viewKey) ?? [];
                 const integrityIntact = tableIntegrityViolations.length === 0;
+                const viewIntegrityIntact = viewIntegrityViolations.length === 0;
                 const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash && integrityIntact);
-                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash);
+                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash && viewIntegrityIntact);
                 const indexPending = plan.IndexDDL.trim().length > 0;
 
                 if (combinedDDL.length > 0 && conn) {

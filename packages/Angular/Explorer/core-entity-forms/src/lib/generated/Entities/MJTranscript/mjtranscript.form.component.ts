@@ -16,10 +16,14 @@ export class MJTranscriptFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'transcriptDetails', sectionName: 'Transcript Details', isExpanded: true },
+            { sectionKey: 'ownershipAndVisibility', sectionName: 'Ownership and Visibility', isExpanded: true },
+            { sectionKey: 'hostContext', sectionName: 'Host Context', isExpanded: true },
+            { sectionKey: 'metricsAndContent', sectionName: 'Metrics and Content', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
-            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false }
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
         ]);
     }
 }

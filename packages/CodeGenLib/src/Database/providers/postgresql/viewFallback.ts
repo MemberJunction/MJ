@@ -165,30 +165,48 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
     const createOrReplaceSQL = UnwrapMigrationViewRegenSQL(opts.CreateOrReplaceSQL);
     const willRegenerate = opts.WillRegenerate ?? new Set<string>();
 
-    // First attempt: happy-path CREATE OR REPLACE. If this succeeds there's
-    // nothing to capture or restore, except preserving security_invoker /
-    // security_barrier options whenever the view reads an RLS-protected table
-    // (CREATE OR REPLACE VIEW resets reloptions on PostgreSQL).
+    // First attempt: happy-path CREATE OR REPLACE wrapped in a single atomic transaction
+    // together with ensureViewRLSSecurityOptions so CREATE OR REPLACE VIEW (which resets
+    // PostgreSQL reloptions) can NEVER commit a protected view without
+    // (security_invoker = true, security_barrier = true) if the second step fails (B4.1).
+    let happyTxOpen = false;
     try {
+        await client.query('BEGIN');
+        happyTxOpen = true;
         await client.query(createOrReplaceSQL);
         await ensureViewRLSSecurityOptions(client, schema, viewName);
+        await client.query('COMMIT');
+        happyTxOpen = false;
         return;
     } catch (e) {
+        if (happyTxOpen) {
+            await safelyRollback(client);
+            happyTxOpen = false;
+        }
         // Self-reference recovery (42P01 — undefined_table for the view we're
         // creating). Some entity views reference themselves via a LEFT JOIN
         // (e.g. vwRecordChanges joins to itself for parent lookup). When the
         // view doesn't exist (e.g. an earlier CASCADE drop wiped it),
         // CREATE OR REPLACE fails because the body's FROM clause can't
         // resolve the self-reference. Materialize a stub from the base table
-        // first, then retry the real CREATE OR REPLACE.
+        // first, then retry the real CREATE OR REPLACE atomically.
         if (is42P01ForSelf(e, schema, viewName) && baseTableQualified) {
             const qualified = quoteQualified(schema, viewName);
-            await client.query(`CREATE OR REPLACE VIEW ${qualified} AS SELECT * FROM ${baseTableQualified} WHERE FALSE`);
+            let selfRefTxOpen = false;
             try {
+                await client.query('BEGIN');
+                selfRefTxOpen = true;
+                await client.query(`CREATE OR REPLACE VIEW ${qualified} AS SELECT * FROM ${baseTableQualified} WHERE FALSE`);
                 await client.query(createOrReplaceSQL);
                 await ensureViewRLSSecurityOptions(client, schema, viewName);
+                await client.query('COMMIT');
+                selfRefTxOpen = false;
                 return;
             } catch (e2) {
+                if (selfRefTxOpen) {
+                    await safelyRollback(client);
+                    selfRefTxOpen = false;
+                }
                 // If the retry STILL fails, drop into the 42P16 path below
                 // (which captures + drop-cascade + recreate). This handles
                 // the case where the stub's column list doesn't match the
@@ -250,7 +268,7 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
             const qualified = quoteQualified(schema, viewName);
             await client.query(`DROP VIEW IF EXISTS ${qualified} CASCADE`);
             await client.query(createOrReplaceSQL);
-            await restoreViewReloptions(client, schema, viewName, metadata.reloptions);
+            await restoreViewReloptions(client, schema, viewName, metadata.Reloptions);
             await ensureViewRLSSecurityOptions(client, schema, viewName);
 
             await restoreDependents(
@@ -327,7 +345,7 @@ async function restoreDependents(
         try {
             await client.query(sql);
             if (dep.relkind === 'v') {
-                await restoreViewReloptions(client, dep.schema, dep.name, dep.reloptions);
+                await restoreViewReloptions(client, dep.schema, dep.name, dep.Reloptions);
                 await ensureViewRLSSecurityOptions(client, dep.schema, dep.name);
             }
         } catch (e) {

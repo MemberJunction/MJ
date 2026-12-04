@@ -3,6 +3,7 @@
 "@memberjunction/core-entities-server": minor
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/postgresql-dataprovider": minor
+"@memberjunction/sqlserver-dataprovider": minor
 "@memberjunction/server": minor
 "@memberjunction/ng-core-entity-forms": minor
 "@memberjunction/server-bootstrap": minor

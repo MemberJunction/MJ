@@ -3506,50 +3506,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Notetaker Session Participants Section -->
+    <!-- Transcript Segments Section -->
     <mj-collapsible-panel
-        SectionKey="mJNotetakerSessionParticipants"
-        SectionName="Notetaker Session Participants"
-        Icon="fa-solid fa-table"
+        SectionKey="mJTranscriptSegments"
+        SectionName="Transcript Segments"
+        Icon="fa-solid fa-file-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJNotetakerSessionParticipants')"
+        [BadgeCount]="GetSectionRowCount('mJTranscriptSegments')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Session Participants','ParticipantEntityID')"
-                [NewRecordValues]="NewRecordValues('MJ: Notetaker Session Participants','ParticipantEntityID')"
-                [AllowLoad]="IsSectionExpanded('mJNotetakerSessionParticipants')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcript Segments','SpeakerEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Transcript Segments','SpeakerEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJTranscriptSegments')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessionParticipants', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
-    <!-- Notetaker Sessions Section -->
-    <mj-collapsible-panel
-        SectionKey="mJNotetakerSessions"
-        SectionName="Notetaker Sessions"
-        Icon="fa-solid fa-table"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJNotetakerSessions')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Sessions','HostEntityID')"
-                [NewRecordValues]="NewRecordValues('MJ: Notetaker Sessions','HostEntityID')"
-                [AllowLoad]="IsSectionExpanded('mJNotetakerSessions')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessions', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJTranscriptSegments', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -3560,7 +3535,7 @@
     <mj-collapsible-panel
         SectionKey="mJTranscripts"
         SectionName="Transcripts"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-file-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -3581,11 +3556,36 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Notetaker Session Participants Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerSessionParticipants"
+        SectionName="Notetaker Session Participants"
+        Icon="fa-solid fa-users"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerSessionParticipants')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Session Participants','ParticipantEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Session Participants','ParticipantEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerSessionParticipants')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessionParticipants', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Notetaker Types Section -->
     <mj-collapsible-panel
         SectionKey="mJNotetakerTypes"
         SectionName="Notetaker Types"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-sliders"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -3606,25 +3606,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Transcript Segments Section -->
+    <!-- Notetaker Sessions Section -->
     <mj-collapsible-panel
-        SectionKey="mJTranscriptSegments"
-        SectionName="Transcript Segments"
-        Icon="fa-solid fa-table"
+        SectionKey="mJNotetakerSessions"
+        SectionName="Notetaker Sessions"
+        Icon="fa-solid fa-microphone-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJTranscriptSegments')"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerSessions')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcript Segments','SpeakerEntityID')"
-                [NewRecordValues]="NewRecordValues('MJ: Transcript Segments','SpeakerEntityID')"
-                [AllowLoad]="IsSectionExpanded('mJTranscriptSegments')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Sessions','HostEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Sessions','HostEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerSessions')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJTranscriptSegments', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

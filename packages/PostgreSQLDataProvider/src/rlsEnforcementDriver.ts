@@ -309,7 +309,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 `WHERE`,
                 IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),
-            `COMMENT ON VIEW ${publicViewQ} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${roleSummary}`)}';`,
+            buildPGViewCommentWithExprMd5Block(rules.SchemaName, rules.BaseView, ruleHash, roleSummary),
         );
         return statements.join('\n\n');
     }
@@ -413,7 +413,15 @@ function buildPGPolicyCommentWithExprMd5Block(
         `        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\\x1f' ||`,
         `        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\\x1f' ||`,
         `        p.polcmd::text || E'\\x1f' ||`,
-        `        p.polpermissive::text`,
+        `        p.polpermissive::text || E'\\x1f' ||`,
+        `        COALESCE(`,
+        `            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\\x1e' ORDER BY fn.oid)`,
+        `             FROM pg_catalog.pg_proc fn`,
+        `             WHERE fn.pronamespace = c.relnamespace`,
+        `               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||`,
+        `                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),`,
+        `            ''`,
+        `        )`,
         `    )`,
         `    INTO v_expr_md5`,
         `    FROM pg_catalog.pg_policy p`,
@@ -426,6 +434,44 @@ function buildPGPolicyCommentWithExprMd5Block(
         `        '${prefix}' || COALESCE(v_expr_md5, '') || '${suffix}'`,
         `    );`,
         `END $mj_rls_comment$;`,
+    ].join('\n');
+}
+
+/**
+ * Stamps `COMMENT ON VIEW` on a View-layer RLS wrapper with BOTH `@mj-rls-rule-hash:` and
+ * `@mj-rls-expr-md5:` (computed over `pg_get_viewdef(c.oid, true)` and `c.reloptions`) so
+ * live catalog introspection catches altered view definitions or stripped `security_barrier`
+ * options even if the view comment stays intact.
+ */
+function buildPGViewCommentWithExprMd5Block(
+    schemaName: string,
+    viewName: string,
+    ruleHash: string,
+    summary: string
+): string {
+    const s = escapePGString(schemaName);
+    const v = escapePGString(viewName);
+    const prefix = escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${RLS_EXPR_MD5_MARKER_PREFIX} `);
+    const suffix = escapePGString(` | ${summary}`);
+    return [
+        `DO $mj_rls_view_comment$`,
+        `DECLARE`,
+        `    v_view_md5 TEXT;`,
+        `BEGIN`,
+        `    SELECT md5(`,
+        `        COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') || E'\\x1f' ||`,
+        `        COALESCE(array_to_string(c.reloptions, ','), '')`,
+        `    )`,
+        `    INTO v_view_md5`,
+        `    FROM pg_catalog.pg_class c`,
+        `    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`,
+        `    WHERE n.nspname = '${s}' AND c.relname = '${v}' AND c.relkind = 'v';`,
+        `    EXECUTE format(`,
+        `        'COMMENT ON VIEW %I.%I IS %L',`,
+        `        '${s}', '${v}',`,
+        `        '${prefix}' || COALESCE(v_view_md5, '') || '${suffix}'`,
+        `    );`,
+        `END $mj_rls_view_comment$;`,
     ].join('\n');
 }
 

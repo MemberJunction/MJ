@@ -15,7 +15,10 @@ export class MJNotetakerRecordingShardFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
+            { sectionKey: 'audioStreamDetails', sectionName: 'Audio Stream Details', isExpanded: true },
+            { sectionKey: 'audioPayload', sectionName: 'Audio Payload', isExpanded: true },
+            { sectionKey: 'timingAndCapture', sectionName: 'Timing and Capture', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }
 }

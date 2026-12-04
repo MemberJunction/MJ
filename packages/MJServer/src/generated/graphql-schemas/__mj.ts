@@ -89285,6 +89285,10 @@ export class MJNotetakerNote_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    NotetakerSession?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(200)
     Template?: string;
         
@@ -89523,6 +89527,10 @@ export class MJNotetakerRecordingShard_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    NotetakerSession?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -89751,6 +89759,10 @@ export class MJNotetakerSessionParticipant_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    NotetakerSession?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)
@@ -90057,6 +90069,10 @@ export class MJNotetakerSession_ {
     HostEntity?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    Transcript?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(500)
     AudioFile?: string;
         
@@ -90351,7 +90367,7 @@ export class MJNotetakerTemplate_ {
     @Field({nullable: true, description: "Summary of when to use this note template. Written by metadata seed, administrator, or owning user."}) 
     Description?: string;
         
-    @Field({nullable: true, description: "Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). Written by metadata seed, administrator, or owning user."}) 
+    @Field({nullable: true, description: "Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). System and Organization templates are readable by all UI users and may only be created, modified, or deleted by System / authorized administrators; UI role writes are restricted by RLS to Personal templates owned by the caller."}) 
     @MaxLength(20)
     Scope?: string;
         
@@ -117693,6 +117709,10 @@ export class MJTranscriptSegment_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    Transcript?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(100)
     SpeakerUser?: string;
         
@@ -117973,6 +117993,10 @@ export class MJTranscriptionRun_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Transcript?: string;
         
     @Field({nullable: true}) 
     @MaxLength(50)
