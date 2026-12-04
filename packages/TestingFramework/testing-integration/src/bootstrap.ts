@@ -21,7 +21,8 @@ import { LocalCacheManager, InMemoryLocalStorageProvider, Metadata, SetProvider,
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { UserCache, GetServerPrincipal, GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled } from './rls-census';
 import { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import { LoadEnv, LoadDbConfig } from './config';
 import type { DbConfig } from './config';
@@ -121,7 +122,16 @@ async function setupSqlServerProvider(
         config.LocalStorageProvider = storage; // shared store from the first read
     }
     const provider = await setupSQLServerClient(config);
+    const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
+        ? ArmRLSStampingCensus(provider)
+        : null;
     await UserCache.Instance.Refresh(provider);
+    if (censusScope) {
+        const bootUnstamped = censusScope.DrainUniqueLabels();
+        if (bootUnstamped.length > 0) {
+            throw new Error(`RLS Stamping Census FAILED during SQL Server bootstrap: [${bootUnstamped.join(', ')}]`);
+        }
+    }
 
     const user = resolveContextUser(opts.ContextUserEmail);
     return {
@@ -153,12 +163,21 @@ async function setupPostgreSQLProvider(
         pgConfig.LocalStorageProvider = storage; // shared store from the first read
     }
     await provider.Config(pgConfig);
+    const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
+        ? ArmRLSStampingCensus(provider)
+        : null;
     SetProvider(provider as unknown as IMetadataProvider);
     await UserCache.Instance.Refresh(provider);
     // setupSQLServerClient runs the startup engines itself; the PostgreSQL provider does not, so
     // run them here as MJAPI does. Without this, engine-backed checks ran against unloaded engines.
-    const systemUser = UserCache.Instance.GetSystemUser() ?? UserCache.Instance.Users.find(u => u.IsActive && u.Type === 'Owner');
+    const systemUser = GetServerPrincipal() ?? undefined;
     await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider);
+    if (censusScope) {
+        const bootUnstamped = censusScope.DrainUniqueLabels();
+        if (bootUnstamped.length > 0) {
+            throw new Error(`RLS Stamping Census FAILED during PostgreSQL bootstrap: [${bootUnstamped.join(', ')}]`);
+        }
+    }
 
     const user = resolveContextUser(opts.ContextUserEmail);
     return {

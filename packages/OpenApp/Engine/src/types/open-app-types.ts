@@ -162,14 +162,43 @@ export interface AppHookPayload {
     Manifest: unknown;
 }
 
+/** Names of installed apps, or 'all' of them. See {@link InstallOptions.DependenciesFromHead}. */
+export type DependenciesFromHead = 'all' | string[];
+
 /**
  * Options for the install command.
  */
 export interface InstallOptions {
-    /** GitHub repository URL or app name (for registry lookup) */
+    /**
+     * GitHub repository URL, or a `file:` locator for a folder in the consumer repository
+     * (relative to `OrchestratorContext.RepoRoot`, e.g. `file:openapps/analytics`).
+     * `NormalizeAppSource` turns a folder path into this locator.
+     */
     Source: string;
     /** Specific version to install (default: latest) */
     Version?: string;
+    /**
+     * Arbitrary git ref (branch name such as `next`, tag name, or commit SHA) to install
+     * from instead of resolving a published semver release/tag. Mutually exclusive with
+     * `Version` and only valid for GitHub sources. Also tried for uninstalled dependencies
+     * unless `DepRef` is explicitly provided (falling back gracefully to published semver
+     * resolution if a dependency repository does not have that ref).
+     */
+    Ref?: string;
+    /**
+     * Optional git ref (branch name, tag name, or commit SHA) to try when resolving
+     * uninstalled transitive dependencies. Overrides `Ref` for dependencies; falls back
+     * gracefully to published semver resolution if a dependency repository does not have
+     * that ref.
+     */
+    DepRef?: string;
+    /**
+     * When true, inspect the active pnpm/yarn workspace and install any manifest package
+     * already present as a local workspace member using `workspace:*` (skipping npm
+     * registry preflight for those locally-present packages while still preflighting
+     * external packages). Also auto-enabled when running inside a joined `mj dev workspace`.
+     */
+    LocalWorkspace?: boolean;
     /**
      * Path within the repository to the app's `mj-app.json` (and its `migrations`/`metadata`
      * directories). Defaults to the repo root. Enables multiple apps per repository
@@ -190,6 +219,13 @@ export interface InstallOptions {
      */
     AllowDoubleUnderscoreSchema?: boolean;
     /**
+     * The installed apps (by name, or 'all') whose dependencies are read from their repository's
+     * default branch, instead of those recorded for their installed version. For a developer whose
+     * apps follow their default branches; on a deployment it checks requirements of code that is
+     * not installed (#6877).
+     */
+    DependenciesFromHead?: DependenciesFromHead;
+    /**
      * @internal Set by the orchestrator when installing the pre-resolved members
      * of a dependency graph in topological order — never set this directly. When
      * true, the engine skips dependency resolution and installs ONLY this app,
@@ -200,6 +236,12 @@ export interface InstallOptions {
      * convention as `RunViewParams._fromEngine`.
      */
     _skipDependencyResolution?: boolean;
+    /**
+     * @internal Pre-discovered set of local workspace package names passed from a top-level
+     * `InstallApp` call to its dependency installs so `pnpm ls` / `yarn workspaces list`
+     * only runs once per install chain.
+     */
+    _workspacePackageNames?: ReadonlySet<string>;
 }
 
 /**
@@ -215,7 +257,10 @@ export interface InstallOptions {
  * Adding a field here is the single place to wire passthrough semantics; the
  * orchestrator and any caller pick it up automatically.
  */
-export type PassthroughInstallOptions = Pick<InstallOptions, 'AllowDoubleUnderscoreSchema' | 'Verbose'>;
+export type PassthroughInstallOptions = Pick<
+    InstallOptions,
+    'AllowDoubleUnderscoreSchema' | 'Verbose' | 'LocalWorkspace' | '_workspacePackageNames'
+>;
 
 /**
  * Options for the upgrade command.
@@ -225,6 +270,12 @@ export interface UpgradeOptions {
     AppName: string;
     /** Specific version to upgrade to (default: latest) */
     Version?: string;
+    /**
+     * Run the upgrade even when the app is already at the target version: new migrations, package
+     * entries, config and hooks are applied again. A lower target version is still refused. Used
+     * to apply changes made in a local app folder without a version bump.
+     */
+    Reapply?: boolean;
     /** Enable verbose output */
     Verbose?: boolean;
     /**
@@ -237,6 +288,13 @@ export interface UpgradeOptions {
      * MJ-internal apps only.
      */
     AllowDoubleUnderscoreSchema?: boolean;
+    /**
+     * The installed apps (by name, or 'all') whose dependencies are read from their repository's
+     * default branch, instead of those recorded for their installed version. For a developer whose
+     * apps follow their default branches; on a deployment it checks requirements of code that is
+     * not installed (#6877).
+     */
+    DependenciesFromHead?: DependenciesFromHead;
 }
 
 /**
@@ -305,7 +363,7 @@ export interface InstalledAppInfo {
     PublisherEmail: string | null;
     /** Publisher website URL */
     PublisherURL: string | null;
-    /** GitHub repository URL */
+    /** Where the app is installed from: a GitHub repository URL, or a `file:` locator for a local folder */
     RepositoryURL: string;
     /** In-repo subpath to the app (for multi-app repos); null/undefined = repo root */
     Subpath?: string | null;
@@ -351,4 +409,6 @@ export interface ResolvedDependency {
     InstalledVersion?: string;
     /** Version resolved from the declared range for a not-yet-installed dependency; undefined = no constraint (default branch) */
     ResolvedVersion?: string;
+    /** Git ref (branch, tag, or commit SHA) resolved for a not-yet-installed dependency when `--ref` / `--dep-ref` is used */
+    ResolvedRef?: string;
 }

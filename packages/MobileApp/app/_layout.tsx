@@ -10,6 +10,7 @@ import { BootGate } from '@/boot/BootGate';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
+import { UpdateBanner } from '@/updates';
 
 // Hosted application surfaces register via `@RegisterClass` module side effects, which a bundler
 // will eliminate unless something references them. This call is that reference — see
@@ -62,6 +63,7 @@ export default function RootLayout() {
                           * initial route.
                           */}
                         <BootGate>
+                            <UpdateBanner />
                             <Stack
                                 screenOptions={{
                                     headerShown: false,

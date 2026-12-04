@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="userOwnership"
         SectionName="User & Ownership"
-        Icon="fa fa-user"
+        Icon="fa-solid fa-user"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -66,7 +66,7 @@
     <mj-collapsible-panel
         SectionKey="entityContext"
         SectionName="Entity Context"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -93,7 +93,7 @@
     <mj-collapsible-panel
         SectionKey="viewDefinitionSettings"
         SectionName="View Definition & Settings"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -169,6 +169,22 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="Properties"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="DefinitionFingerprint"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -176,7 +192,7 @@
     <mj-collapsible-panel
         SectionKey="filteringSmartSearch"
         SectionName="Filtering & Smart Search"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -250,27 +266,17 @@
     <mj-collapsible-panel
         SectionKey="displaySettings"
         SectionName="Display Settings"
-        Icon="fa fa-eye"
+        Icon="fa-solid fa-eye"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="DisplayState"
             Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Details Section -->
-    <mj-collapsible-panel
-        SectionKey="details"
-        SectionName="Details"
-        Icon="fa fa-align-left"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -280,14 +286,16 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="Properties"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Approval & Governance Section -->
+    <mj-collapsible-panel
+        SectionKey="approvalGovernance"
+        SectionName="Approval & Governance"
+        Icon="fa-solid fa-check-circle"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -336,7 +344,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -368,7 +376,7 @@
     <mj-collapsible-panel
         SectionKey="mJDataContextItems"
         SectionName="Data Context Items"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -393,7 +401,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityRelationships"
         SectionName="Entity Relationships"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -418,7 +426,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserViewRuns"
         SectionName="User View Runs"
-        Icon="fa fa-eye"
+        Icon="fa-solid fa-eye"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -443,7 +451,7 @@
     <mj-collapsible-panel
         SectionKey="mJLists"
         SectionName="Lists"
-        Icon="fa fa-list-ul"
+        Icon="fa-solid fa-list-ul"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -468,7 +476,7 @@
     <mj-collapsible-panel
         SectionKey="mJRecordProcesses"
         SectionName="Record Processes"
-        Icon="fa fa-cogs"
+        Icon="fa-solid fa-cogs"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

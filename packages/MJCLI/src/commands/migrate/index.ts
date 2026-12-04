@@ -3,15 +3,18 @@ import { Command, Flags } from '@oclif/core';
 import { Skyway } from '@memberjunction/skyway-core';
 import type { MigrateResult, MigrationExecutionResult, MigrationStatus, ResolvedMigration, SkywayConfig } from '@memberjunction/skyway-core';
 import ora from 'ora-classic';
-import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, type MJConfig } from '../../config';
+import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, ResolvePostgresMigrationSecurity, type MJConfig } from '../../config';
 import { FetchMigrationSlice, ResolveGitRef, type MigrationFetchResult } from '../../lib/migration-fetch';
 import { VerifyDatabaseConnection } from '../../lib/db-preflight';
+import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
 import { ClearSharedCacheAfterWrite, MigrationChangedDatabase, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache';
 import { FindAppManifestSchema } from '../../lib/app-manifest-schema';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS, MigrationTimeoutHint } from '../../lib/migration-timeout';
+import { RunPgPreflightForConfig } from '../../lib/pg-preflight/run-for-config';
+import { FormatPgPreflightReport, SummarizePgPreflightReport } from '../../lib/pg-preflight/render';
 
 /** Skyway's default history table — matches `@memberjunction/skyway-core`'s config default. */
 const HISTORY_TABLE = 'flyway_schema_history';
@@ -39,6 +42,9 @@ export default class Migrate extends Command {
     'check-connection': Flags.boolean({
       description: 'Verify the database connection (including TLS) and exit without migrating',
     }),
+    'skip-preflight': Flags.boolean({
+      description: 'PostgreSQL only: skip the database readiness checks (server version, group roles, extensions, privileges, TLS) that run before migrating',
+    }),
     'skip-cache-clear': Flags.boolean({
       description: `Do not clear the shared Redis cache (REDIS_URL) after migrating. Also: ${SKIP_CACHE_CLEAR_ENV}=1`,
     }),
@@ -53,6 +59,12 @@ export default class Migrate extends Command {
     // cryptic error mid-migration. `--check-connection` runs only this and exits.
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
+
+    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    const rlsExemption = await CheckCLILoginRLSExemption(config);
+    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+      this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
+    }
 
     // For a remote ref we read what the DB has applied, then fetch only the slice needed
     // to reach the target — the versioned migrations it has not applied (above its baseline
@@ -73,6 +85,9 @@ export default class Migrate extends Command {
       const sourceDir = this.resolveSourceDir(fetched, flags.dir);
       const skywayConfig = await GetSkywayConfig(config, undefined, schema, sourceDir);
       this.logFetchSummary(flags.verbose, fetched);
+      if (config.dbPlatform === 'postgresql' && !flags['skip-preflight']) {
+        await this.preflightPostgres(config, schema, sourceDir, flags.verbose);
+      }
       await this.applyOutOfOrderPolicy(config, skywayConfig, schema, sourceDir);
       await this.executeMigration(config, flags, skywayConfig);
     } finally {
@@ -209,6 +224,33 @@ export default class Migrate extends Command {
     if (checkOnly) {
       this.log(`Database connection OK (${config.dbHost}:${config.dbPort}, ${config.dbDatabase}).`);
     }
+  }
+
+  /**
+   * PostgreSQL readiness preflight: checks the server version, the `cdp_*` group roles, the
+   * extensions the pending migrations create, the login's privileges and TLS, and stops with
+   * the exact SQL an administrator must run when the database is not ready — before the first
+   * migration, rather than partway through the baseline. `--skip-preflight` bypasses it.
+   */
+  private async preflightPostgres(config: MJConfig, schema: string | undefined, sourceDir: string | undefined, verbose: boolean): Promise<void> {
+    const probe = await GetSkywayConfig(config, undefined, schema, sourceDir);
+    let report: Awaited<ReturnType<typeof RunPgPreflightForConfig>>;
+    try {
+      report = await RunPgPreflightForConfig(config, probe);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.error(`PostgreSQL readiness preflight could not run: ${message}\n→ Pass --skip-preflight to migrate without it.`, { exit: 1 });
+    }
+    const lines = FormatPgPreflightReport(report);
+    const hasWarnings = report.Checks.some((c) => c.Status === 'warn');
+    if (!report.Passed || verbose || hasWarnings) {
+      for (const line of lines) this.log(line);
+    }
+    if (!report.Passed) {
+      this.log('');
+      this.error(`The database is not ready for migrations (${SummarizePgPreflightReport(report)}). Nothing was migrated.\n→ Run the SQL above, or pass --skip-preflight to migrate anyway.`, { exit: 1 });
+    }
+    this.log(`PostgreSQL readiness preflight passed (${SummarizePgPreflightReport(report)}).`);
   }
 
   /**
@@ -391,6 +433,7 @@ export default class Migrate extends Command {
     const spinner = ora(`Refreshing metadata for ${targetSchema}...`);
     spinner.start();
     try {
+      const pgSecurity = config.dbPlatform === 'postgresql' ? await ResolvePostgresMigrationSecurity(config) : undefined;
       await executeOpenAppMetadataRefresh({
         platform: config.dbPlatform === 'postgresql' ? 'postgresql' : 'sqlserver',
         coreSchema,
@@ -403,6 +446,8 @@ export default class Migrate extends Command {
           Password: config.codeGenPassword,
           Encrypt: config.dbEncrypt,
           TrustServerCertificate: config.dbTrustServerCertificate,
+          ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),
+          ...(pgSecurity?.PasswordSource ? { PasswordSource: pgSecurity.PasswordSource } : {}),
         },
       });
       spinner.succeed(`Metadata refreshed for ${targetSchema}`);

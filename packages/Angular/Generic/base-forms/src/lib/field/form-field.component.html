@@ -502,12 +502,41 @@
             (blur)="OnJsonBlur()"></textarea>
         }
         @else if (EditRichTextMode !== 'plain') {
-          <!-- Markdown / HTML / Code long-text: edit raw with a syntax-highlighted code editor -->
-          <mj-code-editor
-            class="mj-forms-field-input--code"
-            [value]="FormatValue()"
-            [language]="CodeEditorLanguage"
-            (change)="OnCodeEditorChange($event)"></mj-code-editor>
+          <!-- Long-text with a rich format. Explicit ExtendedType = 'HTML' fields open visually
+               by default with a Source switch, unless the value holds a whole document
+               (<html>/<head>/<body>/doctype), embedded <style> block, or template syntax.
+               Auto-detected HTML fields (ExtendedType = null) open in Source by default with
+               Visual available via the toggle. Markdown and Code edit as raw source.
+               Wrapped in one block child so .mj-forms-field-control's flex row gives the
+               editor full width with the toggle stacked above it. -->
+          <div class="mj-forms-field-rich-edit">
+            @if (EditRichTextMode === 'html') {
+              <mj-view-toggle
+                class="mj-forms-field-html-toggle"
+                [Options]="HtmlEditorModeOptions"
+                [ActiveKey]="HtmlEditorMode"
+                (KeyChange)="SetHtmlEditorMode($event)"></mj-view-toggle>
+            }
+            @if (EditRichTextMode === 'html' && HtmlEditorMode === 'visual') {
+              <mj-html-editor
+                #htmlEditor
+                class="mj-forms-field-input--rich"
+                [Html]="FormatValue()"
+                [Config]="HtmlEditorConfig"
+                [AriaLabel]="FieldInfo?.DisplayNameOrName ?? 'HTML'"
+                MinHeight="160px"
+                MaxHeight="480px"
+                ImagePaste="event"
+                (PasteImage)="OnHtmlEditorPasteImage($event, htmlEditor)"
+                (ContentChange)="OnHtmlEditorChange($event)"></mj-html-editor>
+            } @else {
+              <mj-code-editor
+                class="mj-forms-field-input--code"
+                [value]="FormatValue()"
+                [language]="CodeEditorLanguage"
+                (change)="OnCodeEditorChange($event)"></mj-code-editor>
+            }
+          </div>
         }
         @else {
           @switch (Type) {
@@ -702,25 +731,40 @@
   }
 </ng-template>
 
-<!-- Shared template for field-level anchored comments pill / hover trigger -->
+<!-- Shared template for field-level anchored notes & suggestions badges / hover trigger -->
 <ng-template #fieldCommentsBadgeTpl>
   @if (CanCommentOnField) {
     @if (FieldOpenCommentCount > 0) {
-      <button
-        type="button"
-        class="mj-forms-field__comment-pill"
-        [title]="FieldOpenCommentCount + (FieldOpenCommentCount === 1 ? ' open comment' : ' open comments') + ' on ' + DisplayName"
-        [attr.aria-label]="FieldOpenCommentCount + (FieldOpenCommentCount === 1 ? ' open comment' : ' open comments') + ' on ' + DisplayName"
-        (click)="OnOpenFieldComments($event)">
-        <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
-        <span>{{ FieldOpenCommentCount }}</span>
-      </button>
+      <span class="mj-forms-field__comment-badges">
+        @if (FieldOpenNoteCount > 0) {
+          <button
+            type="button"
+            class="mj-forms-field__comment-pill"
+            [title]="FieldOpenNoteCount + (FieldOpenNoteCount === 1 ? ' open note' : ' open notes') + ' on ' + DisplayName"
+            [attr.aria-label]="FieldOpenNoteCount + (FieldOpenNoteCount === 1 ? ' open note' : ' open notes') + ' on ' + DisplayName"
+            (click)="OnOpenFieldComments($event, FieldOpenSuggestionCount > 0 ? 'COMMENT' : undefined)">
+            <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
+            <span>{{ FieldOpenNoteCount }}</span>
+          </button>
+        }
+        @if (FieldOpenSuggestionCount > 0) {
+          <button
+            type="button"
+            class="mj-forms-field__comment-pill mj-forms-field__comment-pill--suggestion"
+            [title]="FieldOpenSuggestionCount + (FieldOpenSuggestionCount === 1 ? ' pending suggestion' : ' pending suggestions') + ' on ' + DisplayName"
+            [attr.aria-label]="FieldOpenSuggestionCount + (FieldOpenSuggestionCount === 1 ? ' pending suggestion' : ' pending suggestions') + ' on ' + DisplayName"
+            (click)="OnOpenFieldComments($event, FieldOpenNoteCount > 0 ? 'FIELD_SUGGESTION' : undefined)">
+            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+            <span>{{ FieldOpenSuggestionCount }}</span>
+          </button>
+        }
+      </span>
     } @else {
       <button
         type="button"
         class="mj-forms-field__comment-trigger"
-        [title]="'Comment on ' + DisplayName"
-        [attr.aria-label]="'Comment on ' + DisplayName"
+        [title]="'Add note on ' + DisplayName"
+        [attr.aria-label]="'Add note on ' + DisplayName"
         (click)="OnOpenFieldComments($event)">
         <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
       </button>

@@ -15,6 +15,7 @@ import { Octokit } from '@octokit/rest';
 // install/install-orchestrator.ts. Version parsing, precedence and prerelease detection all come
 // from here rather than being hand-rolled, so the next semver edge case is the library's problem.
 import semver from 'semver';
+import { MAX_MIGRATION_DIRECTORY_DEPTH } from '../manifest/migration-layout.js';
 
 /**
  * Options for configuring the GitHub client.
@@ -65,6 +66,24 @@ export interface ManifestFetchResult {
     /** The raw manifest JSON string (if successful) */
     ManifestJSON?: string;
     /** Error message if the fetch failed */
+    ErrorMessage?: string;
+}
+
+/**
+ * Result of validating an arbitrary git ref (branch, tag, or commit SHA) in a GitHub repository.
+ */
+export interface GitRefValidationResult {
+    /** Whether the ref exists in the repository */
+    Exists: boolean;
+    /** Resolved commit SHA when the ref exists and the API returned one */
+    CommitSha?: string;
+    /**
+     * When `Exists` is false, indicates whether the repository itself was confirmed readable.
+     * `true` means the repo is accessible and simply does not have this ref (safe for fallback);
+     * `false` means the repo is private/unreadable or visibility could not be determined.
+     */
+    RepoReadable?: boolean;
+    /** Error message if the ref does not exist or could not be validated */
     ErrorMessage?: string;
 }
 
@@ -598,6 +617,46 @@ export async function FetchManifestFromGitHub(
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
             ?? ResolveRef(version, effectiveSubpath)
         : ResolveRef(version, effectiveSubpath);
+    return FetchManifestAtResolvedRef(repoUrl, parsed, ref, options, effectiveSubpath);
+}
+
+/**
+ * Fetches the `mj-app.json` manifest from a GitHub repository at an arbitrary git ref
+ * (branch name such as `next`, tag name, or commit SHA) without applying semver tag prefixing.
+ *
+ * @param repoUrl - GitHub repository URL (may include an in-repo subpath for multi-app repos)
+ * @param ref - Exact git ref to fetch at (e.g., `'next'`, `'feat/my-branch'`, `'abc1234'`)
+ * @param options - GitHub client options (auth token, etc.)
+ * @param subpath - Optional in-repo directory the app lives under
+ * @returns The raw manifest JSON string or error details
+ */
+export async function FetchManifestAtRef(
+    repoUrl: string,
+    ref: string,
+    options: GitHubClientOptions,
+    subpath?: string
+): Promise<ManifestFetchResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+        return { Success: false, ErrorMessage: 'Git ref must not be empty' };
+    }
+
+    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    return FetchManifestAtResolvedRef(repoUrl, parsed, trimmedRef, options, effectiveSubpath);
+}
+
+async function FetchManifestAtResolvedRef(
+    repoUrl: string,
+    parsed: { Owner: string; Repo: string },
+    ref: string,
+    options: GitHubClientOptions,
+    effectiveSubpath: string | undefined
+): Promise<ManifestFetchResult> {
     const manifestPath = ComposeRepoPath(effectiveSubpath, 'mj-app.json');
 
     try {
@@ -676,8 +735,6 @@ export async function ListGitHubReleases(
  *                  directory is resolved relative to it (`<subpath>/<migrationsPath>`).
  * @returns Download result with file list or error details
  */
-/** Bounded so a pathological or adversarial tree cannot walk forever. Generous vs any real repo. */
-const MAX_MIGRATION_DIRECTORY_DEPTH = 6;
 
 /**
  * Every `.sql` file under `root`, with its path relative to `root` (#3858) — the same set skyway's
@@ -956,6 +1013,44 @@ export async function DownloadMigrations(
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
             ?? ResolveRef(version, effectiveSubpath)
         : ResolveRef(version, effectiveSubpath);
+    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, ref, migrationsPath, localDir, options, effectiveSubpath);
+}
+
+/**
+ * Downloads an app's `.sql` migrations from a GitHub repository at an arbitrary git ref
+ * (branch name such as `next`, tag name, or commit SHA) without applying semver tag prefixing.
+ */
+export async function DownloadMigrationsAtRef(
+    repoUrl: string,
+    ref: string,
+    migrationsPath: string,
+    localDir: string,
+    options: GitHubClientOptions,
+    subpath?: string
+): Promise<MigrationDownloadResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+        return { Success: false, ErrorMessage: 'Git ref must not be empty' };
+    }
+
+    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, trimmedRef, migrationsPath, localDir, options, effectiveSubpath);
+}
+
+async function DownloadMigrationsAtResolvedRef(
+    repoUrl: string,
+    parsed: { Owner: string; Repo: string },
+    ref: string,
+    migrationsPath: string,
+    localDir: string,
+    options: GitHubClientOptions,
+    effectiveSubpath: string | undefined
+): Promise<MigrationDownloadResult> {
     const cleanPath = ComposeRepoPath(effectiveSubpath, migrationsPath);
     const octokit = CreateOctokit(repoUrl, options);
 
@@ -992,7 +1087,7 @@ export async function DownloadMigrations(
                 Success: false,
                 ErrorMessage: `No .sql files found under '${cleanPath}' (ref: ${ref ?? 'default branch'}). `
                     + `The manifest declares a migrations directory, so an empty download is a defect — `
-                    + `check 'migrations.directory' in mj-app.json and that the tag's tree contains it.`,
+                    + `check 'migrations.directory' in mj-app.json and that the ref's tree contains it.`,
             };
         }
 
@@ -1444,6 +1539,109 @@ export async function ValidateGitHubTag(
         const message = error instanceof Error ? error.message : String(error);
         return { Exists: false, ErrorMessage: `Failed to validate tag '${tag}': ${message}` };
     }
+}
+
+/**
+ * Validates that an arbitrary git ref (branch name such as `next`, tag name, or commit SHA)
+ * exists in a GitHub repository.
+ *
+ * Resolution order:
+ * 1. Branch lookup (`repos.getBranch` — single call for the common `--ref next` case)
+ * 2. If 404, probe repository visibility so private/missing repos report the real auth issue
+ *    with `RepoReadable: false` instead of falsely claiming the ref is missing.
+ * 3. When the repository IS readable: check exact tag (`git.getRef('tags/<ref>')`) and,
+ *    for commit-SHA-shaped refs or `HEAD`, check commit (`repos.getCommit`).
+ *
+ * Throws {@link GitHubAccessError} on 403/429 rate-limit/access-denied responses so callers
+ * never mistake a rate limit for a missing branch.
+ */
+export async function ValidateGitHubRef(
+    repoUrl: string,
+    ref: string,
+    options: GitHubClientOptions
+): Promise<GitRefValidationResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Exists: false, RepoReadable: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef || /\s/.test(trimmedRef)) {
+        return { Exists: false, RepoReadable: false, ErrorMessage: `Invalid git ref: '${ref}'` };
+    }
+
+    const octokit = CreateOctokit(repoUrl, options);
+    const hasGetBranch = typeof octokit.repos.getBranch === 'function';
+
+    // 1. Check branch first (most common case: `--ref next`, `--ref feat/foo`)
+    try {
+        if (hasGetBranch) {
+            const branchRes = await octokit.repos.getBranch({ owner: parsed.Owner, repo: parsed.Repo, branch: trimmedRef });
+            return { Exists: true, CommitSha: branchRes.data?.commit?.sha };
+        }
+        const headRes = await octokit.git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `heads/${trimmedRef}` });
+        return { Exists: true, CommitSha: headRes.data?.object?.sha };
+    }
+    catch (error: unknown) {
+        ThrowIfRateLimitedOrForbidden(error, `validating ref '${trimmedRef}'`);
+        if (OctokitStatus(error) !== 404) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Exists: false, RepoReadable: false, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
+        }
+    }
+
+    // 2. Disambiguate 404: private/missing repo vs. ref absent in a readable repo
+    const visibility = await ProbeRepoVisibility(repoUrl, parsed, options);
+    if (visibility.State === 'NotReadable') {
+        return { Exists: false, RepoReadable: false, ErrorMessage: UnreadableRepoMessage(repoUrl, parsed, options) };
+    }
+    if (visibility.State === 'Undetermined') {
+        return {
+            Exists: false,
+            RepoReadable: false,
+            ErrorMessage: `Could not confirm ${parsed.Owner}/${parsed.Repo} is readable: ${visibility.Reason}. `
+                + `If it is private, a GitHub credential may be required — ${CONFIGURE_CREDENTIAL_REMEDY}. `
+                + `If it is readable, then: Git ref '${trimmedRef}' was not found in ${parsed.Owner}/${parsed.Repo}.`,
+        };
+    }
+
+    // 3a. Check exact tag name (e.g. `--ref v1.2.0` or `--ref CRM-HubSpot@1.2.0`)
+    try {
+        const tagRes = await octokit.git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `tags/${trimmedRef}` });
+        return { Exists: true, CommitSha: tagRes.data?.object?.sha };
+    }
+    catch (error: unknown) {
+        ThrowIfRateLimitedOrForbidden(error, `validating tag ref '${trimmedRef}'`);
+        if (OctokitStatus(error) !== 404) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
+        }
+    }
+
+    // 3b. Check commit SHA or HEAD
+    const looksLikeCommitOrHead = trimmedRef === 'HEAD' || /^[0-9a-f]{7,40}$/i.test(trimmedRef);
+    const hasGetCommit = typeof octokit.repos.getCommit === 'function';
+    if (looksLikeCommitOrHead && hasGetCommit) {
+        try {
+            const commitRes = await octokit.repos.getCommit({ owner: parsed.Owner, repo: parsed.Repo, ref: trimmedRef });
+            return { Exists: true, CommitSha: commitRes.data?.sha };
+        }
+        catch (error: unknown) {
+            ThrowIfRateLimitedOrForbidden(error, `validating commit ref '${trimmedRef}'`);
+            const status = OctokitStatus(error);
+            if (status !== 404 && status !== 422) {
+                const message = error instanceof Error ? error.message : String(error);
+                return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate commit ref '${trimmedRef}': ${message}` };
+            }
+        }
+    }
+
+    return {
+        Exists: false,
+        RepoReadable: true,
+        ErrorMessage: `Git ref '${trimmedRef}' not found in ${parsed.Owner}/${parsed.Repo} (checked branches, tags, and commits). `
+            + `Check available branches at https://github.com/${parsed.Owner}/${parsed.Repo}/branches`,
+    };
 }
 
 /**

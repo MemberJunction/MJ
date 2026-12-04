@@ -15,10 +15,19 @@
  */
 
 import { createHash } from 'node:crypto';
-import { type EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, Canonicalize, ComputeContentHashAsync, EscapeSQLString, ResolveMappingRef, ResolveValueMapping, SafeJSONParse } from '@memberjunction/global';
-import { KnowledgeHubMetadataEngine, type MJFeatureValueCacheEntity, type MJFeaturePipelineTypeEntity, type MJRecordProcessEntity } from '@memberjunction/core-entities';
+import {
+    KnowledgeHubMetadataEngine,
+    type MJFeatureValueCacheEntity,
+    type MJFeatureValueEntity,
+    type MJFeaturePipelineTypeEntity,
+    type MJRecordProcessEntity,
+    type MJRecordProcessEntity_IRecordProcessChallengerConfig,
+} from '@memberjunction/core-entities';
+import { ChatMessageRole } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams, type AIPromptRunResult, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     IRecordProcessor,
@@ -65,10 +74,14 @@ import {
     type FeaturePipelinePinData,
     FeaturePipelineVersionService,
     FeaturePipelineRunResults,
+    RederivationRun,
+    RederivationSlice,
+    type RederivationConfig,
     type FeaturePipelineRecordResult,
     type FeaturePipelineRunPin,
     type RecordFeatureValuesOutcome,
     type TypedFeatureValue,
+    FeatureValueWriteAuthorisations,
     ConfidenceFloor,
     type BelowConfidenceOutput,
     PromptTemplateContent,
@@ -129,6 +142,8 @@ interface ComputedSample {
     Sample: RecordRef;
     Computed: FeaturePipelineComputeResult;
     BelowFloor: BelowFloorOutput[];
+    /** The sample is a stale value the run's re-derivation budget could not pay for: no call was made. */
+    Deferred?: boolean;
 }
 
 /** What {@link InferProcessor.UpsertFeatureValues} writes for one record; the key parts (pin, input hash) are required. */
@@ -167,6 +182,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Runs an AI Prompt per record and returns its structured output (write-back is the wrapper's job).
+ * After a version change the run re-derives only a budgeted, single-flight slice of the stale values:
+ * {@link Preflight} estimates the re-derivation, stores the estimate on the run before its first prompt call, takes the
+ * Record Process's re-derivation lease and picks the slice (the oldest stale values, up to `maxValuesPerRun`); a stale
+ * record outside the slice is `Skipped` with no call, each call of a stale record reserves its estimated cost first
+ * (`maxUsdPerRun`), the lease is renewed before each batch, the run summary carries `Rederivation`, and
+ * {@link BuildRunSummary} releases the lease.
+ *
  * A pipeline whose spec sets `Escalation` computes a whole batch before recording any of it, so its batch
  * path does not call {@link ProcessRecord} once per record: an extension that overrides `ProcessRecord`
  * does not see those records.
@@ -232,6 +254,69 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     /** Each record's Feature Value writes waiting for its write-back, in order, by record ID (deferred mode only). */
     private pendingFeatureValues = new Map<string, FeatureValueWriteParams[]>();
 
+    /** Champion prompt data captured during compute hooks, keyed by record ID, for mirror invocation by the shadow challenger. */
+    private championPromptDataByRecord = new Map<string, Record<string, unknown>>();
+
+    /** Champion user message captured during compute hooks, keyed by record ID, for mirror invocation by the shadow challenger. */
+    private championUserMessageByRecord = new Map<string, string | null>();
+
+    private _challengerConfig: MJRecordProcessEntity_IRecordProcessChallengerConfig | null = null;
+
+    /** The per-run re-derivation budget (`rederivation` in the Record Process configuration; the defaults when absent). */
+    public RederivationConfig: RederivationConfig = RederivationSlice.ConfigOf(null);
+
+    /** This run's re-derivation slice, when the pipeline had stale values at {@link Preflight}. */
+    private rederivation: RederivationRun | null = null;
+
+    /** Each record's prompt-call cost, as its prompt result reported it (the re-derivation budget settles on it). */
+    private readonly callCosts = new Map<string, number>();
+
+    /**
+     * Optional shadow challenger configuration read from `RecordProcess.ChallengerConfigurationObject`.
+     * Only `'Infer'` challenger configurations are accepted on `InferProcessor`; a mismatched `WorkType` is logged
+     * once at configuration time and ignored.
+     */
+    public get ChallengerConfig(): MJRecordProcessEntity_IRecordProcessChallengerConfig | null {
+        return this._challengerConfig;
+    }
+
+    public set ChallengerConfig(value: MJRecordProcessEntity_IRecordProcessChallengerConfig | null) {
+        if (value && value.WorkType !== 'Infer') {
+            LogError(
+                `InferProcessor: skipping ChallengerConfigurationObject with mismatched WorkType '${String(value.WorkType)}' (expected 'Infer').`,
+            );
+            this._challengerConfig = null;
+            return;
+        }
+        this._challengerConfig = value;
+    }
+
+    /** Injectable RNG (`[0, 1)`) for deterministic shadow sampling in tests. */
+    public ChallengerRng: () => number = () => Math.random();
+
+    /** Maximum number of concurrent in-flight shadow challenger tasks per processor. */
+    public MaxInFlightShadow = 64;
+
+    private readonly inFlightShadowTasks = new Set<Promise<void>>();
+    private droppedShadowCount = 0;
+
+    /** Number of currently active background shadow challenger tasks. */
+    public get InFlightShadowCount(): number {
+        return this.inFlightShadowTasks.size;
+    }
+
+    /** Number of sampled shadow challenger tasks dropped because `InFlightShadowCount >= MaxInFlightShadow`. */
+    public get DroppedShadowCount(): number {
+        return this.droppedShadowCount;
+    }
+
+    /** Wait for all currently in-flight background shadow challenger tasks to settle. */
+    public async FlushShadowInFlight(): Promise<void> {
+        while (this.inFlightShadowTasks.size > 0) {
+            await Promise.allSettled(Array.from(this.inFlightShadowTasks));
+        }
+    }
+
     /**
      * @param promptID - The `MJ: AI Prompts` ID to run for each record.
      * @param inputMapping - Mapping shaping the data passed to the prompt; undefined for the default (`{ record }`).
@@ -263,15 +348,29 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // unparseable mapping JSON (SafeJSONParse answers null) falls back to the default mapping, as an absent one does
         const inputMapping = (rp.InputMapping ? SafeJSONParse<Record<string, string>>(rp.InputMapping) : null) || undefined;
         const spec = InferProcessor.parseSpec(rp, provider);
+        let processor: InferProcessor;
         if (spec?.ProcessorExtensionKey) {
             const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
             if (custom && custom.constructor !== InferProcessor) {
-                return custom;
+                processor = custom;
             } else {
                 throw new Error(`Record Process '${rp.Name}': ProcessorExtensionKey '${spec.ProcessorExtensionKey}' not found in ClassFactory`);
             }
+        } else {
+            processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
         }
-        return new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
+        processor.RederivationConfig = RederivationSlice.ConfigOf(rp.Configuration);
+
+        try {
+            if (rp.ChallengerConfigurationObject) {
+                processor.ChallengerConfig = rp.ChallengerConfigurationObject;
+            }
+        } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            LogError(`InferProcessor.CreateFromRecordProcess: invalid ChallengerConfiguration on RecordProcess '${rp.ID}': ${msg}`);
+            processor.ChallengerConfig = null;
+        }
+        return processor;
     }
 
     /** Parses and validates the DataFeatureSpec in an Infer pipeline row's `Configuration`; undefined when it has none. */
@@ -368,7 +467,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     /** Builds the Feature Pipeline run summary (and `WouldRefuse` on a dry run) from the run's counts and per-record results. */
     public BuildRunSummary(context: ProcessorRunSummaryContext): { ResultSummary?: unknown; WouldRefuse?: string } {
-        return FeaturePipelineRunResults.Build(
+        const built = FeaturePipelineRunResults.Build(
             context.RecordProcessID || '',
             context.Counts,
             context.Results,
@@ -377,6 +476,16 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             this.CurrentRunRefusal(),
             context.DryRun,
         );
+        if (this.rederivation) {
+            built.ResultSummary.Rederivation = this.rederivation.Result();
+            // The run is over: stop renewing and release the lease. The record-set processor offers no awaited
+            // end-of-run hook, so the release is not awaited; a failed release is logged, and the lease lapses on
+            // its own once the run has ended.
+            this.rederivation.End().catch((e: unknown) =>
+                LogError(`InferProcessor: releasing the re-derivation lease failed: ${e instanceof Error ? e.message : String(e)}`),
+            );
+        }
+        return built;
     }
 
     /** Queues this processor's Feature Value writes for the write-back unit that wraps it ({@link WriteDeferredFeatureValues}). */
@@ -401,13 +510,15 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         // The capture belongs to this unit's first write, not to an earlier pass over the same record.
         this.previousFeatureValues.delete(recordID);
-        const total: RecordFeatureValuesOutcome = { Upserted: 0, Unchanged: 0, Previous: {} };
+        const total: RecordFeatureValuesOutcome = { Upserted: 0, Unchanged: 0, Closed: 0, Previous: {} };
         for (const params of queued) {
             const outcome = await this.WriteFeatureValuesOn(params, provider);
             total.Upserted += outcome.Upserted;
             total.Unchanged += outcome.Unchanged;
+            total.Closed += outcome.Closed;
         }
         total.Previous = { ...this.previousFeatureValues.get(recordID) };
+        this.rederivation?.MarkRederived(recordID);
         return total;
     }
 
@@ -461,6 +572,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         if (this.WritesHistory) {
             await this.ResolvePipelineVersion(context, context.RecordProcessID, run.Pin, run.PinHash);
+            await this.BeginRederivation(context, context.RecordProcessID, run);
         } else if (this.spec?.Activation) {
             // an escalation target registers no versions of its own; a gated one may still only compute a passed version
             await FeaturePipelineVersionService.Instance.AssertRunnable({
@@ -468,6 +580,43 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 ContextUser: context.ContextUser, Provider: context.Provider,
             });
         }
+    }
+
+    /**
+     * The re-derivation slice of a real run after a version change: reads the stale values,
+     * estimates them, takes the lease and stores the estimate on the run's own Process Run before any prompt call. A
+     * dry run, a run with no Process Run or no version, and a pipeline with nothing stale take no slice.
+     * @throws Error when a read, the lease or the store fails (the run is refused before its first record)
+     */
+    protected async BeginRederivation(context: RecordProcessorContext, recordProcessID: string, run: PipelineRunState): Promise<void> {
+        this.rederivation = null;
+        // a provider that describes no Feature Value store holds no stale value
+        const hasValueStore = context.Provider.EntityByName('MJ: Feature Values') !== undefined;
+        if (context.DryRun === true || !context.ProcessRunID || this.PipelineVersion === null || !hasValueStore) {
+            return;
+        }
+        this.rederivation = await RederivationRun.Begin({
+            RecordProcessID: recordProcessID, ProcessRunID: context.ProcessRunID, Config: this.RederivationConfig,
+            Change: {
+                ToVersion: this.PipelineVersion, PromptID: run.Pin.PromptID, PromptVersionHash: run.Pin.PromptVersionHash, ConstraintHash: run.ConstraintHash,
+                AIModelID: run.Pin.AIModelID, ParametersHash: run.Pin.ParametersHash,
+            },
+            Provider: context.Provider, ContextUser: context.ContextUser,
+        });
+        if (this.rederivation) {
+            const interim = FeaturePipelineRunResults.Interim(recordProcessID, this.RunPinOf(run.Pin), this.rederivation.Result());
+            await FeaturePipelineRunResults.StoreInterim(context.ProcessRunID, interim, context.Provider, context.ContextUser);
+        }
+    }
+
+    /** The result of a stale record this run does not re-derive: Skipped, no call, no watermark (a later run continues). */
+    protected static DeferredResult(): FeaturePipelineRecordResult {
+        return { Status: 'Skipped', RederivationDeferred: true };
+    }
+
+    /** True when this run's re-derivation slice keeps `recordID` from being computed now. */
+    protected IsRederivationDeferred(recordID: string): boolean {
+        return this.rederivation !== null && !this.rederivation.Admits(recordID);
     }
 
     /**
@@ -501,7 +650,30 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return this.ResolveConstraints(context);
     }
 
+    /**
+     * Computes and records one record. The champion inputs its compute captured for a challenger
+     * ({@link dispatchChallengerIfConfigured}) are dropped when it ends, however it ends: the challenger has taken them by
+     * then, or never will (the record failed before its Feature Value write). A run that calls this per record, as
+     * `RecordSetProcessor` does, never starts a batch ({@link ResetBatchState}), so they would otherwise stay in memory.
+     */
     public async ProcessRecord(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
+    ): Promise<FeaturePipelineRecordResult> {
+        if (this.IsRederivationDeferred(record.RecordID)) {
+            return InferProcessor.DeferredResult();
+        }
+        try {
+            return await this.processOneRecord(record, context, options);
+        } finally {
+            this.championPromptDataByRecord.delete(record.RecordID);
+            this.championUserMessageByRecord.delete(record.RecordID);
+        }
+    }
+
+    /** {@link ProcessRecord}'s work: the Dedup Cache lookup, then the driver's compute and the record's finalization. */
+    private async processOneRecord(
         record: RecordRef,
         context: RecordProcessorContext,
         options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
@@ -592,15 +764,44 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             recordData: this.recordToPlain(sample),
         });
         const fieldValues = this.buildFieldValuesLookup(context);
-        const computed = await run.Driver.ComputeOutputs({
-            Record: sample,
-            Context: context,
-            Prompt: run.Prompt,
-            Spec: this.spec,
-            Hooks: this.buildComputeHooks(),
-            FieldValues: fieldValues,
-        });
+        const reserved = this.reserveRederivationCall(sample.RecordID);
+        if (reserved === null) {
+            return { Group: group, Sample: sample, Computed: { Success: false, ErrorMessage: 'over the re-derivation budget' }, BelowFloor: [], Deferred: true };
+        }
+        let computed: FeaturePipelineComputeResult;
+        try {
+            computed = await run.Driver.ComputeOutputs({
+                Record: sample,
+                Context: context,
+                Prompt: run.Prompt,
+                Spec: this.spec,
+                Hooks: this.buildComputeHooks(),
+                FieldValues: fieldValues,
+            });
+        } finally {
+            this.settleRederivationCall(sample.RecordID, reserved);
+        }
         return { Group: group, Sample: sample, Computed: computed, BelowFloor: this.belowFloor(computed) };
+    }
+
+    /**
+     * Reserves a stale record's call in this run's re-derivation budget: the amount reserved, null when the call would
+     * pass the budget (or the lease is lost), undefined when the record is not budgeted (not stale, or no slice).
+     */
+    private reserveRederivationCall(recordID: string): number | null | undefined {
+        if (!this.rederivation || !this.rederivation.IsStale(recordID)) {
+            return undefined;
+        }
+        return this.rederivation.TryReserve();
+    }
+
+    /** Replaces a reserved call's reservation with what the call cost (the reservation when its cost is unknown). */
+    private settleRederivationCall(recordID: string, reserved: number | undefined): void {
+        const cost = this.callCosts.get(recordID);
+        this.callCosts.delete(recordID);
+        if (reserved !== undefined && this.rederivation) {
+            this.rederivation.Settle(reserved, cost ?? null);
+        }
     }
 
     /**
@@ -614,6 +815,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         run: PipelineRunState
     ): Promise<FinalizedSample> {
         const computed = sample.Computed;
+        if (sample.Deferred) {
+            return { Result: InferProcessor.DeferredResult() };
+        }
         if ('ErrorMessage' in computed) {
             return {
                 Result: {
@@ -732,8 +936,22 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * and fans results back across all matching rows.
      */
     public async ProcessBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, FeaturePipelineRecordResult>> {
-        const dry = context.DryRun === true;
         this.ResetBatchState();
+        // renew before each batch: a lost lease makes no further re-derivation call
+        await this.rederivation?.Renew();
+        const admitted = records.filter((r) => !this.IsRederivationDeferred(r.RecordID));
+        const results = await this.processAdmittedBatch(admitted, context);
+        for (const r of records) {
+            if (!results.has(r.RecordID) && this.IsRederivationDeferred(r.RecordID)) {
+                results.set(r.RecordID, InferProcessor.DeferredResult());
+            }
+        }
+        return results;
+    }
+
+    /** {@link ProcessBatch}'s work over the records the re-derivation slice admits. */
+    private async processAdmittedBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, FeaturePipelineRecordResult>> {
+        const dry = context.DryRun === true;
         await this.ensureRecordsLoaded(records, context);
         const results = new Map<string, FeaturePipelineRecordResult>();
         if (!this.spec?.Caching?.Cacheable || records.length === 0) {
@@ -889,12 +1107,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         };
     }
 
-    /** Starts a batch: drops the previous batch's per-record state ({@link PreviousFeatureValues}, {@link FeatureValueKeyOf}). */
+    /**
+     * Starts a batch: drops the previous batch's per-record state ({@link PreviousFeatureValues}, {@link FeatureValueKeyOf}),
+     * including champion inputs captured for a challenger but never used (a record that failed, was not sampled, or wrote nothing).
+     */
     protected ResetBatchState(): void {
         this.previousFeatureValues.clear();
         this.featureValuePreviews.clear();
         this.featureValueKeys.clear();
         this.pendingFeatureValues.clear();
+        this.championPromptDataByRecord.clear();
+        this.championUserMessageByRecord.clear();
     }
 
     /**
@@ -1401,11 +1624,287 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             const warnings = this.dryRunRefusal ? [...(result.Warnings || []), `A real run would be refused: ${this.dryRunRefusal}`] : result.Warnings;
             return { ...pinned, DryRun: true, ...(warnings ? { Warnings: warnings } : {}) };
         }
+        if (!featureValues.OmitValues && this.WritesHistory) {
+            this.dispatchChallengerIfConfigured(featureValues);
+        }
         if (this.deferFeatureValues) {
             return pinned; // the write-back sets Outcome once it wrote them
         }
+        this.rederivation?.MarkRederived(featureValues.Record.RecordID);
         const unchanged = outcome !== null && outcome.Upserted === 0 && outcome.Unchanged > 0;
         return { ...pinned, Outcome: unchanged ? 'Unchanged' : 'Upserted' };
+    }
+
+    /**
+     * Determine whether a live `'Infer'` champion invocation should be mirrored to its shadow challenger prompt.
+     */
+    public ShouldSampleChallenger(
+        config: MJRecordProcessEntity_IRecordProcessChallengerConfig | null | undefined = this.ChallengerConfig,
+    ): boolean {
+        if (!config || !InferProcessor.challengerCanSample(config)) {
+            return false;
+        }
+        if (config.SampleRate >= 1) {
+            return true;
+        }
+        return this.ChallengerRng() < config.SampleRate;
+    }
+
+    /** Whether a challenger configuration can sample at all: enabled, `'Infer'`, a positive SampleRate and a prompt. */
+    private static challengerCanSample(config: MJRecordProcessEntity_IRecordProcessChallengerConfig): boolean {
+        return config.Enabled === true && config.WorkType === 'Infer'
+            && typeof config.SampleRate === 'number' && Number.isFinite(config.SampleRate) && config.SampleRate > 0
+            && typeof config.ChallengerPromptID === 'string' && config.ChallengerPromptID.trim().length > 0;
+    }
+
+    /** Whether the compute hooks keep each record's champion prompt inputs: only while a challenger can sample them. */
+    private get capturesChampionInputs(): boolean {
+        return !!this.ChallengerConfig && InferProcessor.challengerCanSample(this.ChallengerConfig);
+    }
+
+    /**
+     * Overridable seam for executing the challenger `AIPromptParams` so tests and subclasses can observe
+     * or customize challenger prompt execution.
+     */
+    protected async ExecuteChallengerPrompt(
+        params: AIPromptParams,
+        signal: AbortSignal,
+    ): Promise<AIPromptRunResult<unknown>> {
+        params.cancellationToken = params.cancellationToken ?? signal;
+        return new AIPromptRunner().ExecutePrompt(params);
+    }
+
+    private dispatchChallengerIfConfigured(featureValues: FeatureValueWriteParams): void {
+        const recordId = featureValues.Record.RecordID;
+        const capturedPromptData = recordId ? this.championPromptDataByRecord.get(recordId) : undefined;
+        const capturedUserMessage = recordId ? this.championUserMessageByRecord.get(recordId) : undefined;
+        if (recordId) {
+            this.championPromptDataByRecord.delete(recordId);
+            this.championUserMessageByRecord.delete(recordId);
+        }
+
+        const config = this.ChallengerConfig;
+        if (!config || !this.ShouldSampleChallenger(config)) {
+            return;
+        }
+        if (this.inFlightShadowTasks.size >= this.MaxInFlightShadow) {
+            this.droppedShadowCount++;
+            return;
+        }
+
+        const frozenRecord: RecordRef = {
+            ...featureValues.Record,
+            Record: Object.freeze({ ...this.recordToPlain(featureValues.Record) }),
+        };
+        const contextSnapshot: RecordProcessorContext = { ...featureValues.Context };
+
+        const task: Promise<void> = new Promise<void>((resolve) => {
+            setImmediate(resolve);
+        })
+            .then(() =>
+                this.executeChallengerShadow(
+                    frozenRecord,
+                    contextSnapshot,
+                    config,
+                    capturedPromptData,
+                    capturedUserMessage,
+                ),
+            )
+            .catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`InferProcessor: unhandled shadow challenger error for record '${frozenRecord.RecordID}': ${msg}`);
+            })
+            .finally(() => {
+                this.inFlightShadowTasks.delete(task);
+            });
+
+        this.inFlightShadowTasks.add(task);
+    }
+
+    private async executeChallengerShadow(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        config: MJRecordProcessEntity_IRecordProcessChallengerConfig,
+        capturedPromptData?: Record<string, unknown>,
+        capturedUserMessage?: string | null,
+    ): Promise<void> {
+        const challengerPromptID = config.ChallengerPromptID?.trim();
+        if (!challengerPromptID) {
+            return;
+        }
+
+        const maxLatencyMs =
+            typeof config.MaxLatencyMs === 'number' && Number.isFinite(config.MaxLatencyMs) && config.MaxLatencyMs > 0
+                ? config.MaxLatencyMs
+                : 5000;
+
+        let rawAnswer: unknown;
+        let aiPromptRunID: string | null = null;
+        let aiModelID: string | null = null;
+        let timedOut = false;
+        let errorMessage: string | undefined;
+
+        const abortController = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+                const timeoutErr = new Error(`SHADOW_TIMEOUT: Challenger prompt exceeded MaxLatencyMs (${maxLatencyMs}ms)`);
+                abortController.abort(timeoutErr);
+                reject(timeoutErr);
+            }, maxLatencyMs);
+        });
+
+        let runPromise: Promise<unknown> | undefined;
+        try {
+            runPromise = (async () => {
+                await AIEngine.Instance.Config(false, context.ContextUser);
+                const challengerPrompt = AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, challengerPromptID));
+                if (!challengerPrompt) {
+                    throw new Error(`Challenger AI Prompt '${challengerPromptID}' not found`);
+                }
+                const models = (AIEngine.Instance.PromptModels ?? []).filter((pm) =>
+                    UUIDsEqual(pm.PromptID, challengerPrompt.ID),
+                );
+                aiModelID = FeaturePipelinePin.SelectPrimaryModel(models)?.ModelID ?? null;
+
+                const params = new AIPromptParams();
+                params.prompt = challengerPrompt as MJAIPromptEntityExtended;
+                params.data = capturedPromptData ?? (await this.buildPromptData(record, context));
+                const userMessage =
+                    capturedUserMessage !== undefined ? capturedUserMessage : await this.BuildUserMessage(record);
+                if (userMessage !== null) {
+                    params.templateMessageRole = 'system';
+                    params.conversationMessages = [{ role: ChatMessageRole.user, content: userMessage }];
+                }
+                params.contextUser = context.ContextUser;
+                params.templateAutoescape = false;
+                params.cancellationToken = abortController.signal;
+
+                const promptResult = await this.ExecuteChallengerPrompt(params, abortController.signal);
+                aiPromptRunID = promptResult.promptRun?.ID ?? null;
+                if (!promptResult.success) {
+                    throw new Error(promptResult.errorMessage ?? 'Challenger AI prompt execution failed');
+                }
+                let parsed = await this.afterPromptExecute(promptResult, record, context);
+                if (typeof parsed === 'string') {
+                    try {
+                        parsed = JSON.parse(parsed);
+                    } catch {
+                        // keep raw string
+                    }
+                }
+                return parsed;
+            })();
+
+            rawAnswer = await Promise.race([runPromise, timeoutPromise]);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.startsWith('SHADOW_TIMEOUT:')) {
+                timedOut = true;
+            }
+            errorMessage = msg;
+            LogError(`InferProcessor: challenger prompt '${challengerPromptID}' failed for record '${record.RecordID}': ${msg}`);
+        } finally {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+        }
+
+        await this.persistChallengerFeatureValues({
+            record,
+            context,
+            challengerPromptID,
+            aiModelID,
+            aiPromptRunID,
+            rawAnswer,
+            timedOut,
+            errorMessage,
+        });
+
+        if (runPromise) {
+            await runPromise.catch(() => {});
+        }
+    }
+
+    private async persistChallengerFeatureValues(options: {
+        record: RecordRef;
+        context: RecordProcessorContext;
+        challengerPromptID: string;
+        aiModelID: string | null;
+        aiPromptRunID: string | null;
+        rawAnswer: unknown;
+        timedOut: boolean;
+        errorMessage?: string;
+    }): Promise<void> {
+        const { record, context, challengerPromptID, aiModelID, aiPromptRunID, rawAnswer, timedOut, errorMessage } = options;
+        const activeProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback when caller does not supply a per-request provider
+        const entityID = context.EntityID || record.EntityID;
+        if (!activeProvider || !entityID) {
+            return;
+        }
+
+        const outputs =
+            this.spec?.Outputs && this.spec.Outputs.length > 0
+                ? this.spec.Outputs
+                : [{ Name: 'Prediction', Ref: '$' } as DataFeatureOutput];
+
+        const annotations = errorMessage ? { Reasoning: null, OutputConfidence: undefined } : this.RecordedAnnotations(rawAnswer);
+        const now = new Date();
+
+        for (const output of outputs) {
+            try {
+                const fv = await activeProvider.GetEntityObject<MJFeatureValueEntity>('MJ: Feature Values', context.ContextUser);
+                fv.NewRecord();
+                fv.RecordProcessID = context.RecordProcessID ?? null;
+                fv.ProcessRunID = context.ProcessRunID ?? null;
+                fv.EntityID = entityID;
+                fv.RecordID = record.RecordID;
+                fv.FeatureName = output.Name;
+                fv.Role = 'Challenger';
+                fv.Source = 'Pipeline';
+                // ValueKeyHash is intentionally NULL on Challenger rows so they never collide with
+                // the Champion row on UQ_FeatureValue_ValueKey (RecordProcessID, ValueKeyHash).
+                fv.ValueKeyHash = null;
+                fv.PromptID = challengerPromptID;
+                fv.AIModelID = aiModelID;
+                fv.AIPromptRunID = aiPromptRunID;
+                fv.ComputedAt = now;
+
+                if (errorMessage) {
+                    fv.ValueNumeric = null;
+                    fv.ValueText = null;
+                    fv.ValueBoolean = null;
+                    fv.ValueDate = null;
+                    fv.ValueJSON = null;
+                    fv.Confidence = null;
+                    // One prefix: a timeout's message already starts with SHADOW_TIMEOUT:
+                    const prefix = timedOut ? 'SHADOW_TIMEOUT:' : 'SHADOW_ERROR:';
+                    fv.Reasoning = errorMessage.startsWith(prefix) ? errorMessage : `${prefix} ${errorMessage}`;
+                } else {
+                    const resolved = ResolveMappingRef(output.Ref, { $: rawAnswer });
+                    const constraintType = OutputTargets.HasWriteTarget(output) ? undefined : output.Constraint?.Type;
+                    const typed = FeatureValueCacheService.ToTypedValue(resolved !== undefined ? resolved : null, constraintType);
+                    fv.ValueNumeric = typed.ValueNumeric;
+                    fv.ValueText = typed.ValueText;
+                    fv.ValueBoolean = typed.ValueBoolean;
+                    fv.ValueDate = typed.ValueDate;
+                    fv.ValueJSON = typed.ValueJSON;
+                    fv.Confidence = annotations.OutputConfidence?.[output.Name] ?? null;
+                    fv.Reasoning = annotations.Reasoning ?? null;
+                }
+
+                // the shadow row is a Pipeline Feature Value: saved through the write path's authorisation
+                const saved = await FeatureValueWriteAuthorisations.Save(fv);
+                if (!saved) {
+                    LogError(
+                        `InferProcessor: failed to save Challenger FeatureValue '${output.Name}' for record '${record.RecordID}': ${fv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            } catch (saveErr: unknown) {
+                const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+                LogError(`InferProcessor: error persisting Challenger FeatureValue '${output.Name}' for record '${record.RecordID}': ${msg}`);
+            }
+        }
     }
 
     /** The run-result pin of a Feature Value pin: this processor's pipeline version plus the pin's three key hashes. */
@@ -1588,11 +2087,45 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             source: 'Pipeline',
             // a superseded decision's row (no values) is history: it never takes the latest value back from the answer
             historyOnly: params.OmitValues === true,
+            // effective from the instant the input took its current value, not the computation time
+            inputAsOf: InferProcessor.InputAsOfOf(params.Record),
             contextUser: params.Context.ContextUser,
             provider: params.Context.Provider,
         });
         this.KeepPreviousValues(params.Record.RecordID, outcome.Previous);
         return outcome;
+    }
+
+    /**
+     * The input-as-of instant of a record as the run loop read it: its update timestamp (the field
+     * {@link EntityInfo.UpdatedAtFieldName} names, matched case-insensitively; a Date or the text a view returns). It is
+     * the source row's own timestamp, so an input that the mapping reads from a related row does not move it. Null when
+     * the record carries none or it does not parse, so the value is effective from its computation time.
+     */
+    public static InputAsOfOf(record: RecordRef): Date | null {
+        const stamp = InferProcessor.updatedAtOf(record.Record);
+        if (stamp === null) {
+            return null;
+        }
+        const instant = new Date(stamp);
+        return Number.isNaN(instant.getTime()) ? null : instant;
+    }
+
+    /**
+     * The update timestamp of the record the run loop holds (an entity object's field, or the plain row's), when it is a
+     * Date or text; null otherwise.
+     */
+    private static updatedAtOf(held: RecordRef['Record']): Date | string | null {
+        const fieldName = EntityInfo.UpdatedAtFieldName;
+        let stamp: RecordRef['Record'];
+        if (held instanceof BaseEntity) {
+            stamp = held.GetFieldByName(fieldName)?.Value;
+        } else if (isPlainRecord(held)) {
+            const wanted = fieldName.trim().toLowerCase();
+            const key = Object.keys(held).find((k) => k.trim().toLowerCase() === wanted);
+            stamp = key === undefined ? undefined : held[key];
+        }
+        return stamp instanceof Date || typeof stamp === 'string' ? stamp : null;
     }
 
     /** Keeps a record's pre-run values: the first write's capture per feature in this batch. */
@@ -1735,14 +2268,37 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
     }
 
+    /** Keeps what a record's prompt call cost (the model's usage, else its prompt run row), for the re-derivation budget. */
+    private noteCallCost(record: RecordRef, result: AIPromptRunResult<unknown>): void {
+        const cost = result.chatResult?.data?.usage?.cost ?? result.promptRun?.Cost ?? null;
+        if (record.RecordID && typeof cost === 'number' && Number.isFinite(cost)) {
+            this.callCosts.set(record.RecordID, cost);
+        }
+    }
+
     /** The driver's callbacks into this processor's overridable steps, so extensions keep working. */
     private buildComputeHooks(): FeaturePipelineComputeHooks {
         return {
-            BuildPromptData: (record, ctx) => this.buildPromptData(record, ctx),
+            BuildPromptData: async (record, ctx) => {
+                const data = await this.buildPromptData(record, ctx);
+                if (record.RecordID && this.capturesChampionInputs) {
+                    this.championPromptDataByRecord.set(record.RecordID, data);
+                }
+                return data;
+            },
             BeforeBuildContext: (record, ctx) => this.beforeBuildContext(record, ctx),
             BeforePromptExecute: (params, record, ctx) => this.beforePromptExecute(params, record, ctx),
-            AfterPromptExecute: (result, record, ctx) => this.afterPromptExecute(result, record, ctx),
-            BuildUserMessage: (record) => this.BuildUserMessage(record),
+            AfterPromptExecute: (result, record, ctx) => {
+                this.noteCallCost(record, result);
+                return this.afterPromptExecute(result, record, ctx);
+            },
+            BuildUserMessage: async (record) => {
+                const msg = await this.BuildUserMessage(record);
+                if (record.RecordID && this.capturesChampionInputs) {
+                    this.championUserMessageByRecord.set(record.RecordID, msg);
+                }
+                return msg;
+            },
         };
     }
 
@@ -2183,7 +2739,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             return loaded.EntityInfo;
         }
         const provider = ctx?.Provider ?? Metadata.Provider;
-        return record.EntityID && provider ? provider.EntityByID(record.EntityID) ?? null : null;
+        return record.EntityID ? provider?.EntityByID(record.EntityID) ?? null : null;
     }
 
     /** Extracts a plain field map from the record (BaseEntity → GetAll(), plain object → as-is). */
@@ -2233,11 +2789,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
         if (needsLoading.length === 0) return;
 
-        const candidateProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback to global provider when not in context
-        const provider = (candidateProvider && typeof candidateProvider.EntityByID === 'function')
-            ? candidateProvider
-            : undefined;
-        if (!provider) return;
+        const provider = context.Provider;
 
         const byEntity = new Map<string, RecordRef[]>();
         for (const r of needsLoading) {

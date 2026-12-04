@@ -134,6 +134,19 @@ export interface ValidationAttempt {
 }
 
 /**
+ * Media attachment stripped by `AIPromptRunner` because the selected LLM driver
+ * did not declare support for its MIME type.
+ */
+export interface StrippedMediaAttachment {
+  /** Attachment file name (or `'(unnamed file)'` when unset). */
+  FileName: string;
+  /** MIME type of the stripped media block (e.g. `'image/png'`, `'video/mp4'`). */
+  MimeType: string;
+  /** Name of the active model whose driver rejected the media attachment. */
+  ModelName: string;
+}
+
+/**
  * Result of an AI prompt execution with generic type for the result
  */
 export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
@@ -233,6 +246,12 @@ export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
    * @since 3.1.0
    */
   media?: PromptRunMediaReference[];
+
+  /**
+   * Non-empty list of media attachments that `AIPromptRunner` stripped into text placeholders
+   * because the selected LLM driver did not support their MIME type (omitted when none were stripped).
+   */
+  StrippedMediaAttachments?: ReadonlyArray<StrippedMediaAttachment>;
 }
 
 /**
@@ -429,6 +448,18 @@ export class AIPromptParams extends AIModelRunParams {
    * parent render. Absent (the normal case), the runner renders `childPrompts` itself.
    */
   PreRenderedChildTemplates?: Record<string, string>;
+
+  /**
+   * Called by the prompt runner once this attempt's template data is final — the native tool-calling
+   * flags (`_NATIVE_TOOL_CALLING`, `_NATIVE_CONTROL_FLOW`) set from the gate's decision — and before
+   * the prompt renders. A caller that rendered something from `data` ahead of the runner renders it
+   * again here, so it reads the same flags as the system prompt: the loop agent's relocated
+   * specialization, which it pre-rendered into `PreRenderedChildTemplates` and the trailing message
+   * before a model was selected. The runner awaits it and reads `PreRenderedChildTemplates` after.
+   * A failover attempt whose decision differs re-renders only the system prompt (see the runner's
+   * `rerenderForNativeDecision`), not what this callback rendered.
+   */
+  OnTemplateDataFinalized?: (params: AIPromptParams) => Promise<void>;
 
   /**
    * The system-prompt-and-tools fingerprint of the previous request in this conversation, from
@@ -757,7 +788,7 @@ export class AIPromptParams extends AIModelRunParams {
    * 2. AIPromptModel.CredentialID (prompt-model specific)
    * 3. AIModelVendor.CredentialID (model-vendor specific)
    * 4. AIVendor.CredentialID (vendor default)
-   * 5. Legacy: apiKeys[] parameter
+   * 5. Legacy: apiKeys[] parameter, then `APIKeyResolver`
    * 6. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
    *
    * **Important**: When any credential ID is set (priorities 1-4), the system uses
@@ -821,12 +852,21 @@ export class AIPromptParams extends AIModelRunParams {
    * tool-based exploration.
    */
   nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
 }
 
 /**
  * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
- * spend: the user, the metadata provider, the AI configuration, the runtime keys, the per-request
- * credential and the credential scope.
+ * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
+ * the per-request credential and the credential scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -835,7 +875,7 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'credentialId' | 'CredentialScope'
+  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'APIKeyResolver' | 'credentialId' | 'CredentialScope'
 >;
 
 /**
@@ -851,6 +891,7 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     provider: params.provider,
     configurationId: params.configurationId,
     apiKeys: params.apiKeys,
+    APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;

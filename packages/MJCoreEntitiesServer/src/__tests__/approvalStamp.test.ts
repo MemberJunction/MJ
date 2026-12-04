@@ -5,8 +5,11 @@
  * supply on an update.
  */
 import { describe, it, expect, vi } from 'vitest';
-import type { BaseEntity, RunViewParams } from '@memberjunction/core';
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult, type ApprovalColumns } from '../custom/approvalStamp';
+import type { BaseEntity, RunViewParams, UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { MarkFingerprintRecordedAfterApproval } from '@memberjunction/core-entities';
+import { RunAsMetadataPush } from '../custom/seededMetadataPush';
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, type ApprovalColumns, type ApproverRule } from '../custom/approvalStamp';
 
 const APPROVER = { ID: 'aaaaaaaa-0000-4000-8000-000000000001' };
 const EARLIER = new Date('2026-09-01T10:00:00.000Z');
@@ -103,9 +106,109 @@ describe('ApplyApprovalRulesAsync', () => {
     });
 });
 
+/**
+ * Who may approve, when narrower than whoever may update the record (#6746: queries need the
+ * `Queries: Approve` authorization). Only the act of approving is checked.
+ */
+describe('ApplyApprovalRulesAsync with an approver rule', () => {
+    function rule(allowed: boolean): ApproverRule & { CanApprove: ReturnType<typeof vi.fn> } {
+        return { CanApprove: vi.fn(() => allowed), Refusal: 'Approving a query needs the authorization.' };
+    }
+
+    it('refuses a save that would approve when the context user fails the rule, and stamps nothing', async () => {
+        const { rec } = record({ isSaved: true, stored: { Status: 'Pending', ApprovedByUserID: null, ApprovedAt: null, ApprovedFingerprint: null } });
+        const denied = rule(false);
+        await expect(ApplyApprovalRulesAsync(rec, 'Status', 'Approved', denied)).rejects.toThrow('Approving a query needs the authorization.');
+        expect(denied.CanApprove).toHaveBeenCalledWith(APPROVER);
+        expect(rec.ApprovedByUserID).toBe('forged-user');
+    });
+
+    it('refuses a create with status Approved too', async () => {
+        const { rec } = record({ isSaved: false });
+        await expect(ApplyApprovalRulesAsync(rec, 'Status', 'Approved', rule(false))).rejects.toThrow('needs the authorization');
+    });
+
+    it('approves when the context user passes the rule', async () => {
+        const { rec } = record({ isSaved: false });
+        expect(await ApplyApprovalRulesAsync(rec, 'Status', 'Approved', rule(true))).toBe(true);
+        expect(rec.ApprovedByUserID).toBe(APPROVER.ID);
+    });
+
+    it('does not check saves that do not approve: drafts, and edits to a record already Approved', async () => {
+        const denied = rule(false);
+        const draft = record({ isSaved: false });
+        expect(await ApplyApprovalRulesAsync(draft.rec, 'Status', 'Pending', denied)).toBe(false);
+        const stored = { Status: 'Approved', ApprovedByUserID: 'original-approver', ApprovedAt: EARLIER, ApprovedFingerprint: 'fp-d1' };
+        const edit = record({ isSaved: true, stored });
+        expect(await ApplyApprovalRulesAsync(edit.rec, 'Status', 'Approved', denied)).toBe(false);
+        expect(edit.rec.ApprovedByUserID).toBe('original-approver');
+        expect(denied.CanApprove).not.toHaveBeenCalled();
+    });
+});
+
 describe('ApprovalRefusalResult', () => {
     it('is a failed result carrying the reason', () => {
         const result = ApprovalRefusalResult({ IsSaved: true } as BaseEntity, new Error('no user'));
         expect(result).toMatchObject({ Success: false, Type: 'update', Message: 'no user' });
+    });
+});
+
+describe('Finding 70: the stored approval is read in full, as the system user', () => {
+    const SYSTEM = { ID: 'aaaaaaaa-0000-4000-8000-0000000000ff' };
+
+    it('reads the stored row as the system user, not the editor, when one is loaded', async () => {
+        const spy = vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(SYSTEM as UserInfo);
+        try {
+            const { rec } = record({ isSaved: true, stored: { ApprovalStatus: 'Approved', ApprovedByUserID: 'original', ApprovedAt: EARLIER, ApprovedFingerprint: 'fp-1' } });
+            await ApplyApprovalRulesAsync(rec, 'ApprovalStatus', 'Approved');
+            const runView = vi.mocked(rec.RunViewProviderToUse.RunView);
+            expect(runView.mock.calls[0][1]).toBe(SYSTEM);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('refuses, changing nothing, when a requested column is absent (field security dropped ApprovedFingerprint)', async () => {
+        // Approved with fingerprint F, then made stale by an earlier edit. A user who cannot read
+        // ApprovedFingerprint edits again: the narrowed row must not read as "none on record", or the
+        // marked fingerprint of the unapproved edit would replace F and make the query current.
+        const narrowed = { ApprovalStatus: 'Approved', ApprovedByUserID: 'original', ApprovedAt: EARLIER } as StoredRow;
+        const { rec } = record({ isSaved: true, stored: narrowed });
+        const computeStored = vi.fn(async () => 'fp-of-unapproved-edit');
+        await expect(ApplyApprovalRulesAsync(rec, 'ApprovalStatus', 'Approved', undefined, {
+            StoredFields: [],
+            HasDefinitionChange: () => true,
+            ComputeStoredFingerprint: computeStored,
+        })).rejects.toThrow(/column\(s\) ApprovedFingerprint were not returned/);
+        expect(computeStored).not.toHaveBeenCalled();
+        expect(rec.ApprovedFingerprint).toBe('forged-fingerprint');
+    });
+
+    it('refuses when an extra definition column asked for is absent', async () => {
+        const { rec } = record({ isSaved: true, stored: { ApprovalStatus: 'Approved', ApprovedByUserID: 'original', ApprovedAt: EARLIER, ApprovedFingerprint: null } });
+        await expect(ApplyApprovalRulesAsync(rec, 'ApprovalStatus', 'Pending', undefined, {
+            StoredFields: ['WhereClause'],
+            HasDefinitionChange: () => true,
+            ComputeStoredFingerprint: async () => 'fp',
+        })).rejects.toThrow(/column\(s\) WhereClause were not returned/);
+    });
+});
+
+describe('Seeded metadata push (D55 ruling): the pre-edit recording does not run inside a push', () => {
+    const approvedNoFingerprint: StoredRow = { ApprovalStatus: 'Approved', ApprovedByUserID: 'original', ApprovedAt: EARLIER, ApprovedFingerprint: null };
+    const preEdit = (compute: () => Promise<string>) => ({ StoredFields: [], HasDefinitionChange: () => true, ComputeStoredFingerprint: compute });
+
+    it('inside RunAsMetadataPush a definition change keeps the stored (missing) fingerprint and computes nothing', async () => {
+        const { rec } = record({ isSaved: true, stored: approvedNoFingerprint });
+        const compute = vi.fn(async () => 'fp-stored');
+        expect(await RunAsMetadataPush(() => ApplyApprovalRulesAsync(rec, 'ApprovalStatus', 'Approved', undefined, preEdit(compute)))).toBe(false);
+        expect(compute).not.toHaveBeenCalled();
+        expect(rec.ApprovedFingerprint).toBeNull();
+    });
+
+    it('outside the push the same save records the marked stored fingerprint', async () => {
+        const { rec } = record({ isSaved: true, stored: approvedNoFingerprint });
+        expect(await ApplyApprovalRulesAsync(rec, 'ApprovalStatus', 'Approved', undefined, preEdit(async () => 'fp-stored'))).toBe(false);
+        expect(rec.ApprovedFingerprint).toBe(MarkFingerprintRecordedAfterApproval('fp-stored'));
     });
 });

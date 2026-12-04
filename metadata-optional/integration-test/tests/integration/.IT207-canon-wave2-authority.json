@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT207 - Canon Wave 2 Slice 2.2: Per-Concept Authority Overrides (AuthoritativeFor and AuthorityTierID)",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 2 Slice 2.2 (MJ #6757, D17; W2A1-W2A3) against SQL Server and PostgreSQL. Verifies two sources with opposite authority on two concepts rank correctly for each without query-wide max(rank) flattening, an AuthoritativeFor edge tier overrides a source default tier in both directions (higher and lower), ContentItem overrides ContentSource, ancestor concept nearest-hop precedence holds, and MJGraphEdgeEntityServer enforces Graph: Approve Edges on AuthorityTierID mutations and AuthoritativeFor endpoints.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All three Wave 2 Slice 2.2 per-concept authority checks (W2A1-W2A3) pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave2-authority"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D1700007-0000-4000-B000-000000000207"
+  }
+}

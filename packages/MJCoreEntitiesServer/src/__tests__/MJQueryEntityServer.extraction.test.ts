@@ -65,6 +65,8 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public get ProviderToUse() { return this.Provider; }
         public get RunViewProviderToUse() { return this.Provider; }
         public GetFieldByName(name: string): { Dirty: boolean } { return { Dirty: name === 'SQL' ? this.SQLDirty : false }; }
+        /** The save rules read single fields this way (the owner, cache validation SQL); these tests change only SQL. */
+        public FieldIsDirty(name: string): boolean { return name === 'SQL' ? this.SQLDirty : false; }
         public GetPlatformSQL(_platform: DatabasePlatform): string | null { return this.SQL; }
         public BuildCategoryPath(): string { return ''; }
         public async Save(): Promise<boolean> {
@@ -114,7 +116,12 @@ vi.mock('../custom/util', () => ({
     EmbedTextLocalHelper: vi.fn().mockResolvedValue({ vector: [1, 2], modelID: 'm' }),
     IsLocalEmbeddingStaleHelper: vi.fn().mockResolvedValue(false),
 }));
-vi.mock('../custom/approvalStamp', () => ({ ApplyApprovalRulesAsync: vi.fn().mockResolvedValue(false), ApprovalRefusalResult: vi.fn() }));
+vi.mock('../custom/approvalStamp', () => ({
+    ApplyApprovalRulesAsync: vi.fn().mockResolvedValue(false),
+    ApprovalRefusalResult: vi.fn(),
+    AssertStoredColumnsPresent: vi.fn(),
+    StoredRowReadUser: <T>(user: T) => user,
+}));
 
 import { MJQueryEntityServer } from '../custom/MJQueryEntityServer.server';
 import { MJQuerySQLEntityServer } from '../custom/MJQuerySQLEntityServer.server';
@@ -215,14 +222,17 @@ describe('MJQueryEntityServer Save — extraction', () => {
 
     it('gives a declared field the facts extraction found before the graph is written, keeping its annotations', async () => {
         h.fieldFacts = [{ Name: 'Name', Sequence: 1, SQLBaseType: 'character varying', SQLFullType: 'character varying(100)', IsNullable: null, IsComputed: false,
+            InAllBranchVariants: true,
             SourceEntityID: 'E1', SourceEntityFieldID: 'EF1', SourceFieldName: 'Name', SourceObjectName: null, DocDescription: null, SourceDescription: null }];
         const declared = { Name: 'name', Sequence: 4, SQLBaseType: 'nvarchar', SQLFullType: 'nvarchar(100)', IsNullable: false, IsComputed: true,
+            InAllBranchVariants: false,
             SourceEntityID: null, SourceEntityFieldID: null, SourceFieldName: null, SourceObjectName: 'x', Description: 'Authored.' };
         const query = createQuery();
         Object.assign(query.DeclaredFields, { Items: [declared] });
         await query.Save();
 
         expect(declared).toEqual({ Name: 'Name', Sequence: 1, SQLBaseType: 'character varying', SQLFullType: 'character varying(100)', IsNullable: null, IsComputed: false,
+            InAllBranchVariants: true,
             SourceEntityID: 'E1', SourceEntityFieldID: 'EF1', SourceFieldName: 'Name', SourceObjectName: null, Description: 'Authored.' });
     });
 

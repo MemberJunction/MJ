@@ -4,7 +4,7 @@
 import { GoogleGenAI, ApiError, Content, Part, Blob, FileData, FunctionDeclaration, FunctionCallingConfigMode, ToolConfig, ToolListUnion, GenerateContentResponseUsageMetadata, ThinkingConfig } from "@google/genai";
 
 // MJ stuff
-import { BaseLLM, ChatMessage, ChatParams, ChatResult, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ChatMessageContent, ChatMessageContentBlock, ModelUsage, ErrorAnalyzer, FileCapabilities, ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL } from "@memberjunction/ai";
+import { BaseLLM, ChatMessage, ChatParams, ChatResult, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ChatMessageContent, ChatMessageContentBlock, ModelUsage, ErrorAnalyzer, FileCapabilities, ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, NormalizeFinishReason, type VolatileStateMessageMetadata } from "@memberjunction/ai";
 import { RegisterClass, ToJSONSafe } from "@memberjunction/global";
 import { AcceptsCustomSampling } from "./geminiSampling";
 import { GeminiThinkingFallback, ResolveGeminiThinkingConfig } from "./geminiThinking";
@@ -49,7 +49,15 @@ const THOUGHT_SIGNATURE_ORIGIN_KEY = 'thoughtSignatureOrigin';
 const GEMINI_REASONING_PROVIDER = 'gemini';
 
 /**
- * The user turn Gemini is given when a conversation would otherwise open with a model turn.
+ * The user turn every Gemini conversation opens with.
+ *
+ * It is the prompt-cache anchor. Gemini's implicit cache reuses a previous request only when the new
+ * request repeats it past the system instruction into the first `contents` turn; a match on the system
+ * instruction alone is not reused (measured on Gemini 3.8 Flash: 0 of 8 such requests hit, against 7 of
+ * 8 with this fixed opening turn, each caching all but the last ~2,050 tokens of the previous request).
+ * An agent loop changes its first turn between its first and second call (the first call's only turn is
+ * per-turn state that the second call replaces), so without a fixed opening its second call never hits.
+ * A conversation whose first turn already is this text is left as it is.
  *
  * Gemini requires `contents` to begin with a user turn, and enforces it hard for tool calls: a
  * `functionCall` turn is valid only "immediately after a user turn or after a function response
@@ -72,6 +80,18 @@ export const GEMINI_LEADING_USER_TURN_TEXT = 'Proceed with the task described in
  * prefill, so no caller means a trailing model turn as one.
  */
 export const GEMINI_TRAILING_USER_TURN_TEXT = 'Continue with the task.';
+
+/**
+ * The model turn placed between two consecutive user text turns, which Gemini would otherwise read as
+ * one turn. Gemini's implicit cache reuses a previous request only up to a turn boundary that the new
+ * request repeats, and a user turn that grows from one request to the next is never reused (measured
+ * on Gemini 3.8 Flash: a growing single user turn caches nothing; the same text split by a model turn
+ * caches everything before the last boundary). An agent's history is often all user messages — the
+ * envelope path keeps action results, retries and runtime state as user messages — so without a
+ * separator every request is the system prompt plus one changing turn, and nothing is cached.
+ * The Anthropic driver uses the same filler to keep roles alternating around its cache breakpoint.
+ */
+export const GEMINI_USER_TURN_SEPARATOR_TEXT = 'OK';
 
 @RegisterClass(BaseLLM, "GeminiLLM")
 export class GeminiLLM extends BaseLLM {
@@ -129,21 +149,29 @@ export class GeminiLLM extends BaseLLM {
     }
 
     /**
-     * Gemini supports a wide range of file types natively, including via the Files API.
+     * Static file capability descriptor so `AIPromptRunner.InspectDriverFileCapabilities`
+     * can inspect Gemini/Vertex capabilities without constructing a driver with a dummy key (Finding 195).
      */
-    public override GetFileCapabilities(): FileCapabilities | null {
+    public static GetFileCapabilities(): FileCapabilities {
         return {
             SupportedMimeTypes: [
                 'application/pdf',
                 'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-                'audio/mp3', 'audio/wav', 'audio/ogg',
-                'video/mp4', 'video/webm',
+                'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac',
+                'video/mp4', 'video/mpeg', 'video/webm', 'video/quicktime',
                 'text/plain', 'text/csv', 'text/html',
             ],
             MaxFileSize: 20 * 1024 * 1024,
             MaxFilesPerRequest: 10,
             HasFileAPI: true,
         };
+    }
+
+    /**
+     * Gemini supports a wide range of file types natively, including via the Files API.
+     */
+    public override GetFileCapabilities(): FileCapabilities | null {
+        return GeminiLLM.GetFileCapabilities();
     }
 
     /**
@@ -173,26 +201,75 @@ export class GeminiLLM extends BaseLLM {
     }
 
     /**
+     * Recognizes framework volatile-state messages (`<mj-runtime-state>` /
+     * `<mj-agent-specialization>`), preferring explicit `metadata.volatileState` via `BaseLLM`
+     * and falling back to tag-prefix detection on plain user messages (matching `AnthropicLLM` and
+     * `BedrockLLM`) unless `metadata.volatileState === false` explicitly opts out.
+     */
+    protected override isVolatileStateMessage(message: ChatMessage | undefined): boolean {
+        if (super.isVolatileStateMessage(message)) {
+            return true;
+        }
+        if (!message || message.role !== 'user') {
+            return false;
+        }
+        const metadata = message.metadata as VolatileStateMessageMetadata | undefined;
+        if (metadata?.volatileState === false) {
+            return false;
+        }
+        const tagPattern = /^<mj-(?:runtime-state|agent-specialization)>/;
+        if (typeof message.content === 'string') {
+            return tagPattern.test(message.content.trimStart());
+        }
+        if (Array.isArray(message.content)) {
+            const first = message.content[0];
+            return Boolean(
+                first
+                && (first.type === 'text' || first.type === 'tool_result')
+                && typeof first.content === 'string'
+                && tagPattern.test(first.content.trimStart())
+            );
+        }
+        return false;
+    }
+
+    /**
      * Shapes converted messages into the alternating `contents` Gemini accepts: consecutive turns of
      * one role are combined, and the conversation opens with a user turn (see
      * {@link GEMINI_LEADING_USER_TURN_TEXT}).
      *
-     * Two exceptions to combining:
+     * Exceptions to combining:
      * - A model turn with nothing in it (an assistant message with no text, no calls and no
-     *   reasoning) is dropped. It carries nothing, and Gemini rejects an empty turn.
-     * - A user turn that follows a function-response turn is kept as a turn of its own. Vertex AI
-     *   rejects a turn whose function responses are followed by text with "Requests ending with a
-     *   model turn are not supported", although the turn is the user's. Google AI Studio accepts both
-     *   shapes. The agent loop sends exactly this: a tool turn, then its per-turn runtime-state message.
+     *   reasoning) is dropped. It carries nothing, and Gemini rejects an empty turn. So is a user turn of only empty text.
+     * - Two user turns with no function responses are kept apart by a
+     *   {@link GEMINI_USER_TURN_SEPARATOR_TEXT} model turn, so each message is a cache boundary that
+     *   the next request repeats. Function-response turns are never separated this way: a function
+     *   response must follow the model turn that made the call.
+     * - A framework volatile-state user message (identified via `BaseLLM.isVolatileStateMessage`,
+     *   e.g. `<mj-runtime-state>`) following a plain user text turn is merged into that user turn
+     *   rather than placed behind a synthetic {@link GEMINI_USER_TURN_SEPARATOR_TEXT} (`'OK'`) model
+     *   turn. Inserting `'OK'` right after a user's question demotes the question into "past history"
+     *   as already answered, causing smaller Gemini models (e.g. Flash-Lite) to misread `'OK'` as a
+     *   user acknowledgment and skip action execution.
+     * - A user turn that follows a function-response turn is kept as a turn of its own (even when it
+     *   is a volatile-state message). Vertex AI rejects a turn whose function responses are followed
+     *   by text with "Requests ending with a model turn are not supported", although the turn is the
+     *   user's. Google AI Studio accepts both shapes. The agent loop sends exactly this: a tool turn,
+     *   then its per-turn runtime-state message.
      */
-    protected geminiMessageSpacing(messages: Content[]): Content[] {
+    protected geminiMessageSpacing(messages: Content[], volatileStateIndices?: ReadonlySet<number>): Content[] {
         const result: Content[] = [];
-        for (const message of messages) {
-            if (GeminiLLM.isEmptyModelTurn(message)) {
+        for (let i = 0; i < messages.length; i++) {
+            const message = messages[i];
+            if (GeminiLLM.isEmptyModelTurn(message) || GeminiLLM.isEmptyUserTextTurn(message)) {
                 continue;
             }
             const current = result[result.length - 1];
-            if (current && current.role === message.role && !GeminiLLM.endsFunctionResponseTurn(current, message)) {
+            const isVolatileState = volatileStateIndices?.has(i) === true;
+            if (current && GeminiLLM.areSeparateUserTextTurns(current, message) && !isVolatileState) {
+                result.push({ role: 'model', parts: [{ text: GEMINI_USER_TURN_SEPARATOR_TEXT }] });
+                result.push({ role: message.role, parts: [...(message.parts ?? [])] });
+            } else if (current && current.role === message.role && !GeminiLLM.endsFunctionResponseTurn(current, message)) {
                 current.parts = [...(current.parts ?? []), ...(message.parts ?? [])];
             } else {
                 result.push({ role: message.role, parts: [...(message.parts ?? [])] });
@@ -204,10 +281,67 @@ export class GeminiLLM extends BaseLLM {
         return result;
     }
 
+    /**
+     * Converts non-system MJ messages to Gemini `Content` turns, preserving volatile-state markers
+     * across spacing so `<mj-runtime-state>` merges into a preceding user text turn without an
+     * intervening synthetic `'OK'` model turn, then prepends the cache anchor.
+     */
+    private prepareGeminiContents(noSystemMessages: ChatMessage[], modelName: string): Content[] {
+        const signatureOrigin = this.thoughtSignatureOrigin(modelName);
+        const volatileStateIndices = new Set<number>();
+        const convertedMessages = noSystemMessages.map((m, i) => {
+            if (this.isVolatileStateMessage(m)) {
+                volatileStateIndices.add(i);
+            }
+            return GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin);
+        });
+        return this.withCacheAnchor(this.geminiMessageSpacing(convertedMessages, volatileStateIndices));
+    }
+
+    /**
+     * Opens shaped `contents` with the fixed {@link GEMINI_LEADING_USER_TURN_TEXT} turn and a
+     * {@link GEMINI_USER_TURN_SEPARATOR_TEXT} model turn — the prompt-cache anchor every request of a
+     * conversation shares past the system instruction. Contents that already open with that turn
+     * (`geminiMessageSpacing` adds it before a leading model turn) and empty contents are returned as they are.
+     */
+    protected withCacheAnchor(contents: Content[]): Content[] {
+        if (contents.length === 0 || GeminiLLM.isLeadingUserTurn(contents[0])) {
+            return contents;
+        }
+        return [
+            { role: 'user', parts: [{ text: GEMINI_LEADING_USER_TURN_TEXT }] },
+            { role: 'model', parts: [{ text: GEMINI_USER_TURN_SEPARATOR_TEXT }] },
+            ...contents
+        ];
+    }
+
+    /**
+     * Whether a turn is a user turn whose only content is empty text. Gemini treats empty text as absent, so after the
+     * cache-anchor turns such a request would end with the anchor's model turn and be rejected ("Requests ending with a
+     * model turn are not supported"). Dropped like an empty model turn; a request left with no turns sends
+     * {@link GEMINI_LEADING_USER_TURN_TEXT} as its message.
+     */
+    private static isEmptyUserTextTurn(content: Content): boolean {
+        const parts = content.parts ?? [];
+        return content.role === 'user' && parts.every((p) => p.text === '' && Object.keys(p).length === 1);
+    }
+
+    /** Whether a turn already is the fixed opening user turn. */
+    private static isLeadingUserTurn(content: Content): boolean {
+        const parts = content.parts ?? [];
+        return content.role === 'user' && parts.length === 1 && parts[0].text === GEMINI_LEADING_USER_TURN_TEXT;
+    }
+
     /** Whether a turn is a model turn with nothing in it: no parts, or only empty text with no signature. */
     private static isEmptyModelTurn(content: Content): boolean {
         return content.role === 'model'
             && (content.parts ?? []).every((p) => p.text === '' && !p.thoughtSignature && !p.thought && Object.keys(p).length === 1);
+    }
+
+    /** Whether two adjacent turns are both user turns without function responses, to be kept apart by a separator. */
+    private static areSeparateUserTextTurns(current: Content, next: Content): boolean {
+        const hasResponses = (c: Content) => (c.parts ?? []).some((p) => !!p.functionResponse);
+        return current.role === 'user' && next.role === 'user' && !hasResponses(current) && !hasResponses(next);
     }
 
     /** Whether `next` is a user turn of other parts after a function-response turn, and so must stay separate. */
@@ -251,9 +385,7 @@ export class GeminiLLM extends BaseLLM {
                 : '';
 
             // Convert all non-system messages and apply role alternation
-            const signatureOrigin = this.thoughtSignatureOrigin(modelName);
-            const convertedMessages = noSystemMessages.map(m => GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin));
-            const tempMessages = this.geminiMessageSpacing(convertedMessages);
+            const tempMessages = this.prepareGeminiContents(noSystemMessages, modelName);
 
             // All but the last user turn go in the history; that turn is the message sent. The system
             // prompt is passed via systemInstruction (below), NOT bundled into the user message —
@@ -392,9 +524,9 @@ export class GeminiLLM extends BaseLLM {
                             toolCalls: toolCalls,
                             ...(reasoning ? { reasoning } : {})
                         },
-                        // Normalize the tool-call case and Gemini's "tried to call a tool but the call was
-                        // unreadable" case; every other reason keeps Gemini's own value.
-                        finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : (rejectedCall ?? (finishReason || "completed")),
+                        // Tool calls and Gemini's "tried to call a tool but the call was unreadable" cases
+                        // have their own markers; every other reason goes through NormalizeFinishReason.
+                        finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : (rejectedCall ?? NormalizeFinishReason(finishReason)),
                         index: 0,
                         ...(rejectedCall && candidate.finishMessage ? { finishMessage: candidate.finishMessage } : {})
                     }],
@@ -764,9 +896,7 @@ export class GeminiLLM extends BaseLLM {
             : '';
 
         // Convert all non-system messages and apply role alternation
-        const signatureOrigin = this.thoughtSignatureOrigin(modelName);
-        const convertedMessages = noSystemMessages.map(m => GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin));
-        const tempMessages = this.geminiMessageSpacing(convertedMessages);
+        const tempMessages = this.prepareGeminiContents(noSystemMessages, modelName);
 
         // All but the last user turn go in the history; that turn is the message sent (see SplitForSend).
         const { history, message: finalMessageParts } = this.SplitForSend(tempMessages);
@@ -1080,7 +1210,7 @@ export class GeminiLLM extends BaseLLM {
                     content: accumulatedContent ? accumulatedContent : '',
                     thinking: thinkingContent || undefined
                 },
-                finish_reason: finishReason,
+                finish_reason: NormalizeFinishReason(finishReason),
                 index: 0
             }],
             usage: usage || new ModelUsage(0, 0)
@@ -1327,3 +1457,6 @@ export { GeminiLiveRelayPolicy, type GeminiLiveRelayPolicyOptions } from './gemi
 
 // Export multimodal embeddings
 export * from './geminiEmbedding';
+
+// Export the Gemini Decisions API driver (Gemini Decision 1)
+export * from './geminiDecision';

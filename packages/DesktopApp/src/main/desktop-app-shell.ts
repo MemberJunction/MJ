@@ -1,0 +1,558 @@
+/**
+ * @fileoverview Top-level Electron main-process shell orchestrator (`DesktopAppShell`) and
+ * global shortcut manager (`DesktopShortcutManager`) for `@memberjunction/desktop-app`.
+ *
+ * Coordinates Option+Space / Alt+Space quick Chat + Realtime Voice summon, Card Grid
+ * Dashboard tear-off multi-window lifecycle, Data Explorer record/view routing, offline
+ * `app://` P7 asset protocol registration, safeStorage PKCE auth, P18 auto-updates with
+ * workspace snapshot restore, OS notifications, `mj://` deep links, Tray Card Grid popover,
+ * and Tier 1 Pinned Desktop Widgets.
+ */
+
+import type { JsonObject, WidgetOpenRecordRequest } from '@memberjunction/interactive-component-types';
+import {
+    WORKSPACE_SNAPSHOT_SCHEMA_VERSION,
+    type DesktopPrimaryRoute,
+    type DesktopWorkspaceSnapshot,
+    type DesktopWorkspaceStateProvider,
+    type ElectronUpdateHostAdapter,
+    type WorkspaceWindowSnapshot,
+} from '../adapters/electron-update-host-adapter.js';
+import type { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
+import type {
+    DesktopPlatform,
+    DisplayBounds,
+    ElectronAppHost,
+    ElectronBrowserWindow,
+    ElectronBrowserWindowFactory,
+    ElectronGlobalShortcutHost,
+    ElectronProtocolHost,
+    ElectronScreenHost,
+    ElectronTitleBarStyle,
+} from '../contracts/electron-host.js';
+import { BuildPreloadWebPreferences } from '../preload/desktop-preload-bridge.js';
+import type { LocalAssetProtocolHandler } from './local-asset-protocol.js';
+import type { DesktopDeepLinkRouter, DesktopNotificationManager, ParsedMjDeepLink } from './notifications-and-deeplinks.js';
+import type { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
+
+/** Default Electron global accelerator for summoning Quick Chat + Realtime Voice. */
+export const DEFAULT_QUICK_SUMMON_ACCELERATOR = 'Alt+Space';
+
+const DEFAULT_MAIN_WINDOW_WIDTH = 1280; // Standard desktop shell initial width in DIP
+const DEFAULT_MAIN_WINDOW_HEIGHT = 820; // Standard desktop shell initial height in DIP
+const DEFAULT_MAIN_WINDOW_MIN_WIDTH = 900; // Minimum responsive shell width for 3-pane desktop layout
+const DEFAULT_MAIN_WINDOW_MIN_HEIGHT = 600; // Minimum responsive shell height
+const DEFAULT_TEAR_OFF_WIDTH = 1040; // Default width for torn-off Card Grid Dashboard windows
+const DEFAULT_TEAR_OFF_HEIGHT = 740; // Default height for torn-off Card Grid Dashboard windows
+const DEFAULT_QUICK_SUMMON_WIDTH = 640; // Compact floating Chat + Realtime Voice summon palette width
+const DEFAULT_QUICK_SUMMON_HEIGHT = 480; // Compact floating Chat + Realtime Voice summon palette height
+
+/** Current navigation target tracked by the main desktop shell window. */
+export interface DesktopNavigationState {
+    Route: DesktopPrimaryRoute;
+    ChatConversationId?: string;
+    DashboardId?: string;
+    EntityName?: string;
+    RecordKey?: string;
+    ApprovalId?: string;
+    VoiceSessionActive?: boolean;
+}
+
+/** Options for tearing off a Card Grid Dashboard into an independent native window. */
+export interface TearOffDashboardOptions {
+    readonly Title?: string;
+    readonly Bounds?: DisplayBounds;
+}
+
+/** Configuration options for {@link DesktopShortcutManager}. */
+export interface DesktopShortcutManagerOptions {
+    readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
+    readonly Platform: DesktopPlatform;
+    readonly Accelerator?: string;
+    readonly OnQuickSummon: () => Promise<void> | void;
+}
+
+/**
+ * Registers and manages the global `Option+Space` (macOS) / `Alt+Space` (Windows/Linux)
+ * keyboard shortcut for instant Chat + Realtime Voice summoning.
+ */
+export class DesktopShortcutManager {
+    private readonly globalShortcutHost: ElectronGlobalShortcutHost;
+    private readonly platform: DesktopPlatform;
+    private readonly accelerator: string;
+    private readonly onQuickSummon: () => Promise<void> | void;
+    private registered = false;
+
+    constructor(options: DesktopShortcutManagerOptions) {
+        this.globalShortcutHost = options.GlobalShortcutHost;
+        this.platform = options.Platform;
+        this.accelerator = options.Accelerator ?? DEFAULT_QUICK_SUMMON_ACCELERATOR;
+        this.onQuickSummon = options.OnQuickSummon;
+    }
+
+    /** Human-readable shortcut label tailored to the active desktop OS (`Option+Space` vs `Alt+Space`). */
+    public get DisplayLabel(): string {
+        return this.platform === 'darwin' ? 'Option+Space' : 'Alt+Space';
+    }
+
+    /** Returns `true` when the global summon accelerator is actively registered. */
+    public get IsRegistered(): boolean {
+        return this.registered;
+    }
+
+    /** Registers the global shortcut with Electron `globalShortcut`. */
+    public Register(): boolean {
+        this.registered = this.globalShortcutHost.Register(this.accelerator, () => {
+            void this.onQuickSummon();
+        });
+        return this.registered;
+    }
+
+    /** Unregisters the global summon shortcut cleanly. */
+    public Dispose(): void {
+        if (this.registered) {
+            this.globalShortcutHost.Unregister(this.accelerator);
+            this.registered = false;
+        }
+    }
+}
+
+/** Dependency bundle wiring {@link DesktopAppShell}. */
+export interface DesktopAppShellOptions {
+    readonly AppHost: ElectronAppHost;
+    readonly WindowFactory: ElectronBrowserWindowFactory;
+    readonly ScreenHost: ElectronScreenHost;
+    readonly ProtocolHost: ElectronProtocolHost;
+    readonly AssetProtocol: LocalAssetProtocolHandler;
+    readonly AuthAdapter?: KeychainAuthAdapter;
+    readonly UpdateAdapter?: ElectronUpdateHostAdapter;
+    readonly ShortcutManager?: DesktopShortcutManager;
+    readonly NotificationManager?: DesktopNotificationManager;
+    readonly DeepLinkRouter?: DesktopDeepLinkRouter;
+    readonly TrayController?: DesktopTrayController;
+    readonly PinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+    readonly PreloadScriptPath?: string;
+    readonly MainShellUrl?: string;
+    readonly QuickSummonUrl?: string;
+    readonly OnNavigationChanged?: (state: DesktopNavigationState) => void;
+    readonly OnRecordOpened?: (request: WidgetOpenRecordRequest) => void;
+}
+
+/**
+ * Primary desktop shell orchestrator for Windows, macOS, and Linux.
+ */
+export class DesktopAppShell implements DesktopWorkspaceStateProvider {
+    private readonly appHost: ElectronAppHost;
+    private readonly windowFactory: ElectronBrowserWindowFactory;
+    private readonly screenHost: ElectronScreenHost;
+    private readonly protocolHost: ElectronProtocolHost;
+    private readonly assetProtocol: LocalAssetProtocolHandler;
+    private readonly preloadScriptPath?: string;
+    private readonly mainShellUrl: string;
+    private readonly quickSummonUrl: string;
+    private readonly onNavigationChanged?: (state: DesktopNavigationState) => void;
+    private readonly onRecordOpened?: (request: WidgetOpenRecordRequest) => void;
+
+    private readonly authAdapter?: KeychainAuthAdapter;
+    private readonly updateAdapter?: ElectronUpdateHostAdapter;
+    private readonly shortcutManager?: DesktopShortcutManager;
+    private readonly notificationManager?: DesktopNotificationManager;
+    private readonly deepLinkRouter?: DesktopDeepLinkRouter;
+    private readonly trayController?: DesktopTrayController;
+    private readonly pinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+
+    private mainWindow: ElectronBrowserWindow | null = null;
+    private quickSummonWindow: ElectronBrowserWindow | null = null;
+    private readonly tornOffDashboards = new Map<string, ElectronBrowserWindow>();
+    private readonly appUnsubscribers: Array<() => void> = [];
+
+    private navigationState: DesktopNavigationState = { Route: 'chat' };
+    private initialized = false;
+
+    constructor(options: DesktopAppShellOptions) {
+        this.appHost = options.AppHost;
+        this.windowFactory = options.WindowFactory;
+        this.screenHost = options.ScreenHost;
+        this.protocolHost = options.ProtocolHost;
+        this.assetProtocol = options.AssetProtocol;
+        this.authAdapter = options.AuthAdapter;
+        this.updateAdapter = options.UpdateAdapter;
+        this.shortcutManager = options.ShortcutManager;
+        this.notificationManager = options.NotificationManager;
+        this.deepLinkRouter = options.DeepLinkRouter;
+        this.trayController = options.TrayController;
+        this.pinnedWidgetsManager = options.PinnedWidgetsManager;
+        this.preloadScriptPath = options.PreloadScriptPath;
+        this.mainShellUrl = options.MainShellUrl ?? 'app://mj-shell/index.html';
+        this.quickSummonUrl = options.QuickSummonUrl ?? 'app://mj-shell/quick-summon.html';
+        this.onNavigationChanged = options.OnNavigationChanged;
+        this.onRecordOpened = options.OnRecordOpened;
+    }
+
+    /** Returns the current main-window navigation state (`chat`, `dashboards`, or `explorer`). */
+    public get CurrentNavigation(): DesktopNavigationState {
+        return { ...this.navigationState };
+    }
+
+    /** Returns all open torn-off Card Grid Dashboard windows keyed by `dashboardId`. */
+    public get OpenDashboardWindows(): ReadonlyMap<string, ElectronBrowserWindow> {
+        return this.tornOffDashboards;
+    }
+
+    /** Returns the primary {@link ElectronBrowserWindow}, if created and alive. */
+    public get MainWindow(): ElectronBrowserWindow | null {
+        return this.mainWindow && !this.mainWindow.IsDestroyed() ? this.mainWindow : null;
+    }
+
+    /** Returns the quick summon Chat + Realtime Voice window, if created and alive. */
+    public get QuickSummonWindow(): ElectronBrowserWindow | null {
+        return this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() ? this.quickSummonWindow : null;
+    }
+
+    /**
+     * Boots the Electron shell: attaches offline `app://` protocol handling, creates or restores
+     * the main window and pending post-update workspace state, registers shortcuts, tray, deep
+     * links, and restores Tier 1 Pinned Desktop Widgets.
+     */
+    public async Start(): Promise<void> {
+        if (this.initialized) {
+            return;
+        }
+        await this.appHost.WhenReady();
+        this.assetProtocol.AttachToProtocol(this.protocolHost);
+
+        this.appUnsubscribers.push(
+            this.appHost.On('activate', () => {
+                void this.EnsureMainWindow();
+            }),
+            this.appHost.On('will-quit', () => {
+                this.Dispose();
+            })
+        );
+
+        const restored = await this.updateAdapter?.RestorePendingWorkspaceSnapshot();
+        if (!restored) {
+            await this.EnsureMainWindow();
+        }
+
+        this.shortcutManager?.Register();
+        this.deepLinkRouter?.Register();
+        this.trayController?.Initialize();
+        await this.pinnedWidgetsManager?.RestorePinnedWidgets();
+
+        if (this.authAdapter) {
+            await this.authAdapter.IsAuthenticated();
+        }
+        this.initialized = true;
+    }
+
+    /** Creates or focuses the primary MemberJunction Desktop window with custom titlebar style. */
+    public async EnsureMainWindow(bounds?: DisplayBounds): Promise<ElectronBrowserWindow> {
+        if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
+            this.mainWindow.Show();
+            this.mainWindow.Focus();
+            return this.mainWindow;
+        }
+
+        const primaryWorkArea = this.screenHost.GetPrimaryDisplay().WorkArea;
+        const width = bounds?.Width ?? DEFAULT_MAIN_WINDOW_WIDTH;
+        const height = bounds?.Height ?? DEFAULT_MAIN_WINDOW_HEIGHT;
+        const x = bounds?.X ?? Math.round(primaryWorkArea.X + (primaryWorkArea.Width - width) / 2);
+        const y = bounds?.Y ?? Math.round(primaryWorkArea.Y + (primaryWorkArea.Height - height) / 2);
+
+        const titleBarStyle: ElectronTitleBarStyle =
+            this.appHost.GetPlatform() === 'darwin' ? 'hiddenInset' : 'hidden';
+
+        const win = this.windowFactory.CreateWindow({
+            Title: 'MemberJunction',
+            Width: width,
+            Height: height,
+            X: x,
+            Y: y,
+            MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
+            MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
+            Frame: false,
+            TitleBarStyle: titleBarStyle,
+            Show: true,
+            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+        });
+        win.On('closed', () => {
+            this.mainWindow = null;
+        });
+        await win.LoadURL(this.mainShellUrl);
+        win.Show();
+        win.Focus();
+        this.mainWindow = win;
+        return win;
+    }
+
+    /**
+     * Toggles or opens the floating Quick Summon palette (`Option+Space` / `Alt+Space`) for
+     * instant Chat and Realtime Voice interaction.
+     */
+    public async ToggleQuickSummon(voiceSessionActive: boolean = true): Promise<ElectronBrowserWindow> {
+        if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() && this.quickSummonWindow.IsVisible()) {
+            this.quickSummonWindow.Hide();
+            return this.quickSummonWindow;
+        }
+        if (!this.quickSummonWindow || this.quickSummonWindow.IsDestroyed()) {
+            const work = this.screenHost.GetPrimaryDisplay().WorkArea;
+            const win = this.windowFactory.CreateWindow({
+                Title: 'MemberJunction Quick Chat & Voice',
+                Width: DEFAULT_QUICK_SUMMON_WIDTH,
+                Height: DEFAULT_QUICK_SUMMON_HEIGHT,
+                X: Math.round(work.X + (work.Width - DEFAULT_QUICK_SUMMON_WIDTH) / 2),
+                Y: Math.round(work.Y + Math.max(48, (work.Height - DEFAULT_QUICK_SUMMON_HEIGHT) / 3)),
+                Frame: false,
+                Transparent: true,
+                AlwaysOnTop: true,
+                AlwaysOnTopLevel: 'floating',
+                SkipTaskbar: true,
+                Resizable: false,
+                Show: true,
+                WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+            });
+            win.On('closed', () => {
+                this.quickSummonWindow = null;
+            });
+            await win.LoadURL(this.quickSummonUrl);
+            this.quickSummonWindow = win;
+        }
+        this.navigationState = {
+            ...this.navigationState,
+            VoiceSessionActive: voiceSessionActive,
+        };
+        this.quickSummonWindow.Send('mj:shell:quick-summon', {
+            VoiceSessionActive: voiceSessionActive,
+        });
+        this.quickSummonWindow.Show();
+        this.quickSummonWindow.Focus();
+        return this.quickSummonWindow;
+    }
+
+    /** Navigates the main desktop window between `chat`, `dashboards`, and `explorer`. */
+    public async NavigateMain(nextState: DesktopNavigationState): Promise<void> {
+        const win = await this.EnsureMainWindow();
+        this.navigationState = { ...nextState };
+        win.Send('mj:shell:navigate', serializeNavigationState(this.navigationState));
+        this.onNavigationChanged?.(this.CurrentNavigation);
+    }
+
+    /**
+     * Tears off a Card Grid Dashboard into its own dedicated multi-window Electron instance,
+     * or focuses it if already torn off.
+     */
+    public async TearOffDashboard(
+        dashboardId: string,
+        options: TearOffDashboardOptions = {}
+    ): Promise<ElectronBrowserWindow> {
+        const trimmedId = dashboardId.trim();
+        if (!trimmedId) {
+            throw new Error('TearOffDashboard requires a non-empty dashboardId.');
+        }
+        const existing = this.tornOffDashboards.get(trimmedId);
+        if (existing && !existing.IsDestroyed()) {
+            existing.Show();
+            existing.Focus();
+            return existing;
+        }
+
+        const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
+        const width = options.Bounds?.Width ?? DEFAULT_TEAR_OFF_WIDTH;
+        const height = options.Bounds?.Height ?? DEFAULT_TEAR_OFF_HEIGHT;
+        const x = options.Bounds?.X ?? Math.round(primary.X + (primary.Width - width) / 2);
+        const y = options.Bounds?.Y ?? Math.round(primary.Y + (primary.Height - height) / 2);
+
+        const win = this.windowFactory.CreateWindow({
+            Title: options.Title ?? `Dashboard · ${trimmedId}`,
+            Width: width,
+            Height: height,
+            X: x,
+            Y: y,
+            Frame: false,
+            TitleBarStyle: this.appHost.GetPlatform() === 'darwin' ? 'hiddenInset' : 'hidden',
+            Show: true,
+            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+        });
+        win.On('closed', () => {
+            this.tornOffDashboards.delete(trimmedId);
+        });
+        await win.LoadURL(`${this.mainShellUrl}?surface=dashboard&dashboardId=${encodeURIComponent(trimmedId)}&tearOff=true`);
+        win.Show();
+        win.Focus();
+        this.tornOffDashboards.set(trimmedId, win);
+        return win;
+    }
+
+    /**
+     * Routes an upward `RecordOpenRequested` intent (from Tray, Pinned Widget, or ComponentSpec)
+     * into the focused main window's Data Explorer record view.
+     */
+    public async OpenRecord(request: WidgetOpenRecordRequest): Promise<void> {
+        const recordKey = formatRecordKey(request.primaryKey);
+        await this.NavigateMain({
+            Route: 'explorer',
+            EntityName: request.entityName,
+            RecordKey: recordKey,
+        });
+        this.onRecordOpened?.(request);
+    }
+
+    /** Routes a parsed `mj://` deep link (`chat`, `dashboard`, `record`, `approval`) into the shell. */
+    public async HandleDeepLink(link: ParsedMjDeepLink): Promise<void> {
+        switch (link.Kind) {
+            case 'chat':
+                await this.NavigateMain({ Route: 'chat', ChatConversationId: link.ConversationId });
+                return;
+            case 'dashboard':
+                if (link.TearOff) {
+                    await this.TearOffDashboard(link.DashboardId);
+                    return;
+                }
+                await this.NavigateMain({ Route: 'dashboards', DashboardId: link.DashboardId });
+                return;
+            case 'record':
+                await this.OpenRecord({
+                    entityName: link.EntityName,
+                    primaryKey: [{ fieldName: 'ID', value: link.RecordId }],
+                });
+                return;
+            case 'approval':
+                await this.NavigateMain({
+                    Route: 'explorer',
+                    EntityName: 'MJ: Approvals',
+                    RecordKey: link.ApprovalId,
+                    ApprovalId: link.ApprovalId,
+                });
+                return;
+        }
+    }
+
+    /** Captures open main window, torn-off Dashboards, and pinned widget bounds for restart restore. */
+    public CaptureWorkspaceSnapshot(): DesktopWorkspaceSnapshot {
+        const windows: WorkspaceWindowSnapshot[] = [];
+        if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
+            windows.push({
+                WindowId: 'main',
+                Kind: 'main',
+                Route: this.navigationState.Route,
+                ChatConversationId: this.navigationState.ChatConversationId,
+                DashboardId: this.navigationState.DashboardId,
+                EntityName: this.navigationState.EntityName,
+                RecordKey: this.navigationState.RecordKey,
+                Bounds: this.mainWindow.GetBounds(),
+            });
+        }
+        for (const [dashboardId, win] of this.tornOffDashboards.entries()) {
+            if (!win.IsDestroyed()) {
+                windows.push({
+                    WindowId: `dashboard:${dashboardId}`,
+                    Kind: 'dashboard',
+                    Route: 'dashboards',
+                    DashboardId: dashboardId,
+                    Bounds: win.GetBounds(),
+                });
+            }
+        }
+        if (this.pinnedWidgetsManager) {
+            for (const entry of this.pinnedWidgetsManager.ListPinnedWidgets()) {
+                windows.push({
+                    WindowId: `widget:${entry.Config.PlacementId}`,
+                    Kind: 'desktop-widget',
+                    Route: this.navigationState.Route,
+                    PinnedWidgetId: entry.Config.PlacementId,
+                    AlwaysOnTop: entry.Config.PinMode === 'floating-hud',
+                    Bounds: entry.Config.Bounds,
+                });
+            }
+        }
+        return {
+            Version: WORKSPACE_SNAPSHOT_SCHEMA_VERSION,
+            CapturedAt: new Date().toISOString(),
+            ActiveRoute: this.navigationState.Route,
+            ActiveChatConversationId: this.navigationState.ChatConversationId,
+            ActiveDashboardId: this.navigationState.DashboardId,
+            OpenWindows: windows,
+        };
+    }
+
+    /** Restores main window navigation, Chat/Dashboard context, and torn-off Dashboard windows. */
+    public async RestoreWorkspaceSnapshot(snapshot: DesktopWorkspaceSnapshot): Promise<void> {
+        const mainWinSnap = snapshot.OpenWindows.find((w) => w.Kind === 'main');
+        await this.EnsureMainWindow(mainWinSnap?.Bounds);
+        await this.NavigateMain({
+            Route: snapshot.ActiveRoute,
+            ChatConversationId: snapshot.ActiveChatConversationId,
+            DashboardId: snapshot.ActiveDashboardId,
+            EntityName: mainWinSnap?.EntityName,
+            RecordKey: mainWinSnap?.RecordKey,
+        });
+
+        for (const winSnap of snapshot.OpenWindows) {
+            if (winSnap.Kind === 'dashboard' && winSnap.DashboardId) {
+                await this.TearOffDashboard(winSnap.DashboardId, { Bounds: winSnap.Bounds });
+            }
+        }
+    }
+
+    /** Cleanly releases shortcuts, deep links, tray, notifications, and open desktop windows. */
+    public Dispose(): void {
+        for (const unsub of this.appUnsubscribers) {
+            unsub();
+        }
+        this.appUnsubscribers.length = 0;
+        this.shortcutManager?.Dispose();
+        this.deepLinkRouter?.Dispose();
+        this.trayController?.Dispose();
+        this.pinnedWidgetsManager?.Dispose();
+        this.updateAdapter?.Dispose();
+        for (const win of this.tornOffDashboards.values()) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+        }
+        this.tornOffDashboards.clear();
+        if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed()) {
+            this.quickSummonWindow.Destroy();
+        }
+        this.quickSummonWindow = null;
+        if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
+            this.mainWindow.Destroy();
+        }
+        this.mainWindow = null;
+        this.notificationManager?.ClearBadgeCount();
+        this.initialized = false;
+    }
+}
+
+function serializeNavigationState(state: DesktopNavigationState): JsonObject {
+    const obj: JsonObject = { Route: state.Route };
+    if (state.ChatConversationId !== undefined) {
+        obj.ChatConversationId = state.ChatConversationId;
+    }
+    if (state.DashboardId !== undefined) {
+        obj.DashboardId = state.DashboardId;
+    }
+    if (state.EntityName !== undefined) {
+        obj.EntityName = state.EntityName;
+    }
+    if (state.RecordKey !== undefined) {
+        obj.RecordKey = state.RecordKey;
+    }
+    if (state.ApprovalId !== undefined) {
+        obj.ApprovalId = state.ApprovalId;
+    }
+    if (state.VoiceSessionActive !== undefined) {
+        obj.VoiceSessionActive = state.VoiceSessionActive;
+    }
+    return obj;
+}
+
+function formatRecordKey(primaryKey: WidgetOpenRecordRequest['primaryKey']): string {
+    if (Array.isArray(primaryKey)) {
+        return primaryKey.map((item) => `${item.fieldName}|${String(item.value)}`).join('||');
+    }
+    return Object.entries(primaryKey)
+        .map(([field, val]) => `${field}|${String(val)}`)
+        .join('||');
+}

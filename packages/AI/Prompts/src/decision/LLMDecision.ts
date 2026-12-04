@@ -131,7 +131,17 @@ export class LLMDecision extends BaseDecision {
         // save's cost rollup to the parent run lands before the parent run is finalized.
         await this._promptRunner.WaitForPendingPromptRunSaves();
         if (!promptResult || !promptResult.success) {
-            return this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            const failure = this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            if (promptResult?.chatResult?.errorInfo) {
+                failure.errorInfo = promptResult.chatResult.errorInfo;
+            } else if (promptResult?.cancelled || params.CancellationToken?.aborted) {
+                failure.errorInfo = {
+                    errorType: 'Cancelled',
+                    severity: 'Fatal',
+                    canFailover: false,
+                };
+            }
+            return failure;
         }
 
         const parsedReply = this.parseReply(promptResult);
@@ -290,14 +300,14 @@ export class LLMDecision extends BaseDecision {
 
         if (typeof raw === 'string') {
             const text = raw;
-            try {
-                raw = JSON.parse(text);
-            } catch {
+            const parsed = this.tryParseJsonString(text);
+            if (parsed === undefined) {
                 return {
                     success: false,
                     error: `Failed to parse model reply as JSON: ${text.slice(0, MAX_REPLY_IN_ERROR)}`,
                 };
             }
+            raw = parsed;
         }
 
         if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
@@ -308,6 +318,80 @@ export class LLMDecision extends BaseDecision {
             success: false,
             error: `Model reply is not a JSON object: ${typeof raw === 'object' && raw !== null ? 'Array' : String(raw)}`,
         };
+    }
+
+    /**
+     * Parses a JSON reply string, tolerating leading reasoning blocks (`<think>...</think>`) and
+     * markdown code fences (` ```json ... ``` `) that fast reasoning models occasionally emit.
+     * Uses linear-time O(n) string scanning (no backtracking regular expressions).
+     */
+    private tryParseJsonString(text: string): unknown {
+        try {
+            return JSON.parse(text);
+        } catch {
+            // Fall through to strip reasoning tags and markdown code fences.
+        }
+
+        let cleaned = this.stripXmlTagBlocks(text, 'think');
+        cleaned = this.stripXmlTagBlocks(cleaned, 'reasoning').trim();
+        cleaned = this.stripMarkdownCodeFence(cleaned);
+        if (cleaned.length === 0 || cleaned === text) {
+            return undefined;
+        }
+
+        try {
+            return JSON.parse(cleaned);
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * Removes paired `<tag>...</tag>` blocks case-insensitively in linear O(n) time.
+     */
+    private stripXmlTagBlocks(input: string, tagName: string): string {
+        const lowerTag = tagName.toLowerCase();
+        const openTag = `<${lowerTag}>`;
+        const closeTag = `</${lowerTag}>`;
+        const lowerInput = input.toLowerCase();
+
+        let cursor = 0;
+        let output = '';
+        while (cursor < input.length) {
+            const openIdx = lowerInput.indexOf(openTag, cursor);
+            if (openIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            const closeIdx = lowerInput.indexOf(closeTag, openIdx + openTag.length);
+            if (closeIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            output += input.slice(cursor, openIdx);
+            cursor = closeIdx + closeTag.length;
+        }
+        return output;
+    }
+
+    /**
+     * Unwraps a single outer triple-backtick code fence (` ``` ` or ` ```json `) without regex backtracking.
+     */
+    private stripMarkdownCodeFence(trimmed: string): string {
+        if (!trimmed.startsWith('```') || !trimmed.endsWith('```') || trimmed.length < 6) {
+            return trimmed;
+        }
+        let body = trimmed.slice(3, -3);
+        const firstNewline = body.indexOf('\n');
+        if (firstNewline !== -1) {
+            const langHint = body.slice(0, firstNewline).trim().toLowerCase();
+            if (langHint === '' || langHint === 'json') {
+                body = body.slice(firstNewline + 1);
+            }
+        } else if (body.trimStart().toLowerCase().startsWith('json')) {
+            body = body.trimStart().slice(4);
+        }
+        return body.trim();
     }
 
     /**
@@ -549,9 +633,23 @@ export class LLMDecision extends BaseDecision {
             cost.cost,
             cost.currency
         );
-        if (promptResult.modelInfo?.modelName) {
-            decisionResult.ResolvedModel = promptResult.modelInfo.modelName;
+        const answeringModel = this.answeringModelName(promptResult);
+        if (answeringModel) {
+            decisionResult.ResolvedModel = answeringModel;
         }
+    }
+
+    /**
+     * The chat model that actually answered. After a failover inside the chat prompt,
+     * `modelInfo` still names the model `AIPromptRunner` first selected, while the run's `ModelID`
+     * moves to the model that answered; reporting the selected one would apply that model's
+     * calibration to another model's answer. So the run's model wins, and `modelInfo` is the
+     * fallback when the run has no model or it is not in the AI engine's cache.
+     */
+    private answeringModelName(promptResult: AIPromptRunResult): string | undefined {
+        const modelID = promptResult.promptRun?.ModelID;
+        const fromRun = modelID ? AIEngine.Instance.Models.find(m => UUIDsEqual(m.ID, modelID))?.Name : undefined;
+        return fromRun ?? promptResult.modelInfo?.modelName ?? undefined;
     }
 
     /**

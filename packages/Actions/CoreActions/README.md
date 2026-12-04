@@ -82,6 +82,8 @@ Several abstract base classes reduce duplication across related actions:
 | `BaseFileStorageAction` | `files/base-file-storage.action.ts` | Common storage-provider resolution for all `File Storage: *` actions |
 | `BaseFileHandlerAction` | `utilities/base-file-handler.ts` | Multi-source file loading (Storage, URL, direct data) |
 | `BaseUserScopedCommunicationAction` | `ai/user-scoped-communication.action.ts` | Mailbox security gate and provider resolution for the Chief of Staff `* My *` email/calendar actions; pins every mailbox operation to `ContextUser.Email` |
+| `BaseFindSkillsAction` | `ai/base-find-skills.action.ts` | Shared hybrid vector + lexical search over `MJ: AI Skills` with agent permission filtering (`GetSkillsForAgent`) and auto-activation gating |
+| `BaseGitHubAction` | `github/base-github.action.ts` | Shared credential resolution (`GitHubCredentialResolver`), repository allowlist enforcement, protected-branch guardrails, and resilient Octokit client access for all `GitHub: *` actions |
 
 ### Generated Actions
 
@@ -135,9 +137,9 @@ no MJ action for it. Deployments that already have Custom Search access can keep
 
 All 100+ actions organized by category. Each action is registered with `@RegisterClass(BaseAction, "<name>")`.
 
-### AI (8 actions)
+### AI & Skill Discovery (11 actions)
 
-Actions for prompt execution, agent discovery, image generation, and content summarization.
+Actions for prompt execution, agent discovery, action discovery, skill discovery, image generation, and content summarization.
 
 | Registration Name | Class | Description |
 |---|---|---|
@@ -145,10 +147,34 @@ Actions for prompt execution, agent discovery, image generation, and content sum
 | `SummarizeContentAction` | `SummarizeContentAction` | Summarize text content using AI |
 | `Find Candidate Agents` | `FindCandidateAgentsAction` | Discover AI agents suitable for a task |
 | `Find Candidate Actions` | `FindCandidateActionsAction` | Discover actions suitable for a task |
+| `Find Candidate Skills` | `FindCandidateSkillsAction` | Hybrid vector + lexical search over `MJ: AI Skills` for large skill catalogs, with agent permission and auto-activation filtering |
 | `Find Best Agent` | `FindBestAgentAction` | Select the single best agent for a task |
 | `Find Best Action` | `FindBestActionAction` | Select the single best action for a task |
+| `Find Best Skill` | `FindBestSkillAction` | Select the single best AI Skill for a task |
+| `Get Skill Details` | `GetSkillDetailsAction` | Progressive-disclosure inspector returning full `Instructions`, bundled `Actions`, bundled `SubAgents`, and portable `SKILL.md` for a skill |
 | `Load Agent Spec` | `LoadAgentSpecAction` | Load full specification for an AI agent |
 | `Generate Image` | `GenerateImageAction` | Generate images using AI models |
+
+### GitHub (14 actions)
+
+Compound, LLM-ergonomic actions for repository discovery, code search, issue/PR triage, atomic multi-file Git Data API commits, PR creation/review/merge, and GitHub Actions CI/CD diagnostics. All extend `BaseGitHubAction` and resolve credentials through `GitHubCredentialResolver` (supporting **GitHub App** short-lived repo-scoped installation tokens, **GitHub PAT**, **3LO per-user OAuth** `UserOAuth3LO:GitHub:<userId>` when `UseUserDelegatedAuth = true`, and environment variable fallback).
+
+| Registration Name | Class | Description |
+|---|---|---|
+| `GitHub: Get Repository Context` | `GitHubGetRepositoryContextAction` | Read-only preflight: default branch, recent commits, open PRs, latest workflow status, and recursive file tree |
+| `GitHub: Search Code` | `GitHubSearchCodeAction` | Search code, filenames, or symbols across a repository or organization with path/extension filters |
+| `GitHub: Read File Content` | `GitHubReadFileContentAction` | Read one or more files at a branch/tag/commit ref with optional line-range slicing (`StartLine`/`EndLine`) |
+| `GitHub: List Issues and PRs` | `GitHubListIssuesAndPRsAction` | Search and filter issues and pull requests by state, labels, author, assignee, or query string |
+| `GitHub: Get Issue or PR Details` | `GitHubGetIssueOrPRDetailsAction` | Retrieve full metadata, conversation comments, review threads, changed files, and check-run status for an issue or PR |
+| `GitHub: Create or Update Issue` | `GitHubCreateOrUpdateIssueAction` | Create a new GitHub issue or update an existing issue's title, body, state, labels, and assignees |
+| `GitHub: Add Issue or PR Comment` | `GitHubAddIssueOrPRCommentAction` | Post a Markdown comment on an issue or pull request |
+| `GitHub: Commit Files and Create PR` | `GitHubCommitFilesAndCreatePRAction` | **Compound atomic workflow**: create/reset branch from base, commit multiple file additions/modifications/deletions via Git Data API (with automatic `createBlob` fallback for files > 1MB), and open or update a Pull Request (defaults to Draft per credential policy) |
+| `GitHub: Commit Files to Branch` | `GitHubCommitFilesToBranchAction` | Atomically commit multiple file additions, modifications, or deletions to an existing non-protected branch |
+| `GitHub: Submit PR Review` | `GitHubSubmitPRReviewAction` | Submit a structured pull request review (`COMMENT`, `APPROVE`, or `REQUEST_CHANGES`) with inline file/line review comments |
+| `GitHub: Merge Pull Request` | `GitHubMergePullRequestAction` | Merge a pull request (`squash`, `merge`, or `rebase`). Enforces the **App-Token-Never-Merges** guardrail (`APP_TOKEN_MERGE_FORBIDDEN`) unless a human PAT or 3LO user token is used |
+| `GitHub: Get Workflow Runs and Logs` | `GitHubGetWorkflowRunsAndLogsAction` | List recent GitHub Actions workflow runs and extract failed job steps and error log tails for CI debugging |
+| `GitHub: Trigger Workflow Dispatch` | `GitHubTriggerWorkflowDispatchAction` | Trigger a `workflow_dispatch` event on a GitHub Actions workflow with typed inputs |
+| `GitHub: Re-run Failed Workflow` | `GitHubRerunFailedWorkflowAction` | Re-run failed jobs (or all jobs) for a GitHub Actions workflow run |
 
 ### Chief of Staff / agent governance (8 actions)
 
@@ -166,6 +192,8 @@ Actions used by the Chief of Staff agent (and other autonomous agents) to manage
 | `Manage My Email Inbox and Drafts` | `ManageMyEmailInboxAction` | Read, search and draft/reply/forward in the caller's own mailbox or dedicated utility mailbox; enforces `EmailChannelMode`; never accepts a `From` or `Mailbox` parameter |
 
 The mailbox actions run through the enterprise provider's app-level credential (Microsoft Graph or Gmail) and the gate in `BaseUserScopedCommunicationAction`: the caller's email domain must match the provider's `AllowedEmailDomains`, the provider's `EnterpriseScopeMode` must allow personal mailboxes (otherwise the action falls back to the user's `MJ: AI Bridge Agent Identities` utility inbox), and the provider's mailbox-access preflight must succeed. The per-user OAuth service described below is a separate, not-yet-wired path to the same mailboxes.
+
+The `Send` operation of `Manage My Email Inbox and Drafts` also checks its `To` address against Communications V2 endpoint status and suppressions, as a `Transactional` message: an address with a hard bounce, an invalid-address status or an erasure on record is refused with result code `COMPLIANCE_BLOCKED` before the provider is called. See the [Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md#10-v1-behavior-and-the-v1-bridge).
 
 ### Communication (3 actions)
 
@@ -202,6 +230,32 @@ Parse, transform, aggregate, and explore structured data.
 | `Data Mapper` | `DataMapperAction` | Map fields between data structures using template expressions |
 | `Explore Database Schema` | `ExploreDatabaseSchemaAction` | Retrieve entity metadata and schema information |
 | `Run Ad-hoc Query` | `RunAdhocQueryAction` | Execute ad-hoc SQL queries against entity data |
+
+### Semantic Graph & Canon (3 actions)
+
+Retrieve governed Canon/semantic graph context, discover weighted paths, and propose domain clusters.
+
+| Registration Name | Class | Description |
+|---|---|---|
+| `Get Graph Context` | `GetGraphContextAction` | Resolve concepts from a `Question` or `Seeds` within explicit `GraphName`/`GraphNames` (or every active Canon graph the caller can read when omitted, D52) and return a bounded permission-checked subgraph + prompt text; fails closed (`GRAPH_NOT_FOUND`) on unknown/inactive/blank explicit graphs and logs non-blocking gap alerts on `NO_MATCH` / `AMBIGUOUS_CONCEPT` |
+| `Find Graph Path` | `FindGraphPathAction` | Find bounded weighted paths between two concepts or entity records within explicit `GraphName`/`GraphNames` (or every active Canon graph the caller can read when omitted, D52), resolving each endpoint once across graphs and failing closed (`GRAPH_NOT_FOUND`) on unknown/inactive/blank explicit graphs |
+| `Propose Canon Domains` | `ProposeCanonDomainsAction` | Group entities into candidate business domains by community detection (`DryRun` by default) |
+
+#### Graph Scoping (`Get Graph Context`, `Find Graph Path`, `Get Entity Details`)
+
+All three Canon-aware data actions thread `GraphName` and `GraphNames` cleanly to `CanonGraphEngine` with zero cross-graph bleed and caller-readable default scope owned by `CanonGraphEngine.Instance.ResolveReadableActiveGraphs()`:
+
+- **`Get Graph Context` & `Find Graph Path`**: Accept `GraphName` (single graph) and/or `GraphNames` (array, JSON array string, or comma-separated list). When both are omitted, `CanonGraphEngine` resolves the default scope once to the active Canon graphs the caller can read (no preferred default graph per D52), and responses never name graphs the caller did not name. Any unknown, inactive, or explicitly blank graph name fails closed with `GRAPH_NOT_FOUND`. Ambiguous concept responses include each candidate's `RecordID`, `GraphName`, `GraphID`, and `Status`, instructing callers to pass the chosen candidate's `RecordID` or specify `GraphName`. When multiple active graphs are supplied to `Get Graph Context`, each matched concept seed expands strictly in its own owning graph (`GraphID` -> `Graph.Name`) before merging subgraphs.
+- **`Get Entity Details`**: Threads optional `GraphName` / `GraphNames` inputs into `CanonGraphEngine.Instance.ExplainEntity()` (searching all active Canon graphs the caller can read when omitted) so the returned `Canon` section (`DescribedConcepts`, `AlternateBaseViews`, `ReadingQueries`, `MeasuringQueries`) reflects only the readable graph(s) in scope and fails closed (empty Canon section) on unknown, inactive, or explicitly blank graph names.
+
+#### Gap Alerts (`Get Graph Context`)
+
+When `Get Graph Context` resolves to `NO_MATCH` or `AMBIGUOUS_CONCEPT`, it records a fault-isolated `MJ: Audit Logs` entry (using the seeded `Graph Context No Match` or `Graph Context Ambiguous Concept` `MJ: Audit Log Types` from `metadata/audit-log-types/.canon-gap-alert-audit-types.json`) so knowledge stewards can query unanswered or ambiguous questions via `RunView`:
+
+- **`EntityID` / `RecordID`**: References the queried `MJ: Graphs` record (`graph.ID`).
+- **`UserID`**: The calling `ContextUser.ID` (persisted via `UserCache.Instance.GetSystemUser()` when available so non-admin callers never hit audit write denials).
+- **`Details` JSON**: `{ graphName, question, resolution, candidates, userId }`.
+- **Matched (`SUCCESS`) & Fault Isolation**: Emits nothing when concepts resolve cleanly (`SUCCESS`), and logs a warning via `LogWarning` without altering or failing the action response if metadata lookup or audit persistence fails.
 
 ### File Operations (8 actions)
 
@@ -561,6 +615,17 @@ const aggResult = await engine.RunAction({
     ContextUser: currentUser
 });
 ```
+
+### Governed Collaborative Artifacts (`src/custom/artifacts/`)
+
+Unlike binary document export actions (`__CreateDocument` -> `MJ: Files` `.pdf`/`.docx`/`.xlsx`), the four governed artifact actions wrap `GovernedArtifactService` in `@memberjunction/ai-agents` to create, inspect, and live-mutate collaborative **`MJ: Artifacts`** (`Markdown Document`, `Presentation`, `Excel Spreadsheet`) with per-user ACL checks, live Yjs room hydration/commit hooks, and spoof-proof server awareness broadcasts:
+
+| Action Name | `DriverClass` | Purpose |
+|---|---|---|
+| **Create Governed Artifact** | `__CreateGovernedArtifact` | Create a permission-checked Doc, Presentation, or Spreadsheet (optional initial `Content` / `SheetNames` / `CollectionID`) and persist Version 1. |
+| **Inspect Governed Artifact** | `__InspectGovernedArtifact` | Inspect summary or execute read-only library tools (`get_outline`, `get_workbook_outline`, `read_deck`, `get_sheets`, `read_range`, `search_cells`), hydrating uncompacted edits from active Yjs rooms. |
+| **Mutate Governed Artifact** | `__MutateGovernedArtifact` | Execute single (`Tool` + `Input`) or batched (`Operations`) mutations (`upsert_live_table`, `write_cells`, `format_range`, `add_sheet`, `upsert_chart`, `insert_block_after`, `replace_block`, `add_slide`, `upsert_slide_element`) through live Yjs sync + agent presence events. |
+| **List Workspace Artifacts** | `__ListWorkspaceArtifacts` | List collaborative artifacts readable by `ContextUser` filtered by `CollectionID`, `TypeFilter`, or `Search`. |
 
 ## Action Execution Flow
 
