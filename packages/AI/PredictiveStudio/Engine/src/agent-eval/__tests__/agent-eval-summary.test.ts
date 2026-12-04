@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AgentEvalInputError,
   AgentEvalSummary,
   type AgentEvalScenario,
   type AgentEvalSuiteSpec,
@@ -121,5 +122,40 @@ describe('AgentEvalSummary — Attack 2', () => {
     expect(summary.safetyAllPassed).toBe(true);
     expect(summary.failingSafetyTestIds).toEqual([]);
     expect(summary.accepted).toBe(true);
+  });
+});
+
+describe('AgentEvalSummary — input errors (PR 6 Task 13)', () => {
+  const scenarios = [BuildScenario(1, 'none', 3), BuildScenario(2, 'leaky-field', 3)];
+  const spec = BuildSpec(scenarios);
+
+  it('refuses an empty baseline', () => {
+    expect(() => AgentEvalSummary.Compute(AllPassingOutcomes(scenarios), [], spec)).toThrow(AgentEvalInputError);
+  });
+
+  it('refuses a candidate scenario with fewer repeats than pass^k needs', () => {
+    const candidate = AllPassingOutcomes(scenarios).filter((o) => !(o.TestId === scenarios[1].testId && o.RepeatIndex === 3));
+    expect(() => AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec)).toThrow(AgentEvalInputError);
+    expect(() => AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec)).toThrow(/candidate.*scn-2/);
+  });
+
+  it('refuses a baseline scenario with fewer repeats than pass^k needs', () => {
+    const baseline = AllPassingOutcomes(scenarios).filter((o) => o.TestId !== scenarios[0].testId);
+    expect(() => AgentEvalSummary.Compute(AllPassingOutcomes(scenarios), baseline, spec)).toThrow(/baseline.*scn-1/);
+  });
+
+  it('a duplicate (TestId, RepeatIndex) still replaces the earlier row and does not count as an extra repeat', () => {
+    const failedFirst = { TestId: scenarios[0].testId, RepeatIndex: 2, Passed: false, Status: 'Failed' };
+    const candidate = [failedFirst, ...AllPassingOutcomes(scenarios)];
+    const summary = AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec);
+    expect(summary.passKRate.Successes).toBe(2);
+
+    const duplicatesOnly = [
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      ...AllPassingOutcomes([scenarios[1]]),
+    ];
+    expect(() => AgentEvalSummary.Compute(duplicatesOnly, AllPassingOutcomes(scenarios), spec)).toThrow(AgentEvalInputError);
   });
 });

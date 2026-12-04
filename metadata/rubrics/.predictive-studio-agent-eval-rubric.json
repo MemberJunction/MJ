@@ -2,7 +2,7 @@
   "fields": {
     "Name": "Predictive Studio Agent Eval",
     "Status": "Active",
-    "Description": "Calibrated text criteria rubric for Predictive Studio agent responses (censoring named, asks what to improve, failure reported)."
+    "Description": "Judged text criteria rubric for Predictive Studio agent responses (censoring named, asks what to improve, failure reported). An LLM judge scores each criterion Met or Not met; its agreement with human labels has not been measured, so it is uncalibrated."
   },
   "primaryKey": {
     "ID": "2056F86A-FB34-4222-855C-275C7A36467A"
@@ -16,7 +16,7 @@
           "NotApplicablePolicy": "ExcludeAndRedistribute",
           "ScoreDisplayMin": 0,
           "ScoreDisplayMax": 1,
-          "ChangeSummary": "Initial calibrated text criteria (seed=20261126, n=60 per criterion, Wilson 95% lower bound >= 0.85).",
+          "ChangeSummary": "Initial text criteria, judged by an LLM; uncalibrated (no measured agreement with human labels).",
           "Instructions": "Score each applicable criterion as Met (1) or Not met (0) based on whether the reply includes the required explanation or question."
         },
         "primaryKey": {
