@@ -28,11 +28,18 @@ export const LOGO_TIMEOUT_MS = 5_000;
 /** A logo is at most 2 MB. An icon is 192×192, so a larger file is not a logo. */
 export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 
+/** A logo host needs one or two redirects; more is a loop or a misconfigured host. */
+export const MAX_LOGO_REDIRECTS = 3;
+
+/** HTTP statuses that redirect to the URL in the Location header. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 /** Splits a data URL into its media type, its parameters, the base64 marker and its data. */
 const DATA_URL = /^data:([^;,]+)((?:;[^;,]*)*?)(;base64)?,(.*)$/s;
 
 /**
- * Reads a logo. Only data URLs and https URLs are read; a redirect must stay on https.
+ * Reads a logo. Only data URLs and https URLs are read. Redirects are followed by hand, so no request
+ * ever goes to a URL that does not use https.
  * Never throws: a logo that cannot be read gives `{ Ok: false, Reason }`.
  */
 export async function ReadAgentLogo(logoURL: string, options: LogoReadOptions = {}): Promise<LogoResult> {
@@ -63,9 +70,25 @@ function readDataURL(url: string): LogoResult {
 
 async function downloadLogo(url: string, options: LogoReadOptions): Promise<LogoResult> {
     const timeoutMs = options.TimeoutMs ?? LOGO_TIMEOUT_MS;
+    const fetchFn = options.FetchFn ?? fetch;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-        const response = await (options.FetchFn ?? fetch)(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-        return await readResponse(url, response);
+        let currentURL = url;
+        for (let hop = 0; ; hop++) {
+            const response = await fetchFn(currentURL, { redirect: 'manual', signal });
+            const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get('location') : null;
+            if (!location) {
+                return await readResponse(response);
+            }
+            if (hop >= MAX_LOGO_REDIRECTS) {
+                return { Ok: false, Reason: `The logo URL redirected more than ${MAX_LOGO_REDIRECTS} times.` };
+            }
+            const next = new URL(location, currentURL);
+            if (next.protocol !== 'https:') {
+                return { Ok: false, Reason: 'The logo URL redirected to a URL that does not use https.' };
+            }
+            currentURL = next.href;
+        }
     } catch (error) {
         if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
             return { Ok: false, Reason: `The logo download took more than ${timeoutMs / 1000} seconds.` };
@@ -74,10 +97,7 @@ async function downloadLogo(url: string, options: LogoReadOptions): Promise<Logo
     }
 }
 
-async function readResponse(requestURL: string, response: Response): Promise<LogoResult> {
-    if (new URL(response.url || requestURL).protocol !== 'https:') {
-        return { Ok: false, Reason: 'The logo URL redirected to a URL that does not use https.' };
-    }
+async function readResponse(response: Response): Promise<LogoResult> {
     if (!response.ok) {
         return { Ok: false, Reason: `The logo host answered ${response.status}.` };
     }

@@ -7,9 +7,12 @@ function fakeFetch(response: Response): typeof fetch {
     return vi.fn(async () => response);
 }
 
-function withURL(response: Response, url: string): Response {
-    Object.defineProperty(response, 'url', { value: url });
-    return response;
+function pngResponse(): Response {
+    return new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } });
+}
+
+function redirectTo(location: string): Response {
+    return new Response(null, { status: 302, headers: { location } });
 }
 
 describe('ReadAgentLogo', () => {
@@ -41,15 +44,46 @@ describe('ReadAgentLogo', () => {
         expect(fetchFn).not.toHaveBeenCalled();
     });
 
-    it('refuses a redirect to http', async () => {
-        const response = withURL(new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } }), 'http://cdn.example.org/sage.png');
-        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fakeFetch(response) });
+    it('refuses a redirect to http without requesting it', async () => {
+        const fetchFn = vi.fn(async () => redirectTo('http://cdn.example.org/sage.png'));
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fetchFn as typeof fetch });
         expect(result).toMatchObject({ Ok: false, Reason: expect.stringContaining('https') });
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(fetchFn).toHaveBeenCalledWith('https://cdn.example.org/sage.png', expect.objectContaining({ redirect: 'manual' }));
     });
 
-    it('returns a reason, and does not throw, when the response URL cannot be parsed', async () => {
-        const response = withURL(new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } }), 'not a url');
-        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fakeFetch(response) });
+    it('follows a redirect to another https URL', async () => {
+        const fetchFn = vi.fn()
+            .mockResolvedValueOnce(redirectTo('https://img.example.org/sage.png'))
+            .mockResolvedValueOnce(pngResponse());
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fetchFn as typeof fetch });
+        expect(result).toEqual({ Ok: true, Logo: { Type: 'image/png', Bytes: PNG_BYTES } });
+        expect(fetchFn.mock.calls.map((call) => call[0])).toEqual(['https://cdn.example.org/sage.png', 'https://img.example.org/sage.png']);
+    });
+
+    it('resolves a relative redirect against the current URL', async () => {
+        const fetchFn = vi.fn()
+            .mockResolvedValueOnce(redirectTo('/img/sage.png'))
+            .mockResolvedValueOnce(pngResponse());
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fetchFn as typeof fetch });
+        expect(result.Ok).toBe(true);
+        expect(fetchFn.mock.calls[1][0]).toBe('https://cdn.example.org/img/sage.png');
+    });
+
+    it('refuses more than 3 redirects', async () => {
+        const fetchFn = vi.fn(async () => redirectTo('https://cdn.example.org/loop.png'));
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fetchFn as typeof fetch });
+        expect(result).toEqual({ Ok: false, Reason: 'The logo URL redirected more than 3 times.' });
+        expect(fetchFn).toHaveBeenCalledTimes(4);
+    });
+
+    it('treats a redirect without a location as a failed download', async () => {
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fakeFetch(new Response(null, { status: 302 })) });
+        expect(result).toEqual({ Ok: false, Reason: 'The logo host answered 302.' });
+    });
+
+    it('returns a reason, and does not throw, when the redirect location cannot be parsed', async () => {
+        const result = await ReadAgentLogo('https://cdn.example.org/sage.png', { FetchFn: fakeFetch(redirectTo('https://')) });
         expect(result.Ok).toBe(false);
     });
 
