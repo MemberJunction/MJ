@@ -190,8 +190,10 @@ npm run start:api
 Watch the logs for:
 ```
 Server extension 'SlackMessagingExtension' initialized: Slack extension loaded (HTTP mode) for agent Sage
-  Routes: POST /webhook/slack, POST /webhook/slack/interact, POST /webhook/slack/slash
+  Routes: POST /webhook/slack, POST /webhook/slack/interact, POST /webhook/slack/slash, GET /webhook/slack/agent-icons/:agentID.png
 ```
+
+**Agent icons.** In HTTP mode, the Slack extension serves agent icons at `GET {RootPath}/agent-icons/<agent id>.png?v=<key>`, for example `/webhook/slack/agent-icons/<agent id>.png?v=<key>`. Slack downloads these images with no login, so the route needs no MJ login. It uses the same per-IP rate limit as the other Slack routes, and it serves icons only for active agents (other IDs get 404). `v` changes when the agent's logo, icon class or the accent color changes. The adapter sends this URL as the message `icon_url` (with the `chat:write.customize` scope) only when the server `publicUrl` (`MJAPI_PUBLIC_URL`) starts with `https://`. Otherwise it sends the agent's `LogoURL` when that is an `https://` URL, else Slack shows the default bot icon. Socket Mode has no icon route.
 
 ### Step 9: Test It
 

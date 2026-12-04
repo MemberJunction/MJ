@@ -357,6 +357,7 @@ The main bot uses the MJ icons, unless the CLI flags are given.
   - An active agent gets its 192×192 color icon, with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`. If the icon cannot be made, the route returns the MJ color icon.
   - An unknown or inactive agent gets 404.
   - `v` is the cache key, so a changed icon gets a new URL. Slack keeps images by URL. The key needs no drawing.
+  - An icon from a lower source than the agent asks for (for example, the logo could not be read) gets `Cache-Control: public, max-age=300`, the time the server keeps a degraded icon. A logo outage during Slack's first fetch can still stay in Slack's own image cache.
 - The Slack adapter sends this URL as `icon_url` (with `chat:write.customize`) when MJAPI's public URL from the server extension context starts with `https://`. Otherwise it keeps the old rule: the agent's `LogoURL` when it is an `https://` URL.
 - Anyone who has an agent ID can get that agent's icon. Agent IDs are random UUIDs, and icons are not secret.
 
@@ -374,7 +375,7 @@ The main bot uses the MJ icons, unless the CLI flags are given.
 | `BuildAppPackage` without publisher details | An error that names the missing fields |
 | `CheckLogin` fails | Microsoft's error text, for example `AADSTS7000215` |
 | The caller has no permission | The operation refuses it |
-| An agent icon cannot be made (bad URL, download limit, unknown file type, unknown icon name) | A warning with the agent name and the reason. The MJ icons are used. The package build does not fail |
+| An agent icon cannot be made (bad URL, download limit, unknown file type, unknown icon name) | A warning with the agent name and the reason. The next source in the icon rule is used (logo, then Font Awesome icon, then MJ icons). The package build does not fail |
 | `@resvg/resvg-js` cannot load | One warning. All bots use the MJ icons. MJAPI runs |
 | Slack icon route for an unknown or inactive agent | 404 |
 | `GetIcon` for an unknown agent | "The agent was not found." |

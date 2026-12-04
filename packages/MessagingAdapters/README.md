@@ -49,6 +49,8 @@ module.exports = {
 };
 ```
 
+In HTTP mode the Slack extension also serves agent icons at `GET {RootPath}/agent-icons/<agent id>.png?v=<key>` (no login, rate limited, active agents only). Slack gets these icons only when the server `publicUrl` uses `https://`. See [SETUP_GUIDE.md](SETUP_GUIDE.md#step-8-start-mjapi).
+
 ### Teams (minimal config)
 
 ```javascript
@@ -117,6 +119,7 @@ LoadMessagingAdapters();
     │ POST /webhook/slack │ │ POST /webhook/   │ │                 │
     │ POST .../interact   │ │      teams       │ │                 │
     │ POST .../slash      │ │                  │ │                 │
+    │ GET .../agent-icons │ │                  │ │                 │
     └─────────┬──────────┘ └──────┬──────────┘ └─────────────────┘
               │                    │
     ┌─────────▼──────────┐ ┌──────▼──────────┐
