@@ -743,7 +743,7 @@ function extractGeneratedBaseViewSelectBody(
         return undefined;
     }
     return body
-        .replace(/\$\{flyway:defaultSchema\}/g, entity.SchemaName)
+        .replace(/\$\{flyway:defaultSchema\}/g, () => entity.SchemaName)
         .replace(/;\s*$/, '')
         .trim();
 }

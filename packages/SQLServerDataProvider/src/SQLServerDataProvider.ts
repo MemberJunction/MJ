@@ -1054,7 +1054,7 @@ export class SQLServerDataProvider
         const rows = (await this.ExecuteSQL(
           sql,
           undefined,
-          { description: 'RLS live catalog introspection', ignoreLogging: true },
+          MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
           this.CurrentUser
         )) as T[] | undefined;
         return rows ?? [];

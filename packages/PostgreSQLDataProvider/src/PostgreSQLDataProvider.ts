@@ -320,7 +320,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 const rows = await this.ExecuteSQL<T>(
                     sql,
                     undefined,
-                    { description: 'RLS live catalog introspection', ignoreLogging: true },
+                    MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
                     this.CurrentUser
                 );
                 return rows ?? [];
