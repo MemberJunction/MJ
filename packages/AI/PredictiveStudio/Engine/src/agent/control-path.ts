@@ -417,40 +417,85 @@ export class AgentControlPath {
     }
   }
 
-  /** The plan as the person reads it on the card: deterministic Markdown rendered from the payload. */
+  /** The plan as the person reads it on the card: deterministic Markdown rendered from every hashed slice of the payload. */
   public static RenderPlan(payload: ModelingPlanSpec): string {
     const t = payload.TargetDefinition;
+    const sources = payload.CandidateSources || [];
+    const leakage = payload.LeakageNotes || [];
+    const experiments = [...(payload.ProposedExperiments || [])].sort((a, b) => a.Priority - b.Priority);
     const lines = [
       `## ${payload.Name || `${t.TargetVariable} prediction`}`,
       '',
       `**Goal:** ${payload.Goal}`,
-      `**Predict:** \`${t.TargetVariable}\` on ${t.EntityName} (${t.ProblemType}; success metric ${t.SuccessMetric})`,
+      ...AgentControlPath.renderTarget(t),
+      '',
+      '**Candidate sources:**',
+      ...(sources.length > 0 ? sources.map((s) => `- ${s.Kind}: \`${s.Ref}\` — ${s.Why}`) : ['- (none)']),
       '',
       '**Features:**',
       ...payload.CandidateFeatures.map((f) => `- \`${f.Name}\` (${f.Kind}, from ${f.SourceRef}): ${f.Why}`),
+      '',
+      '**Leakage notes:**',
+      ...(leakage.length > 0 ? leakage.map((n) => `- [${n.Action}] \`${n.Field}\`: ${n.Risk}`) : ['- (none)']),
     ];
-    const excluded = payload.LeakageNotes.filter((n) => n.Action === 'exclude');
-    if (excluded.length > 0) lines.push('', '**Excluded (leakage risk):**', ...excluded.map((n) => `- \`${n.Field}\`: ${n.Risk}`));
     if (payload.UnitDraft) lines.push('', ...AgentControlPath.renderUnit(payload.UnitDraft));
-    lines.push('', '**Experiments:**', ...[...payload.ProposedExperiments].sort((a, b) => a.Priority - b.Priority).map((e) => `- ${e.Label}: ${e.AlgorithmName} on ${e.FeatureSet.length} feature(s) — ${e.Rationale}`));
-    lines.push('', 'Approve to build this plan; reject (with a note) and I will revise it.');
+    if (payload.ProtocolDraft) lines.push('', '**Evaluation protocol:**', ...AgentControlPath.renderRecordEntries(payload.ProtocolDraft));
+    lines.push(
+      '', '**Experiments:**', ...experiments.map((e) => AgentControlPath.renderExperiment(e)),
+      '', '**Validation strategy:**', ...AgentControlPath.renderRecordEntries(payload.ValidationStrategy),
+      '', '**Proposed budget:**', ...AgentControlPath.renderRecordEntries(payload.ProposedBudget),
+      '', 'Approve to build this plan; reject (with a note) and I will revise it.',
+    );
     return lines.join('\n');
   }
 
-  /** The plan card's Prediction Unit section: the rows, the decision date, the outcome window and the censoring rule. */
+  /** Renders every defined field of `TargetDefinition` (core fields first, then proposals and any additional hashed keys). */
+  private static renderTarget(t: ModelingPlanSpec['TargetDefinition']): string[] {
+    const core = new Set(['EntityName', 'TargetVariable', 'ProblemType', 'SuccessMetric']);
+    const lines = [`**Target:** \`${t.TargetVariable}\` on ${t.EntityName} (${t.ProblemType}; success metric ${t.SuccessMetric})`];
+    const extras = Object.entries(t).filter(([k, v]) => !core.has(k) && v !== undefined).sort(([a], [b]) => a.localeCompare(b));
+    for (const [key, value] of extras) lines.push(`- ${key}: ${AgentControlPath.formatPlanValue(value)}`);
+    return lines;
+  }
+
+  /** Renders one proposed experiment with its priority, algorithm, full feature set, hyperparameters, and rationale. */
+  private static renderExperiment(e: ModelingPlanSpec['ProposedExperiments'][number]): string {
+    const features = e.FeatureSet.length > 0 ? e.FeatureSet.join(', ') : '(none)';
+    const hyper = e.Hyperparameters && Object.keys(e.Hyperparameters).length > 0 ? ` (${Canonicalize(e.Hyperparameters)})` : '';
+    return `- [Priority ${e.Priority}] ${e.Label}: ${e.AlgorithmName} on [${features}]${hyper} — ${e.Rationale}`;
+  }
+
+  /** Renders every defined entry of a plain object slice deterministically (sorted keys), or `- (none)` when empty. */
+  private static renderRecordEntries(record: object): string[] {
+    const entries = Object.entries(record).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b));
+    return entries.length > 0 ? entries.map(([k, v]) => `- ${k}: ${AgentControlPath.formatPlanValue(v)}`) : ['- (none)'];
+  }
+
+  /** Deterministic text representation of any hashed plan field value. */
+  private static formatPlanValue(value: unknown): string {
+    if (value === null) return 'null';
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
+    return Canonicalize(value);
+  }
+
+  /** The plan card's Prediction Unit section: summary lines plus every remaining hashed `UnitDraft` field. */
   private static renderUnit(u: NonNullable<ModelingPlanSpec['UnitDraft']>): string[] {
     const rows = u.UnitRows;
     const decision = rows.kind === 'grain'
       ? rows.decisionDate.kind === 'fixed' ? `fixed on ${rows.decisionDate.date}${rows.decisionDate.advance ? ' (advances each run)' : ''}`
         : rows.decisionDate.kind === 'column' ? `\`${rows.decisionDate.column}\`` : `\`${rows.decisionDate.column}\` + ${rows.decisionDate.offsetDays} days`
-      : `each \`${rows.periodDate}\` period of ${rows.childEntity}`;
+      : `each \`${rows.periodDate}\` period of ${rows.childEntity} (fk \`${rows.foreignKey}\`)`;
     const cutoff = u.Censoring.cutoff;
     const cutoffText = cutoff.kind === 'now' ? 'today' : cutoff.kind === 'fixed' ? cutoff.at : `the latest ${cutoff.entity}.${cutoff.field}`;
     return [
       '**Prediction unit:**',
-      `- One row per ${rows.grainEntity} record; decision date ${decision}`,
-      `- Outcome: ${u.LabelWindowDays} day(s) after a ${u.LabelGapDays}-day gap; task ${u.TaskType.kind}`,
+      `- Name: ${u.Name}${u.Description ? ` — ${u.Description}` : ''}`,
+      `- One row per ${rows.grainEntity} record; decision date ${decision}${rows.filter.length > 0 ? `; filter ${Canonicalize(rows.filter)}` : ''}`,
+      `- Outcome: ${u.LabelWindowDays} day(s) after a ${u.LabelGapDays}-day gap; label ${Canonicalize(u.LabelRule)}; task ${Canonicalize(u.TaskType)}`,
       `- **Censoring rule:** ${u.Censoring.rule} — rows whose outcome window has not closed by ${cutoffText} are left out`,
+      `- History policy: ${u.ChangeHistoryPolicy.onUncoveredRow}, external ${u.ChangeHistoryPolicy.externalSourceRows}; group key ${u.GroupKey ?? 'none'}`,
+      ...(u.TemporalSpec ? [`- Temporal spec: ${Canonicalize(u.TemporalSpec)}`] : []),
+      `- Decision spec: ${Canonicalize(u.DecisionSpec)}; incumbent: ${Canonicalize(u.IncumbentHeuristic)}`,
     ];
   }
 

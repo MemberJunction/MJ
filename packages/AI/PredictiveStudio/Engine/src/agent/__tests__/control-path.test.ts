@@ -233,4 +233,157 @@ describe('AgentControlPath.RenderPlan', () => {
     expect(AgentControlPath.IsPlanComplete({ ...PLAN, ProposedExperiments: [] })).toBe(false);
     expect(AgentControlPath.IsPlanComplete({ ...PLAN, TargetDefinition: { ...PLAN.TargetDefinition, TargetVariable: '' } })).toBe(false);
   });
+
+  it('F-014: renders every PLAN_CONTENT_KEYS slice and changes whenever any hashed field changes', () => {
+    const targetWithExtras: ModelingPlanSpec['TargetDefinition'] & { PositiveClass: string; Filter: { Status: string } } = {
+      EntityName: 'PS Truth C1 People',
+      TargetVariable: 'Renewed',
+      ProblemType: 'classification',
+      SuccessMetric: 'AUC',
+      AsOfStrategy: { Mode: 'column', Column: 'DecisionDate', OffsetDays: 7 },
+      PositiveClass: 'Yes',
+      Filter: { Status: 'Active' },
+      Unit: {
+        GrainEntity: 'PS Truth C1 People',
+        LabelColumn: 'Renewed',
+        DecisionDateColumn: 'DecisionDate',
+        DecisionDateOffsetDays: 1,
+        LabelWindowDays: 90,
+        LabelGapDays: 7,
+        Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'corpus-end', entity: 'PS Truth C1 Events', field: 'EventDate' } },
+        GroupKey: 'HouseholdID',
+        Filter: [{ field: 'Region', op: 'eq', values: ['North'] }],
+        TaskType: { kind: 'binary', classOrder: ['No', 'Yes'], adverseIndex: 1 },
+        DecisionSpec: { action: 'Outreach call', actorRole: 'Advisor', capacityPerPeriod: 50, period: 'month' },
+      },
+      Protocol: { seed: 42, primaryScore: { family: 'binary', metric: 'log-loss' } },
+    };
+    const unitDraft: NonNullable<ModelingPlanSpec['UnitDraft']> = {
+      Name: 'Member renewal unit',
+      Description: 'Annual member renewal window',
+      UnitRows: {
+        kind: 'grain',
+        grainEntity: 'PS Truth C1 People',
+        decisionDate: { kind: 'column-offset', column: 'DecisionDate', offsetDays: 1 },
+        filter: [{ field: 'Region', op: 'eq', values: ['North'] }],
+      },
+      LabelRule: { kind: 'column', column: 'Renewed' },
+      LabelWindowDays: 90,
+      LabelGapDays: 7,
+      TaskType: { kind: 'binary', classOrder: ['No', 'Yes'], adverseIndex: 1 },
+      Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'corpus-end', entity: 'PS Truth C1 Events', field: 'EventDate' } },
+      ChangeHistoryPolicy: { onUncoveredRow: 'exclude-and-count', externalSourceRows: 'as-of-detection-time' },
+      GroupKey: 'HouseholdID',
+      TemporalSpec: { timeColumn: 'MonthIndex', horizonPeriods: 2, lags: [1, 2], rollingWindows: [{ endLag: 2, periods: 3, aggregate: 'mean' }], period: 'month', seasonality: 12 },
+      DecisionSpec: { action: 'Outreach call', actorRole: 'Advisor', capacityPerPeriod: 50, period: 'month' },
+      IncumbentHeuristic: { kind: 'rule', name: 'TenuredRule', scoreExpression: 'Tenure > 3' },
+    };
+    const protocolDraft: NonNullable<ModelingPlanSpec['ProtocolDraft']> = {
+      name: 'Renewal protocol draft',
+      seed: 42,
+      primaryScore: { family: 'binary', metric: 'log-loss' },
+      secondaryMetrics: ['auc', 'f1'],
+      calibration: { kind: 'platt', fitOn: 'disjoint-calibration-fold' },
+      resampling: { kind: 'in-fold', method: 'class-weight' },
+      slices: { outOfTime: true, subgroups: ['Region'] },
+      predictionIntervals: null,
+      residualDiagnostics: null,
+      retrainTriggers: [{ kind: 'calibration-drift', slopeOutside: [0.8, 1.2], consecutivePeriods: 2 }],
+    };
+    const fullPlan: ModelingPlanSpec = {
+      Name: 'Renewal Propensity',
+      Goal: 'Predict annual renewal',
+      TargetDefinition: targetWithExtras,
+      CandidateSources: [
+        { Kind: 'Entity', Ref: 'PS Truth C1 People', Why: 'grain' },
+        { Kind: 'FeaturePipeline', Ref: 'EngagementScore', Why: 'derived score' },
+      ],
+      CandidateFeatures: [
+        { Name: 'Tenure', SourceRef: 'PS Truth C1 People', Kind: 'numeric', Why: 'tenure signal' },
+        { Name: 'Tier', SourceRef: 'PS Truth C1 People', Kind: 'categorical', Why: 'tier signal' },
+      ],
+      LeakageNotes: [
+        { Field: 'CancelDate', Risk: 'post-outcome timestamp', Action: 'exclude' },
+        { Field: 'JoinYear', Risk: 'cohort proxy', Action: 'allow' },
+      ],
+      ProposedExperiments: [
+        {
+          Label: 'lr-baseline',
+          AlgorithmName: 'logistic_regression',
+          FeatureSet: ['Tenure', 'Tier'],
+          Hyperparameters: { C: 0.5, penalty: 'l2' },
+          Rationale: 'interpretable baseline',
+          Priority: 1,
+        },
+      ],
+      ValidationStrategy: {
+        Strategy: 'holdout',
+        TestSize: 0.25,
+        K: 5,
+        LockedHoldoutFraction: 0.2,
+        TimeIndexColumn: 'MonthIndex',
+        MajorityBaselineRule: 'enforce',
+      },
+      ProposedBudget: { MaxComputeCost: 5.5, MaxRuns: 12, MaxWallclockMinutes: 30 },
+      UnitDraft: unitDraft,
+      ProtocolDraft: protocolDraft,
+    };
+
+    const rendered = AgentControlPath.RenderPlan(fullPlan);
+    for (const heading of [
+      '**Goal:**',
+      '**Target:**',
+      '**Candidate sources:**',
+      '**Features:**',
+      '**Leakage notes:**',
+      '**Prediction unit:**',
+      '**Evaluation protocol:**',
+      '**Experiments:**',
+      '**Validation strategy:**',
+      '**Proposed budget:**',
+    ]) {
+      expect(rendered).toContain(heading);
+    }
+    for (const value of [
+      'Predict annual renewal',
+      'PositiveClass', 'Yes',
+      'DecisionDate',
+      'EngagementScore',
+      'Tenure', 'Tier',
+      'CancelDate', 'exclude',
+      'JoinYear', 'allow',
+      'lr-baseline', 'logistic_regression', '0.5', 'l2',
+      'MonthIndex', 'enforce',
+      '5.5', '12', '30',
+      'Member renewal unit', 'TenuredRule', 'HouseholdID', 'exclude-and-count',
+      'Renewal protocol draft', 'platt', 'class-weight', 'calibration-drift',
+    ]) {
+      expect(rendered).toContain(value);
+    }
+
+    const mutations: Array<[string, ModelingPlanSpec]> = [
+      ['Goal', { ...fullPlan, Goal: 'Predict churn' }],
+      ['TargetDefinition.TargetVariable', { ...fullPlan, TargetDefinition: { ...targetWithExtras, TargetVariable: 'Churned' } }],
+      ['TargetDefinition.PositiveClass', { ...fullPlan, TargetDefinition: { ...targetWithExtras, PositiveClass: 'True' } }],
+      ['TargetDefinition.Filter', { ...fullPlan, TargetDefinition: { ...targetWithExtras, Filter: { Status: 'Inactive' } } }],
+      ['TargetDefinition.AsOfStrategy', { ...fullPlan, TargetDefinition: { ...targetWithExtras, AsOfStrategy: { Mode: 'offset', OffsetDays: 14 } } }],
+      ['TargetDefinition.Unit', { ...fullPlan, TargetDefinition: { ...targetWithExtras, Unit: { ...targetWithExtras.Unit, LabelWindowDays: 180 } } }],
+      ['TargetDefinition.Protocol', { ...fullPlan, TargetDefinition: { ...targetWithExtras, Protocol: { seed: 99 } } }],
+      ['CandidateSources', { ...fullPlan, CandidateSources: [{ Kind: 'Query', Ref: 'OtherQuery', Why: 'alt' }] }],
+      ['CandidateFeatures', { ...fullPlan, CandidateFeatures: [{ Name: 'Age', SourceRef: 'PS Truth C1 People', Kind: 'numeric', Why: 'alt' }] }],
+      ['LeakageNotes.allow', { ...fullPlan, LeakageNotes: [{ Field: 'CancelDate', Risk: 'post-outcome timestamp', Action: 'exclude' }, { Field: 'JoinYear', Risk: 'updated risk', Action: 'allow' }] }],
+      ['ProposedExperiments.FeatureSet', { ...fullPlan, ProposedExperiments: [{ ...fullPlan.ProposedExperiments[0], FeatureSet: ['Tenure'] }] }],
+      ['ProposedExperiments.Hyperparameters', { ...fullPlan, ProposedExperiments: [{ ...fullPlan.ProposedExperiments[0], Hyperparameters: { C: 1.0, penalty: 'l2' } }] }],
+      ['ValidationStrategy', { ...fullPlan, ValidationStrategy: { ...fullPlan.ValidationStrategy, TestSize: 0.3 } }],
+      ['ProposedBudget', { ...fullPlan, ProposedBudget: { ...fullPlan.ProposedBudget, MaxRuns: 20 } }],
+      ['UnitDraft.IncumbentHeuristic', { ...fullPlan, UnitDraft: { ...unitDraft, IncumbentHeuristic: { kind: 'none' } } }],
+      ['UnitDraft.GroupKey', { ...fullPlan, UnitDraft: { ...unitDraft, GroupKey: 'AccountID' } }],
+      ['ProtocolDraft.seed', { ...fullPlan, ProtocolDraft: { ...protocolDraft, seed: 99 } }],
+      ['ProtocolDraft.resampling', { ...fullPlan, ProtocolDraft: { ...protocolDraft, resampling: { kind: 'none' } } }],
+    ];
+    for (const [label, mutated] of mutations) {
+      expect(AgentControlPath.PlanHash(mutated), `${label} hash must differ`).not.toBe(AgentControlPath.PlanHash(fullPlan));
+      expect(AgentControlPath.RenderPlan(mutated), `${label} render must differ`).not.toBe(rendered);
+    }
+  });
 });
