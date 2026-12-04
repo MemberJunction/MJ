@@ -8,6 +8,7 @@ import { TransactionItem } from "./transactionGroup";
 import { CompositeKey } from "./compositeKey";
 import { EntityTransactionScope } from "./entityTransactionScope";
 import { LogError } from "./logging";
+import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { ScanSQLForScreening, SQLExpressionValidator, uuidv4 } from "@memberjunction/global";
@@ -1815,7 +1816,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         } catch (e) {
             this.OnResumeRefresh();
             entityResult.EndedAt = new Date();
-            entityResult.Message = (e as Error).message;
+            // A constraint error can echo column values, including the stored value of a column
+            // this user may not read (a unique index spanning it). The caller gets the message
+            // without them; the server log keeps the original.
+            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
             LogError(e);
             throw e;
         }
@@ -1948,7 +1952,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
         } catch (e) {
             LogError(e);
-            entityResult.Message = (e as Error).message;
+            // A delete's SQL writes the full record to the audit trail, and a constraint error can
+            // echo stored values, so the caller gets the same redaction as a failed save.
+            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
             entityResult.Success = false;
             entityResult.EndedAt = new Date();
             return false;
