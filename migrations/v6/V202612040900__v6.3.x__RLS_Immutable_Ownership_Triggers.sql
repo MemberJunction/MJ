@@ -44,12 +44,13 @@ BEGIN
 
     -- On field-anchored conversations, non-owners may only update resolution/status columns.
     DECLARE @callerUserId NVARCHAR(4000) = LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N''));
+    DECLARE @rlsPolicyCount INT = (SELECT COUNT(*) FROM sys.security_policies WHERE name = N'sp_rls_conversation' AND is_enabled = 1);
     IF EXISTS (
         SELECT 1
         FROM inserted i
         INNER JOIN deleted d ON i.[ID] = d.[ID]
         WHERE d.[AnchorType] = N'Field'
-          AND (@callerUserId <> N'' OR EXISTS (SELECT 1 FROM sys.security_policies WHERE name = N'sp_rls_conversation' AND is_enabled = 1))
+          AND (@callerUserId <> N'' OR @rlsPolicyCount > 0)
           AND LOWER(CONVERT(NVARCHAR(36), d.[UserID])) <> @callerUserId
           AND (
               (i.[Name] <> d.[Name] OR (i.[Name] IS NULL AND d.[Name] IS NOT NULL) OR (i.[Name] IS NOT NULL AND d.[Name] IS NULL))
