@@ -52,7 +52,7 @@ import {
     GetMachineName,
     GetMachineIdentifier
 } from '../utils/execution-context';
-import { VariableResolver, VariableResolutionError, RedactSecretVariables } from '../utils/variable-resolver';
+import { VariableResolver, VariableResolutionError, RedactSecretVariables, RedactResolvedVariables } from '../utils/variable-resolver';
 import { MeanExecutedScore } from '../utils/result-formatter';
 import { AssignTestsToShard, EstimateTestWeightSeconds, FilterTestsByTransport } from '../utils/suite-sharding';
 
@@ -1206,10 +1206,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 options                      // Runtime options with variables
             );
 
-            // Log resolved variables if any
+            // Log resolved variables if any (with secret keys redacted)
             if (resolvedVariables && Object.keys(resolvedVariables.values).length > 0) {
                 this.log(
-                    `Resolved variables: ${JSON.stringify(resolvedVariables.values)}`,
+                    `Resolved variables: ${JSON.stringify(RedactSecretVariables(resolvedVariables.values))}`,
                     options.verbose
                 );
             }
@@ -1339,12 +1339,14 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
         });
 
+        // Redact secret-shaped variable keys before persisting to DB or returning in TestRunResult/JSON reports
+        const redactedResolvedVariables = resolvedVariables
+            ? RedactResolvedVariables(resolvedVariables)
+            : undefined;
+
         // Store resolved variables on TestRun for reproducibility (with secret keys redacted)
-        if (resolvedVariables && Object.keys(resolvedVariables.values).length > 0) {
-            testRun.ResolvedVariables = JSON.stringify({
-                ...resolvedVariables,
-                values: RedactSecretVariables(resolvedVariables.values),
-            });
+        if (redactedResolvedVariables && Object.keys(redactedResolvedVariables.values).length > 0) {
+            testRun.ResolvedVariables = JSON.stringify(redactedResolvedVariables);
         }
 
         // Update TestRun entity with results and logs
@@ -1370,7 +1372,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             startedAt: testRun.StartedAt!,
             completedAt: testRun.CompletedAt!,
             errorMessage: driverResult.errorMessage,
-            resolvedVariables
+            resolvedVariables: redactedResolvedVariables
         };
 
         // Tiering telemetry, when the driver reports it. Without this the fields

@@ -541,8 +541,9 @@ const SECRET_VARIABLE_NAME_RE = /password|passwd|secret|token|apikey|api_key|cre
 /**
  * Return a shallow copy of `values` with secret-shaped keys (e.g. `authPassword`,
  * `apiKey`, `accessToken`) replaced with `'[REDACTED]'` for safe persistence in
- * `TestRun.ResolvedVariables` and `TestSuiteRun.ResolvedVariables`. The original
- * in-memory map passed to test drivers is never mutated.
+ * `TestRun.ResolvedVariables`, `TestSuiteRun.ResolvedVariables`, console logs,
+ * and JSON result reports. The original in-memory map passed to test drivers is
+ * never mutated.
  */
 export function RedactSecretVariables<T extends Record<string, unknown>>(values: T): Record<string, unknown> {
   const sanitized: Record<string, unknown> = {};
@@ -550,4 +551,19 @@ export function RedactSecretVariables<T extends Record<string, unknown>>(values:
     sanitized[key] = SECRET_VARIABLE_NAME_RE.test(key) ? '[REDACTED]' : value;
   }
   return sanitized;
+}
+
+/**
+ * Return a shallow copy of a `ResolvedTestVariables` payload with secret-shaped
+ * keys in `values` replaced with `'[REDACTED]'`. Does not mutate the input.
+ */
+export function RedactResolvedVariables(resolved: ResolvedTestVariables): ResolvedTestVariables {
+  const values: Record<string, TestVariableValue> = {};
+  for (const [key, value] of Object.entries(resolved.values)) {
+    values[key] = SECRET_VARIABLE_NAME_RE.test(key) ? '[REDACTED]' : value;
+  }
+  return {
+    ...resolved,
+    values,
+  };
 }

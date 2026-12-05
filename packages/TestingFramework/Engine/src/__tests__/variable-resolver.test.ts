@@ -2,7 +2,7 @@
  * Unit tests for VariableResolver
  */
 
-import { VariableResolver, VariableResolutionError, RedactSecretVariables } from '../utils/variable-resolver';
+import { VariableResolver, VariableResolutionError, RedactSecretVariables, RedactResolvedVariables } from '../utils/variable-resolver';
 import {
   TestTypeVariablesSchema,
   TestVariablesConfig,
@@ -596,6 +596,35 @@ describe('VariableResolver', () => {
       expect(typeof result['num']).toBe('number');
       expect(result['bool']).toBe(true);
       expect(typeof result['bool']).toBe('boolean');
+    });
+  });
+
+  describe('RedactResolvedVariables', () => {
+    it('redacts secret keys while preserving sources and leaving input unmutated', () => {
+      const original = {
+        values: {
+          baseUrl: 'http://localhost:4201',
+          authPassword: 'secret-password',
+          probeApiSecret: 'secret-value',
+          accessToken: 'tok-123',
+        },
+        sources: {
+          baseUrl: 'run' as const,
+          authPassword: 'run' as const,
+          probeApiSecret: 'run' as const,
+          accessToken: 'suite' as const,
+        },
+      };
+
+      const redacted = RedactResolvedVariables(original);
+      expect(redacted.values).toEqual({
+        baseUrl: 'http://localhost:4201',
+        authPassword: '[REDACTED]',
+        probeApiSecret: '[REDACTED]',
+        accessToken: '[REDACTED]',
+      });
+      expect(redacted.sources).toEqual(original.sources);
+      expect(original.values.authPassword).toBe('secret-password');
     });
   });
 });
