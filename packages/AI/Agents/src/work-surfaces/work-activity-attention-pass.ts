@@ -16,6 +16,7 @@ import {
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 import { WrapUntrustedExternalData } from '../client-tool-results';
@@ -24,7 +25,35 @@ import {
     ResolveWorkSurfaceDriver,
     type WorkSurfaceSyncOptions,
 } from './base-work-surface-source';
-import { FormatUtcDateKey } from './work-surface-types';
+import {
+    DEFAULT_DEDUP_WINDOW_HOURS,
+    DEFAULT_PROACTIVE_DELEGATION_POLICY,
+    ExtractResearchOpportunities,
+    ResolveEffectiveProactiveDelegationPolicy,
+    type ProactiveDelegationPolicy,
+    type ProactiveOpportunityInput,
+    type UserPolicyCeilingSnapshot,
+} from './proactive-delegation-policy';
+import {
+    DefaultProactiveHomeThreadDelivery,
+    ExecuteOrProposeDelegation,
+    WithUserProactiveDelegationLock,
+    type IProactiveHomeThreadDelivery,
+} from './proactive-delegation-service';
+import type { IProactiveSubAgentRunner } from './proactive-sub-agent-runner';
+import {
+    DefaultWorkActivityDelegationStore,
+    type IProactiveDelegationStateStore,
+} from './proactive-delegation-store';
+import {
+    AnalyzeStrategicDivergence,
+    ComputeStrategicDivergenceFingerprint,
+    FormatStrategicDivergenceMessage,
+    type StrategicDivergenceInput,
+} from './strategic-divergence-analyzer';
+import { FormatUtcDateKey, SanitizeObservedTextForHomeThread } from './work-surface-types';
+
+export { SanitizeObservedTextForHomeThread } from './work-surface-types';
 
 /** Default maximum distinct users processed in a single scheduled attention pass run. */
 export const DEFAULT_ATTENTION_PASS_MAX_USERS = 50;
@@ -78,6 +107,32 @@ export interface IWorkActivityHomeThreadPoster {
     }): Promise<string | null>;
 }
 
+/** Optional proactive research delegation & strategic alignment monitoring hooks for {@link RunWorkActivityAttentionPass}. */
+export interface WorkActivityProactiveDelegationOptions {
+    /** Resolves the per-user {@link ProactiveDelegationPolicy}; always normalized and intersected with the user's `MJ: AI Agent User Policies` ceiling. */
+    PolicyResolver?: (
+        ownerUser: UserInfo
+    ) => Promise<Partial<ProactiveDelegationPolicy>> | Partial<ProactiveDelegationPolicy>;
+    /** Optional resolver for the user's active `MJ: AI Agent User Policies` ceiling snapshot (defaults to `AgentUserPolicyEngine`). */
+    UserPolicyCeilingResolver?: (
+        ownerUser: UserInfo,
+        agentId: string
+    ) => Promise<UserPolicyCeilingSnapshot | null> | UserPolicyCeilingSnapshot | null;
+    /** Injectable store tracking per-user daily spend, run counts, and deduplication fingerprints. */
+    StateStore?: IProactiveDelegationStateStore;
+    /** Injectable read-only sub-agent runner for `AutoWithinBounds` dispatches. */
+    SubAgentRunner?: IProactiveSubAgentRunner;
+    /** Injectable Home Thread delivery adapter for proposals, executive briefs, and strategic divergence alerts. */
+    HomeThreadDelivery?: IProactiveHomeThreadDelivery;
+    /** Optional provider returning a user's Strategic Plan priorities and recent signals for divergence analysis. */
+    StrategicDivergenceInputProvider?: (
+        ownerUser: UserInfo,
+        now: Date
+    ) => Promise<StrategicDivergenceInput | null> | StrategicDivergenceInput | null;
+    /** Maximum research opportunities evaluated per user per attention pass (default `5`). */
+    MaxOpportunitiesPerUser?: number;
+}
+
 /** Options controlling {@link RunWorkActivityAttentionPass}. */
 export interface WorkActivityAttentionPassOptions {
     MaxUsersPerRun?: number;
@@ -89,6 +144,7 @@ export interface WorkActivityAttentionPassOptions {
     SyncOptions?: Omit<WorkSurfaceSyncOptions, 'MaxItems' | 'Now' | 'Provider'>;
     Evaluator?: IWorkActivityAttentionEvaluator;
     HomeThreadPoster?: IWorkActivityHomeThreadPoster;
+    ProactiveDelegation?: WorkActivityProactiveDelegationOptions;
 }
 
 /** Summary returned by {@link RunWorkActivityAttentionPass}. */
@@ -98,53 +154,10 @@ export interface WorkActivityAttentionPassResult {
     ActivitiesEvaluated: number;
     ActivitiesSurfaced: number;
     ActivitiesSkippedCap: number;
+    ProactiveDelegationsDispatched: number;
+    ProactiveDelegationsProposed: number;
+    StrategicDivergenceAlertsPosted: number;
     Failures: string[];
-}
-
-/**
- * Linear-time `O(n)` scanner stripping markdown `[label](url)` and `![alt](url)` constructs
- * down to their plain label text without any backtracking regular expressions.
- */
-function stripMarkdownLinksLinear(input: string): string {
-    let out = '';
-    let i = 0;
-    const len = input.length;
-    while (i < len) {
-        const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
-        const openBracket = isImage ? i + 1 : input[i] === '[' ? i : -1;
-        if (openBracket !== -1) {
-            const closeBracket = input.indexOf(']', openBracket + 1);
-            if (closeBracket !== -1 && closeBracket + 1 < len && input[closeBracket + 1] === '(') {
-                const closeParen = input.indexOf(')', closeBracket + 2);
-                if (closeParen !== -1) {
-                    out += input.slice(openBracket + 1, closeBracket);
-                    i = closeParen + 1;
-                    continue;
-                }
-            }
-        }
-        out += input[i];
-        i++;
-    }
-    return out;
-}
-
-/**
- * Neutralizes markdown syntax, XML/HTML tags, and control characters in untrusted third-party
- * text before placing it inside a home-thread observed-activity envelope so external senders
- * cannot forge markdown links, images, headings, code fences, or assistant voice.
- */
-export function SanitizeObservedTextForHomeThread(raw: string | null | undefined): string {
-    if (!raw) {
-        return '';
-    }
-    const withoutLinks = stripMarkdownLinksLinear(raw);
-    return withoutLinks
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/[<>]/g, '')
-        .replace(/[`*_~#[\]]/g, '')
-        .replace(/\s{2,}/g, ' ')
-        .trim();
 }
 
 /**
@@ -349,6 +362,9 @@ export async function RunWorkActivityAttentionPass(
         ActivitiesEvaluated: 0,
         ActivitiesSurfaced: 0,
         ActivitiesSkippedCap: 0,
+        ProactiveDelegationsDispatched: 0,
+        ProactiveDelegationsProposed: 0,
+        StrategicDivergenceAlertsPosted: 0,
         Failures: [],
     };
 
@@ -493,6 +509,11 @@ export async function RunWorkActivityAttentionPass(
             continue;
         }
 
+        const evaluatedForProactive: Array<{
+            activity: MJWorkActivityEntity;
+            surfaceType: MJWorkSurfaceTypeEntity;
+        }> = [];
+
         for (const activity of pendingRes.Results) {
             const pref = prefBySurfaceId.Get(activity.WorkSurfaceTypeID);
             const surfaceType = surfaceById.Get(activity.WorkSurfaceTypeID);
@@ -520,6 +541,7 @@ export async function RunWorkActivityAttentionPass(
             try {
                 const decision = await evaluator.EvaluateActivity(activity, surfaceType, ownerUser, now);
                 result.ActivitiesEvaluated++;
+                evaluatedForProactive.push({ activity, surfaceType });
 
                 const cost = Math.max(0, Number(decision.CostUSD) || 0);
                 if (cost > 0) {
@@ -570,9 +592,210 @@ export async function RunWorkActivityAttentionPass(
                 result.Failures.push(`WorkActivity ${activity.ID}: ${msg}`);
             }
         }
+
+        // 3c. Optional proactive research opportunity delegation & strategic divergence alerts
+        if (options?.ProactiveDelegation && effectiveAgentId) {
+            await runProactiveDelegationForUser({
+                ownerUser,
+                effectiveAgentId,
+                workActivityEntityId,
+                defaultWorkSurfaceTypeId: userPrefs[0]?.WorkSurfaceTypeID ?? null,
+                evaluatedActivities: evaluatedForProactive,
+                proactiveOptions: options.ProactiveDelegation,
+                provider: options.Provider,
+                now,
+                result,
+            });
+        }
     }
 
     return result;
+}
+
+async function runProactiveDelegationForUser(params: {
+    ownerUser: UserInfo;
+    effectiveAgentId: string;
+    workActivityEntityId: string;
+    defaultWorkSurfaceTypeId: string | null;
+    evaluatedActivities: ReadonlyArray<{
+        activity: MJWorkActivityEntity;
+        surfaceType: MJWorkSurfaceTypeEntity;
+    }>;
+    proactiveOptions: WorkActivityProactiveDelegationOptions;
+    provider?: IMetadataProvider;
+    now: Date;
+    result: WorkActivityAttentionPassResult;
+}): Promise<void> {
+    const {
+        ownerUser,
+        effectiveAgentId,
+        workActivityEntityId,
+        defaultWorkSurfaceTypeId,
+        evaluatedActivities,
+        proactiveOptions,
+        provider,
+        now,
+        result,
+    } = params;
+
+    try {
+        const rawPolicy = proactiveOptions.PolicyResolver
+            ? await proactiveOptions.PolicyResolver(ownerUser)
+            : { ...DEFAULT_PROACTIVE_DELEGATION_POLICY };
+        let userPolicyCeiling: UserPolicyCeilingSnapshot | null = null;
+        if (proactiveOptions.UserPolicyCeilingResolver) {
+            userPolicyCeiling = await proactiveOptions.UserPolicyCeilingResolver(
+                ownerUser,
+                effectiveAgentId
+            );
+        } else {
+            const lookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                effectiveAgentId,
+                ownerUser.ID,
+                ownerUser,
+                { provider }
+            );
+            userPolicyCeiling = lookup.policy
+                ? {
+                      Status: lookup.policy.Status,
+                      CoordinationMode: lookup.policy.CoordinationMode,
+                  }
+                : null;
+        }
+        // Enforce normalization + MJ: AI Agent User Policies ceiling (Paused/Disabled -> Off, non-Autonomous/missing -> Propose).
+        const policy = ResolveEffectiveProactiveDelegationPolicy(userPolicyCeiling, rawPolicy);
+        const stateStore =
+            proactiveOptions.StateStore ??
+            new DefaultWorkActivityDelegationStore(provider, defaultWorkSurfaceTypeId);
+        const delivery =
+            proactiveOptions.HomeThreadDelivery ?? new DefaultProactiveHomeThreadDelivery(provider);
+
+        if (policy.mode !== 'Off' && evaluatedActivities.length > 0) {
+            const inputs: ProactiveOpportunityInput[] = [];
+            const activityById = new Map<string, MJWorkActivityEntity>();
+            for (const { activity, surfaceType } of evaluatedActivities) {
+                const combinedText = [activity.SubjectOrTitle, activity.Summary]
+                    .filter((part): part is string => Boolean(part && part.trim()))
+                    .join('. ');
+                if (!combinedText) {
+                    continue;
+                }
+                activityById.set(activity.ID, activity);
+                inputs.push({
+                    sourceRecordId: activity.ID,
+                    sourceEntityId: workActivityEntityId || null,
+                    sourceKind: 'WorkActivity',
+                    sourceTitle: `${surfaceType.Name}: ${activity.SubjectOrTitle || activity.ActivityKind}`,
+                    text: combinedText,
+                    occurredAt:
+                        activity.OccurredAt instanceof Date
+                            ? activity.OccurredAt
+                            : new Date(String(activity.OccurredAt)),
+                    deepLinkUrl: activity.DeepLinkURL,
+                    activityKind: activity.ActivityKind,
+                });
+            }
+
+            const opportunities = ExtractResearchOpportunities(inputs, {
+                maxOpportunities: proactiveOptions.MaxOpportunitiesPerUser ?? 5,
+            });
+            for (const opportunity of opportunities) {
+                const origin = activityById.get(opportunity.sourceRecordId);
+                try {
+                    const outcome = await ExecuteOrProposeDelegation({
+                        ownerUser,
+                        agentId: effectiveAgentId,
+                        opportunity,
+                        policy,
+                        stateStore,
+                        subAgentRunner: proactiveOptions.SubAgentRunner,
+                        homeThreadDelivery: delivery,
+                        provider,
+                        now,
+                        workSurfaceTypeId: origin?.WorkSurfaceTypeID ?? null,
+                        activityKind: origin?.ActivityKind,
+                    });
+                    if (outcome.dispatched) {
+                        result.ProactiveDelegationsDispatched++;
+                    } else if (outcome.proposed) {
+                        result.ProactiveDelegationsProposed++;
+                    }
+                    if (outcome.errorMessage) {
+                        result.Failures.push(
+                            `ProactiveDelegation (${ownerUser.ID}): ${outcome.errorMessage}`
+                        );
+                    }
+                } catch (oppError) {
+                    const oppMsg = oppError instanceof Error ? oppError.message : String(oppError);
+                    LogError(
+                        `Proactive opportunity handling failed for user ${ownerUser.ID} (${opportunity.sourceRecordId}): ${oppMsg}`
+                    );
+                    result.Failures.push(`ProactiveDelegation (${ownerUser.ID}): ${oppMsg}`);
+                }
+            }
+        }
+
+        if (
+            policy.mode !== 'Off' &&
+            policy.strategicDivergenceEnabled &&
+            proactiveOptions.StrategicDivergenceInputProvider
+        ) {
+            const divergenceInput = await proactiveOptions.StrategicDivergenceInputProvider(
+                ownerUser,
+                now
+            );
+            if (divergenceInput && divergenceInput.priorities.length > 0) {
+                const report = AnalyzeStrategicDivergence({ ...divergenceInput, now });
+                if (report.overallSeverity === 'Warning' || report.overallSeverity === 'High') {
+                    await WithUserProactiveDelegationLock(ownerUser.ID, async () => {
+                        const alertFingerprint = ComputeStrategicDivergenceFingerprint(report);
+                        const dedupHours = policy.dedupWindowHours ?? DEFAULT_DEDUP_WINDOW_HOURS;
+                        const usage = await stateStore.LoadUsageState(
+                            ownerUser.ID,
+                            now,
+                            dedupHours,
+                            ownerUser
+                        );
+                        if (!usage.seenFingerprints.has(alertFingerprint)) {
+                            const alertMessage = FormatStrategicDivergenceMessage(report);
+                            const postedId = await delivery.PostStrategicDivergenceAlert({
+                                ownerUser,
+                                agentId: effectiveAgentId,
+                                report,
+                                message: alertMessage,
+                            });
+                            if (postedId) {
+                                const alertSurfaceId =
+                                    evaluatedActivities[0]?.activity.WorkSurfaceTypeID ??
+                                    defaultWorkSurfaceTypeId;
+                                await stateStore.RecordDelegation({
+                                    ownerUserId: ownerUser.ID,
+                                    fingerprint: alertFingerprint,
+                                    action: 'ProposeToUser',
+                                    subAgentName: 'Strategic Divergence Monitor',
+                                    sourceTitle: `Strategic Plan Divergence (${report.overallSeverity})`,
+                                    sourceKind: 'WorkActivity',
+                                    sourceRecordId: alertFingerprint,
+                                    sourceEntityId: null,
+                                    agentRunId: null,
+                                    conversationDetailId: postedId,
+                                    actualCostUSD: 0,
+                                    occurredAt: now,
+                                    workSurfaceTypeId: alertSurfaceId,
+                                    activityKind: 'Space Update',
+                                });
+                                result.StrategicDivergenceAlertsPosted++;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`Proactive delegation pass failed for user ${ownerUser.ID}: ${msg}`);
+        result.Failures.push(`ProactiveDelegation (${ownerUser.ID}): ${msg}`);
+    }
 }
 
 async function saveActivityUnderSystem(
