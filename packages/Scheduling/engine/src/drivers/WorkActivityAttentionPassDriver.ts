@@ -1,6 +1,6 @@
-import { RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass } from '@memberjunction/global';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from '../BaseScheduledJob';
-import { ValidationResult } from '@memberjunction/core';
+import { ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { MJScheduledJobEntity } from '@memberjunction/core-entities';
 import {
     NotificationContent,
@@ -55,9 +55,22 @@ export class WorkActivityAttentionPassDriver extends BaseScheduledJob {
         }
     }
 
-    public ValidateConfiguration(_schedule: MJScheduledJobEntity): ValidationResult {
+    public ValidateConfiguration(schedule: MJScheduledJobEntity): ValidationResult {
         const result = new ValidationResult();
-        result.Success = true;
+        const config = this.readConfiguration(schedule);
+        if (config.AgentID !== undefined && config.AgentID !== null && config.AgentID.trim() !== '') {
+            if (!IsValidUUID(config.AgentID.trim())) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'Configuration',
+                        'AgentID must be a valid UUID when specified.',
+                        config.AgentID,
+                        ValidationErrorType.Failure
+                    )
+                );
+            }
+        }
+        result.Success = result.Errors.length === 0;
         return result;
     }
 

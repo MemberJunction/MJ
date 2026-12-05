@@ -14,6 +14,7 @@ import {
     MJWorkSurfaceTypeEntity,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -42,8 +43,6 @@ const MAX_SUMMARY_LENGTH = 2000;
 const MAX_EXTERNAL_KEY_LENGTH = 500;
 /** Matches SQL column `WorkActivity.DeepLinkURL nvarchar(1000)`. */
 const MAX_DEEPLINK_LENGTH = 1000;
-/** Default excerpt length used by the fallback deterministic summarizer (no raw bodies stored). */
-const FALLBACK_SUMMARY_EXCERPT_CHARS = 240;
 
 interface StoredOAuthTokenPayload {
     access_token?: string;
@@ -68,6 +67,22 @@ export interface IWorkActivityStore {
         workSurfaceTypeId: string,
         externalItemKey: string
     ): Promise<boolean>;
+    /**
+     * Optional hook updating an existing activity when a calendar event is rescheduled so
+     * `OccurredAt` stays accurate and previously reviewed events re-enter the prep window.
+     */
+    UpdateExistingCalendarEvent?(input: {
+        OwnerUserID: string;
+        WorkSurfaceTypeID: string;
+        ExternalItemKey: string;
+        OccurredAt: Date;
+        SubjectOrTitle: string | null;
+    }): Promise<void>;
+    /**
+     * Optional hook verifying the user preference is still enabled right before persisting a row,
+     * preventing an in-flight sync from writing rows after a concurrent switch-off or disconnect.
+     */
+    IsPreferenceStillEnabled?(preferenceId: string): Promise<boolean>;
     InsertActivity(input: {
         OwnerUserID: string;
         WorkSurfaceTypeID: string;
@@ -104,9 +119,13 @@ function sanitizeHttpsDeepLink(raw: string | null | undefined): string | null {
 }
 
 /**
- * Default deterministic fallback summarizer producing a short reference summary without storing
- * raw message bodies. Production callers can inject an LLM-backed {@link IWorkSurfaceSummarizer}
- * that returns actual token spend in `CostUSD`.
+ * Default deterministic metadata-only summarizer producing a concise reference summary strictly
+ * from item metadata (surface, kind, subject/title, sender/participant count).
+ *
+ * Security & privacy invariant (§8A, "store message bodies = NO"):
+ * This fallback NEVER copies `item.SnippetForSummary` (bodyPreview, Gmail snippet, or calendar
+ * description) into `WorkActivity.Summary`. `SnippetForSummary` is solely an ephemeral in-memory
+ * input for an injected LLM {@link IWorkSurfaceSummarizer}.
  */
 export class DefaultWorkSurfaceSummarizer implements IWorkSurfaceSummarizer {
     public async Summarize(
@@ -114,16 +133,22 @@ export class DefaultWorkSurfaceSummarizer implements IWorkSurfaceSummarizer {
         surfaceType: MJWorkSurfaceTypeEntity
     ): Promise<WorkSurfaceSummaryResult> {
         const title = (item.SubjectOrTitle ?? '').trim();
-        const snippet = (item.SnippetForSummary ?? '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, FALLBACK_SUMMARY_EXCERPT_CHARS);
+        const sender =
+            item.Participants?.find((p) => p.role === 'from' || p.role === 'organizer') ?? null;
+        const senderLabel = sender?.name?.trim() || sender?.address?.trim() || item.SenderAddress?.trim() || '';
+        const participantCount = item.Participants?.length ?? 0;
+
         const parts: string[] = [`[${surfaceType.Name} / ${item.ActivityKind}]`];
         if (title) {
             parts.push(title);
+        } else {
+            parts.push('(no subject)');
         }
-        if (snippet && snippet.toLowerCase() !== title.toLowerCase()) {
-            parts.push(`— ${snippet}`);
+        if (senderLabel) {
+            parts.push(`from ${senderLabel}`);
+        }
+        if (participantCount > 1) {
+            parts.push(`(${participantCount} participants)`);
         }
         return {
             Summary: parts.join(' ').slice(0, MAX_SUMMARY_LENGTH),
@@ -235,12 +260,74 @@ export class DefaultWorkActivityStore implements IWorkActivityStore {
         workSurfaceTypeId: string,
         externalItemKey: string
     ): Promise<boolean> {
+        const truncatedKey = externalItemKey.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
         const systemUser = await this.resolveSystemUser();
         const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
         const res = await rv.RunView(
             {
                 EntityName: WORK_ACTIVITY_ENTITY_NAME,
-                ExtraFilter: `OwnerUserID='${EscapeSQLString(ownerUserId)}' AND WorkSurfaceTypeID='${EscapeSQLString(workSurfaceTypeId)}' AND ExternalItemKey='${EscapeSQLString(externalItemKey)}'`,
+                ExtraFilter: `OwnerUserID='${EscapeSQLString(ownerUserId)}' AND WorkSurfaceTypeID='${EscapeSQLString(workSurfaceTypeId)}' AND ExternalItemKey='${EscapeSQLString(truncatedKey)}'`,
+                ResultType: 'count_only',
+            },
+            systemUser
+        );
+        return Boolean(res.Success && res.TotalRowCount > 0);
+    }
+
+    public async UpdateExistingCalendarEvent(input: {
+        OwnerUserID: string;
+        WorkSurfaceTypeID: string;
+        ExternalItemKey: string;
+        OccurredAt: Date;
+        SubjectOrTitle: string | null;
+    }): Promise<void> {
+        const truncatedKey = input.ExternalItemKey.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
+        const systemUser = await this.resolveSystemUser();
+        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+        const res = await rv.RunView<MJWorkActivityEntity>(
+            {
+                EntityName: WORK_ACTIVITY_ENTITY_NAME,
+                ExtraFilter: `OwnerUserID='${EscapeSQLString(input.OwnerUserID)}' AND WorkSurfaceTypeID='${EscapeSQLString(input.WorkSurfaceTypeID)}' AND ExternalItemKey='${EscapeSQLString(truncatedKey)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!res.Success || res.Results.length === 0) {
+            return;
+        }
+        const existing = res.Results[0];
+        const prevMs =
+            existing.OccurredAt instanceof Date
+                ? existing.OccurredAt.getTime()
+                : Date.parse(String(existing.OccurredAt));
+        const nextMs = input.OccurredAt.getTime();
+        if (Number.isFinite(nextMs) && prevMs !== nextMs) {
+            existing.OccurredAt = input.OccurredAt;
+            if (input.SubjectOrTitle) {
+                existing.SubjectOrTitle = input.SubjectOrTitle.trim().slice(0, MAX_SUBJECT_LENGTH);
+            }
+            if (existing.AttentionStatus === 'Reviewed') {
+                existing.AttentionStatus = 'Pending';
+            }
+            const saved = await existing.Save();
+            if (!saved) {
+                LogError(
+                    `Failed to update rescheduled calendar event WorkActivity ${existing.ID}: ${
+                        existing.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`
+                );
+            }
+        }
+    }
+
+    public async IsPreferenceStillEnabled(preferenceId: string): Promise<boolean> {
+        const systemUser = await this.resolveSystemUser();
+        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+        const res = await rv.RunView(
+            {
+                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                ExtraFilter: `ID='${EscapeSQLString(preferenceId)}' AND IsEnabled=1`,
                 ResultType: 'count_only',
             },
             systemUser
@@ -456,8 +543,9 @@ export abstract class BaseWorkSurfaceSource {
             );
             itemsFetched = batch.Items.length;
 
+            let disabledMidBatch = false;
             for (const item of batch.Items) {
-                const externalKey = (item.ExternalItemKey ?? '').trim();
+                const externalKey = (item.ExternalItemKey ?? '').trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
                 if (!externalKey) {
                     itemsExcluded++;
                     continue;
@@ -477,6 +565,18 @@ export abstract class BaseWorkSurfaceSource {
                     externalKey
                 );
                 if (alreadyRecorded) {
+                    if (
+                        item.ActivityKind === 'Calendar Event' &&
+                        typeof activityStore.UpdateExistingCalendarEvent === 'function'
+                    ) {
+                        await activityStore.UpdateExistingCalendarEvent({
+                            OwnerUserID: ownerUser.ID,
+                            WorkSurfaceTypeID: surfaceType.ID,
+                            ExternalItemKey: externalKey,
+                            OccurredAt: item.OccurredAt,
+                            SubjectOrTitle: item.SubjectOrTitle ?? null,
+                        });
+                    }
                     itemsDeduplicated++;
                     continue;
                 }
@@ -487,7 +587,16 @@ export abstract class BaseWorkSurfaceSource {
                     break;
                 }
 
-                // 4. Generate short model summary in memory; never persist raw message body
+                // 4. Re-check preference enabled state before writing so concurrent switch-off/disconnect halts in-flight sync
+                if (typeof activityStore.IsPreferenceStillEnabled === 'function') {
+                    const stillEnabled = await activityStore.IsPreferenceStillEnabled(preference.ID);
+                    if (!stillEnabled) {
+                        disabledMidBatch = true;
+                        break;
+                    }
+                }
+
+                // 5. Generate short model summary in memory; never persist raw message body
                 const summaryResult = await summarizer.Summarize(item, surfaceType);
                 const cost = Math.max(0, Number(summaryResult.CostUSD) || 0);
                 dailySpend += cost;
@@ -497,10 +606,24 @@ export abstract class BaseWorkSurfaceSource {
                     OwnerUserID: ownerUser.ID,
                     WorkSurfaceTypeID: surfaceType.ID,
                     UserConnectedAccountID: oauth.ConnectedAccount.ID,
-                    Item: item,
+                    Item: { ...item, ExternalItemKey: externalKey },
                     Summary: summaryResult.Summary,
                 });
                 itemsRecorded++;
+            }
+
+            if (disabledMidBatch) {
+                return {
+                    SurfaceCode: surfaceType.Code,
+                    PreferenceID: preference.ID,
+                    Status: 'Disabled',
+                    ItemsFetched: itemsFetched,
+                    ItemsExcluded: itemsExcluded,
+                    ItemsDeduplicated: itemsDeduplicated,
+                    ItemsRecorded: itemsRecorded,
+                    SpendAddedUSD: Number(spendAdded.toFixed(4)),
+                    NextCursor: preference.SyncCursor,
+                };
             }
 
             // Only advance cursor when the full batch completed without stopping mid-batch on cost cap
@@ -514,7 +637,27 @@ export abstract class BaseWorkSurfaceSource {
             preference.LastSyncedAt = now;
             preference.LastError = null;
             if (typeof preference.Save === 'function') {
-                await preference.Save();
+                const prefSaved = await preference.Save();
+                if (!prefSaved) {
+                    const saveErr =
+                        preference.LatestResult?.CompleteMessage ??
+                        'Failed to persist updated UserWorkSurfacePreference state.';
+                    LogError(
+                        `WorkSurface preference save failed for ${surfaceType.Code} (pref=${preference.ID}): ${saveErr}`
+                    );
+                    return {
+                        SurfaceCode: surfaceType.Code,
+                        PreferenceID: preference.ID,
+                        Status: 'Error',
+                        ItemsFetched: itemsFetched,
+                        ItemsExcluded: itemsExcluded,
+                        ItemsDeduplicated: itemsDeduplicated,
+                        ItemsRecorded: itemsRecorded,
+                        SpendAddedUSD: Number(spendAdded.toFixed(4)),
+                        NextCursor: preference.SyncCursor,
+                        ErrorMessage: saveErr,
+                    };
+                }
             }
 
             return {
@@ -531,10 +674,21 @@ export abstract class BaseWorkSurfaceSource {
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`WorkSurface sync failed for ${surfaceType.Code} (pref=${preference.ID}): ${msg}`);
+            if (spendAdded > 0) {
+                preference.DailySpendUSD = Number(dailySpend.toFixed(4));
+                preference.DailySpendDate = new Date(`${todayKey}T00:00:00.000Z`);
+            }
             preference.LastError = msg.slice(0, 1000);
             if (typeof preference.Save === 'function') {
                 try {
-                    await preference.Save();
+                    const saved = await preference.Save();
+                    if (!saved) {
+                        LogError(
+                            `Failed to persist error/spend bookkeeping on UserWorkSurfacePreference ${preference.ID}: ${
+                                preference.LatestResult?.CompleteMessage ?? 'unknown error'
+                            }`
+                        );
+                    }
                 } catch {
                     // Best-effort error recording
                 }

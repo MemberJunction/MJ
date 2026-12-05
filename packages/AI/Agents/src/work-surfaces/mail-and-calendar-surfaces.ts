@@ -25,8 +25,22 @@ const SURFACE_HTTP_TIMEOUT_MS = 15000;
 const CALENDAR_LOOKAHEAD_HOURS = 48;
 /** Default lookback window (2 hours) for initial calendar sync passes. */
 const CALENDAR_LOOKBACK_HOURS = 2;
+/** Default lookback window (24 hours) for initial mail sync passes to avoid walking full mailbox history. */
+const INITIAL_MAIL_LOOKBACK_HOURS = 24;
+/** Maximum pagination hops followed in a single surface sync pass. */
+const MAX_SYNC_PAGES = 5;
 /** Maximum characters retained from an upstream API error response. */
 const SURFACE_ERROR_DETAIL_MAX_CHARS = 300;
+
+class WorkSurfaceHttpError extends Error {
+    public readonly StatusCode: number;
+
+    constructor(label: string, statusCode: number, detail: string) {
+        super(`${label} failed (${statusCode}): ${detail.slice(0, SURFACE_ERROR_DETAIL_MAX_CHARS)}`);
+        this.name = 'WorkSurfaceHttpError';
+        this.StatusCode = statusCode;
+    }
+}
 
 function constantTimeStringEqual(a: string, b: string): boolean {
     const bufA = Buffer.from(a, 'utf8');
@@ -67,7 +81,7 @@ async function fetchJson<T>(
     });
     if (!resp.ok) {
         const detail = await resp.text();
-        throw new Error(`${label} failed (${resp.status}): ${detail.slice(0, SURFACE_ERROR_DETAIL_MAX_CHARS)}`);
+        throw new WorkSurfaceHttpError(label, resp.status, detail);
     }
     return (await resp.json()) as T;
 }
@@ -172,6 +186,10 @@ function verifyGraphClientStateNotification(
     rawBody: string,
     expectedSecret?: string
 ): WorkSurfaceNotificationVerificationResult {
+    const secret = expectedSecret?.trim() ?? '';
+    if (!secret) {
+        return { Valid: false, Reason: 'Graph notification clientState verification secret is not configured.' };
+    }
     const payload = SafeJSONParse<GraphNotificationPayload>(rawBody);
     if (!payload || !Array.isArray(payload.value) || payload.value.length === 0) {
         return { Valid: false, Reason: 'Empty or malformed Graph notification payload.' };
@@ -179,11 +197,9 @@ function verifyGraphClientStateNotification(
     const itemKeys: string[] = [];
     let subId: string | null = null;
     for (const notif of payload.value) {
-        if (expectedSecret) {
-            const actual = notif.clientState ?? '';
-            if (!actual || !constantTimeStringEqual(actual, expectedSecret)) {
-                return { Valid: false, Reason: 'Graph notification clientState mismatch.' };
-            }
+        const actual = notif.clientState ?? '';
+        if (!actual || !constantTimeStringEqual(actual, secret)) {
+            return { Valid: false, Reason: 'Graph notification clientState mismatch.' };
         }
         if (notif.subscriptionId && !subId) {
             subId = notif.subscriptionId;
@@ -210,23 +226,53 @@ export class MicrosoftMailSurface extends BaseWorkSurfaceSource {
         _ownerUser: UserInfo
     ): Promise<WorkSurfaceChangeBatch> {
         const select = 'id,conversationId,parentFolderId,subject,bodyPreview,receivedDateTime,webLink,from,toRecipients,ccRecipients,categories,sensitivity';
-        const url =
-            cursor && cursor.startsWith('https://')
-                ? cursor
-                : `${MS_GRAPH_API_BASE}/me/mailFolders('Inbox')/messages/delta?$top=${maxItems}&$select=${select}`;
-        const data = await fetchJson<GraphDeltaResponse<GraphMessage>>(
-            url,
-            oauth.AccessToken,
-            ['graph.microsoft.com'],
-            'Microsoft Graph mail delta'
-        );
-        const items = (data.value ?? [])
-            .map(mapGraphMessage)
-            .filter((x): x is ObservedWorkSurfaceItem => x !== null);
-        return {
-            Items: items,
-            NextCursor: data['@odata.deltaLink'] ?? data['@odata.nextLink'] ?? cursor,
+        const buildInitialUrl = (): string => {
+            const sinceIso = new Date(Date.now() - INITIAL_MAIL_LOOKBACK_HOURS * 3600000).toISOString();
+            return `${MS_GRAPH_API_BASE}/me/mailFolders('Inbox')/messages/delta?$top=${maxItems}&$select=${select}&$filter=${encodeURIComponent(`receivedDateTime ge ${sinceIso}`)}`;
         };
+
+        const runDelta = async (startUrl: string): Promise<WorkSurfaceChangeBatch> => {
+            const items: ObservedWorkSurfaceItem[] = [];
+            let nextUrl: string | undefined = startUrl;
+            let nextCursor: string | null = null;
+            for (let page = 0; page < MAX_SYNC_PAGES && nextUrl && items.length < maxItems; page++) {
+                const data = await fetchJson<GraphDeltaResponse<GraphMessage>>(
+                    nextUrl,
+                    oauth.AccessToken,
+                    ['graph.microsoft.com'],
+                    'Microsoft Graph mail delta'
+                );
+                for (const raw of data.value ?? []) {
+                    if (items.length >= maxItems) {
+                        break;
+                    }
+                    const mapped = mapGraphMessage(raw);
+                    if (mapped) {
+                        items.push(mapped);
+                    }
+                }
+                if (data['@odata.deltaLink']) {
+                    nextCursor = data['@odata.deltaLink'];
+                    nextUrl = undefined;
+                } else if (data['@odata.nextLink']) {
+                    nextCursor = data['@odata.nextLink'];
+                    nextUrl = data['@odata.nextLink'];
+                } else {
+                    nextUrl = undefined;
+                }
+            }
+            return { Items: items, NextCursor: nextCursor ?? cursor };
+        };
+
+        const initialUrl = cursor && cursor.startsWith('https://') ? cursor : buildInitialUrl();
+        try {
+            return await runDelta(initialUrl);
+        } catch (err) {
+            if (cursor && err instanceof WorkSurfaceHttpError && (err.StatusCode === 410 || err.StatusCode === 404)) {
+                return runDelta(buildInitialUrl());
+            }
+            throw err;
+        }
     }
 
     protected override async FetchItem(
@@ -263,6 +309,7 @@ interface GmailListResponse {
 
 interface GmailHistoryResponse {
     historyId?: string;
+    nextPageToken?: string;
     history?: Array<{
         messagesAdded?: Array<{ message?: { id?: string; threadId?: string } }>;
     }>;
@@ -357,29 +404,11 @@ export class GmailSurface extends BaseWorkSurfaceSource {
     ): Promise<WorkSurfaceChangeBatch> {
         let messageIds: string[] = [];
         let nextCursor: string | null = cursor;
+        let usedFallbackList = false;
 
-        if (cursor && /^\d+$/.test(cursor.trim())) {
-            const historyUrl = `${GMAIL_API_BASE}/users/me/history?startHistoryId=${encodeURIComponent(cursor.trim())}&historyTypes=messageAdded&maxResults=${maxItems}`;
-            const hist = await fetchJson<GmailHistoryResponse>(
-                historyUrl,
-                oauth.AccessToken,
-                ['gmail.googleapis.com'],
-                'Gmail history list'
-            );
-            const seen = new Set<string>();
-            for (const h of hist.history ?? []) {
-                for (const added of h.messagesAdded ?? []) {
-                    const id = added.message?.id?.trim();
-                    if (id && !seen.has(id)) {
-                        seen.add(id);
-                        messageIds.push(id);
-                    }
-                }
-            }
-            if (hist.historyId) {
-                nextCursor = hist.historyId;
-            }
-        } else {
+        const fetchRecentList = async (): Promise<void> => {
+            usedFallbackList = true;
+            nextCursor = null;
             const listUrl = `${GMAIL_API_BASE}/users/me/messages?maxResults=${maxItems}&labelIds=INBOX`;
             const list = await fetchJson<GmailListResponse>(
                 listUrl,
@@ -391,6 +420,54 @@ export class GmailSurface extends BaseWorkSurfaceSource {
                 .map((m) => m.id?.trim() ?? '')
                 .filter(Boolean)
                 .slice(0, maxItems);
+        };
+
+        if (cursor && /^\d+$/.test(cursor.trim())) {
+            try {
+                const seen = new Set<string>();
+                let pageToken: string | undefined;
+                let latestHistoryId: string | null = null;
+                let allPagesCompleted = false;
+                for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+                    const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+                    const historyUrl = `${GMAIL_API_BASE}/users/me/history?startHistoryId=${encodeURIComponent(cursor.trim())}&historyTypes=messageAdded&maxResults=${maxItems}${tokenParam}`;
+                    const hist = await fetchJson<GmailHistoryResponse>(
+                        historyUrl,
+                        oauth.AccessToken,
+                        ['gmail.googleapis.com'],
+                        'Gmail history list'
+                    );
+                    for (const h of hist.history ?? []) {
+                        for (const added of h.messagesAdded ?? []) {
+                            const id = added.message?.id?.trim();
+                            if (id && !seen.has(id)) {
+                                seen.add(id);
+                                messageIds.push(id);
+                            }
+                        }
+                    }
+                    if (hist.historyId) {
+                        latestHistoryId = hist.historyId;
+                    }
+                    if (!hist.nextPageToken || messageIds.length >= maxItems) {
+                        allPagesCompleted = !hist.nextPageToken;
+                        break;
+                    }
+                    pageToken = hist.nextPageToken;
+                }
+                if (allPagesCompleted && latestHistoryId) {
+                    nextCursor = latestHistoryId;
+                }
+            } catch (err) {
+                if (err instanceof WorkSurfaceHttpError && err.StatusCode === 404) {
+                    // Expired Gmail startHistoryId — recover cleanly with a bounded inbox resync
+                    await fetchRecentList();
+                } else {
+                    throw err;
+                }
+            }
+        } else {
+            await fetchRecentList();
         }
 
         const items: ObservedWorkSurfaceItem[] = [];
@@ -401,7 +478,7 @@ export class GmailSurface extends BaseWorkSurfaceSource {
                 ['gmail.googleapis.com'],
                 'Gmail message metadata'
             );
-            if (msgResp.historyId && (!nextCursor || Number(msgResp.historyId) > Number(nextCursor))) {
+            if (usedFallbackList && msgResp.historyId && (!nextCursor || Number(msgResp.historyId) > Number(nextCursor))) {
                 nextCursor = msgResp.historyId;
             }
             const mapped = mapGmailMessage(msgResp);
@@ -432,11 +509,13 @@ export class GmailSurface extends BaseWorkSurfaceSource {
         rawBody: string,
         expectedSecret?: string
     ): Promise<WorkSurfaceNotificationVerificationResult> {
-        if (expectedSecret) {
-            const token = headers['x-mj-pubsub-token'] ?? headers['X-MJ-PubSub-Token'] ?? '';
-            if (!token || !constantTimeStringEqual(token, expectedSecret)) {
-                return { Valid: false, Reason: 'Gmail Pub/Sub verification token mismatch.' };
-            }
+        const secret = expectedSecret?.trim() ?? '';
+        if (!secret) {
+            return { Valid: false, Reason: 'Gmail Pub/Sub verification secret is not configured.' };
+        }
+        const token = headers['x-mj-pubsub-token'] ?? headers['X-MJ-PubSub-Token'] ?? '';
+        if (!token || !constantTimeStringEqual(token, secret)) {
+            return { Valid: false, Reason: 'Gmail Pub/Sub verification token mismatch.' };
         }
         const parsed = SafeJSONParse<{ message?: { data?: string; messageId?: string } }>(rawBody);
         if (!parsed?.message?.data) {
@@ -461,12 +540,17 @@ interface GraphEvent {
     start?: { dateTime?: string; timeZone?: string };
     webLink?: string;
     sensitivity?: string;
+    isCancelled?: boolean;
+    '@removed'?: { reason?: string };
     organizer?: GraphRecipient;
     attendees?: Array<{ emailAddress?: GraphEmailAddress; type?: string }>;
     categories?: string[];
 }
 
 function mapGraphEvent(ev: GraphEvent): ObservedWorkSurfaceItem | null {
+    if (ev.isCancelled || ev['@removed']) {
+        return null;
+    }
     const id = ev.id?.trim();
     if (!id) {
         return null;
@@ -528,26 +612,55 @@ export class MicrosoftCalendarSurface extends BaseWorkSurfaceSource {
         maxItems: number,
         _ownerUser: UserInfo
     ): Promise<WorkSurfaceChangeBatch> {
-        const now = Date.now();
-        const startIso = new Date(now - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
-        const endIso = new Date(now + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
-        const url =
-            cursor && cursor.startsWith('https://')
-                ? cursor
-                : `${MS_GRAPH_API_BASE}/me/calendarView/delta?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$top=${maxItems}`;
-        const data = await fetchJson<GraphDeltaResponse<GraphEvent>>(
-            url,
-            oauth.AccessToken,
-            ['graph.microsoft.com'],
-            'Microsoft Graph calendar delta'
-        );
-        const items = (data.value ?? [])
-            .map(mapGraphEvent)
-            .filter((x): x is ObservedWorkSurfaceItem => x !== null);
-        return {
-            Items: items,
-            NextCursor: data['@odata.deltaLink'] ?? data['@odata.nextLink'] ?? cursor,
+        const buildInitialUrl = (): string => {
+            const now = Date.now();
+            const startIso = new Date(now - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
+            const endIso = new Date(now + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
+            return `${MS_GRAPH_API_BASE}/me/calendarView/delta?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$top=${maxItems}`;
         };
+
+        const runDelta = async (startUrl: string): Promise<WorkSurfaceChangeBatch> => {
+            const items: ObservedWorkSurfaceItem[] = [];
+            let nextUrl: string | undefined = startUrl;
+            let nextCursor: string | null = null;
+            for (let page = 0; page < MAX_SYNC_PAGES && nextUrl && items.length < maxItems; page++) {
+                const data = await fetchJson<GraphDeltaResponse<GraphEvent>>(
+                    nextUrl,
+                    oauth.AccessToken,
+                    ['graph.microsoft.com'],
+                    'Microsoft Graph calendar delta'
+                );
+                for (const raw of data.value ?? []) {
+                    if (items.length >= maxItems) {
+                        break;
+                    }
+                    const mapped = mapGraphEvent(raw);
+                    if (mapped) {
+                        items.push(mapped);
+                    }
+                }
+                if (data['@odata.deltaLink']) {
+                    nextCursor = data['@odata.deltaLink'];
+                    nextUrl = undefined;
+                } else if (data['@odata.nextLink']) {
+                    nextCursor = data['@odata.nextLink'];
+                    nextUrl = data['@odata.nextLink'];
+                } else {
+                    nextUrl = undefined;
+                }
+            }
+            return { Items: items, NextCursor: nextCursor ?? cursor };
+        };
+
+        const initialUrl = cursor && cursor.startsWith('https://') ? cursor : buildInitialUrl();
+        try {
+            return await runDelta(initialUrl);
+        } catch (err) {
+            if (cursor && err instanceof WorkSurfaceHttpError && (err.StatusCode === 410 || err.StatusCode === 404)) {
+                return runDelta(buildInitialUrl());
+            }
+            throw err;
+        }
     }
 
     protected override async FetchItem(
@@ -580,6 +693,7 @@ export class MicrosoftCalendarSurface extends BaseWorkSurfaceSource {
 
 interface GoogleCalendarEvent {
     id?: string;
+    status?: string;
     recurringEventId?: string;
     summary?: string;
     description?: string;
@@ -597,6 +711,9 @@ interface GoogleCalendarEventsResponse {
 }
 
 function mapGoogleCalendarEvent(ev: GoogleCalendarEvent): ObservedWorkSurfaceItem | null {
+    if (ev.status?.toLowerCase() === 'cancelled') {
+        return null;
+    }
     const id = ev.id?.trim();
     if (!id) {
         return null;
@@ -656,29 +773,63 @@ export class GoogleCalendarSurface extends BaseWorkSurfaceSource {
         maxItems: number,
         _ownerUser: UserInfo
     ): Promise<WorkSurfaceChangeBatch> {
-        let url: string;
-        if (cursor && cursor.trim().length > 0) {
-            url = `${GCAL_API_BASE}/calendars/primary/events?syncToken=${encodeURIComponent(cursor.trim())}&maxResults=${maxItems}`;
-        } else {
+        const buildBaseUrl = (activeCursor: string | null): string => {
+            if (activeCursor && activeCursor.trim().length > 0) {
+                return `${GCAL_API_BASE}/calendars/primary/events?syncToken=${encodeURIComponent(activeCursor.trim())}&maxResults=${maxItems}`;
+            }
             const now = Date.now();
             const timeMin = new Date(now - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
             const timeMax = new Date(now + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
-            url = `${GCAL_API_BASE}/calendars/primary/events?singleEvents=true&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&maxResults=${maxItems}`;
-        }
-
-        const data = await fetchJson<GoogleCalendarEventsResponse>(
-            url,
-            oauth.AccessToken,
-            ['www.googleapis.com'],
-            'Google Calendar events list'
-        );
-        const items = (data.items ?? [])
-            .map(mapGoogleCalendarEvent)
-            .filter((x): x is ObservedWorkSurfaceItem => x !== null);
-        return {
-            Items: items,
-            NextCursor: data.nextSyncToken ?? cursor,
+            return `${GCAL_API_BASE}/calendars/primary/events?singleEvents=true&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&maxResults=${maxItems}`;
         };
+
+        const runPaged = async (activeCursor: string | null): Promise<WorkSurfaceChangeBatch> => {
+            const baseUrl = buildBaseUrl(activeCursor);
+            const items: ObservedWorkSurfaceItem[] = [];
+            let pageToken: string | undefined;
+            let nextSyncToken: string | null = null;
+            for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+                const url = pageToken
+                    ? `${baseUrl}&pageToken=${encodeURIComponent(pageToken)}`
+                    : baseUrl;
+                const data = await fetchJson<GoogleCalendarEventsResponse>(
+                    url,
+                    oauth.AccessToken,
+                    ['www.googleapis.com'],
+                    'Google Calendar events list'
+                );
+                for (const raw of data.items ?? []) {
+                    if (items.length >= maxItems) {
+                        break;
+                    }
+                    const mapped = mapGoogleCalendarEvent(raw);
+                    if (mapped) {
+                        items.push(mapped);
+                    }
+                }
+                if (data.nextSyncToken) {
+                    nextSyncToken = data.nextSyncToken;
+                }
+                if (!data.nextPageToken || items.length >= maxItems) {
+                    break;
+                }
+                pageToken = data.nextPageToken;
+            }
+            return {
+                Items: items,
+                NextCursor: nextSyncToken ?? activeCursor,
+            };
+        };
+
+        try {
+            return await runPaged(cursor);
+        } catch (err) {
+            if (cursor && err instanceof WorkSurfaceHttpError && err.StatusCode === 410) {
+                // Expired Google Calendar syncToken — clear cursor and run bounded fresh sync
+                return runPaged(null);
+            }
+            throw err;
+        }
     }
 
     protected override async FetchItem(
@@ -701,12 +852,14 @@ export class GoogleCalendarSurface extends BaseWorkSurfaceSource {
         _rawBody: string,
         expectedSecret?: string
     ): Promise<WorkSurfaceNotificationVerificationResult> {
+        const secret = expectedSecret?.trim() ?? '';
+        if (!secret) {
+            return { Valid: false, Reason: 'Google Calendar X-Goog-Channel-Token verification secret is not configured.' };
+        }
         const channelId = headers['x-goog-channel-id'] ?? headers['X-Goog-Channel-ID'] ?? null;
-        if (expectedSecret) {
-            const actualToken = headers['x-goog-channel-token'] ?? headers['X-Goog-Channel-Token'] ?? '';
-            if (!actualToken || !constantTimeStringEqual(actualToken, expectedSecret)) {
-                return { Valid: false, Reason: 'Google Calendar X-Goog-Channel-Token mismatch.' };
-            }
+        const actualToken = headers['x-goog-channel-token'] ?? headers['X-Goog-Channel-Token'] ?? '';
+        if (!actualToken || !constantTimeStringEqual(actualToken, secret)) {
+            return { Valid: false, Reason: 'Google Calendar X-Goog-Channel-Token mismatch.' };
         }
         return {
             Valid: true,
