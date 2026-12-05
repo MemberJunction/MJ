@@ -168,6 +168,15 @@ export class MJCommunicationEndpointPrincipalEntityServer extends MJCommunicatio
                 return fieldName;
             }
         }
+        // Once verified, non-system callers may never re-point the principal to a different endpoint or user.
+        const storedVerified = this.GetFieldByName('IsVerified')?.OldValue === true || this.IsVerified === true;
+        if (storedVerified) {
+            for (const keyField of ['CommunicationEndpointID', 'EntityID', 'RecordID'] as const) {
+                if (this.GetFieldByName(keyField)?.Dirty === true) {
+                    return keyField;
+                }
+            }
+        }
         return null;
     }
 
