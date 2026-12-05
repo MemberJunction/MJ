@@ -12,7 +12,10 @@ import {
 } from '@memberjunction/core';
 import {
     BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
+    MJAIAgentEntity,
     MJAIAgentNoteEntity,
+    MJAIAgentPersonaEntity,
+    type MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
     MJAIBridgeAgentIdentityEntity,
@@ -37,6 +40,7 @@ import {
     AgentUserPolicyEngine,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     EvaluateFieldSuggestionAutoApplyPolicy,
+    type MJAIAgentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { type ActionParam, type RunActionParams } from '@memberjunction/actions-base';
@@ -72,7 +76,9 @@ import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildExecutivePersonas,
     BuildQ2StrategicPriorities,
+    CEO_PERSONAL_COS_INSTANCE,
     COS_BRIDGE_ADDRESSES,
+    FormatPersonalCosAdditionalInstructions,
     Q2_INITIAL_TASKS,
     Q2_PRIORITY_IDS,
     SCENARIO_MEETINGS,
@@ -190,11 +196,11 @@ export async function RunChiefOfStaffCeoScenario(
         await ActionEngineServer.Instance.Config(false, adminUser, provider);
         await CommunicationEngine.Instance.Config(false, adminUser, provider);
 
-        const cosAgent = AIEngine.Instance.Agents.find(
-            (a) => (a.Name ?? '').trim().toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase()
+        const cosTemplate = AIEngine.Instance.Agents.find(
+            (a) => !a.BaseAgentID && (a.Name ?? '').trim().toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase()
         );
-        if (!cosAgent) {
-            throw new Error(`Required agent "${CHIEF_OF_STAFF_AGENT_NAME}" was not found in MJ: AI Agents.`);
+        if (!cosTemplate) {
+            throw new Error(`Required base template agent "${CHIEF_OF_STAFF_AGENT_NAME}" was not found in MJ: AI Agents.`);
         }
         const researchAgent = AIEngine.Instance.Agents.find(
             (a) => (a.Name ?? '').trim().toLowerCase() === RESEARCH_AGENT_NAME.toLowerCase()
@@ -267,7 +273,41 @@ export async function RunChiefOfStaffCeoScenario(
         const nonCeoUser = userByKey.nonCeoObserver;
         ceoUserForCleanup = ceoUser;
 
-        // 3. Configure CEO Chief of Staff policy, inbound channels, and bridge identities (recording restore hooks for teardown)
+        // 2b. Instantiate CEO Alex Mercer's dedicated personalized Chief of Staff Agent Instance ("Morgan")
+        //     following MJ's InstantiationMode = 'Required' pattern so all Home Thread turns, policies,
+        //     work surfaces, SMS wakes, proactive research, Field Suggestions, and divergence alerts bind to Morgan.
+        const personalCos = await ensurePersonalChiefOfStaffInstance(
+            provider,
+            ceoUser,
+            adminUser,
+            cosTemplate
+        );
+        cleanupCallbacks.push(personalCos.restore);
+        const cosAgent = personalCos.agent;
+
+        const standingRulesPresent = CEO_PERSONAL_COS_INSTANCE.standingRules.every((rule) =>
+            (cosAgent.AdditionalInstructions ?? '').includes(rule)
+        );
+        const personaStyleActive =
+            personalCos.resolvedTone === CEO_PERSONAL_COS_INSTANCE.communicationStyle.tone &&
+            personalCos.resolvedSpeakingStyle === CEO_PERSONAL_COS_INSTANCE.communicationStyle.speakingStyle;
+        recordAssertion(
+            'S00-AGENT-INSTANCE',
+            1,
+            'AgentInstance',
+            'Personalized Chief of Staff Agent Instance (Morgan) created from Required template with active persona style and CEO standing rules',
+            cosTemplate.InstantiationMode === 'Required' &&
+                !UUIDsEqual(cosAgent.ID, cosTemplate.ID) &&
+                UUIDsEqual(cosAgent.BaseAgentID, cosTemplate.ID) &&
+                UUIDsEqual(cosAgent.OwnerUserID, ceoUser.ID) &&
+                cosAgent.InstantiationMode === 'None' &&
+                cosAgent.IsPrimaryInstance === true &&
+                standingRulesPresent &&
+                personaStyleActive,
+            `Instance="${cosAgent.Name}" (${cosAgent.ID}), BaseTemplate="${cosTemplate.Name}" (${cosTemplate.ID}, Mode=${cosTemplate.InstantiationMode}), Primary=${cosAgent.IsPrimaryInstance}, Persona="${personalCos.boundPersonaName}", RulesActive=${standingRulesPresent}, PersonaStyleActive=${personaStyleActive}`
+        );
+
+        // 3. Configure CEO Chief of Staff policy, inbound channels, and bridge identities bound to Morgan
         const ceoPolicyResult = await ensureCeoAgentPolicy(provider, adminUser, cosAgent.ID, ceoUser.ID);
         const ceoPolicy = ceoPolicyResult.policy;
         cleanupCallbacks.push(ceoPolicyResult.restore);
@@ -275,19 +315,19 @@ export async function RunChiefOfStaffCeoScenario(
         cleanupCallbacks.push(await ensureBridgeIdentities(provider, adminUser, cosAgent.ID, ceoUser.ID));
         AgentUserPolicyEngine.Instance.ClearCache(cosAgent.ID, ceoUser.ID);
 
-        // Seed Q2 Strategic Plan into CEO's AI Agent Notes so live CoS LLM turns have full strategic context
+        // Seed Q2 Strategic Plan into CEO's AI Agent Notes so live Morgan LLM turns have full strategic context
         const planNoteId = await seedStrategicPlanNotes(provider, adminUser, cosAgent.ID, ceoUser.ID, runMarker);
         if (planNoteId) {
             createdScenarioRecordRefs.push({ entityName: 'MJ: AI Agent Notes', id: planNoteId });
         }
 
-        // Resolve or create CEO's single durable Home Thread
+        // Resolve or create CEO's single durable Home Thread bound to Morgan
         const initialHome = await ResolveOrCreateHomeConversation({
             userId: ceoUser.ID,
             agentId: cosAgent.ID,
             contextUser: ceoUser,
             provider,
-            conversationName: 'Alex Mercer — Chief of Staff Home Thread',
+            conversationName: `${CEO_PERSONAL_COS_INSTANCE.instanceName} Home Thread`,
             preferCache: false,
         });
         const homeConversationId = initialHome.conversationId;
@@ -297,9 +337,9 @@ export async function RunChiefOfStaffCeoScenario(
             'S01',
             1,
             'HomeThread',
-            'CEO durable Home Thread resolved and bound to Chief of Staff policy',
+            'CEO durable Home Thread resolved and bound to personalized Chief of Staff instance (Morgan)',
             Boolean(homeConversationId),
-            `HomeConversationID=${homeConversationId}`
+            `HomeConversationID=${homeConversationId}, AgentInstanceID=${cosAgent.ID}`
         );
 
         // 4. Configure Work Surface Types, Connected Accounts, and CEO Work Surface Preferences
@@ -1462,6 +1502,9 @@ export async function RunChiefOfStaffCeoScenario(
             startedAtIso: startedAt.toISOString(),
             completedAtIso: new Date().toISOString(),
             ceoEmail: config.ceoEmail,
+            baseTemplateAgentId: cosTemplate.ID,
+            agentInstanceId: cosAgent.ID,
+            agentInstanceName: cosAgent.Name ?? CEO_PERSONAL_COS_INSTANCE.instanceName,
             homeConversationId,
             bizAppsTasksInstalled,
             proactivePolicy: autoWithinBoundsPolicy,
@@ -1682,6 +1725,252 @@ async function ensureScenarioUser(
     return { user: cached, restore };
 }
 
+async function ensurePersonalChiefOfStaffInstance(
+    provider: DatabaseProviderBase,
+    ceoUser: UserInfo,
+    adminUser: UserInfo,
+    cosTemplate: MJAIAgentEntityExtended
+): Promise<{
+    agent: MJAIAgentEntityExtended;
+    boundPersonaName: string;
+    resolvedTone: string | null;
+    resolvedSpeakingStyle: string | null;
+    restore: () => Promise<void>;
+}> {
+    const rv = RunView.FromMetadataProvider(provider);
+
+    // 1. Snapshot ALL pre-existing primary derived instances under CEO sharing the Chief of Staff root
+    //    (matches MJAIAgentEntityServer's root-level single-primary demotion scope).
+    const siblingRes = await rv.RunView<{ ID: string; Name: string }>(
+        {
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `OwnerUserID='${EscapeSQLString(ceoUser.ID)}' AND BaseAgentID IS NOT NULL AND IsPrimaryInstance=1 AND Status='Active'`,
+            Fields: ['ID', 'Name'],
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        adminUser
+    );
+    if (!siblingRes.Success) {
+        throw new Error(`Failed querying existing Chief of Staff instances for CEO: ${siblingRes.ErrorMessage}`);
+    }
+    const priorPrimarySiblingIds = siblingRes.Results
+        .filter((r) => {
+            if (r.Name.trim().toLowerCase() === CEO_PERSONAL_COS_INSTANCE.instanceName.toLowerCase()) {
+                return false;
+            }
+            const root = AIEngine.Instance.GetRootAgent(r.ID);
+            return root != null && UUIDsEqual(root.ID, cosTemplate.ID);
+        })
+        .map((r) => r.ID);
+
+    // 2. Find or prepare CEO's dedicated personalized Chief of Staff instance ("Morgan")
+    const existingRes = await rv.RunView<MJAIAgentEntity>(
+        {
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `OwnerUserID='${EscapeSQLString(ceoUser.ID)}' AND BaseAgentID='${EscapeSQLString(cosTemplate.ID)}' AND LOWER(Name)='${EscapeSQLString(CEO_PERSONAL_COS_INSTANCE.instanceName.toLowerCase())}'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+            BypassCache: true,
+        },
+        ceoUser
+    );
+    if (!existingRes.Success) {
+        throw new Error(
+            `Failed querying personalized Chief of Staff instance "${CEO_PERSONAL_COS_INSTANCE.instanceName}": ${existingRes.ErrorMessage}`
+        );
+    }
+
+    let instanceEntity = existingRes.Results[0] ?? null;
+    const existed = instanceEntity !== null;
+    const priorSnapshot = instanceEntity
+        ? {
+              Description: instanceEntity.Description,
+              IconClass: instanceEntity.IconClass,
+              AdditionalInstructions: instanceEntity.AdditionalInstructions,
+              Status: instanceEntity.Status,
+              IsPrimaryInstance: instanceEntity.IsPrimaryInstance,
+          }
+        : null;
+
+    if (!instanceEntity) {
+        instanceEntity = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ceoUser);
+        instanceEntity.NewRecord();
+        instanceEntity.BaseAgentID = cosTemplate.ID;
+        instanceEntity.OwnerUserID = ceoUser.ID;
+        instanceEntity.InstantiationMode = 'None';
+    }
+
+    instanceEntity.Name = CEO_PERSONAL_COS_INSTANCE.instanceName;
+    instanceEntity.Description = CEO_PERSONAL_COS_INSTANCE.description;
+    instanceEntity.IconClass = CEO_PERSONAL_COS_INSTANCE.iconClass;
+    instanceEntity.AdditionalInstructions = FormatPersonalCosAdditionalInstructions();
+    instanceEntity.Status = 'Active';
+    instanceEntity.IsPrimaryInstance = true;
+
+    let savedAgentId: string | null = existed ? instanceEntity.ID : null;
+    let savedPersonaLinkId: string | null = null;
+    let personaLinkExisted = false;
+    let priorPersonaLink: {
+        PersonaID: string;
+        StyleOverrideObject: MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride | null;
+    } | null = null;
+
+    const rollbackAgentAndSiblings = async (): Promise<void> => {
+        const rollbackErrors: string[] = [];
+
+        if (savedPersonaLinkId) {
+            try {
+                const linkCur = await provider.GetEntityObject<MJAIAgentPersonaEntity>(
+                    'MJ: AI Agent Personas',
+                    ceoUser
+                );
+                if (await linkCur.Load(savedPersonaLinkId)) {
+                    if (!personaLinkExisted) {
+                        await assertEntityDeleted(linkCur, `MJ: AI Agent Personas (${savedPersonaLinkId})`);
+                    } else if (priorPersonaLink) {
+                        linkCur.PersonaID = priorPersonaLink.PersonaID;
+                        linkCur.StyleOverrideObject = priorPersonaLink.StyleOverrideObject;
+                        await assertEntitySaved(linkCur, `MJ: AI Agent Personas restore (${savedPersonaLinkId})`);
+                    }
+                }
+            } catch (err) {
+                rollbackErrors.push(`PersonaLink (${savedPersonaLinkId}): ${String(err)}`);
+            }
+        }
+
+        const agentIdToRestore = savedAgentId ?? (instanceEntity.IsSaved ? instanceEntity.ID : null);
+        if (agentIdToRestore) {
+            try {
+                const agentCur = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ceoUser);
+                if (await agentCur.Load(agentIdToRestore)) {
+                    if (!existed) {
+                        // Archive newly created instance (matching My Agents ConfirmArchive) so immutable AIAgentRun audit rows stay valid
+                        agentCur.Status = 'Disabled';
+                        agentCur.IsPrimaryInstance = false;
+                        await assertEntitySaved(agentCur, `MJ: AI Agents archive (${agentIdToRestore})`);
+                    } else if (priorSnapshot) {
+                        agentCur.Description = priorSnapshot.Description;
+                        agentCur.IconClass = priorSnapshot.IconClass;
+                        agentCur.AdditionalInstructions = priorSnapshot.AdditionalInstructions;
+                        agentCur.Status = priorSnapshot.Status;
+                        agentCur.IsPrimaryInstance = priorSnapshot.IsPrimaryInstance;
+                        await assertEntitySaved(agentCur, `MJ: AI Agents restore (${agentIdToRestore})`);
+                    }
+                }
+            } catch (err) {
+                rollbackErrors.push(`AgentInstance (${agentIdToRestore}): ${String(err)}`);
+            }
+        }
+
+        for (const siblingId of priorPrimarySiblingIds) {
+            try {
+                const sib = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ceoUser);
+                if (await sib.Load(siblingId)) {
+                    sib.IsPrimaryInstance = true;
+                    await assertEntitySaved(sib, `MJ: AI Agents primary restore (${siblingId})`);
+                }
+            } catch (err) {
+                rollbackErrors.push(`SiblingPrimary (${siblingId}): ${String(err)}`);
+            }
+        }
+
+        try {
+            await AIEngine.Instance.Config(true, adminUser, provider);
+        } catch (err) {
+            rollbackErrors.push(`AIEngine refresh: ${String(err)}`);
+        }
+
+        if (rollbackErrors.length > 0) {
+            throw new Error(
+                `Failed restoring personalized Chief of Staff instance (${rollbackErrors.length} error(s)): ${rollbackErrors.join('; ')}`
+            );
+        }
+    };
+
+    try {
+        await assertEntitySaved(instanceEntity, `MJ: AI Agents (${CEO_PERSONAL_COS_INSTANCE.instanceName})`);
+        savedAgentId = instanceEntity.ID;
+
+        // 3. Configure Morgan's communication-style persona override via MJ: AI Agent Personas (owned by ceoUser)
+        const activePersonas = AIEngine.Instance.Personas
+            .filter((p) => p.IsActive)
+            .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
+        const chosenPersona =
+            activePersonas.find(
+                (p) => (p.Name ?? '').trim().toLowerCase() === CEO_PERSONAL_COS_INSTANCE.preferredVoicePersona.toLowerCase()
+            ) ??
+            activePersonas[0] ??
+            null;
+        if (!chosenPersona) {
+            throw new Error('No active MJ: AI Personas row found in AIEngine to bind personalized Chief of Staff style.');
+        }
+
+        const existingLinkRes = await rv.RunView<MJAIAgentPersonaEntity>(
+            {
+                EntityName: 'MJ: AI Agent Personas',
+                ExtraFilter: `AgentID='${EscapeSQLString(savedAgentId)}' AND IsDefault=1`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            ceoUser
+        );
+        if (!existingLinkRes.Success) {
+            throw new Error(`Failed querying MJ: AI Agent Personas for ${savedAgentId}: ${existingLinkRes.ErrorMessage}`);
+        }
+
+        let personaLink = existingLinkRes.Results[0] ?? null;
+        personaLinkExisted = personaLink !== null;
+        priorPersonaLink = personaLink
+            ? {
+                  PersonaID: personaLink.PersonaID,
+                  StyleOverrideObject: personaLink.StyleOverrideObject,
+              }
+            : null;
+        if (!personaLink) {
+            personaLink = await provider.GetEntityObject<MJAIAgentPersonaEntity>('MJ: AI Agent Personas', ceoUser);
+            personaLink.NewRecord();
+            personaLink.AgentID = savedAgentId;
+            personaLink.IsDefault = true;
+            personaLink.IsAllowed = true;
+            personaLink.Sequence = 10;
+        }
+        personaLink.PersonaID = chosenPersona.ID;
+        const styleObj: MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride = {
+            ...(personaLink.StyleOverrideObject ?? {}),
+            Tone: CEO_PERSONAL_COS_INSTANCE.communicationStyle.tone,
+            SpeakingStyle: CEO_PERSONAL_COS_INSTANCE.communicationStyle.speakingStyle,
+        };
+        personaLink.StyleOverrideObject = styleObj;
+        await assertEntitySaved(personaLink, `MJ: AI Agent Personas (${CEO_PERSONAL_COS_INSTANCE.instanceName})`);
+        savedPersonaLinkId = personaLink.ID;
+
+        // 4. Refresh AIEngine so AgentRunner, ResolveAgentPersona, and ResolveEffectiveAgentProperties see Morgan live
+        await AIEngine.Instance.Config(true, adminUser, provider);
+        const hydratedAgent = AIEngine.Instance.GetAgentByID(savedAgentId);
+        if (!hydratedAgent) {
+            throw new Error(`Personalized Chief of Staff instance "${savedAgentId}" was not found in AIEngine after refresh.`);
+        }
+        const resolvedPersona = AIEngine.Instance.ResolveAgentPersona(savedAgentId);
+
+        return {
+            agent: hydratedAgent,
+            boundPersonaName: chosenPersona.Name ?? chosenPersona.ID,
+            resolvedTone: resolvedPersona?.Tone ?? null,
+            resolvedSpeakingStyle: resolvedPersona?.SpeakingStyle ?? null,
+            restore: rollbackAgentAndSiblings,
+        };
+    } catch (err) {
+        try {
+            await rollbackAgentAndSiblings();
+        } catch (rollbackErr) {
+            console.warn(`  [CLEANUP] Rollback after partial agent-instance setup failed: ${String(rollbackErr)}`);
+        }
+        throw err;
+    }
+}
+
 async function ensureCeoAgentPolicy(
     provider: DatabaseProviderBase,
     adminUser: UserInfo,
@@ -1730,7 +2019,7 @@ async function ensureCeoAgentPolicy(
         policy.AgentID = agentId;
         policy.UserID = ceoUserId;
     }
-    policy.DisplayNameOverride = "Alex Mercer's Chief of Staff";
+    policy.DisplayNameOverride = CEO_PERSONAL_COS_INSTANCE.instanceName;
     policy.Status = 'Active';
     policy.OnboardingStatus = 'Completed';
     policy.CoordinationMode = 'Autonomous';

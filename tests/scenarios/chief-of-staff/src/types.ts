@@ -161,6 +161,7 @@ export interface ScenarioAssertionResult {
     id: string;
     day: number;
     category:
+        | 'AgentInstance'
         | 'HomeThread'
         | 'SMSWake'
         | 'EmailPolicy'
@@ -193,6 +194,9 @@ export interface ScenarioRunSummary {
     startedAtIso: string;
     completedAtIso: string;
     ceoEmail: string;
+    baseTemplateAgentId: string;
+    agentInstanceId: string;
+    agentInstanceName: string;
     homeConversationId: string;
     bizAppsTasksInstalled: boolean;
     proactivePolicy: ProactiveDelegationPolicy;

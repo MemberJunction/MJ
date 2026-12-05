@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { chromium, type Page } from '@playwright/test';
+import { CEO_PERSONAL_COS_INSTANCE } from '../fixtures/world-model';
 
 interface WalkthroughCliOptions {
     baseUrl: string;
@@ -276,7 +277,10 @@ async function main(): Promise<void> {
         await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
         await waitForAppSettle(page, 5000);
 
-        const homeItem = page.locator('text=Alex Mercer — Chief of Staff Home Thread').first();
+        const homeItem = page
+            .getByText(`${CEO_PERSONAL_COS_INSTANCE.instanceName} Home Thread`, { exact: false })
+            .or(page.getByText('Alex Mercer — Chief of Staff Home Thread', { exact: false }))
+            .first();
         if ((await homeItem.count()) > 0) {
             await homeItem.click();
             await waitForAppSettle(page, 3500);
@@ -343,10 +347,14 @@ async function main(): Promise<void> {
             }
         }
 
-        // 6. My Agents -> Agents -> Chief of Staff -> Governance Policy (read-only navigation; no Add mutations)
+        // 6. My Agents -> Agents -> Morgan (Alex Mercer's personalized Chief of Staff instance) -> Governance Policy
         await page.goto(`${opts.baseUrl}/app/My%20Agents/Agents`, { waitUntil: 'domcontentloaded' });
         await waitForAppSettle(page, 4000);
-        const cosRow = page.getByText('Chief of Staff', { exact: false }).first();
+        const morganRow = page.getByText('Morgan', { exact: false }).first();
+        const cosRow =
+            (await morganRow.count()) > 0
+                ? morganRow
+                : page.getByText('Chief of Staff', { exact: false }).first();
         await cosRow.waitFor({ state: 'visible', timeout: 15000 });
         await cosRow.click();
         await waitForAppSettle(page, 2500);

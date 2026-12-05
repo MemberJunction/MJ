@@ -11,6 +11,7 @@ export function FormatScenarioMarkdownReport(summary: ScenarioRunSummary): strin
         `- **Started (UTC):** ${summary.startedAtIso}`,
         `- **Completed (UTC):** ${summary.completedAtIso}`,
         `- **CEO Persona:** Alex Mercer (\`${summary.ceoEmail}\`)`,
+        `- **Personalized Agent Instance:** ${summary.agentInstanceName} (\`${summary.agentInstanceId}\`, derived from \`Chief of Staff\` template \`${summary.baseTemplateAgentId}\`)`,
         `- **Durable Home Thread ID:** \`${summary.homeConversationId}\``,
         `- **BizApps Tasks Schema Detected:** ${summary.bizAppsTasksInstalled ? 'Yes (`__mj_BizAppsTasks`)' : 'No (MJ Core fallback mode)'}`,
         `- **Total Assertions:** ${summary.passedCount} passed / ${summary.failedCount} failed (${summary.assertions.length} total)`,

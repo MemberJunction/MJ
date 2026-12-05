@@ -19,6 +19,44 @@ export const COS_BRIDGE_ADDRESSES = {
     CEO_PHONE: '+15550101001',
 } as const;
 
+/**
+ * Personalized Chief of Staff Agent Instance profile created for CEO Alex Mercer under
+ * MemberJunction's `InstantiationMode = 'Required'` model (`BaseAgentID = Chief of Staff`).
+ */
+export const CEO_PERSONAL_COS_INSTANCE = {
+    instanceName: "Morgan — Alex Mercer's Chief of Staff",
+    personaName: 'Morgan',
+    preferredVoicePersona: 'Sage',
+    iconClass: 'fa-solid fa-bullseye',
+    description:
+        "Alex Mercer's dedicated Chief of Staff instance (Morgan) — concise, bottom-line-up-front executive partner governing Q2 priorities, inbox triage, proactive research, and strategic alignment.",
+    communicationStyle: {
+        tone: 'Bottom-line-up-front, concise, numbers-first, zero fluff, candid about risks',
+        speakingStyle:
+            'Lead with the decision, metric, or risk first; quantify impact and name concrete owners and dates; never pad responses with pleasantries or filler.',
+    },
+    standingRules: [
+        'Airport and mobile SMS briefings must be strictly 3 bullets maximum, numbers-first, and lead with any slipping Q2 Priority 1 milestone.',
+        'Never send external emails without explicit CEO approval; always prepare policy-gated drafts under Draft Only mode.',
+        'Auto-research open market, vertical, or industry questions from meetings using the read-only Research Agent within $0.50 per-run and $2.50 daily bounds, returning source-cited executive briefs to the Home Thread.',
+        'Immediately flag any Q2 Priority 1 milestone slip or whenever >50% of team effort drifts into unaligned legacy or ad-hoc work.',
+    ],
+} as const;
+
+/** Formats Morgan's executive persona, communication style, and CEO standing rules for `AIAgent.AdditionalInstructions`. */
+export function FormatPersonalCosAdditionalInstructions(): string {
+    const rulesLines = CEO_PERSONAL_COS_INSTANCE.standingRules.map(
+        (rule, idx) => `${idx + 1}. ${rule}`
+    );
+    return [
+        `Persona: ${CEO_PERSONAL_COS_INSTANCE.personaName} — dedicated Chief of Staff to CEO Alex Mercer.`,
+        `Communication Style: ${CEO_PERSONAL_COS_INSTANCE.communicationStyle.tone}. ${CEO_PERSONAL_COS_INSTANCE.communicationStyle.speakingStyle}`,
+        '',
+        'CEO Standing Rules:',
+        ...rulesLines,
+    ].join('\n');
+}
+
 /** Builds the executive organization personas, mapping CEO Alex Mercer to the authenticated test email. */
 export function BuildExecutivePersonas(ceoEmail: string): Record<ExecutivePersona['key'], ExecutivePersona> {
     return {

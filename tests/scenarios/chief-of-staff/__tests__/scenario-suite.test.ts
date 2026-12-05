@@ -30,6 +30,8 @@ import {
 } from '../fixtures/mock-events';
 import {
     BuildQ2StrategicPriorities,
+    CEO_PERSONAL_COS_INSTANCE,
+    FormatPersonalCosAdditionalInstructions,
     SCENARIO_MEETINGS,
     SimulatedDayDate,
 } from '../fixtures/world-model';
@@ -462,12 +464,29 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
         }
     });
 
+    it('defines personalized Chief of Staff instance (Morgan) with explicit communication style and all four CEO standing rules', () => {
+        expect(CEO_PERSONAL_COS_INSTANCE.personaName).toBe('Morgan');
+        expect(CEO_PERSONAL_COS_INSTANCE.instanceName).toContain('Morgan');
+        expect(CEO_PERSONAL_COS_INSTANCE.standingRules).toHaveLength(4);
+
+        const instructions = FormatPersonalCosAdditionalInstructions();
+        expect(instructions).toContain('Morgan');
+        expect(instructions).toContain(CEO_PERSONAL_COS_INSTANCE.communicationStyle.tone);
+        expect(instructions).toContain('3 bullets maximum');
+        expect(instructions).toContain('Draft Only');
+        expect(instructions).toContain('$0.50');
+        expect(instructions).toContain('>50%');
+    });
+
     it('formats a complete Markdown verification report without losing assertion or spend details', () => {
         const sampleSummary: ScenarioRunSummary = {
             runMarker: 'unit-test-marker',
             startedAtIso: '2026-12-05T18:00:00.000Z',
             completedAtIso: '2026-12-05T18:02:00.000Z',
             ceoEmail: 'alex.mercer@mercer-exec.test',
+            baseTemplateAgentId: '00000000-0000-4000-8000-000000000001',
+            agentInstanceId: '00000000-0000-4000-8000-000000000002',
+            agentInstanceName: CEO_PERSONAL_COS_INSTANCE.instanceName,
             homeConversationId: '11111111-1111-4111-8111-111111111111',
             bizAppsTasksInstalled: true,
             proactivePolicy: NormalizeProactiveDelegationPolicy({ mode: 'AutoWithinBounds' }),
@@ -508,6 +527,7 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
 
         const md = FormatScenarioMarkdownReport(sampleSummary);
         expect(md).toContain('Chief of Staff — Multi-Week CEO Scenario Verification Report');
+        expect(md).toContain(CEO_PERSONAL_COS_INSTANCE.instanceName);
         expect(md).toContain('unit-test-marker');
         expect(md).toContain('ASAE Research');
         expect(md).toContain('1 passed / 0 failed');
