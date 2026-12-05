@@ -15,6 +15,7 @@ import {
     FormatCompactDrainCursor,
     GetHeaderCaseInsensitive,
     INITIAL_CHAT_LOOKBACK_HOURS,
+    IsPermanentChatTargetError,
     MAX_CHANNEL_MEMBER_PAGES,
     MAX_CHAT_SYNC_PAGES,
     MAX_CHAT_TITLE_CHARS,
@@ -31,8 +32,8 @@ import {
 
 /** Slack Web API base URL. */
 const SLACK_API_BASE = 'https://slack.com/api';
-/** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (always < 100 chars). */
-const SLACK_CURSOR_PREFIX = 'slack-v2';
+/** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (well under NVARCHAR(1000)). */
+const SLACK_CURSOR_PREFIX = 'slack-v3';
 /** Slack webhook replay protection window (5 minutes, per Slack security spec). */
 const SLACK_REPLAY_WINDOW_SECONDS = 300;
 
@@ -150,10 +151,11 @@ function mapSlackMessage(
  * Uses strictly the owning user's own Slack OAuth token (`MJ: User Connected Accounts` with
  * `Provider = 'Slack'`), enforces per-channel selection (`SelectedChannelsJSON`) fail-closed,
  * keeps direct messages on a separate opt-in switch (`IncludeDirectMessages`), honors pre-write
- * exclusions before fetching or recording, bounds every pass to a fixed upper timestamp
- * (`passEndSec` captured at pass start, eliminating cross-channel race skips), drains arbitrary
- * newest-first backlogs across passes via a compact `< 100`-char `SyncCursor` drain checkpoint,
- * and verifies Slack webhooks via HMAC-SHA256 (`X-Slack-Signature`) with a 5-minute replay window.
+ * exclusions before fetching or recording, freezes `passEnd` at pass start (preventing mid-pass
+ * race skips), keys multi-pass backlog drains by stable sorted `TargetKey` (surviving channel/DM
+ * list churn), retries transient per-channel errors via drain checkpointing while isolating
+ * permanent errors, and verifies Slack webhooks via HMAC-SHA256 (`X-Slack-Signature`) with a
+ * 5-minute replay window.
  */
 @RegisterClass(BaseWorkSurfaceSource, 'SlackSurface')
 export class SlackSurface extends BaseWorkSurfaceSource {
@@ -178,23 +180,20 @@ export class SlackSurface extends BaseWorkSurfaceSource {
 
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, SLACK_CURSOR_PREFIX);
-        // Freeze the upper time bound at pass start (or reuse the active drain passEnd)
-        // so messages arriving in already-fetched channels during this pass are caught next pass.
-        const passEndSec =
-            cursorState.Drain?.PassEnd ?? (Date.now() / 1000).toFixed(6);
+        const passEndSec = cursorState.Drain?.PassEnd ?? (Date.now() / 1000).toFixed(6);
         const windowStartSec =
             cursorState.Watermark ??
             String(Math.floor((Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000) / 1000));
-        const startTargetIndex = cursorState.Drain?.TargetIndex ?? 0;
+        const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];
         const ownerSlackId = oauth.ConnectedAccount.ExternalAccountID?.trim() || null;
         let attemptedTargets = 0;
         let succeededTargets = 0;
         let firstError: Error | null = null;
-        let nextDrain: { PassEnd: string; TargetIndex: number; Before: string | null } | undefined;
+        let nextDrain: { PassEnd: string; TargetKey: string; Before: string | null } | undefined;
 
-        const channelTargets: Array<{ id: string; name?: string; isDirectMessage: boolean }> = [];
+        const channelTargets: Array<{ key: string; id: string; name?: string; isDirectMessage: boolean }> = [];
         for (const ch of selectedChannels) {
             const channelId = ch.id.trim();
             if (
@@ -204,21 +203,32 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             ) {
                 continue;
             }
-            channelTargets.push({ id: channelId, name: ch.name, isDirectMessage: false });
+            channelTargets.push({ key: `c:${channelId}`, id: channelId, name: ch.name, isDirectMessage: false });
         }
+        channelTargets.sort((a, b) => a.key.localeCompare(b.key));
 
-        const processTarget = async (
-            target: { id: string; name?: string; isDirectMessage: boolean },
-            targetIndex: number
-        ): Promise<boolean> => {
-            if (items.length >= maxItems) {
-                nextDrain = { PassEnd: passEndSec, TargetIndex: targetIndex, Before: null };
-                return false;
+        const processTarget = async (target: {
+            key: string;
+            id: string;
+            name?: string;
+            isDirectMessage: boolean;
+        }): Promise<boolean> => {
+            if (resumeKey && target.key < resumeKey) {
+                return true;
             }
             const upperBoundTs =
-                targetIndex === startTargetIndex && cursorState.Drain?.Before
+                resumeKey && target.key === resumeKey && cursorState.Drain?.Before
                     ? cursorState.Drain.Before
                     : passEndSec;
+            if (items.length >= maxItems) {
+                nextDrain = {
+                    PassEnd: passEndSec,
+                    TargetKey: target.key,
+                    Before: resumeKey && target.key === resumeKey ? cursorState.Drain?.Before ?? null : null,
+                };
+                return false;
+            }
+
             attemptedTargets++;
             try {
                 const fetched = await this.fetchChannelHistory(
@@ -233,12 +243,11 @@ export class SlackSurface extends BaseWorkSurfaceSource {
                 );
                 succeededTargets++;
                 items.push(...fetched.Items);
-                if (fetched.HasMoreOlder && fetched.OldestCollectedTs) {
-                    // Resume this same channel strictly older than OldestCollectedTs on the next pass
+                if (fetched.HasMoreOlder && fetched.OldestRawTs) {
                     nextDrain = {
                         PassEnd: passEndSec,
-                        TargetIndex: targetIndex,
-                        Before: fetched.OldestCollectedTs,
+                        TargetKey: target.key,
+                        Before: fetched.OldestRawTs,
                     };
                     return false;
                 }
@@ -247,37 +256,40 @@ export class SlackSurface extends BaseWorkSurfaceSource {
                 if (!firstError) {
                     firstError = errorObj;
                 }
-                LogError(`SlackSurface: channel '${target.id}' sync failed (continuing healthy channels): ${errorObj.message}`);
+                if (IsPermanentChatTargetError(err)) {
+                    LogError(`SlackSurface: permanent failure on '${target.id}' (skipping broken target): ${errorObj.message}`);
+                    return true;
+                }
+                // Transient error (429 / 5xx / timeout / ratelimited): checkpoint AT this target so
+                // the next pass retries it rather than advancing the shared watermark past its window.
+                LogError(`SlackSurface: transient failure on '${target.id}' (checkpointing for retry): ${errorObj.message}`);
+                nextDrain = {
+                    PassEnd: passEndSec,
+                    TargetKey: target.key,
+                    Before: resumeKey && target.key === resumeKey ? cursorState.Drain?.Before ?? null : null,
+                };
+                return false;
             }
             return true;
         };
 
-        // 1. Sync explicitly selected Slack channels first
-        let targetIdx = 0;
+        // 1. Sync explicitly selected Slack channels first (in stable sorted TargetKey order)
         let keepGoing = true;
         for (const target of channelTargets) {
-            const currentIdx = targetIdx++;
-            if (currentIdx < startTargetIndex) {
-                continue;
-            }
-            keepGoing = await processTarget(target, currentIdx);
+            keepGoing = await processTarget(target);
             if (!keepGoing) {
                 break;
             }
         }
 
-        // 2. Sync direct messages ONLY when IncludeDirectMessages is ON
+        // 2. Sync direct messages ONLY when IncludeDirectMessages is ON (stable sorted order)
         if (keepGoing && includeDMs) {
-            const dmTargets = await this.listDirectMessageChannels(oauth.AccessToken);
+            const dmTargets = (await this.listDirectMessageChannels(oauth.AccessToken))
+                .filter((dm) => !excludedChannels.has(dm.id.toLowerCase()))
+                .map((dm) => ({ key: `d:${dm.id}`, id: dm.id, name: dm.name, isDirectMessage: true }))
+                .sort((a, b) => a.key.localeCompare(b.key));
             for (const dm of dmTargets) {
-                if (excludedChannels.has(dm.id.toLowerCase())) {
-                    continue;
-                }
-                const currentIdx = targetIdx++;
-                if (currentIdx < startTargetIndex) {
-                    continue;
-                }
-                keepGoing = await processTarget({ id: dm.id, name: dm.name, isDirectMessage: true }, currentIdx);
+                keepGoing = await processTarget(dm);
                 if (!keepGoing) {
                     break;
                 }
@@ -288,9 +300,6 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             throw firstError;
         }
 
-        // If a drain checkpoint was set, persist it (keeping windowStartSec stable while walking
-        // backwards through older messages). Once every target drains up to passEndSec, advance
-        // the steady-state watermark cleanly to passEndSec.
         const nextCursor = nextDrain
             ? FormatCompactDrainCursor(SLACK_CURSOR_PREFIX, {
                   Watermark: windowStartSec,
@@ -464,10 +473,10 @@ export class SlackSurface extends BaseWorkSurfaceSource {
         remainingLimit: number,
         isDirectMessage: boolean,
         ownerSlackId: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestCollectedTs: string | null; HasMoreOlder: boolean }> {
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestRawTs: string | null; HasMoreOlder: boolean }> {
         const collected: ObservedWorkSurfaceItem[] = [];
         let pageCursor: string | undefined;
-        let oldestCollectedTs: string | null = null;
+        let oldestRawTs: string | null = null;
         let hasMoreOlder = false;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES; page++) {
@@ -493,6 +502,14 @@ export class SlackSurface extends BaseWorkSurfaceSource {
                 const ts = msg.ts?.trim();
                 const mapped = mapSlackMessage(channelId, channelName, msg, isDirectMessage, ownerSlackId);
                 if (!mapped) {
+                    // Track oldest raw ts even for skipped subtype messages so consecutive filtered pages still advance
+                    if (ts) {
+                        const tsNum = parseSlackNumericTs(ts);
+                        const oldestNum = parseSlackNumericTs(oldestRawTs);
+                        if (tsNum !== null && (oldestNum === null || tsNum < oldestNum)) {
+                            oldestRawTs = ts;
+                        }
+                    }
                     continue;
                 }
                 if (collected.length >= remainingLimit) {
@@ -502,9 +519,9 @@ export class SlackSurface extends BaseWorkSurfaceSource {
                 collected.push(mapped);
                 if (ts) {
                     const tsNum = parseSlackNumericTs(ts);
-                    const oldestNum = parseSlackNumericTs(oldestCollectedTs);
+                    const oldestNum = parseSlackNumericTs(oldestRawTs);
                     if (tsNum !== null && (oldestNum === null || tsNum < oldestNum)) {
-                        oldestCollectedTs = ts;
+                        oldestRawTs = ts;
                     }
                 }
             }
@@ -520,7 +537,7 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             }
         }
 
-        return { Items: collected, OldestCollectedTs: oldestCollectedTs, HasMoreOlder: hasMoreOlder };
+        return { Items: collected, OldestRawTs: oldestRawTs, HasMoreOlder: hasMoreOlder };
     }
 
     private async listDirectMessageChannels(

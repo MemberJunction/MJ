@@ -28,20 +28,21 @@ export interface ChatChannelMemberIdentity {
 }
 
 /**
- * Compact bounded cursor state (always < 120 chars, fitting safely inside
- * `UserWorkSurfacePreference.SyncCursor NVARCHAR(1000)` regardless of channel count):
+ * Compact bounded cursor state (always well within `UserWorkSurfacePreference.SyncCursor NVARCHAR(1000)`):
  * - Steady state: `<prefix>:<watermark>`
- * - Mid-backlog drain state: `<prefix>:<watermark>|drain:<passEnd>|<targetIndex>|<beforeCursor>`
+ * - Mid-backlog drain / transient-retry state:
+ *   `<prefix>:<watermark>|drain:<passEnd>|<encodedTargetKey>|<beforeCursor>`
  *
- * Freezing `passEnd` at pass start eliminates the cross-channel race window (`ADV-12`), and
- * tracking `(targetIndex, beforeCursor)` guarantees newest-first backlogs drain to completion
- * across multiple budget-capped passes without losing or re-reading older items (`ADV-5`).
+ * Freezing `passEnd` at pass start eliminates the cross-channel race window (`ADV-12`),
+ * keying drains by stable sorted `TargetKey` (instead of ordinal list position) survives
+ * channel/DM list churn between passes (`ADV-16`), and saving the checkpoint on transient
+ * errors ensures rate-limited/5xx channels are retried rather than skipped (`ADV-15`).
  */
 export interface CompactDrainCursorState {
     Watermark: string | null;
     Drain?: {
         PassEnd: string;
-        TargetIndex: number;
+        TargetKey: string;
         Before: string | null;
     };
 }
@@ -68,6 +69,37 @@ export class ChannelMembershipTruncatedError extends Error {
         );
         this.name = 'ChannelMembershipTruncatedError';
     }
+}
+
+/** Permanent Slack API error codes where skipping the single channel is safe and avoids freezing healthy channels. */
+const PERMANENT_SLACK_ERRORS = new Set([
+    'channel_not_found',
+    'not_in_channel',
+    'is_archived',
+    'missing_scope',
+    'invalid_channel',
+    'access_denied',
+]);
+
+/**
+ * Distinguishes permanent per-target failures (e.g. 403/404, archived/removed channel) from
+ * transient failures (429, 5xx, timeouts, network errors, Slack `ratelimited`).
+ * Transient failures save a retry drain checkpoint so messages are never skipped; permanent
+ * per-target failures log and skip only the broken channel so healthy channels keep advancing.
+ */
+export function IsPermanentChatTargetError(err: unknown): boolean {
+    if (err instanceof ChatSurfaceHttpError) {
+        return err.StatusCode === 400 || err.StatusCode === 403 || err.StatusCode === 404 || err.StatusCode === 410;
+    }
+    if (err instanceof Error) {
+        const lower = err.message.toLowerCase();
+        for (const code of PERMANENT_SLACK_ERRORS) {
+            if (lower.includes(code)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 export function ConstantTimeEqual(a: string, b: string): boolean {
@@ -135,16 +167,22 @@ export function ParseCompactDrainCursor(
     const wm = body.slice(0, drainSep).trim() || null;
     const drainParts = body.slice(drainSep + '|drain:'.length).split('|');
     const passEnd = drainParts[0]?.trim() ?? '';
-    const targetIndex = Number(drainParts[1]);
+    const encodedTargetKey = drainParts[1]?.trim() ?? '';
     const before = drainParts[2]?.trim() || null;
-    if (!passEnd || !Number.isInteger(targetIndex) || targetIndex < 0) {
+    if (!passEnd || !encodedTargetKey) {
+        return { Watermark: wm };
+    }
+    let targetKey: string;
+    try {
+        targetKey = decodeURIComponent(encodedTargetKey);
+    } catch {
         return { Watermark: wm };
     }
     return {
         Watermark: wm,
         Drain: {
             PassEnd: passEnd,
-            TargetIndex: targetIndex,
+            TargetKey: targetKey,
             Before: before,
         },
     };
@@ -157,7 +195,8 @@ export function FormatCompactDrainCursor(
     const wm = state.Watermark?.trim() ?? '';
     if (state.Drain) {
         const before = state.Drain.Before?.trim() ?? '';
-        return `${prefix}:${wm}|drain:${state.Drain.PassEnd.trim()}|${state.Drain.TargetIndex}|${before}`;
+        const encodedKey = encodeURIComponent(state.Drain.TargetKey);
+        return `${prefix}:${wm}|drain:${state.Drain.PassEnd.trim()}|${encodedKey}|${before}`;
     }
     return wm ? `${prefix}:${wm}` : null;
 }

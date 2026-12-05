@@ -13,6 +13,7 @@ import {
     FetchChatJson,
     FormatCompactDrainCursor,
     INITIAL_CHAT_LOOKBACK_HOURS,
+    IsPermanentChatTargetError,
     MAX_CHANNEL_MEMBER_PAGES,
     MAX_CHAT_SYNC_PAGES,
     MAX_CHAT_TITLE_CHARS,
@@ -31,8 +32,8 @@ import {
 
 /** Microsoft Graph REST API v1.0 base URL. */
 const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
-/** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (always < 120 chars). */
-const TEAMS_CURSOR_PREFIX = 'teams-v2';
+/** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (well under NVARCHAR(1000)). */
+const TEAMS_CURSOR_PREFIX = 'teams-v3';
 
 interface GraphTeamsMessage {
     id?: string;
@@ -248,10 +249,11 @@ function mapGraphTeamsMessage(
  * Uses strictly the owning user's own Microsoft 365 Graph OAuth token, enforces per-channel
  * selection (`SelectedChannelsJSON` supporting `"teamId::channelId"` and `"teamId/channelId"`)
  * fail-closed, gates 1:1/group chats behind the separate `IncludeDirectMessages` switch,
- * bounds every pass to a fixed upper timestamp (`passEndIso` captured at pass start) and drains
- * arbitrary backlogs across budget-capped passes using a compact `< 120`-char `SyncCursor`
- * (never overflowing `NVARCHAR(1000)`), clamps Graph `$top <= 50`, and fails closed on webhook
- * notifications missing `expectedSecret`.
+ * freezes `passEnd` at pass start, keys multi-pass backlog drains by stable sorted `TargetKey`
+ * using Graph server-side `$filter` window bounds (so deep backlogs resume directly below
+ * `Before` without wasting page budget), retries transient errors via drain checkpointing
+ * while isolating permanent errors, clamps `$top <= 50`, and fails closed on webhooks missing
+ * `expectedSecret`.
  */
 @RegisterClass(BaseWorkSurfaceSource, 'TeamsChatSurface')
 export class TeamsChatSurface extends BaseWorkSurfaceSource {
@@ -276,23 +278,26 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, TEAMS_CURSOR_PREFIX);
         const passEndIso = cursorState.Drain?.PassEnd ?? new Date().toISOString();
-        const passEndMs = Date.parse(passEndIso);
         const windowStartIso =
             cursorState.Watermark ??
             new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
-        const windowStartMs = Date.parse(windowStartIso);
-        const startTargetIndex = cursorState.Drain?.TargetIndex ?? 0;
+        const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];
         const ownerExternalId = oauth.ConnectedAccount.ExternalAccountID?.trim() || null;
         let attemptedTargets = 0;
         let succeededTargets = 0;
         let firstError: Error | null = null;
-        let nextDrain: { PassEnd: string; TargetIndex: number; Before: string | null } | undefined;
+        let nextDrain: { PassEnd: string; TargetKey: string; Before: string | null } | undefined;
 
-        // 1. Sync explicitly selected Teams channels
-        let targetIdx = 0;
-        let keepGoing = true;
+        const channelTargets: Array<{
+            key: string;
+            endpoint: string;
+            canonicalKey: string;
+            selectedKey: string;
+            name?: string;
+            isDirectMessage: boolean;
+        }> = [];
         for (const ch of selectedChannels) {
             const ref = ParseTeamsChannelRef(ch.id);
             if (!ref) {
@@ -308,110 +313,110 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             ) {
                 continue;
             }
-            const currentIdx = targetIdx++;
-            if (currentIdx < startTargetIndex) {
-                continue;
+            channelTargets.push({
+                key: `c:${canonicalKey}`,
+                endpoint: `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/delta`,
+                canonicalKey,
+                selectedKey: rawSelectionKey,
+                name: ch.name,
+                isDirectMessage: false,
+            });
+        }
+        channelTargets.sort((a, b) => a.key.localeCompare(b.key));
+
+        const processTarget = async (target: {
+            key: string;
+            endpoint: string;
+            canonicalKey: string;
+            selectedKey: string;
+            name?: string;
+            isDirectMessage: boolean;
+        }): Promise<boolean> => {
+            if (resumeKey && target.key < resumeKey) {
+                return true;
             }
+            const hasBefore = Boolean(resumeKey && target.key === resumeKey && cursorState.Drain?.Before);
+            const upperIso = hasBefore ? (cursorState.Drain?.Before as string) : passEndIso;
             if (items.length >= maxItems) {
-                nextDrain = { PassEnd: passEndIso, TargetIndex: currentIdx, Before: null };
-                keepGoing = false;
-                break;
+                nextDrain = {
+                    PassEnd: passEndIso,
+                    TargetKey: target.key,
+                    Before: hasBefore ? upperIso : null,
+                };
+                return false;
             }
-            const upperBoundMs =
-                currentIdx === startTargetIndex && cursorState.Drain?.Before
-                    ? Date.parse(cursorState.Drain.Before)
-                    : passEndMs;
-            const upperExclusive = currentIdx === startTargetIndex && Boolean(cursorState.Drain?.Before);
 
             attemptedTargets++;
             try {
                 const fetched = await this.fetchTeamsMessagesWindow(
                     oauth.AccessToken,
-                    `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages`,
-                    canonicalKey,
-                    rawSelectionKey,
-                    ch.name,
-                    false,
-                    windowStartMs,
-                    upperBoundMs,
-                    upperExclusive,
+                    target.endpoint,
+                    target.canonicalKey,
+                    target.selectedKey,
+                    target.name,
+                    target.isDirectMessage,
+                    windowStartIso,
+                    upperIso,
+                    hasBefore,
                     maxItems - items.length,
                     ownerExternalId
                 );
                 succeededTargets++;
                 items.push(...fetched.Items);
-                if (fetched.HasMoreOlder && fetched.OldestCollectedIso) {
+                if (fetched.HasMoreOlder && fetched.OldestRawIso) {
                     nextDrain = {
                         PassEnd: passEndIso,
-                        TargetIndex: currentIdx,
-                        Before: fetched.OldestCollectedIso,
+                        TargetKey: target.key,
+                        Before: fetched.OldestRawIso,
                     };
-                    keepGoing = false;
-                    break;
+                    return false;
                 }
             } catch (err) {
                 const errorObj = err instanceof Error ? err : new Error(String(err));
                 if (!firstError) {
                     firstError = errorObj;
                 }
-                LogError(`TeamsChatSurface: channel '${canonicalKey}' sync failed (continuing healthy channels): ${errorObj.message}`);
+                if (IsPermanentChatTargetError(err)) {
+                    LogError(`TeamsChatSurface: permanent failure on '${target.canonicalKey}' (skipping broken target): ${errorObj.message}`);
+                    return true;
+                }
+                LogError(`TeamsChatSurface: transient failure on '${target.canonicalKey}' (checkpointing for retry): ${errorObj.message}`);
+                nextDrain = {
+                    PassEnd: passEndIso,
+                    TargetKey: target.key,
+                    Before: hasBefore ? upperIso : null,
+                };
+                return false;
+            }
+            return true;
+        };
+
+        // 1. Sync explicitly selected Teams channels in stable sorted TargetKey order
+        let keepGoing = true;
+        for (const target of channelTargets) {
+            keepGoing = await processTarget(target);
+            if (!keepGoing) {
+                break;
             }
         }
 
-        // 2. Sync 1:1 / group chats ONLY when IncludeDirectMessages is ON
+        // 2. Sync 1:1 / group chats ONLY when IncludeDirectMessages is ON (stable sorted order)
         if (keepGoing && includeDMs) {
-            const chats = await this.listUserChats(oauth.AccessToken);
-            for (const chat of chats) {
-                if (excludedChannels.has(chat.id.toLowerCase())) {
-                    continue;
-                }
-                const currentIdx = targetIdx++;
-                if (currentIdx < startTargetIndex) {
-                    continue;
-                }
-                if (items.length >= maxItems) {
-                    nextDrain = { PassEnd: passEndIso, TargetIndex: currentIdx, Before: null };
-                    keepGoing = false;
+            const chatTargets = (await this.listUserChats(oauth.AccessToken))
+                .filter((chat) => !excludedChannels.has(chat.id.toLowerCase()))
+                .map((chat) => ({
+                    key: `d:${chat.id}`,
+                    endpoint: `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chat.id)}/messages`,
+                    canonicalKey: chat.id,
+                    selectedKey: chat.id,
+                    name: chat.topic ?? undefined,
+                    isDirectMessage: true,
+                }))
+                .sort((a, b) => a.key.localeCompare(b.key));
+            for (const chat of chatTargets) {
+                keepGoing = await processTarget(chat);
+                if (!keepGoing) {
                     break;
-                }
-                const upperBoundMs =
-                    currentIdx === startTargetIndex && cursorState.Drain?.Before
-                        ? Date.parse(cursorState.Drain.Before)
-                        : passEndMs;
-                const upperExclusive = currentIdx === startTargetIndex && Boolean(cursorState.Drain?.Before);
-
-                attemptedTargets++;
-                try {
-                    const fetched = await this.fetchTeamsMessagesWindow(
-                        oauth.AccessToken,
-                        `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chat.id)}/messages`,
-                        chat.id,
-                        chat.id,
-                        chat.topic ?? undefined,
-                        true,
-                        windowStartMs,
-                        upperBoundMs,
-                        upperExclusive,
-                        maxItems - items.length,
-                        ownerExternalId
-                    );
-                    succeededTargets++;
-                    items.push(...fetched.Items);
-                    if (fetched.HasMoreOlder && fetched.OldestCollectedIso) {
-                        nextDrain = {
-                            PassEnd: passEndIso,
-                            TargetIndex: currentIdx,
-                            Before: fetched.OldestCollectedIso,
-                        };
-                        keepGoing = false;
-                        break;
-                    }
-                } catch (err) {
-                    const errorObj = err instanceof Error ? err : new Error(String(err));
-                    if (!firstError) {
-                        firstError = errorObj;
-                    }
-                    LogError(`TeamsChatSurface: chat '${chat.id}' sync failed (continuing healthy chats): ${errorObj.message}`);
                 }
             }
         }
@@ -574,17 +579,25 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         selectedChannelKey: string,
         channelName: string | undefined,
         isDirectMessage: boolean,
-        sinceMs: number,
-        upperBoundMs: number,
+        sinceIso: string,
+        upperBoundIso: string,
         upperExclusive: boolean,
         remainingLimit: number,
         ownerExternalId: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestCollectedIso: string | null; HasMoreOlder: boolean }> {
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestRawIso: string | null; HasMoreOlder: boolean }> {
+        const sinceMs = Date.parse(sinceIso);
+        const upperBoundMs = Date.parse(upperBoundIso);
         const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
-        let nextUrl: string | undefined = `${baseEndpoint}?$top=${top}`;
+        // Push both lower and upper time bounds to Microsoft Graph via $filter so deep drains
+        // start strictly below upperBoundIso without burning page budget skipping newer messages.
+        const upperOp = upperExclusive ? 'lt' : 'le';
+        const filterExpr = `lastModifiedDateTime gt ${sinceIso} and lastModifiedDateTime ${upperOp} ${upperBoundIso}`;
+        const orderParam = isDirectMessage ? '&$orderby=lastModifiedDateTime%20desc' : '';
+        let nextUrl: string | undefined =
+            `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}${orderParam}`;
 
         const collected: ObservedWorkSurfaceItem[] = [];
-        let oldestCollectedMs: number | null = null;
+        let oldestRawMs: number | null = null;
         let hasMoreOlder = false;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
@@ -601,7 +614,6 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 const tsStr = raw.lastModifiedDateTime ?? raw.createdDateTime;
                 const tsMs = tsStr ? Date.parse(tsStr) : NaN;
                 if (Number.isFinite(tsMs)) {
-                    // Enforce passEnd upper bound so messages posted mid-pass are caught on next pass
                     if (Number.isFinite(upperBoundMs)) {
                         if (upperExclusive ? tsMs >= upperBoundMs : tsMs > upperBoundMs) {
                             continue;
@@ -610,6 +622,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     if (Number.isFinite(sinceMs) && tsMs <= sinceMs) {
                         sawOlderThanSince = true;
                         continue;
+                    }
+                    if (oldestRawMs === null || tsMs < oldestRawMs) {
+                        oldestRawMs = tsMs;
                     }
                 }
                 const mapped = mapGraphTeamsMessage(
@@ -628,9 +643,6 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     break;
                 }
                 collected.push(mapped);
-                if (Number.isFinite(tsMs) && (oldestCollectedMs === null || tsMs < oldestCollectedMs)) {
-                    oldestCollectedMs = tsMs;
-                }
             }
 
             if (sawOlderThanSince) {
@@ -652,7 +664,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
 
         return {
             Items: collected,
-            OldestCollectedIso: oldestCollectedMs !== null ? new Date(oldestCollectedMs).toISOString() : null,
+            OldestRawIso: oldestRawMs !== null ? new Date(oldestRawMs).toISOString() : null,
             HasMoreOlder: hasMoreOlder,
         };
     }
