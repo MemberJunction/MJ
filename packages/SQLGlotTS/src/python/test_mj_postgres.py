@@ -242,6 +242,39 @@ check("sp_addextendedproperty TABLE-level → COMMENT ON TABLE",
       must_contain=['COMMENT ON TABLE ${flyway:defaultSchema}."Widget" IS'],
       must_not_contain=["sp_addextendedproperty"])
 
+check("sp_updateextendedproperty COLUMN → the same COMMENT ON COLUMN (COMMENT ON overwrites)",
+      """EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Updated text; with a semicolon',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgentRelationship',
+           @level2type = N'COLUMN', @level2name = N'MessageMode';
+GO
+EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Second',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgent',
+           @level2type = N'COLUMN', @level2name = N'PayloadUpstreamPaths';""",
+      must_contain=['COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgentRelationship"."MessageMode" IS \'Updated text; with a semicolon\'',
+                    'COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgent"."PayloadUpstreamPaths" IS \'Second\''],
+      must_not_contain=["sp_updateextendedproperty", "@value"])
+
+def check_extprop_no_catastrophic_backtracking():
+    """A run of escaped quotes with no closing quote must not backtrack exponentially."""
+    global _failures
+    import time as _time
+    sql = "EXEC sp_updateextendedproperty N'MS_Description', N'" + "''" * 28 + "x GO x"
+    started = _time.time()
+    mj_transpile(sql)
+    elapsed = _time.time() - started
+    if elapsed < 2:
+        print(f"ok   extended-property envelope: 28 escaped quotes scanned in {elapsed:.2f}s")
+    else:
+        print(f"FAIL extended-property envelope backtracks: 28 escaped quotes took {elapsed:.1f}s")
+        _failures += 1
+
+
+check_extprop_no_catastrophic_backtracking()
+
 # --- Envelope boundary: semicolon INSIDE an sp_addextendedproperty value -----
 # A `;` in the description must NOT terminate the envelope early (else it cuts the
 # statement and corrupts every later gap boundary, dropping real DDL like the table after).

@@ -1,0 +1,94 @@
+[
+  {
+    "fields": {
+      "Name": "IT: Relationship Specialist",
+      "Description": "Deterministic fixture agent for IT229 (agent-relationship-mapping). Uses DriverClass=ITRelationshipSpecialistAgent, which removes one dependency from the spec it receives and adds a review note, with no model call. Its StartingPayloadValidation requires spec.dependencies, so a parent that maps no spec into it fails before it runs. (mj-integration-test — safe to delete)",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+      "DriverClass": "ITRelationshipSpecialistAgent",
+      "Status": "Active",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "ModelSelectionMode": "Agent",
+      "ArtifactCreationMode": "Never",
+      "IconClass": "fa-solid fa-diagram-project",
+      "InjectNotes": false,
+      "InjectExamples": false,
+      "MaxIterationsPerRun": 3,
+      "StartingPayloadValidation": "{\"spec\":{\"dependencies:array\":[]}}",
+      "StartingPayloadValidationMode": "Fail"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "PromptID": "@lookup:MJ: AI Prompts.Name=IT: Decisions Switch Agent - System Prompt",
+            "ExecutionOrder": 0,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "c5709648-cfa6-42d5-83bd-16f56027a44b"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1213357a-7759-4c3e-af78-6e018d6f0c72"
+    }
+  },
+  {
+    "fields": {
+      "Name": "IT: Relationship Flow Parent",
+      "Description": "Flow agent for IT229 (agent-relationship-mapping) whose only step runs IT: Relationship Specialist. The specialist is reached through this agent's MJ: AI Agent Relationships row, whose input mapping passes the whole payload and whose output mapping replaces spec.dependencies and appends the review note to notes. (mj-integration-test — safe to delete)",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "ExposeAsAction": false,
+      "ArtifactCreationMode": "Never",
+      "IconClass": "fa-solid fa-vial",
+      "InjectNotes": false,
+      "InjectExamples": false
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Review the spec",
+            "Description": "Runs IT: Relationship Specialist, which the relationship row maps in and out.",
+            "StartingStep": 1,
+            "StepType": "Sub-Agent",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=IT: Relationship Specialist",
+            "Status": "Active",
+            "PositionX": 80,
+            "PositionY": 80,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "3a75bae5-2eaf-4fa2-9d37-37faa40fa238"
+          }
+        }
+      ],
+      "MJ: AI Agent Relationships": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=IT: Relationship Specialist",
+            "Status": "Active",
+            "SubAgentInputMapping": "{\"*\":\"*\"}",
+            "SubAgentOutputMapping": "{\"spec.dependencies\":{\"to\":\"spec.dependencies\",\"merge\":\"replace\"},\"reviewNote\":\"notes[]\"}",
+            "MessageMode": "None"
+          },
+          "primaryKey": {
+            "ID": "e3e479e1-7b03-4475-a0e7-ca8c1741e20c"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "955a861e-548e-43eb-8307-c762e07e7d91"
+    }
+  }
+]

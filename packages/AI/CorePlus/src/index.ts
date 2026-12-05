@@ -58,6 +58,7 @@ export * from './task-graph/task-security-envelope';
 export * from './task-graph/task-graph-submitter';
 export * from './task-graph/graph-traversal-engine';
 export * from './task-graph/payload-mapping';
+export * from './sub-agent-output-mapping';
 export * from './agent-run-tree';
 export * from './safe-persist';
 export * from './agent-run-tree-loader';
