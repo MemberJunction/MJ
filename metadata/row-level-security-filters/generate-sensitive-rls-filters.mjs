@@ -409,6 +409,13 @@ export function BuildSensitiveRLSFilterRecords() {
       `[UserID] = '{{UserID}}'`,
       `"UserID" = '{{UserID}}'`
     ),
+    makeRecord(
+      '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+      'UI: User Connected Accounts - Owner Rows',
+      'Restricts UserConnectedAccount rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
   ];
 }
 
