@@ -22,8 +22,12 @@ import { type ClusterConfig, type ClusterInputVector, DefaultClusterConfig } fro
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const LEXICAL_VECTOR_DIMENSIONS = 512; // Non-negative hashed-feature dimension preventing unrelated bucket collisions
-const DEFAULT_EPSILON = 0.35; // Cosine distance threshold (~0.65 cosine similarity) for DBSCAN near-duplicate groups
+// SimpleVectorService 'cosine' metric normalizes raw cosine c to (c + 1) / 2 and DBSCAN uses
+// 1 - epsilon as the score floor, so raw cosine >= 1 - 2*epsilon. 0.175 => raw cosine >= 0.65.
+const DEFAULT_EPSILON = 0.175; // Normalized cosine distance threshold corresponding to raw cosine similarity >= 0.65
 const DEFAULT_MIN_POINTS = 2; // Minimum group size: at least 2 concepts form a near-duplicate candidate group
+const MAX_DIRECT_DBSCAN_CONCEPTS = 1000; // Above this count, token-block into shared-token candidates before DBSCAN to avoid O(n^2) scans on 250k D38 graphs
+const MAX_EPSILON_EXCLUSIVE = 0.9999; // Open upper bound inside (0, 1) because DBSCANClusterAsync throws when epsilon >= 1
 
 /** Input concept record evaluated by {@link FindNearDuplicateConcepts}. */
 export interface NearDuplicateConceptInput {
@@ -39,7 +43,7 @@ export interface NearDuplicateConceptInput {
 
 /** Options controlling D67 near-duplicate concept clustering. */
 export interface FindNearDuplicateConceptsOptions {
-    /** Cosine distance threshold for DBSCAN (`0..2`, default `0.35` => cosine similarity >= `0.65`). */
+    /** Normalized cosine distance threshold for DBSCAN in `(0, 1)` (default `0.175` => raw cosine similarity >= `0.65`). */
     readonly Epsilon?: number;
     /** Minimum concepts required to form a candidate group (default `2`, minimum `2`). */
     readonly MinPoints?: number;
@@ -97,7 +101,7 @@ function normalizeTextTokens(text: string): string[] {
 }
 
 /**
- * Builds a normalized 128-dimensional lexical hashed feature vector combining word tokens (weight 2.0),
+ * Builds a normalized 512-dimensional lexical hashed feature vector combining word tokens (weight 2.5),
  * synonym tokens (weight 1.5), and character trigrams (weight 1.0) so spelling variants, pluralizations,
  * and shared terminology cluster cleanly under cosine distance.
  */
@@ -185,7 +189,7 @@ export async function FindNearDuplicateConcepts(
     const includeProposed = options.IncludeProposed !== false;
     const epsilon =
         typeof options.Epsilon === 'number' && Number.isFinite(options.Epsilon) && options.Epsilon > 0
-            ? Math.min(2, options.Epsilon)
+            ? Math.min(MAX_EPSILON_EXCLUSIVE, options.Epsilon)
             : DEFAULT_EPSILON;
     const minPoints =
         typeof options.MinPoints === 'number' && Number.isFinite(options.MinPoints) && options.MinPoints >= 2
@@ -230,9 +234,47 @@ export async function FindNearDuplicateConcepts(
         };
     }
 
-    const conceptById = new Map(eligible.map((c) => [c.ConceptID, c]));
+    // ADV-4: For large D38 graphs (> MAX_DIRECT_DBSCAN_CONCEPTS), pre-block to concepts that share
+    // at least one non-trivial name/synonym token with another concept so DBSCAN does not scan O(n^2)
+    // across 250k unrelated concepts.
+    let clusteringCandidates = eligible;
+    if (eligible.length > MAX_DIRECT_DBSCAN_CONCEPTS) {
+        const tokenCounts = new Map<string, number>();
+        const tokensPerConcept: string[][] = eligible.map((c) => {
+            const set = new Set<string>(normalizeTextTokens(c.Name));
+            for (const syn of c.Synonyms ?? []) {
+                for (const tok of normalizeTextTokens(syn)) {
+                    set.add(tok);
+                }
+            }
+            const list = Array.from(set);
+            for (const tok of list) {
+                tokenCounts.set(tok, (tokenCounts.get(tok) ?? 0) + 1);
+            }
+            return list;
+        });
+        const maxBucketSize = Math.max(50, Math.floor(eligible.length * 0.05)); // Skip ubiquitous stop-like domain tokens appearing in >5% of concepts
+        clusteringCandidates = eligible.filter((_c, idx) =>
+            tokensPerConcept[idx].some((tok) => {
+                const count = tokenCounts.get(tok) ?? 0;
+                return count >= minPoints && count <= maxBucketSize;
+            }),
+        );
+        if (clusteringCandidates.length < minPoints) {
+            return {
+                GraphID: graphId,
+                VectorSourceMode: vectorSourceMode,
+                Parameters: baseParameters,
+                EvaluatedConceptCount: eligible.length,
+                Groups: [],
+                MergedCount: 0,
+            };
+        }
+    }
+
+    const conceptById = new Map(clusteringCandidates.map((c) => [c.ConceptID, c]));
     const vectorById = new Map<string, number[]>();
-    const inputVectors: ClusterInputVector[] = eligible.map((c) => {
+    const inputVectors: ClusterInputVector[] = clusteringCandidates.map((c) => {
         const vector = allHaveConsistentEmbeddings
             ? Array.from(c.Vector!)
             : BuildConceptLexicalVector(c);

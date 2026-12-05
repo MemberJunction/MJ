@@ -153,6 +153,15 @@ async function saveEvidenceEntityDirectly(
     res.StartedAt = new Date();
 
     try {
+        const syncValidation = entity.Validate();
+        if (!syncValidation.Success) {
+            res.Success = false;
+            res.EndedAt = new Date();
+            res.Errors.push(...syncValidation.Errors);
+            res.Message = syncValidation.Errors.map((e) => e.Message).join('; ') || 'Synchronous validation failed.';
+            entity.ResultHistory.push(res);
+            return false;
+        }
         if (!options?.SkipAsyncValidation) {
             const validation = await entity.ValidateAsync();
             if (!validation.Success) {

@@ -346,7 +346,8 @@ async function checkW7_1_ScorecardEvalAndGuards(ctx: IntegrationCheckContext): P
         );
         AssertEqual(noAccessEval.Results?.length ?? 0, 0, 'W7_1: user without graph Read must see 0 eval runs');
 
-        // UI user WITH Read on Graph A sees scorecard run summary, but 0 per-item rows (Slice 7.1 prompt-run gate)
+        // UI user WITH Read on Graph A sees scorecard run summary, but 0 per-item rows (Slice 7.1 prompt-run gate),
+        // CANNOT persist a new scorecard run to overwrite fleet health, and sees NO concept names/synonyms in ReportJSON (ADV-2).
         const readerSc = await rv.RunView<MJGraphScorecardRunEntity>(
             {
                 EntityName: 'MJ: Graph Scorecard Runs',
@@ -356,6 +357,23 @@ async function checkW7_1_ScorecardEvalAndGuards(ctx: IntegrationCheckContext): P
             uiReaderA,
         );
         AssertEqual(readerSc.Results?.length ?? 0, 1, 'W7_1: user with graph Read should see the scorecard run');
+        const persistedReportJson = readerSc.Results[0]?.ReportJSON ?? '';
+        const persistedSummaryMd = readerSc.Results[0]?.SummaryMarkdown ?? '';
+        Assert(
+            !persistedReportJson.includes('Annual Recurring Revenue') && !persistedSummaryMd.includes('Annual Recurring Revenue'),
+            'W7_1 (ADV-2): persisted scorecard ReportJSON and SummaryMarkdown must NOT leak concept names or synonyms',
+        );
+
+        const readerAttempt = await RunCanonScorecardForGraph(
+            { GraphID: graphA.ID, PersistRun: true },
+            uiReaderA,
+            ctx.Provider,
+        );
+        AssertEqual(
+            readerAttempt.ScorecardRunID,
+            null,
+            'W7_1 (ADV-2): Read-only user must NOT be able to persist a system scorecard run or replace fleet health',
+        );
 
         const readerEvalItems = await rv.RunView<MJGraphExtractionEvaluationItemEntity>(
             {

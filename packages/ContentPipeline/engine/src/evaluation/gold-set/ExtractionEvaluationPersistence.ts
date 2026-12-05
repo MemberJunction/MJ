@@ -319,11 +319,11 @@ export async function PersistExtractionEvaluationRun(
         input.CountsTowardQuality ?? (input.Tier !== 'Replay');
 
     const detailsPayload = {
+        ...(input.AdditionalDetails ?? {}),
         promptRunIds: totals.PromptRunIDs,
         knownCostUSD: totals.KnownCostUSD,
         unknownCostCallCount: totals.UnknownCostCallCount,
         scorerVersion: input.ScoreReport.ScorerVersion,
-        ...(input.AdditionalDetails ?? {}),
     };
 
     const runEntity = await ServerOperationScopeManager.Instance.RunWithAuthority(

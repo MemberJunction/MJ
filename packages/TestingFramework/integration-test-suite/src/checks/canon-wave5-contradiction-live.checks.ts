@@ -12,7 +12,8 @@
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import '@memberjunction/ai-gemini';
@@ -68,8 +69,8 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     );
 
     if (process.env['CANON_CONTRADICTION_SWEEP_WRITE_REPORT'] === '1') {
-        const fixturesParent = dirname(LocateSlice44FixtureDir());
-        const outPath = join(fixturesParent, 'canon-wave5-eval', 'wave5-slice56-contradiction-sweep-report.json');
+        const suiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+        const outPath = join(suiteRoot, 'fixtures', 'canon-wave5-eval', 'wave5-slice56-contradiction-sweep-report.json');
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
         console.log(`[W5CL1] Wrote verbatim CWRS contradiction sweep report to ${outPath}`);

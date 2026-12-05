@@ -14,17 +14,19 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
                 { ConceptID: 'c2', Name: 'Annual Recurring Revenues', ConceptType: 'Metric', Status: 'Proposed', Synonyms: ['ARR'] },
                 { ConceptID: 'c3', Name: 'Sea Otter Quarantine Policy', ConceptType: 'Policy', Status: 'Approved', Synonyms: [] },
                 { ConceptID: 'c4', Name: 'Annual Recurring Revenue', ConceptType: 'Metric', Status: 'Rejected', Synonyms: ['ARR'] },
+                { ConceptID: 'c5', Name: 'Member Type', ConceptType: 'Term', Status: 'Approved', Synonyms: [] },
+                { ConceptID: 'c6', Name: 'Member Status', ConceptType: 'Term', Status: 'Approved', Synonyms: [] },
             ],
-            { Epsilon: 0.45, MinPoints: 2 },
+            { MinPoints: 2 },
         );
 
         expect(report.GraphID).toBe('graph-1');
         expect(report.VectorSourceMode).toBe('lexical-hashed-ngrams');
-        expect(report.EvaluatedConceptCount).toBe(3); // Rejected concept excluded
+        expect(report.EvaluatedConceptCount).toBe(5); // Rejected concept excluded
         expect(report.MergedCount).toBe(0);
         expect(report.Groups.length).toBe(1);
         expect(report.Groups[0].ConceptIDs).toEqual(['c1', 'c2']);
-        expect(report.Groups[0].MeanPairwiseSimilarity).toBeGreaterThan(0.6);
+        expect(report.Groups[0].MeanPairwiseSimilarity).toBeGreaterThan(0.65);
         expect(report.Groups[0].SuggestedReviewNote).toContain('no automatic merge');
     });
 

@@ -178,7 +178,7 @@ export class CanonContextResolver {
             MaxExamples: params.Budget?.MaxExamples ?? config.MaxExamples, MaxSearchResults: params.Budget?.MaxSearchResults,
         });
         const capsHit = new Set<string>();
-        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt !== false;
+        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt ?? config.IncludeSynonymsInPrompt;
         const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
         const audienceReaders = params.AudienceReaders ? [...params.AudienceReaders] : undefined;
         const sharedOnly = Boolean(audienceReaders && audienceReaders.length > 0);
