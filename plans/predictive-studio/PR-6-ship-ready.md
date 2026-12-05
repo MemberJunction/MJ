@@ -533,3 +533,4 @@ Fixed by this round (pass^k = 1 now): W2 `pure-noise-w2-4`, `-6`; `leaky-w3-1`; 
 `pure-noise-n1c-2`, `-5`; `leaky-c4-5`. **Stop-and-tell:** (1) the `LabelRule` gap; (2) the Goal Analyst's binary
 `TaskType` drafting, which now causes 10 of the 14 failures — a prompt/draft-repair fix plus a second re-run is a
 second round, outside this task's one-round budget.
+- 2026-12-05 — merged origin/next (215 commits; 6 new migrations, none on PS tables; PR 6 has no migration, so no retime). Conflicts: the PS guide's Predictions resource sentence (kept ours, with next's class name) and the Engine README's plan link (next moved the plan to `plans/complete/`).

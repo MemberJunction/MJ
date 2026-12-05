@@ -91,6 +91,7 @@ import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
+import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 
 // Knowledge Hub components
 import {
@@ -111,6 +112,18 @@ import {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+import {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+import {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+import {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 import { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 import {
   SchedulingResourceComponent,
@@ -175,6 +188,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     VisualizeResourceComponent,
     TagCloudComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     RecordDrilldownComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
@@ -197,7 +213,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
-    ChiefOfStaffGovernanceComponent
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent
   ],
   imports: [
     ConversationsModule,
@@ -283,6 +300,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ClusterVisualizationResourceComponent,
     VisualizeResourceComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
     FeaturePipelinesResourceComponent,
@@ -305,6 +325,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
     SharedDashboardWidgetsModule
   ]
 })
@@ -315,6 +336,9 @@ export class AIDashboardsModule {
         LoadClusterVisualizationResource();
         LoadVisualizeResource();
         LoadSemanticGraphExplorerComponent();
+        LoadCanonReviewQueueComponent();
+        LoadCanonFleetViewComponent();
+        LoadCanonDeleteWarningComponent();
         LoadSchedulingResource();
         LoadAnalyticsResource();
         LoadFeaturePipelinesResource();
@@ -336,6 +360,7 @@ export class AIDashboardsModule {
         LoadChiefOfStaffApprovals();
         LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
+        LoadChiefOfStaffFollowedSurfaces();
         LoadAIAgentActivityWidget();
     }
 }

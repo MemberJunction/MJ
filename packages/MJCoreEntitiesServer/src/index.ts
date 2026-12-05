@@ -35,6 +35,8 @@ export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
+export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
+export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
@@ -143,8 +145,10 @@ export * from './custom/MJMLSearchStrategyComparisonEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
 export * from './custom/MJGraphEntityServer.server';
 export * from './custom/MJGraphConceptEntityServer.server';
+export * from './custom/MJGraphDecisionClassEntityServer.server';
 export * from './custom/ProtectedEntityReadHookHelper';
 export * from './custom/GraphConceptReadSecurityHook';
+export * from './custom/GraphEdgeContradictionReadSecurityHook';
 export * from './custom/CanonProposalAndContextReadSecurityHooks';
 export * from './custom/MJAIAgentLearningCycleProposalEntityServer.server';
 export * from './custom/graphInitialProvenanceCheck';
@@ -153,6 +157,10 @@ export * from './custom/MJGraphEdgeTypeEntityServer.server';
 export * from './custom/MJGraphEdgeProviderEntityServer.server';
 export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
+export * from './custom/GraphWave7EvidenceGuards.server';
+export * from './custom/GraphWave7EvidenceReadSecurityHooks';
+export * from './custom/GraphMetricTriggerGuards.server';
+export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
 export * from './custom/GraphRecordChangesReadSecurityHook';
 export * from './custom/MJContentSourceEntityServer.server';
@@ -161,6 +169,12 @@ export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
 export * from './custom/MJNotetakerRecordingShardEntityServer.server';
 export * from './custom/MJNotetakerSessionEntityServer.server';
+export * from './custom/NotetakerArtifactPermissionDelegate.server';
+export * from './custom/MJTranscriptEntityServer.server';
+export * from './custom/MJUserConnectedAccountEntityServer.server';
+export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
+export * from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
+export * from './custom/MJWorkActivityEntityServer.server';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
@@ -179,6 +193,10 @@ export {
 
 import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
+import { RegisterUserConnectedAccountReadSecurityHook } from './custom/MJUserConnectedAccountEntityServer.server';
+import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUserConnectedAccountTokenEntityServer.server';
+import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
+import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -187,3 +205,8 @@ RegisterArtifactPostRunViewProtectedEntityRegistry();
 // Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
 // wall-clock-timed worker_threads Worker by default (R6-1).
 RegisterSpreadsheetServerWorkerRunner();
+// Fail-closed read-security hooks for per-user connected accounts, token vault, work surface preferences, and work activities.
+RegisterUserConnectedAccountReadSecurityHook();
+RegisterUserConnectedAccountTokenReadSecurityHook();
+RegisterUserWorkSurfacePreferenceReadSecurityHook();
+RegisterWorkActivityReadSecurityHook();

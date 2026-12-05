@@ -112,6 +112,8 @@
     "conversation-detail-sources",
     "notetaker-types",
     "notetaker-templates",
+    "meeting-providers",
+    "work-surface-types",
     "communication-principals",
     "entity-communication-message-types",
     "communication-sender-types",

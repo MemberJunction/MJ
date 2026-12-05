@@ -159,6 +159,28 @@ export const GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION = 'ContentPipeline.Grap
  */
 export const GRAPH_PROPOSAL_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.Settle';
 /**
+ * Server operation key under which the post-approval Canon contradiction sweep re-opens a
+ * previously `Rejected` `Contradicts` edge back to `Proposed` after a judge-visible field on
+ * either endpoint concept changed (Decision A67 / Finding 1214).
+ *
+ * Scoped via `ServerOperationScopeFrame.targetRecordId` to the exact `MJ: Graph Edges` row being
+ * re-opened, preserving the original row and its prior rejection history in `Attributes` rather
+ * than deleting the rejected edge. Client CRUD boundaries mask every outer scope.
+ */
+export const GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION = 'Canon.ContradictionSweep.ReopenRejectedEdge';
+/**
+ * Server operation key under which the Canon scorecard runner writes `MJ: Graph Scorecard Runs`
+ * and `MJ: Graph Scorecard Measures` rows (Decision A55 / Slice 7.1). Client CRUD boundaries mask
+ * every outer scope so only server-engine scorecard code or the system user may write these rows.
+ */
+export const GRAPH_SCORECARD_WRITE_OPERATION = 'Canon.Scorecard.WriteRun';
+/**
+ * Server operation key under which the Canon extraction evaluation runner writes
+ * `MJ: Graph Extraction Evaluation Runs` and `MJ: Graph Extraction Evaluation Items` rows
+ * (Decision A55 / A68 / Slice 7.1). Client CRUD boundaries mask every outer scope.
+ */
+export const GRAPH_EXTRACTION_EVAL_WRITE_OPERATION = 'Canon.ExtractionEval.WriteRun';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */
@@ -430,7 +452,7 @@ async function resolveSystemUserForIndex(provider: IMetadataProvider): Promise<U
 type MetadataNodeKindName = 'MJ: Entities' | 'MJ: Entity Fields' | 'MJ: Entity Alternate Base Views' | 'MJ: Queries';
 
 /**
- * Semantic Graph Engine (`WS-4.2` / `plans/canon-semantic-graph.md`).
+ * Semantic Graph Engine (`WS-4.2` / `plans/complete/canon/canon-semantic-graph.md`).
  *
  * Caches graph metadata (graphs, edge types, endpoints, providers, concepts, lookup tables) and,
  * for `Preload` graphs only, their approved stored edges, loaded per graph on its first traversal
@@ -460,6 +482,17 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private _conceptTypes: MJGraphConceptTypeEntity[] = [];
     private _authorityTiers: MJGraphAuthorityTierEntity[] = [];
 
+    /**
+     * Concepts of the graphs requested so far, one entry per graph, loaded lazily on first
+     * request for that graph (Decision D38: no process holds a whole graph it was not asked for).
+     */
+    private preloadedConcepts = new UUIDMap<MJGraphConceptEntity[]>();
+    /** In-flight per-graph concept reads so concurrent requests share one read per graph. */
+    private conceptLoadReads = new UUIDMap<Promise<MJGraphConceptEntity[]>>();
+    /** Bumped on every concept invalidation so an in-flight read started before a change is not cached. */
+    private conceptLoadGeneration = 0;
+    /** Cached flattened view of `Concepts`, rebuilt lazily only when loaded graphs change. */
+    private flattenedConceptsCache: { Version: number; List: MJGraphConceptEntity[] } | null = null;
     /**
      * Approved stored edges of the `Preload` graphs traversed so far, one entry per graph, loaded on a
      * graph's first traversal. A change drops only the entries it affects (see
@@ -511,13 +544,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 throw err;
             }
         }
+        // Decision D38: Config() loads small graph metadata lookup tables ONLY — never eagerly
+        // loading every concept of every graph into memory. Per-graph concepts load lazily on first
+        // request via EnsureGraphConceptsLoaded(graphId) and edges load via preloadedEdgesOf(graph).
         const configs: Partial<BaseEnginePropertyConfig>[] = [
             { Type: 'entity', EntityName: 'MJ: Graphs', PropertyName: '_graphs', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Types', PropertyName: '_graphTypes', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Edge Types', PropertyName: '_edgeTypes', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Edge Type Endpoints', PropertyName: '_edgeTypeEndpoints', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Edge Providers', PropertyName: '_edgeProviders', CacheLocal: true },
-            { Type: 'entity', EntityName: GRAPH_CONCEPTS_ENTITY, PropertyName: '_concepts', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Concept Types', PropertyName: '_conceptTypes', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Authority Tiers', PropertyName: '_authorityTiers', CacheLocal: true },
         ];
@@ -846,11 +881,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         contextUser?: UserInfo,
     ): Promise<void> {
         if (forceRefresh || !this.Loaded) {
+            this.invalidatePreloadedConcepts(null);
             this.invalidatePreloadedEdges(null);
             this.invalidateActiveCanonGraphCache();
             this.InvalidateComponentReadIndex();
             this.InvalidateFlowAgentTypeCache();
             this.conceptsByIdCache = null;
+            this.flattenedConceptsCache = null;
             this.conceptsCacheVersion++;
         }
         return super.Load(configs, provider, forceRefresh, contextUser);
@@ -879,6 +916,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             this.invalidatePreloadedEdges(edge ? (graph) => UUIDsEqual(graph, edge.GraphID) || this.preloadHoldsEdge(graph, edge.ID) : null);
         } else if (changed && entityName === GRAPHS_ENTITY.toLowerCase()) {
             const graphRow = event.baseEntity instanceof MJGraphEntity ? event.baseEntity : null;
+            this.invalidatePreloadedConcepts(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
             this.invalidatePreloadedEdges(graphRow ? (graph) => UUIDsEqual(graph, graphRow.ID) : null);
             this.invalidateActiveCanonGraphCache();
         } else if (changed && entityName === GRAPH_TYPES_ENTITY.toLowerCase()) {
@@ -890,12 +928,157 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const handled = await super.HandleIndividualBaseEntityEvent(event);
         if (changed && entityName === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
-            // Finding 312: invalidate ConceptsByID AFTER super finishes updating _concepts in place
-            // so concurrent readers cannot rebuild and cache stale pre-update rows.
+            // Finding 312 & D38: invalidate ONLY the affected graph's lazy concept cache (or all on
+            // remote-invalidate/unknown graph) AFTER super finishes so concurrent readers never cache stale rows.
+            const conceptRow = event.baseEntity instanceof MJGraphConceptEntity ? event.baseEntity : null;
+            this.invalidatePreloadedConcepts(conceptRow?.GraphID ? (gid) => UUIDsEqual(gid, conceptRow.GraphID) : null);
             this.conceptsByIdCache = null;
+            this.flattenedConceptsCache = null;
             this.conceptsCacheVersion++;
         }
         return handled;
+    }
+
+    /** Drops cached concepts for graphs matching `affects` (every graph when `null`). */
+    private invalidatePreloadedConcepts(affects: ((graphId: string) => boolean) | null): void {
+        this.conceptLoadGeneration++;
+        for (const map of [this.preloadedConcepts, this.conceptLoadReads]) {
+            for (const graphId of Array.from(map.Keys())) {
+                if (affects === null || affects(graphId)) {
+                    map.Delete(graphId);
+                }
+            }
+        }
+        this.flattenedConceptsCache = null;
+        this.conceptsByIdCache = null;
+        this.conceptsCacheVersion++;
+    }
+
+    /** True when this process holds cached concepts OR cached edges for `graphId` (D38). */
+    public IsGraphLoaded(graphId: string): boolean {
+        return this.preloadedConcepts.Has(graphId) || this.preloadedEdges.Has(graphId);
+    }
+
+    /** IDs of graphs whose concepts or edges are currently held in memory by this engine (D38). */
+    public get LoadedGraphIDs(): string[] {
+        const ids = new UUIDSet();
+        for (const gid of this.preloadedConcepts.Keys()) ids.Add(gid);
+        for (const gid of this.preloadedEdges.Keys()) ids.Add(gid);
+        return Array.from(ids);
+    }
+
+    /** Evicts one graph's cached concepts and edges from memory without affecting other graphs (D38). */
+    public UnloadGraph(graphId: string): void {
+        this.invalidatePreloadedConcepts((gid) => UUIDsEqual(gid, graphId));
+        this.invalidatePreloadedEdges((gid) => UUIDsEqual(gid, graphId));
+    }
+
+    /** Returns concepts currently loaded in memory for `graphId` (or legacy injected `_concepts` filtered by `graphId`). */
+    public ConceptsForGraph(graphId: string): MJGraphConceptEntity[] {
+        const loaded = this.preloadedConcepts.Get(graphId);
+        if (loaded) {
+            return loaded;
+        }
+        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
+        return legacy.length > 0 ? legacy.filter((c) => UUIDsEqual(c.GraphID, graphId)) : [];
+    }
+
+    /**
+     * Lazily loads ONLY `graphId`'s `MJ: Graph Concepts` rows into memory on first request
+     * (Decision D38: no process holds a whole graph it was not asked for; zero hardcoded size cap).
+     * Concurrent callers for the same graph share one in-flight read.
+     */
+    public async EnsureGraphConceptsLoaded(
+        graphId: string,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<MJGraphConceptEntity[]> {
+        if (!graphId || graphId.trim().length === 0) {
+            return [];
+        }
+        const cached = this.preloadedConcepts.Get(graphId);
+        if (cached) {
+            return cached;
+        }
+        // Compatibility with unit tests that pre-populate `_concepts` directly without RunView mocks
+        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
+        if (legacy.length > 0) {
+            const legacyForGraph = legacy.filter((c) => UUIDsEqual(c.GraphID, graphId));
+            if (legacyForGraph.length > 0) {
+                return legacyForGraph;
+            }
+        }
+        const inFlight = this.conceptLoadReads.Get(graphId);
+        if (inFlight) {
+            return inFlight;
+        }
+        const generation = this.conceptLoadGeneration;
+        const read = this.readGraphConcepts(graphId, contextUser, provider).then((rows) => {
+            if (this.conceptLoadReads.Get(graphId) === read) {
+                this.conceptLoadReads.Delete(graphId);
+            }
+            if (rows !== null && generation === this.conceptLoadGeneration) {
+                this.preloadedConcepts.Set(graphId, rows);
+                this.flattenedConceptsCache = null;
+                this.conceptsByIdCache = null;
+                this.conceptsCacheVersion++;
+            }
+            return rows ?? [];
+        });
+        this.conceptLoadReads.Set(graphId, read);
+        return read;
+    }
+
+    /** Lazily loads concepts for every requested graph ID in parallel, never touching unrequested graphs (D38). */
+    public async EnsureGraphsConceptsLoaded(
+        graphIds: readonly string[],
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<void> {
+        const unique = Array.from(new UUIDSet(graphIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+        if (unique.length === 0) {
+            return;
+        }
+        await Promise.all(unique.map((gid) => this.EnsureGraphConceptsLoaded(gid, contextUser, provider)));
+    }
+
+    private async readGraphConcepts(
+        graphId: string,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<MJGraphConceptEntity[] | null> {
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        if (!IsGraphDataProvider(resolvedProvider)) {
+            return null;
+        }
+        let loadUser = this.ContextUser ?? contextUser;
+        if (resolvedProvider.ProviderType === 'Database') {
+            try {
+                const systemUser = await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider);
+                if (systemUser) {
+                    loadUser = systemUser;
+                }
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine.EnsureGraphConceptsLoaded: failed resolving system user for graph '${graphId}': ${msg}`);
+                return null;
+            }
+        }
+        const res = await RunView.FromMetadataProvider(resolvedProvider).RunView<MJGraphConceptEntity>(
+            {
+                EntityName: GRAPH_CONCEPTS_ENTITY,
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}'`,
+                OrderBy: 'ID ASC',
+                IgnoreMaxRows: true,
+                ResultType: 'entity_object',
+            },
+            loadUser,
+        );
+        if (!res.Success) {
+            LogError(`GraphEngine: loading concepts for graph '${graphId}' failed: ${res.ErrorMessage}`);
+            return null;
+        }
+        return Array.isArray(res.Results) ? res.Results : [];
     }
 
     /** Drops the preload entries whose graph ID matches `affects` (every entry when `null`). */
@@ -935,11 +1118,32 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     }
 
     /**
-     * Every cached concept, loaded as the engine's identity. Never hand these to a caller directly:
-     * check them with {@link FilterNodesForUser} first (as `CanonGraphEngine.FindConcepts` does).
+     * Concepts currently loaded in memory across requested graphs (Decision D38: graphs load lazily
+     * via {@link EnsureGraphConceptsLoaded} and unrequested graphs are never held in memory).
+     * Never hand these to a caller directly: check them with {@link FilterNodesForUser} first.
      */
     public get Concepts(): MJGraphConceptEntity[] {
-        return this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
+        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
+        if (this.preloadedConcepts.Size === 0) {
+            return legacy;
+        }
+        if (
+            this.flattenedConceptsCache &&
+            this.flattenedConceptsCache.Version === this.conceptsCacheVersion &&
+            legacy.length === 0
+        ) {
+            return this.flattenedConceptsCache.List;
+        }
+        const combined: MJGraphConceptEntity[] = legacy.length > 0 ? [...legacy] : [];
+        for (const rows of this.preloadedConcepts.Values()) {
+            for (const row of rows) {
+                combined.push(row);
+            }
+        }
+        if (legacy.length === 0) {
+            this.flattenedConceptsCache = { Version: this.conceptsCacheVersion, List: combined };
+        }
+        return combined;
     }
 
     /**
@@ -1385,6 +1589,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!graph) {
             return { Nodes: [], Edges: [], Message: `Graph "${graphName}" was not found or is not active.` };
         }
+        await this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
 
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
@@ -1468,6 +1673,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (!graph) {
                 return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
             }
+            await this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
             const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
             const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
             const detailed = await this.FindPathsDetailed(graphName, from, to, { ...options, MaxPaths: 1 }, user, provider);
@@ -1490,6 +1696,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!graph) {
             return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
         }
+        await this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
         const dataProvider = this.graphProvider(provider);
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
         const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
@@ -2412,6 +2619,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] = 'Approved'`,
                 Fields: STORED_EDGE_FIELDS,
                 OrderBy: 'ID ASC',
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             this.ContextUser,
@@ -3149,9 +3357,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             (isConcept || isGraphEntity) && rows.length > 0 && isNonOwnerAdmin
                 ? await this.resolveAdminAllowedGraphIds(rows, isGraphEntity, pkField, principal, provider)
                 : null;
-        const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         const canReadEffectiveFrom = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveFrom', [principal]);
         const canReadEffectiveTo = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveTo', [principal]);
+        // ADV-10: When a reader is denied EffectiveFrom/EffectiveTo via FLS (Finding 250 fail-closed rule),
+        // ensure the graphs owning these concepts are loaded into the lazy per-graph cache before reading
+        // `this.ConceptsByID` so direct callers of `FilterNodesForUser` do not silently miss uncached rows.
+        if (isConcept && rows.length > 0 && (!canReadEffectiveFrom || !canReadEffectiveTo)) {
+            const neededGraphIds = new UUIDSet();
+            for (const row of rows) {
+                const gid = row['GraphID'];
+                if (typeof gid === 'string' && gid.trim().length > 0) {
+                    neededGraphIds.Add(gid);
+                }
+            }
+            if (neededGraphIds.Size > 0) {
+                await this.EnsureGraphsConceptsLoaded(Array.from(neededGraphIds), principal, provider);
+            }
+        }
+        const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         // Adapter-required fields (including approval fingerprints and definition columns).
         // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
         // the returned row omits that field, the recomputed fingerprint will not match

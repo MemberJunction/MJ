@@ -21,10 +21,10 @@
 
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import type { IRealtimeSession } from '@memberjunction/ai';
-import type { MJAIAgentSessionEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderEntity, MJInteractionEntity } from '@memberjunction/core-entities';
+import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, type MJAIAgentSessionEntity, type MJAIBridgeAgentIdentityEntity, type MJAIBridgeProviderEntity, type MJInteractionEntity } from '@memberjunction/core-entities';
 import { RunWithTrustedSessionConfigWrites } from '@memberjunction/core-entities-server';
 import type { AIBridgeEngine, ActiveBridgeSession, BridgeRealtimeSessionRecoveryRequest } from '@memberjunction/ai-bridge-server';
-import { CreateBridgeRealtimeSession, CreateBridgeSessionTranscriptSink, GetBridgeRealtimeRuntime, ResolveRealtimeCoAgentID } from '@memberjunction/ai-agents';
+import { CreateBridgeRealtimeSession, CreateBridgeSessionTranscriptSink, GetBridgeRealtimeRuntime, ResolveOrCreateHomeConversation, ResolveRealtimeCoAgentID } from '@memberjunction/ai-agents';
 import {
     CALLER_NUMBER_CONFIG_KEY,
     DIRECTION_CONFIG_KEY,
@@ -177,7 +177,34 @@ export class TelephonyCallSessionStarter {
             await this.deps.Engine.Config(false, args.ContextUser, args.MetadataProvider);
             const carrier = args.ResolveProvider();
             const coAgentID = await this.deps.CoAgentResolver(args.Identity.AgentID, undefined, args.ContextUser, args.MetadataProvider);
-            agentSession = await this.deps.SessionManager.CreateSession({ agentID: coAgentID, userID: args.ContextUser.ID }, args.ContextUser, args.MetadataProvider);
+            // ADV-1: Only route into a per-(user, agent) home conversation when ContextUser is the
+            // real, identified human party (authenticated outbound user call — never an inbound shared
+            // run-as service account or system/Owner account, which would mix unrelated callers' transcripts).
+            let homeConversationID: string | undefined;
+            const isSystemOrOwner = args.ContextUser?.Type?.trim().toLowerCase() === 'owner';
+            const canUseHomeThread =
+                args.Direction === 'Outbound' &&
+                Boolean(args.ContextUser?.ID) &&
+                !args.ContextUser.IsMagicLinkAnonymous &&
+                !isSystemOrOwner;
+            if (canUseHomeThread) {
+                try {
+                    const resolved = await ResolveOrCreateHomeConversation({
+                        userId: args.ContextUser.ID,
+                        agentId: args.Identity.AgentID,
+                        contextUser: args.ContextUser,
+                        provider: args.MetadataProvider,
+                    });
+                    homeConversationID = resolved.conversationId;
+                } catch {
+                    // Best-effort: fall back to SessionManager creating a per-session conversation
+                }
+            }
+            agentSession = await this.deps.SessionManager.CreateSession(
+                { agentID: coAgentID, userID: args.ContextUser.ID, ...(homeConversationID ? { conversationID: homeConversationID } : {}) },
+                args.ContextUser,
+                args.MetadataProvider
+            );
 
             const phone = await FindPhoneNumber(
                 args.Direction === 'Inbound' ? args.Identity.IdentityValue : ((args.Configuration[FROM_NUMBER_CONFIG_KEY] as string) ?? ''),
@@ -270,7 +297,16 @@ export class TelephonyCallSessionStarter {
             ContextUser: args.ContextUser,
             MetadataProvider: args.MetadataProvider,
             TranscriptSink: agentSession.ConversationID
-                ? CreateBridgeSessionTranscriptSink({ ConversationID: agentSession.ConversationID, AgentSessionID: agentSession.ID, AgentID: args.Identity.AgentID })
+                ? CreateBridgeSessionTranscriptSink({
+                    ConversationID: agentSession.ConversationID,
+                    AgentSessionID: agentSession.ID,
+                    AgentID: args.Identity.AgentID,
+                    SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.PHONE,
+                    SourceEntityID: typeof args.MetadataProvider.EntityByName === 'function'
+                        ? (args.MetadataProvider.EntityByName('MJ: AI Agent Sessions')?.ID ?? null)
+                        : null,
+                    SourceRecordID: agentSession.ID,
+                })
                 : undefined,
             // HOST POLICY (deliberate, same as the browser): barge-in drops queued progress narration but does NOT
             // abort delegated runs — the caller keeps talking while work runs, and full-duplex models make

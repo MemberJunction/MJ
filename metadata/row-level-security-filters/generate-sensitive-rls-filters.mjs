@@ -218,7 +218,7 @@ export function BuildSensitiveRLSFilterRecords() {
     wrapConversationChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildOwnDetail = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${buildOwnConvChild(d)})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationChild(d, BuildConversationWritablePredicate(d, 'c'))}) OR ${buildOwnConvChild(d)})`;
 
   const buildOwnDetailChild = (d) =>
     wrapConversationDetailChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
@@ -408,6 +408,27 @@ export function BuildSensitiveRLSFilterRecords() {
       'Restricts Widget Guest AI Prompt Run creation to rows owned by the current guest user (no blanket Create exemption).',
       `[UserID] = '{{UserID}}'`,
       `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+      'UI: User Connected Accounts - Owner Rows',
+      'Restricts UserConnectedAccount rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'a2e5f3d9-4b78-4f62-9c83-7f5d2b0a8142',
+      'UI: User Work Surface Preferences - Owner Rows',
+      'Restricts UserWorkSurfacePreference rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'b3f604ea-5c89-4073-ad94-806e3c1b9253',
+      'UI: Work Activities - Owner Rows',
+      'Restricts WorkActivity rows strictly to the owning user with zero administrator read path.',
+      `[OwnerUserID] = '{{UserID}}'`,
+      `"OwnerUserID" = '{{UserID}}'`
     ),
   ];
 }

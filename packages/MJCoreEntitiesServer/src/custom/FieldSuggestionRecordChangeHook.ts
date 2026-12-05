@@ -23,6 +23,7 @@ import {
     FieldSuggestionCommentDriver,
     IsSuggestionAcceptInFlight,
     IsSuggestionSupersedeInFlight,
+    IsSuggestionUndoInFlight,
 } from './ConversationAndCommentDrivers';
 
 const CONVERSATION_FAMILY_ENTITY_NAMES = new Set<string>([
@@ -128,7 +129,9 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
         }
 
         const entityInList = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const recordInList = recordIdCandidates.map((r) => `'${EscapeSQLString(r)}'`).join(',');
+        const recordInList = recordIdCandidates
+            .map((r) => `'${EscapeSQLString(r.toLowerCase())}'`)
+            .join(',');
         const fieldInList = Array.from(changedLower)
             .map((f) => `'${EscapeSQLString(f)}'`)
             .join(',');
@@ -139,9 +142,9 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
                 EntityName: 'MJ: Field Suggestions',
                 ExtraFilter:
                     `LinkedEntityID IN (${entityInList})` +
-                    ` AND LinkedRecordID IN (${recordInList})` +
+                    ` AND LOWER(LinkedRecordID) IN (${recordInList})` +
                     ` AND AnchorType='Field'` +
-                    ` AND AnchorKey IN (${fieldInList})` +
+                    ` AND LOWER(AnchorKey) IN (${fieldInList})` +
                     ` AND Outcome IS NULL`,
                 ResultType: 'entity_object',
             },
@@ -153,7 +156,12 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
 
         const eligible = res.Results.filter((s) => {
             const normId = s.ID ? NormalizeUUID(s.ID) : '';
-            if (!normId || IsSuggestionAcceptInFlight(normId) || IsSuggestionSupersedeInFlight(normId)) {
+            if (
+                !normId ||
+                IsSuggestionAcceptInFlight(normId) ||
+                IsSuggestionSupersedeInFlight(normId) ||
+                IsSuggestionUndoInFlight(normId)
+            ) {
                 return false;
             }
             const keyLower = (s.AnchorKey ?? '').trim().toLowerCase();
