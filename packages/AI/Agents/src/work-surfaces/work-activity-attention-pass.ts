@@ -7,7 +7,7 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
-    MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJUserWorkSurfacePreferenceEntity,
     MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
@@ -18,7 +18,7 @@ import {
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { WrapUntrustedExternalData } from '../client-tool-results';
 import { ResolveOrCreateHomeConversation } from '../HomeConversationService';
 import {
@@ -135,6 +135,8 @@ export interface WorkActivityProactiveDelegationOptions {
 
 /** Options controlling {@link RunWorkActivityAttentionPass}. */
 export interface WorkActivityAttentionPassOptions {
+    /** Optional list of user IDs to restrict this pass to; when omitted, all opted-in users are eligible. */
+    UserIDs?: readonly string[];
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
@@ -302,12 +304,16 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
             this.provider ??
             (params.OwnerUser.OwningProvider as IMetadataProvider | undefined) ??
             Metadata.Provider; // global-provider-ok: fallback when caller does not supply an explicit provider
-        const detail = await md.GetEntityObject<MJConversationDetailEntity>(
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
             'MJ: Conversation Details',
             params.OwnerUser
         );
+        if (typeof detail.MarkServerAuthoredReply === 'function') {
+            detail.MarkServerAuthoredReply();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.OwnerUser.ID;
+        detail.AgentID = agentId;
         detail.Role = 'AI';
         detail.Message = ensureUntrustedObservedEnvelope(params.Message);
         detail.SourceTypeID = OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID;
@@ -390,10 +396,27 @@ export async function RunWorkActivityAttentionPass(
     }
 
     // 2. Load enabled user preferences ordered oldest-synced first so users beyond MaxUsersPerRun rotate fairly
+    let scopedUserIds: string[] = [];
+    let scopedUserSet: UUIDSet | null = null;
+    if (options?.UserIDs !== undefined) {
+        scopedUserIds = options.UserIDs
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0);
+        // Fail closed: an explicit UserIDs filter that normalizes to empty must process zero users,
+        // never silently widening to every opted-in user in the database.
+        if (scopedUserIds.length === 0) {
+            return result;
+        }
+        scopedUserSet = new UUIDSet(scopedUserIds);
+    }
+    const prefFilter =
+        scopedUserIds.length > 0
+            ? `IsEnabled = 1 AND UserID IN (${scopedUserIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`
+            : 'IsEnabled = 1';
     const prefResult = await rv.RunView<MJUserWorkSurfacePreferenceEntity>(
         {
             EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-            ExtraFilter: 'IsEnabled = 1',
+            ExtraFilter: prefFilter,
             OrderBy: 'LastSyncedAt ASC',
             ResultType: 'entity_object',
         },
@@ -407,6 +430,9 @@ export async function RunWorkActivityAttentionPass(
     const prefsByUser = new UUIDMap<MJUserWorkSurfacePreferenceEntity[]>();
     for (const pref of prefResult.Results) {
         if (!surfaceById.Has(pref.WorkSurfaceTypeID)) {
+            continue;
+        }
+        if (scopedUserSet && !scopedUserSet.Has(pref.UserID)) {
             continue;
         }
         const bucket = prefsByUser.Get(pref.UserID) ?? [];

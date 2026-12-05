@@ -25,7 +25,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
-    MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJWorkActivityEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
 } from '@memberjunction/core-entities';
@@ -364,12 +364,16 @@ export class DefaultProactiveHomeThreadDelivery implements IProactiveHomeThreadD
             this.provider ??
             (params.ownerUser.OwningProvider as IMetadataProvider | undefined) ??
             Metadata.Provider; // global-provider-ok: fallback when caller does not supply an explicit provider
-        const detail = await md.GetEntityObject<MJConversationDetailEntity>(
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
             'MJ: Conversation Details',
             params.ownerUser
         );
+        if (typeof detail.MarkServerAuthoredReply === 'function') {
+            detail.MarkServerAuthoredReply();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.ownerUser.ID;
+        detail.AgentID = agentId;
         detail.Role = 'AI';
         detail.Message = params.message;
         detail.SourceTypeID = params.sourceTypeId;
