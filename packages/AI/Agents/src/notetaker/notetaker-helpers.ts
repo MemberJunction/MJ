@@ -80,7 +80,7 @@ export function RedactNotetakerEmails(
 export function RestoreNotetakerEmails(text: string, tokenToEmail: ReadonlyMap<string, string>): string {
     let out = text;
     for (const [token, email] of tokenToEmail.entries()) {
-        out = out.replaceAll(token, email);
+        out = out.replaceAll(token, () => email);
     }
     return out;
 }
