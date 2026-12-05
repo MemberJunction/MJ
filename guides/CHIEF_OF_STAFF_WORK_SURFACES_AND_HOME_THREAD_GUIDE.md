@@ -1,5 +1,7 @@
 # Chief of Staff Home Thread, Inbound Channels & Work Surfaces Guide
 
+> **Start with the Flagship Guide:** This focused reference has been unified into the comprehensive **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — combining an executive overview with the complete technical architecture, `My Agents` Explorer experience, typed actions, rhythms, inbound channels, Field Suggestions, Work Surfaces, proactive `Research Agent` delegation, Strategic Plan divergence monitoring, and Native DB RLS reference. All sections below remain live so existing deep links continue working.
+
 **Read this before integrating with a user's Chief of Staff home thread, routing inbound email/SMS/chat messages to an agent, proposing field changes via `MJ: Field Suggestions`, or building a work-surface driver.**
 
 - **Packages**:
@@ -106,8 +108,8 @@ Work surfaces let a user opt in to passive background awareness across their own
 | Entity (`BaseTable`) | Purpose | Security & Constraints |
 |---|---|---|
 | **`MJ: Work Surface Types`** (`WorkSurfaceType`) | Catalog of supported work surfaces (`MicrosoftMail`, `Gmail`, `MicrosoftCalendar`, `GoogleCalendar`, `Slack`, `TeamsChat`, extensible) | Ships with **`IsEnabledForOrg = 0`** (org admin must opt in). Maps each surface to its `DriverClass` (`@RegisterClass(BaseWorkSurfaceSource, ...)`). |
-| **`MJ: User Work Surface Preferences`** (`UserWorkSurfacePreference`) | Per-user opt-in, connected account binding, channel selection, exclusions, and sync cursor | Owner-only native DB RLS (`UserID`), immutable `UserID` + `WorkSurfaceTypeID` trigger, **`IsEnabled = 0`** and **`IncludeDirectMessages = 0`** by default, `SelectedChannelsJSON` explicit opt-in, `ExclusionsJSON`, `SyncCursor NVARCHAR(1000)`. |
-| **`MJ: Work Activities`** (`WorkActivity`) | Normalized observed activity references and short summaries (**never raw message bodies**) | Owner-only native DB RLS with **zero administrator read path**, immutable `OwnerUserID` + `WorkSurfaceTypeID` + `ExternalItemKey` trigger, **`CK_WorkActivity_IsObservedContent` (`IsObservedContent = 1` always)**, `ActivityKind` (`'Email' \| 'Calendar Event' \| 'Chat Message' \| 'Direct Message' \| 'Mention' \| 'Space Update' \| 'Approval Request'`), `AttentionStatus` (`'Pending' \| 'Reviewed' \| 'Surfaced' \| 'Dismissed' \| 'Skipped Cap'`). |
+| **`MJ: User Work Surface Preferences`** (`UserWorkSurfacePreference`) | Per-user opt-in, connected account binding, channel selection, exclusions, and sync cursor | Owner-only at the application/metadata layer (`MJ: Entity Permissions` owner RLS filters for `UI` and `CanRead = false` for `Developer`/`Integration`) and at the database layer when `rlsEnforcement.mode` is `'sensitive'` or `'all'`, immutable `UserID` + `WorkSurfaceTypeID` trigger, **`IsEnabled = 0`** and **`IncludeDirectMessages = 0`** by default, `SelectedChannelsJSON` explicit opt-in, `ExclusionsJSON`, `SyncCursor NVARCHAR(1000)`. |
+| **`MJ: Work Activities`** (`WorkActivity`) | Normalized observed activity references and short summaries (**never raw message bodies**) | Owner-only at both the application layer (`MJWorkActivityEntityServer` + `MJ: Entity Permissions` denying `Developer`/`Integration`) and the database layer when `rlsEnforcement.mode` is `'sensitive'` or `'all'`, immutable `OwnerUserID` + `WorkSurfaceTypeID` + `ExternalItemKey` trigger, **`CK_WorkActivity_IsObservedContent` (`IsObservedContent = 1` always)**, `ActivityKind` (`'Email' \| 'Calendar Event' \| 'Chat Message' \| 'Direct Message' \| 'Mention' \| 'Space Update' \| 'Approval Request'`), `AttentionStatus` (`'Pending' \| 'Reviewed' \| 'Surfaced' \| 'Dismissed' \| 'Skipped Cap'`). |
 
 ### 4.2 Built-In Drivers (`BaseWorkSurfaceSource`)
 
@@ -203,6 +205,6 @@ Intersection with `MJ: AI Agent User Policies` (`ResolveEffectiveProactiveDelega
 - **Org opt-in:** Every `MJ: Work Surface Types` row ships with `IsEnabledForOrg = 0`.
 - **User opt-in:** Every `MJ: User Work Surface Preferences` row ships with `IsEnabled = 0` and `IncludeDirectMessages = 0`.
 - **Explicit channel selection:** Chat surfaces (`SlackSurface`, `TeamsChatSurface`) read zero channels when `SelectedChannelsJSON` is empty and zero DMs when `IncludeDirectMessages` is false.
-- **Zero admin read path:** `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: User Connected Account Tokens` enforce owner-only native DB RLS with no unfiltered `cdp_Developer` / `cdp_Integration` grants.
+- **Zero admin read path:** `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: User Connected Account Tokens` enforce owner-only access at the application/metadata layer (`MJ: Entity Permissions` denying `Developer`/`Integration`, `MJWorkActivityEntityServer`, and `AllowAllRowsAPI = 0` on token storage) and at the database engine layer when `rlsEnforcement.mode` is `'sensitive'` or `'all'`.
 - **Human-in-the-loop mutations:** `MJ: Field Suggestions` default to `Status = 'Pending'` and require explicit acceptance unless a user/entity policy opts into bounded auto-apply.
 - **Proactive research defaults to propose:** `DEFAULT_PROACTIVE_DELEGATION_POLICY` ships with `mode: 'Propose'` and a strict read-only sub-agent allowlist (`['Research Agent']`), requiring explicit opt-in to `'AutoWithinBounds'` before any background sub-agent budget is spent.

@@ -2,6 +2,8 @@
 
 MemberJunction supports a defense-in-depth Row-Level Security architecture that pushes row-visibility and row-mutation predicates directly into **SQL Server** (`CREATE SECURITY POLICY` + `SESSION_CONTEXT`) and **PostgreSQL** (`ENABLE / FORCE ROW LEVEL SECURITY` + `CREATE POLICY` + `set_config(..., true)`) while continuing to operate over MemberJunction's single shared database service login and connection pool.
 
+**Companion Guides:** [MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) · [Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) · [Agent Instances, Multi-Level Prototype Inheritance & Permissions Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md).
+
 > **Default Configuration (`rlsEnforcement.mode`):** The native database RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, immutable ownership triggers, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — supports `'off'` (default), `'sensitive'` (enforcing all 26 core sensitive entities in `SENSITIVE_RLS_ENTITY_NAMES`), and `'all'`. When `mode = 'off'` (`GenericDatabaseProvider.EnableRLSSessionStamping = false`), SQL execution incurs zero extra statements, parameters, or round-trips.
 
 ---
