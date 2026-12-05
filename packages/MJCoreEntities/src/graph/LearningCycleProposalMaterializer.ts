@@ -151,9 +151,11 @@ interface ParsedEdgePayload {
     readonly graphId?: string;
     readonly edgeTypeId?: string;
     readonly sourceEntityId?: string;
-    readonly sourceRecordId?: string;
+    readonly sourceRecordId?: string | null;
+    readonly sourceConceptName?: string | null;
     readonly targetEntityId?: string;
-    readonly targetRecordId?: string;
+    readonly targetRecordId?: string | null;
+    readonly targetConceptName?: string | null;
     readonly weight?: number;
     readonly confidence?: number | null;
     readonly description?: string | null;
@@ -281,6 +283,7 @@ async function authorizeProposalSettlement(
             SourceKind: facts.SourceKind,
             HasDocumentSource: facts.HasDocumentSource,
             DistinctUserCount: facts.DerivedDistinctUserCount,
+            SamplerStrategy: storedProposal.SamplerStrategy,
         });
         if (d61.DefaultPromotionRoute === 'Named Owner' || storedProposal.PromotionRoute === 'Named Owner') {
             if (!facts.SourceApproverUserID && !facts.SourceApproverRoleID) {
@@ -1591,12 +1594,57 @@ async function applyCreateEdgeProposal(
         }
     } else {
         const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'edge');
+        const conceptsEntityId = provider.EntityByName(CONCEPT_ENTITY)?.ID ?? '';
+        let resolvedSourceRecordId = payload.sourceRecordId?.trim() || null;
+        let resolvedTargetRecordId = payload.targetRecordId?.trim() || null;
+
+        // Wave 8 ADV-1: Imported edge proposals between newly imported concepts carry sourceConceptName/targetConceptName
+        // because the concepts do not have UUIDs until approved. Resolve them by name in the scope graph at approval time.
+        const resolveConceptIdByName = async (conceptName: string): Promise<string | null> => {
+            const trimmed = conceptName.trim();
+            if (!trimmed) return null;
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID: string; Name: string; Status: string }>(
+                {
+                    EntityName: CONCEPT_ENTITY,
+                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected'`,
+                    Fields: ['ID', 'Name', 'Status'],
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                contextUser,
+            );
+            const targetLower = trimmed.toLowerCase();
+            const match = (res.Results ?? []).find((r) => r.Name.trim().toLowerCase() === targetLower);
+            return match?.ID ?? null;
+        };
+
+        if (
+            !resolvedSourceRecordId &&
+            payload.sourceConceptName &&
+            conceptsEntityId &&
+            payload.sourceEntityId &&
+            UUIDsEqual(payload.sourceEntityId, conceptsEntityId)
+        ) {
+            resolvedSourceRecordId = await resolveConceptIdByName(payload.sourceConceptName);
+        }
+        if (
+            !resolvedTargetRecordId &&
+            payload.targetConceptName &&
+            conceptsEntityId &&
+            payload.targetEntityId &&
+            UUIDsEqual(payload.targetEntityId, conceptsEntityId)
+        ) {
+            resolvedTargetRecordId = await resolveConceptIdByName(payload.targetConceptName);
+        }
+
         if (
             !payload.edgeTypeId ||
             !payload.sourceEntityId ||
-            !payload.sourceRecordId ||
+            !resolvedSourceRecordId ||
             !payload.targetEntityId ||
-            !payload.targetRecordId
+            !resolvedTargetRecordId
         ) {
             throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphEdgeID and complete edge creation payload.`);
         }
@@ -1605,9 +1653,9 @@ async function applyCreateEdgeProposal(
         edge.GraphID = targetGraphId;
         edge.EdgeTypeID = payload.edgeTypeId;
         edge.SourceEntityID = payload.sourceEntityId;
-        edge.SourceRecordID = payload.sourceRecordId;
+        edge.SourceRecordID = resolvedSourceRecordId;
         edge.TargetEntityID = payload.targetEntityId;
-        edge.TargetRecordID = payload.targetRecordId;
+        edge.TargetRecordID = resolvedTargetRecordId;
         edge.Weight = payload.weight ?? 1.0;
         edge.Confidence = payload.confidence ?? null;
         edge.Description = payload.description ?? proposal.Claim;

@@ -29,6 +29,11 @@ import {
 import { GraphEngine } from '../GraphEngine';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
+const GRAPH_AUTHORITY_TIERS_ENTITY = 'MJ: Graph Authority Tiers';
+
+/** Maximum taxonomy import payload size in bytes (5 MiB) to prevent event-loop DoS on untrusted input (ADV-3). */
+export const MAX_CANON_IMPORT_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB safety ceiling for single taxonomy payload parsing
 
 /** Valid Canon concept types derived directly from `MJGraphConceptEntity['ConceptType']` (Rule 2c). */
 export type CanonImportConceptType = MJGraphConceptEntity['ConceptType'];
@@ -211,6 +216,13 @@ function formatEndpointLabel(ref: CanonImportEndpointRef): string {
         : `${ref.EntityName}:${ref.RecordID}`;
 }
 
+/** Stable, format- and batch-independent endpoint identity used for D68 rejection ClaimHash (ADV-4). */
+function normalizeEndpointClaimIdentity(ref: CanonImportEndpointRef): string {
+    return ref.Kind === 'Concept'
+        ? `concept:${normalizeNameKey(ref.ConceptName)}`
+        : `record:${ref.EntityName.trim().toLowerCase()}:${ref.RecordID.trim().toLowerCase()}`;
+}
+
 function sanitizeProblemSegment(value: string): string {
     return value
         .trim()
@@ -239,6 +251,84 @@ export async function RunCanonTaxonomyImport(
     provider: IMetadataProvider,
 ): Promise<CanonTaxonomyImportResult> {
     const dryRun = options.DryRun ?? true;
+
+    // ADV-3: Enforce payload byte ceiling BEFORE parsing untrusted input.
+    if (typeof rawInput === 'string' && Buffer.byteLength(rawInput, 'utf8') > MAX_CANON_IMPORT_PAYLOAD_BYTES) {
+        return {
+            Success: false,
+            Format: importer.Format,
+            SpecVersion: importer.SpecVersion,
+            TargetGraphID: null,
+            TargetGraphName: null,
+            DryRun: dryRun,
+            ValidationErrors: [
+                {
+                    Path: 'Payload',
+                    Message: `Import payload exceeds maximum allowed size (${MAX_CANON_IMPORT_PAYLOAD_BYTES} bytes).`,
+                },
+            ],
+            Warnings: [],
+            ConceptOutcomes: [],
+            EdgeOutcomes: [],
+            WrittenProposalCount: 0,
+            PlannedProposalCount: 0,
+            SkippedCount: 0,
+            ErrorMessage: `Import refused: payload exceeds maximum allowed size (${MAX_CANON_IMPORT_PAYLOAD_BYTES} bytes).`,
+        };
+    }
+
+    const targetGraphRef = options.TargetGraphNameOrID?.trim() ?? '';
+    if (!targetGraphRef) {
+        return {
+            Success: false,
+            Format: importer.Format,
+            SpecVersion: importer.SpecVersion,
+            TargetGraphID: null,
+            TargetGraphName: null,
+            DryRun: dryRun,
+            ValidationErrors: [{ Path: 'TargetGraphNameOrID', Message: 'Target graph name or ID is required.' }],
+            Warnings: [],
+            ConceptOutcomes: [],
+            EdgeOutcomes: [],
+            WrittenProposalCount: 0,
+            PlannedProposalCount: 0,
+            SkippedCount: 0,
+            ErrorMessage: 'TargetGraphNameOrID is required.',
+        };
+    }
+
+    // ADV-3: Enforce caller graph Use permission BEFORE parsing caller-supplied payload (when provider is wired).
+    const hasConfiguredProvider = Boolean(provider && typeof provider.EntityByName === 'function');
+    let graph: Awaited<ReturnType<typeof GraphEngine.Instance.GetGraphForUser>> = null;
+    if (hasConfiguredProvider) {
+        await GraphEngine.Instance.Config(false, contextUser, provider);
+        graph = await GraphEngine.Instance.GetGraphForUser(
+            targetGraphRef,
+            contextUser,
+            undefined,
+            provider,
+            'Execute',
+        );
+        if (!graph) {
+            return {
+                Success: false,
+                Format: importer.Format,
+                SpecVersion: importer.SpecVersion,
+                TargetGraphID: null,
+                TargetGraphName: null,
+                DryRun: dryRun,
+                ValidationErrors: [],
+                Warnings: [],
+                ConceptOutcomes: [],
+                EdgeOutcomes: [],
+                WrittenProposalCount: 0,
+                PlannedProposalCount: 0,
+                SkippedCount: 0,
+                ErrorMessage: `Access denied or graph not found: caller must hold Use permission on active graph '${targetGraphRef}' (Decision A36).`,
+            };
+        }
+    }
+
     const parsed = importer.ParseAndValidate(rawInput);
 
     if (parsed.ValidationErrors.length > 0) {
@@ -246,8 +336,8 @@ export async function RunCanonTaxonomyImport(
             Success: false,
             Format: parsed.Format,
             SpecVersion: parsed.SpecVersion,
-            TargetGraphID: null,
-            TargetGraphName: null,
+            TargetGraphID: graph?.ID ?? null,
+            TargetGraphName: graph?.Name ?? null,
             DryRun: dryRun,
             ValidationErrors: parsed.ValidationErrors,
             Warnings: parsed.Warnings,
@@ -260,34 +350,6 @@ export async function RunCanonTaxonomyImport(
         };
     }
 
-    const targetGraphRef = options.TargetGraphNameOrID?.trim() ?? '';
-    if (!targetGraphRef) {
-        return {
-            Success: false,
-            Format: parsed.Format,
-            SpecVersion: parsed.SpecVersion,
-            TargetGraphID: null,
-            TargetGraphName: null,
-            DryRun: dryRun,
-            ValidationErrors: [{ Path: 'TargetGraphNameOrID', Message: 'Target graph name or ID is required.' }],
-            Warnings: parsed.Warnings,
-            ConceptOutcomes: [],
-            EdgeOutcomes: [],
-            WrittenProposalCount: 0,
-            PlannedProposalCount: 0,
-            SkippedCount: 0,
-            ErrorMessage: 'TargetGraphNameOrID is required.',
-        };
-    }
-
-    await GraphEngine.Instance.Config(false, contextUser, provider);
-    const graph = await GraphEngine.Instance.GetGraphForUser(
-        targetGraphRef,
-        contextUser,
-        undefined,
-        provider,
-        'Execute',
-    );
     if (!graph) {
         return {
             Success: false,
@@ -308,20 +370,55 @@ export async function RunCanonTaxonomyImport(
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const existingRes = await rv.RunView<{
-        ID: string;
-        Name: string;
-        Status: MJGraphConceptEntity['Status'];
-    }>(
-        {
-            EntityName: GRAPH_CONCEPTS_ENTITY,
-            ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`,
-            Fields: ['ID', 'Name', 'Status'],
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
-        contextUser,
-    );
+    const [existingRes, conceptTypesRes, authorityTiersRes] = await Promise.all([
+        rv.RunView<{
+            ID: string;
+            Name: string;
+            Status: MJGraphConceptEntity['Status'];
+        }>(
+            {
+                EntityName: GRAPH_CONCEPTS_ENTITY,
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`,
+                Fields: ['ID', 'Name', 'Status'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            contextUser,
+        ),
+        provider.EntityByName(GRAPH_CONCEPT_TYPES_ENTITY)
+            ? rv.RunView<{ ID: string; Name: string }>(
+                  {
+                      EntityName: GRAPH_CONCEPT_TYPES_ENTITY,
+                      Fields: ['ID', 'Name'],
+                      ResultType: 'simple',
+                      IgnoreMaxRows: true,
+                  },
+                  contextUser,
+              )
+            : Promise.resolve({ Success: true, Results: [] }),
+        provider.EntityByName(GRAPH_AUTHORITY_TIERS_ENTITY)
+            ? rv.RunView<{ ID: string; Name: string }>(
+                  {
+                      EntityName: GRAPH_AUTHORITY_TIERS_ENTITY,
+                      Fields: ['ID', 'Name'],
+                      ResultType: 'simple',
+                      IgnoreMaxRows: true,
+                  },
+                  contextUser,
+              )
+            : Promise.resolve({ Success: true, Results: [] }),
+    ]);
+
+    const conceptTypeIdByLower = new Map<string, string>();
+    for (const ct of conceptTypesRes.Results ?? []) {
+        conceptTypeIdByLower.set(ct.Name.trim().toLowerCase(), ct.ID);
+    }
+    const defaultConceptTypeId = conceptTypeIdByLower.get('term') ?? (conceptTypesRes.Results?.[0]?.ID ?? null);
+
+    const authorityTierIdByLower = new Map<string, string>();
+    for (const tier of authorityTiersRes.Results ?? []) {
+        authorityTierIdByLower.set(tier.Name.trim().toLowerCase(), tier.ID);
+    }
     if (!existingRes.Success) {
         return {
             Success: false,
@@ -389,8 +486,10 @@ export async function RunCanonTaxonomyImport(
             continue;
         }
 
-        const problemKey = `import:${batchKey}:concept:${sanitizeProblemSegment(trimmedName)}`;
-        const claim = `Import concept '${trimmedName}' (${concept.ConceptType}) from ${parsed.Format} ${parsed.SpecVersion} into '${graph.Name}'.`;
+        // ADV-4: Keep ProblemKey and Claim strictly format- and batch-independent so RecordCanonProposal's
+        // ClaimHash (`${problemKey}|${claim}`) matches across different ImportBatchKeys and importer formats (D68).
+        const problemKey = `import:concept:${sanitizeProblemSegment(trimmedName)}`;
+        const claim = `Import concept '${key}' into '${graph.Name}'.`;
         const claimHash = await ComputeCanonProposalClaimHash(
             'Create Canon Concept',
             graph.ID,
@@ -419,9 +518,26 @@ export async function RunCanonTaxonomyImport(
             continue;
         }
 
+        const resolvedConceptTypeId =
+            conceptTypeIdByLower.get(concept.ConceptType.trim().toLowerCase()) ?? defaultConceptTypeId;
+        const resolvedAuthorityTierId = concept.SourceAuthorityTierName
+            ? (authorityTierIdByLower.get(concept.SourceAuthorityTierName.trim().toLowerCase()) ?? null)
+            : null;
+        if (!resolvedConceptTypeId) {
+            conceptOutcomes.push({
+                Name: trimmedName,
+                ConceptType: concept.ConceptType,
+                Status: 'Error',
+                Reason: `Unable to resolve MJ: Graph Concept Types ID for ConceptType '${concept.ConceptType}'.`,
+            });
+            continue;
+        }
+
         const proposedPayload: ProposalJsonObject = {
             name: trimmedName,
             conceptType: concept.ConceptType,
+            conceptTypeId: resolvedConceptTypeId,
+            authorityTierId: resolvedAuthorityTierId,
             description: concept.Description ?? null,
             specification: concept.Specification ?? null,
             synonyms: concept.Synonyms ? [...concept.Synonyms] : [],
@@ -429,6 +545,7 @@ export async function RunCanonTaxonomyImport(
             sourceAuthorityTierName: concept.SourceAuthorityTierName ?? null,
             importFormat: parsed.Format,
             importSpecVersion: parsed.SpecVersion,
+            importBatchKey: batchKey,
             origin: 'Inferred',
             status: 'Proposed',
             ...(concept.Metadata ? { metadata: concept.Metadata } : {}),
@@ -441,7 +558,7 @@ export async function RunCanonTaxonomyImport(
                     SamplerStrategy: 'Taxonomy Import',
                     Title: `Import ${parsed.Format} concept: ${trimmedName}`,
                     Claim: claim,
-                    Rationale: `Imported from ${parsed.Format} (${parsed.SpecVersion})${parsed.Title ? ` '${parsed.Title}'` : ''}. Lands as Proposed pending steward review (D48 / MJ#6811).`,
+                    Rationale: `Imported from ${parsed.Format} (${parsed.SpecVersion}, batch=${batchKey})${parsed.Title ? ` '${parsed.Title}'` : ''}. Lands as Proposed pending steward review (D48 / MJ#6811).`,
                     ProblemKey: problemKey,
                     ProblemSummary: `External ${parsed.Format} concept candidate '${trimmedName}'`,
                     ProposedPayload: proposedPayload,
@@ -483,14 +600,16 @@ export async function RunCanonTaxonomyImport(
             (et) => et.Name.trim().toLowerCase() === edge.EdgeTypeName.trim().toLowerCase(),
         );
 
-        if (!edgeType) {
+        if (!edgeType || !edgeType.AllowStored) {
             skippedCount += 1;
             edgeOutcomes.push({
                 EdgeTypeName: edge.EdgeTypeName,
                 SourceLabel: sourceLabel,
                 TargetLabel: targetLabel,
                 Status: 'SkippedInvalidEdgeType',
-                Reason: `Unknown MJ: Graph Edge Types name '${edge.EdgeTypeName}'.`,
+                Reason: !edgeType
+                    ? `Unknown MJ: Graph Edge Types name '${edge.EdgeTypeName}'.`
+                    : `Edge type '${edgeType.Name}' is provider-only (AllowStored = false) and cannot be stored in MJ: Graph Edges.`,
             });
             continue;
         }
@@ -556,9 +675,13 @@ export async function RunCanonTaxonomyImport(
             continue;
         }
 
-        const edgeKey = `${sanitizeProblemSegment(edgeType.Name)}:${sanitizeProblemSegment(sourceLabel)}:${sanitizeProblemSegment(targetLabel)}`;
-        const problemKey = `import:${batchKey}:edge:${edgeKey}`.slice(0, 195); // Stay under NVARCHAR(200) ProblemKey cap
-        const claim = `Import '${edgeType.Name}' edge from ${sourceLabel} to ${targetLabel} in '${graph.Name}'.`;
+        // ADV-4: Keep edge ProblemKey and Claim strictly format- and batch-independent so RecordCanonProposal's
+        // ClaimHash (`${problemKey}|${claim}`) matches across different ImportBatchKeys and importer formats (D68).
+        const srcClaimId = normalizeEndpointClaimIdentity(edge.Source);
+        const tgtClaimId = normalizeEndpointClaimIdentity(edge.Target);
+        const edgeKey = `${sanitizeProblemSegment(edgeType.Name)}:${sanitizeProblemSegment(srcClaimId)}:${sanitizeProblemSegment(tgtClaimId)}`;
+        const problemKey = `import:edge:${edgeKey}`.slice(0, 195); // Stay under NVARCHAR(200) ProblemKey cap
+        const claim = `Import '${edgeType.Name}' edge from ${srcClaimId} to ${tgtClaimId} in '${graph.Name}'.`;
         const claimHash = await ComputeCanonProposalClaimHash(
             'Create Graph Edge',
             graph.ID,
@@ -606,6 +729,7 @@ export async function RunCanonTaxonomyImport(
             attributes: edge.Attributes ?? null,
             importFormat: parsed.Format,
             importSpecVersion: parsed.SpecVersion,
+            importBatchKey: batchKey,
             origin: 'Inferred',
             status: 'Proposed',
         };

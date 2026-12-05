@@ -690,6 +690,7 @@ export async function ComputeAndStampServerScoreAsync(
             SourceKind: Facts.SourceKind,
             HasDocumentSource: Facts.HasDocumentSource,
             DistinctUserCount: Facts.DerivedDistinctUserCount,
+            SamplerStrategy: entity.SamplerStrategy,
         });
         if (entity.GetFieldByName('SourceTrustCeiling')) {
             entity.SourceTrustCeiling = Facts.DerivedSourceTrustCeiling;

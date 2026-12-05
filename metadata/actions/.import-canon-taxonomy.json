@@ -46,7 +46,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Serialized SKOS (JSON-LD or RDF/XML), MJ-Canon-Bundle JSON, or Apache Ossie 0.1.1 JSON payload.",
+            "Description": "Serialized SKOS (JSON-LD or RDF/XML), MJ-Canon-Bundle JSON, or Apache Ossie 0.1.1 JSON payload (YAML Ossie files must be converted to JSON prior to import; maximum 5 MiB).",
             "IsRequired": true
           },
           "primaryKey": {

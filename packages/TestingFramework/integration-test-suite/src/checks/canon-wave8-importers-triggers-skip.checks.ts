@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import {
     DispatchRemoteOperationInProcess,
     RunView,
+    ServerOperationScopeManager,
 } from '@memberjunction/core';
 import {
     APACHE_OSSIE_PINNED_SPEC_VERSION,
@@ -29,10 +30,12 @@ import {
     GraphEngine,
     MJAIAgentLearningCycleProposalEntity,
     MJGraphConceptEntity,
+    MJGraphEdgeEntity,
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     PROPOSAL_LEDGER_ENTITY,
     RunCanonTaxonomyImport,
+    SettleCanonProposal,
     SkosCanonImporter,
     type GraphAcknowledgeMetricTriggerEventInput,
     type GraphAcknowledgeMetricTriggerEventOutput,
@@ -253,12 +256,103 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         );
         Assert(propCheck.Success && propCheck.Results.length === writtenProposalIds.length, 'W8_1: all written proposals must exist in ledger');
         for (const p of propCheck.Results) {
-            Assert(
-                p.Status === 'Draft' || p.Status === 'Awaiting Approval',
-                `W8_1: imported proposals must land as Draft or Awaiting Approval (Proposed), never Approved/Applied (got '${p.Status}')`,
+            AssertEqual(
+                p.Status,
+                'Awaiting Approval',
+                `W8_1: imported proposals must land as Awaiting Approval (Proposed), never Draft/Approved/Applied (got '${p.Status}')`,
             );
             AssertEqual(p.SamplerStrategy, 'Taxonomy Import', 'W8_1: imported proposals must tag SamplerStrategy = Taxonomy Import');
         }
+
+        // 6. ADV-1: End-to-end approval of imported SKOS concepts AND the Subsets edge between them
+        // by a separate approver user (proposer separation!) — proves materializer creates real concepts & edge!
+        const approver = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w8_approver', suffix, tracker);
+        await GrantWave5GraphPermission(ctx, targetGraph.ID, approver.ID, 'Approve', tracker);
+        await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+        const settleById = async (proposalId: string, decision: 'Approved' | 'Rejected'): Promise<void> => {
+            const prop = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                PROPOSAL_LEDGER_ENTITY,
+                ctx.User,
+            );
+            Assert(await prop.Load(proposalId), `W8_1 (ADV-1): failed loading proposal ${proposalId}`);
+            const settled = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () =>
+                SettleCanonProposal(prop, decision, approver, ctx.Provider),
+            );
+            if (decision === 'Approved') {
+                Assert(
+                    settled.ProposalStatus === 'Applied',
+                    `W8_1 (ADV-1): expected Applied after approval, got ${settled.ProposalStatus}`,
+                );
+                if (settled.TargetRecordID && settled.TargetEntityName === 'MJ: Graph Concepts') {
+                    const conceptId = settled.TargetRecordID;
+                    tracker.ConceptIDs.push(conceptId);
+                    tracker.Cleanups.push(async () => {
+                        const c = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                        if (await c.Load(conceptId)) {
+                            await c.Delete();
+                        }
+                    });
+                }
+                if (settled.TargetRecordID && settled.TargetEntityName === 'MJ: Graph Edges') {
+                    const edgeId = settled.TargetRecordID;
+                    tracker.EdgeIDs.push(edgeId);
+                    tracker.Cleanups.push(async () => {
+                        const e = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                        if (await e.Load(edgeId)) {
+                            await e.Delete();
+                        }
+                    });
+                }
+            } else {
+                AssertEqual(settled.ProposalStatus, 'Rejected', 'W8_1 (ADV-4): expected Rejected status');
+            }
+        };
+
+        const skosParentPropId = skosRes.ConceptOutcomes.find((c) => c.Name === `SKOS Parent ${suffix}`)?.ProposalID;
+        const skosChildPropId = skosRes.ConceptOutcomes.find((c) => c.Name === `SKOS Child ${suffix}`)?.ProposalID;
+        const skosEdgePropId = skosRes.EdgeOutcomes[0]?.ProposalID;
+        Assert(Boolean(skosParentPropId && skosChildPropId && skosEdgePropId), 'W8_1 (ADV-1): SKOS concept & edge proposal IDs must exist');
+
+        await settleById(skosParentPropId!, 'Approved');
+        await settleById(skosChildPropId!, 'Approved');
+        await settleById(skosEdgePropId!, 'Approved');
+
+        const materializedEdges = await rv.RunView<MJGraphEdgeEntity>(
+            {
+                EntityName: 'MJ: Graph Edges',
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraph.ID)}' AND [Status] = 'Approved'`,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        Assert(
+            (materializedEdges.Results?.length ?? 0) >= 1,
+            'W8_1 (ADV-1): approving imported concept-to-concept edge proposal must materialize an Approved MJ: Graph Edges row',
+        );
+
+        // 7. ADV-4: Reject one imported concept proposal and verify D68 suppresses re-import
+        // even under a DIFFERENT ImportBatchKey AND a DIFFERENT importer format (Bundle -> SKOS)!
+        const rejectedConceptName = `Gross Margin ${suffix}`;
+        const rejectPropId = bundleImport.ConceptOutcomes.find((c) => c.Name === rejectedConceptName)?.ProposalID;
+        Assert(Boolean(rejectPropId), 'W8_1 (ADV-4): expected bundle concept proposal ID');
+        await settleById(rejectPropId!, 'Rejected');
+
+        const reimportRes = await RunCanonTaxonomyImport(
+            new SkosCanonImporter(),
+            {
+                '@graph': [{ '@id': 'urn:w8:gm-retry', '@type': 'skos:Concept', 'skos:prefLabel': rejectedConceptName }],
+            },
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: true, ImportBatchKey: `completely-different-batch-${suffix}` },
+            ctx.User,
+            ctx.Provider,
+        );
+        Assert(reimportRes.Success, `W8_1 (ADV-4): re-import dry run failed: ${reimportRes.ErrorMessage ?? ''}`);
+        AssertEqual(
+            reimportRes.ConceptOutcomes[0]?.Status,
+            'SkippedRejected',
+            'W8_1 (ADV-4): D68 rejection must suppress re-import across different ImportBatchKey and different format',
+        );
     } catch (err: unknown) {
         failed = true;
         throw err;

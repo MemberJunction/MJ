@@ -264,7 +264,12 @@ export async function ExportCanonGraphBundle(
     }
 
     const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? '';
-    const provenanceByConceptId = new UUIDMap<CanonBundleProvenancePointer[]>();
+    const provenanceCandidates: Array<{
+        readonly SourceConceptID: string;
+        readonly EntityName: string;
+        readonly RecordID: string;
+        readonly EdgeTypeName: string;
+    }> = [];
     const exportedEdges: CanonBundleEdge[] = [];
 
     for (const e of edgesRes.Results ?? []) {
@@ -293,13 +298,41 @@ export async function ExportCanonGraphBundle(
             if (!targetEntity) {
                 continue;
             }
-            const list = provenanceByConceptId.Get(e.SourceRecordID) ?? [];
-            list.push({
+            provenanceCandidates.push({
+                SourceConceptID: e.SourceRecordID,
                 EntityName: targetEntity.Name,
                 RecordID: e.TargetRecordID,
                 EdgeTypeName: edgeType.Name,
             });
-            provenanceByConceptId.Set(e.SourceRecordID, list);
+        }
+    }
+
+    // ADV-12: Filter provenance target records through FilterNodesForUser so hidden/redacted sources never leak even as pointers.
+    const provenanceByConceptId = new UUIDMap<CanonBundleProvenancePointer[]>();
+    if (provenanceCandidates.length > 0) {
+        const provenanceRefs: GraphNodeRef[] = provenanceCandidates.map((p) => ({
+            EntityName: p.EntityName,
+            RecordID: p.RecordID,
+        }));
+        const visibleProvMap = await GraphEngine.Instance.FilterNodesForUser(provenanceRefs, contextUser, undefined, {
+            Provider: provider,
+            Graph: graph,
+            IncludeProposed: false,
+        });
+        for (const p of provenanceCandidates) {
+            const provKey = GraphEngine.Instance.GetNodeKey({ EntityName: p.EntityName, RecordID: p.RecordID });
+            const provView = visibleProvMap.get(provKey);
+            if (!provView || provView.IsRedacted) {
+                hiddenCount += 1;
+                continue;
+            }
+            const list = provenanceByConceptId.Get(p.SourceConceptID) ?? [];
+            list.push({
+                EntityName: p.EntityName,
+                RecordID: p.RecordID,
+                EdgeTypeName: p.EdgeTypeName,
+            });
+            provenanceByConceptId.Set(p.SourceConceptID, list);
         }
     }
 

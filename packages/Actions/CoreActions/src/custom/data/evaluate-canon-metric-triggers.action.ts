@@ -9,8 +9,9 @@
 
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
+import { WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     EvaluateCanonMetricTriggersForGraph,
     type EvaluateCanonMetricTriggersResult,
@@ -34,11 +35,11 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
             const scheduledJobRunId = GetGraphActionString(params, 'ScheduledJobRunID');
 
             await GraphEngine.Instance.Config(false, params.ContextUser, provider);
-            const targetGraphs = graphName
+            const readableGraphs = graphName
                 ? await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([graphName], params.ContextUser, { Provider: provider })
                 : await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, params.ContextUser, { Provider: provider });
 
-            if (targetGraphs.length === 0) {
+            if (readableGraphs.length === 0) {
                 return {
                     Success: false,
                     ResultCode: 'GRAPH_NOT_FOUND',
@@ -48,31 +49,80 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
                 };
             }
 
+            // ADV-5: In an all-graphs sweep, filter to graphs the caller can Approve/administer
+            // so a readable-but-not-approvable graph never aborts the sweep for approvable graphs.
+            const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            const isSystemOrOwner = Boolean(
+                (sysUser && UUIDsEqual(sysUser.ID, params.ContextUser.ID)) ||
+                    params.ContextUser.Type?.trim().toLowerCase() === 'owner',
+            );
+            const targetGraphs = [];
+            for (const g of readableGraphs) {
+                if (isSystemOrOwner || (await GraphEngine.Instance.CanUserApproveGraph(params.ContextUser, g.ID, provider))) {
+                    targetGraphs.push(g);
+                }
+            }
+
+            if (targetGraphs.length === 0) {
+                return {
+                    Success: false,
+                    ResultCode: 'ACCESS_DENIED',
+                    Message: graphName
+                        ? `Access denied: evaluating metric triggers on graph '${graphName}' requires Approve or Owner.`
+                        : 'Access denied: caller has no active Canon graphs with Approve permission.',
+                };
+            }
+
             const results: EvaluateCanonMetricTriggersResult[] = [];
             let totalBreached = 0;
             let totalRecovered = 0;
             let totalErrors = 0;
             for (const g of targetGraphs) {
-                const res = await EvaluateCanonMetricTriggersForGraph(
-                    {
+                try {
+                    const res = await EvaluateCanonMetricTriggersForGraph(
+                        {
+                            GraphID: g.ID,
+                            TriggerID: triggerId ?? null,
+                            ScheduledJobRunID: scheduledJobRunId ?? null,
+                        },
+                        params.ContextUser,
+                        provider,
+                    );
+                    results.push(res);
+                    totalBreached += res.BreachedCount;
+                    totalRecovered += res.RecoveredCount;
+                    totalErrors += res.ErrorCount;
+                } catch (graphErr: unknown) {
+                    const errMsg = graphErr instanceof Error ? graphErr.message : String(graphErr);
+                    totalErrors += 1;
+                    results.push({
                         GraphID: g.ID,
-                        TriggerID: triggerId ?? null,
-                        ScheduledJobRunID: scheduledJobRunId ?? null,
-                    },
-                    params.ContextUser,
-                    provider,
-                );
-                results.push(res);
-                totalBreached += res.BreachedCount;
-                totalRecovered += res.RecoveredCount;
-                totalErrors += res.ErrorCount;
+                        GraphName: g.Name,
+                        EvaluatedCount: 0,
+                        BreachedCount: 0,
+                        RecoveredCount: 0,
+                        ErrorCount: 1,
+                        Outcomes: [
+                            {
+                                TriggerID: triggerId ?? '',
+                                TriggerName: '(graph-level error)',
+                                GraphConceptID: '',
+                                QueryID: null,
+                                MeasuredValue: null,
+                                Outcome: 'Error',
+                                EventID: null,
+                                Message: errMsg,
+                            },
+                        ],
+                    });
+                }
             }
 
             SetGraphActionOutput(params, 'GraphsEvaluatedCount', results.length);
             SetGraphActionOutput(params, 'BreachedCount', totalBreached);
             SetGraphActionOutput(params, 'RecoveredCount', totalRecovered);
             SetGraphActionOutput(params, 'ErrorCount', totalErrors);
-            // fls-guard: results is a caller-scoped CanonMetricTriggerBatchResult[] DTO (no raw entity rows; each graph was checked for caller permission)
+            // fls-guard: results is a caller-scoped EvaluateCanonMetricTriggersResult[] DTO (no raw entity rows; each graph was checked for caller Approve permission)
             SetGraphActionOutput(params, 'ResultsJSON', JSON.stringify(results));
 
             return {

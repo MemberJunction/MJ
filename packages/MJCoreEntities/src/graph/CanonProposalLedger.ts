@@ -754,6 +754,7 @@ export async function RecordCanonProposal(
         SourceKind: facts.SourceKind,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d61: InitialProposalOfferingDecision = {
         effectiveStatus: d61Policy.EligibleForApprovalOffering ? validated.initialStatus : 'Draft',

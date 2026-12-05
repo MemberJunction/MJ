@@ -7,7 +7,7 @@
  * - `EvaluateMetricThreshold` across all 8 comparison operators
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     APACHE_OSSIE_PINNED_SPEC_VERSION,
     ApacheOssieCanonImporter,
@@ -15,11 +15,14 @@ import {
     CANON_BUNDLE_SCHEMA_VERSION,
     CanonBundleImporter,
     EvaluateMetricThreshold,
+    ExportCanonGraphBundle,
+    GraphEngine,
     IsRangeComparisonOperator,
+    MAX_CANON_IMPORT_PAYLOAD_BYTES,
     RunCanonTaxonomyImport,
     SkosCanonImporter,
 } from '../../graph';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 
 describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apache Ossie 0.1.1)', () => {
     it('parses W3C SKOS JSON-LD and RDF/XML into concepts, synonyms, Subsets, and RelatedTo edges', () => {
@@ -62,9 +65,9 @@ describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apa
         expect(jsonLdResult.Edges).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
-                    EdgeTypeName: 'Subsets',
-                    Source: { Kind: 'Concept', ConceptName: 'Sea Otter Rehabilitation' },
-                    Target: { Kind: 'Concept', ConceptName: 'Wildlife Rehabilitation' },
+                    EdgeTypeName: 'BroaderThan',
+                    Source: { Kind: 'Concept', ConceptName: 'Wildlife Rehabilitation' },
+                    Target: { Kind: 'Concept', ConceptName: 'Sea Otter Rehabilitation' },
                 }),
                 expect.objectContaining({
                     EdgeTypeName: 'RelatedTo',
@@ -90,7 +93,7 @@ describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apa
         expect(xmlResult.ValidationErrors).toEqual([]);
         expect(xmlResult.Concepts).toHaveLength(2);
         expect(xmlResult.Edges).toHaveLength(1);
-        expect(xmlResult.Edges[0].EdgeTypeName).toBe('Subsets');
+        expect(xmlResult.Edges[0].EdgeTypeName).toBe('BroaderThan');
     });
 
     it('validates MJ-Canon-Bundle 1.0.0 schema and refuses malformed bundles', () => {
@@ -206,6 +209,172 @@ describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apa
         expect(refused.DryRun).toBe(true);
         expect(refused.WrittenProposalCount).toBe(0);
         expect(refused.ValidationErrors.length).toBeGreaterThan(0);
+    });
+
+    it('enforces ADV-3 linear SKOS XML scanning, DOCTYPE refusal, and 5 MiB payload cap', async () => {
+        const skos = new SkosCanonImporter();
+        // Pathological unclosed tags that would go O(n^2) under polynomial regexes must finish in linear time.
+        const pathological = '<skos:Concept rdf:about="urn:x">'.repeat(2500);
+        const t0 = Date.now();
+        const res = skos.ParseAndValidate(pathological);
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(res.ValidationErrors.length).toBeGreaterThan(0);
+
+        // DOCTYPE / ENTITY refused
+        const xxe = '<!DOCTYPE foo [<!ENTITY bar "baz">]><skos:Concept><skos:prefLabel>&bar;</skos:prefLabel></skos:Concept>';
+        const xxeRes = skos.ParseAndValidate(xxe);
+        expect(xxeRes.ValidationErrors[0]?.Message).toContain('DOCTYPE');
+
+        // > 5 MiB payload refused before parsing or DB access
+        const dummyUser = { ID: 'u-1', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const dummyProvider = {} as unknown as IMetadataProvider;
+        const huge = 'a'.repeat(MAX_CANON_IMPORT_PAYLOAD_BYTES + 10);
+        const hugeRes = await RunCanonTaxonomyImport(
+            skos,
+            huge,
+            { TargetGraphNameOrID: 'MJ Canon' },
+            dummyUser,
+            dummyProvider,
+        );
+        expect(hugeRes.Success).toBe(false);
+        expect(hugeRes.ValidationErrors[0]?.Path).toBe('Payload');
+    });
+
+    it('accepts OSI 0.1.1 semantic_model array shape and rejects unknown nested keys strictly (ADV-10)', () => {
+        const ossie = new ApacheOssieCanonImporter();
+        const arrayRes = ossie.ParseAndValidate({
+            version: '0.1.1',
+            semantic_model: [
+                {
+                    name: 'Model One',
+                    datasets: [{ name: 'ds1', source: 'dbo.ds1', fields: [{ name: 'f1' }] }],
+                },
+            ],
+        });
+        expect(arrayRes.ValidationErrors).toEqual([]);
+        expect(arrayRes.Concepts).toHaveLength(2);
+
+        // Unknown nested key on dataset must be rejected by .strict()
+        const unknownKeyRes = ossie.ParseAndValidate({
+            version: '0.1.1',
+            semantic_model: {
+                name: 'Strict Test',
+                datasets: [{ name: 'ds1', source: 'dbo.ds1', bogus_extra: true, fields: [] }],
+            },
+        });
+        expect(unknownKeyRes.ValidationErrors.length).toBeGreaterThan(0);
+    });
+
+    it('omits hidden SourcedFrom provenance pointers during portable bundle export (ADV-12)', async () => {
+        const graphId = '11111111-1111-4111-8111-111111111111';
+        const conceptId = '22222222-2222-4222-8222-222222222222';
+        const conceptsEntId = '33333333-3333-4333-8333-333333333333';
+        const docsEntId = '44444444-4444-4444-8444-444444444444';
+        const sourcedFromId = '55555555-5555-4555-8555-555555555555';
+        const visibleDocId = '66666666-6666-4666-8666-666666666666';
+        const hiddenDocId = '77777777-7777-4777-8777-777777777777';
+
+        const caller = { ID: '88888888-8888-4888-8888-888888888888', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: (n: string) =>
+                n === 'MJ: Graph Concepts' ? { ID: conceptsEntId, Name: 'MJ: Graph Concepts' } : undefined,
+            EntityByID: (id: string) =>
+                id === docsEntId ? { ID: docsEntId, Name: 'MJ: Content Items' } : undefined,
+        } as unknown as IMetadataProvider;
+
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const keySpy = vi.spyOn(GraphEngine.Instance, 'GetNodeKey').mockImplementation(
+            (r) => `${r.EntityName}:${r.RecordID}`,
+        );
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
+            ID: graphId,
+            Name: 'Finance Canon',
+            Description: null,
+        } as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.GetGraphForUser>>);
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: sourcedFromId, Name: 'SourcedFrom' },
+        ] as unknown as typeof GraphEngine.Instance.EdgeTypes);
+        const filterSpy = vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockImplementation(async (refs) => {
+            const map = new Map();
+            for (const r of refs) {
+                const key = GraphEngine.Instance.GetNodeKey(r);
+                if (r.RecordID === hiddenDocId) {
+                    // Hidden source record omitted from map
+                    continue;
+                }
+                map.set(key, { IsRedacted: false });
+            }
+            return map;
+        });
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: conceptId,
+                                Name: 'Gross Margin',
+                                ConceptType: 'Metric',
+                                Description: 'GM',
+                                Specification: null,
+                                Synonyms: null,
+                                AuthorityTierID: null,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'e-vis',
+                                EdgeTypeID: sourcedFromId,
+                                SourceEntityID: conceptsEntId,
+                                SourceRecordID: conceptId,
+                                TargetEntityID: docsEntId,
+                                TargetRecordID: visibleDocId,
+                                Description: null,
+                                Weight: 1,
+                                Status: 'Approved',
+                            },
+                            {
+                                ID: 'e-hid',
+                                EdgeTypeID: sourcedFromId,
+                                SourceEntityID: conceptsEntId,
+                                SourceRecordID: conceptId,
+                                TargetEntityID: docsEntId,
+                                TargetRecordID: hiddenDocId,
+                                Description: null,
+                                Weight: 1,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as RunView);
+
+        try {
+            const exp = await ExportCanonGraphBundle(graphId, caller, mockProvider);
+            expect(exp.Success).toBe(true);
+            expect(exp.Bundle?.Concepts).toHaveLength(1);
+            expect(exp.Bundle?.Concepts[0].ProvenancePointers).toEqual([
+                { EntityName: 'MJ: Content Items', RecordID: visibleDocId, EdgeTypeName: 'SourcedFrom' },
+            ]);
+            expect(exp.RedactedOrHiddenCount).toBe(1);
+        } finally {
+            cfgSpy.mockRestore();
+            keySpy.mockRestore();
+            getGraphSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+            filterSpy.mockRestore();
+            rvSpy.mockRestore();
+        }
     });
 });
 

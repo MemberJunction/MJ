@@ -14,6 +14,7 @@ import {
     ApacheOssieCanonImporter,
     CANON_BUNDLE_FORMAT,
     CanonBundleImporter,
+    MAX_CANON_IMPORT_PAYLOAD_BYTES,
     RunCanonTaxonomyImport,
     SKOS_IMPORTER_FORMAT,
     SkosCanonImporter,
@@ -48,6 +49,13 @@ export class ImportCanonTaxonomyAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_PARAMETER',
                     Message: 'Format (SKOS | MJ-Canon-Bundle | Apache-Ossie), GraphName, and Payload are required.',
+                };
+            }
+            if (Buffer.byteLength(payload, 'utf8') > MAX_CANON_IMPORT_PAYLOAD_BYTES) {
+                return {
+                    Success: false,
+                    ResultCode: 'PAYLOAD_TOO_LARGE',
+                    Message: `Payload exceeds maximum allowed size (${MAX_CANON_IMPORT_PAYLOAD_BYTES} bytes).`,
                 };
             }
             const importer = selectImporter(format);

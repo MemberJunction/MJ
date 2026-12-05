@@ -11,9 +11,10 @@
  *   `<skos:narrower rdf:resource="..."/>`, `<skos:related rdf:resource="..."/>`).
  *
  * Maps SKOS concepts to `CanonImportConceptItem` (`ConceptType: 'Term'` by default, or valid
- * `mj:conceptType` when specified) and SKOS semantic relations to `Subsets` (`broader`/`narrower`)
- * and `RelatedTo` (`related`). Always runs through {@link RunCanonTaxonomyImport} (dry run by
- * default, `Proposed` rows through the ledger only).
+ * `mj:conceptType` when specified) and SKOS semantic relations to stored Canon edge types
+ * `BroaderThan` (`broader`/`narrower`, directed parent -> child) and `RelatedTo` (`related`).
+ * Always runs through {@link RunCanonTaxonomyImport} (dry run by default, `Proposed` rows
+ * through the ledger only).
  *
  * @module @memberjunction/core-entities
  */
@@ -126,6 +127,93 @@ function decodeXmlEntities(text: string): string {
         .trim();
 }
 
+function isTagNameBoundary(ch: string | undefined): boolean {
+    return !ch || ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+/** Linear O(n) attribute reader on an already-isolated XML opening tag header (no backtracking regexes). */
+function readXmlAttribute(tagHeader: string, attrName: string): string | null {
+    const lowerHeader = tagHeader.toLowerCase();
+    const lowerAttr = attrName.toLowerCase();
+    let pos = 0;
+    while (pos < lowerHeader.length) {
+        const idx = lowerHeader.indexOf(lowerAttr, pos);
+        if (idx === -1) return null;
+        const prev = idx > 0 ? lowerHeader[idx - 1] : ' ';
+        const afterAttr = idx + lowerAttr.length;
+        const next = lowerHeader[afterAttr];
+        const validBoundary =
+            (prev === ' ' || prev === '\t' || prev === '\n' || prev === '\r') &&
+            (next === '=' || next === ' ' || next === '\t' || next === '\n' || next === '\r');
+        if (!validBoundary) {
+            pos = afterAttr;
+            continue;
+        }
+        let cursor = afterAttr;
+        while (cursor < tagHeader.length && /\s/.test(tagHeader[cursor])) cursor += 1;
+        if (tagHeader[cursor] !== '=') {
+            pos = cursor;
+            continue;
+        }
+        cursor += 1;
+        while (cursor < tagHeader.length && /\s/.test(tagHeader[cursor])) cursor += 1;
+        const quote = tagHeader[cursor];
+        if (quote !== '"' && quote !== "'") {
+            pos = cursor;
+            continue;
+        }
+        const endQuote = tagHeader.indexOf(quote, cursor + 1);
+        if (endQuote === -1) return null;
+        return tagHeader.slice(cursor + 1, endQuote).trim();
+    }
+    return null;
+}
+
+/** Linear O(n) scanner for `<tagName ...>inner</tagName>` elements (ADV-3: zero polynomial regexes). */
+function scanXmlElements(
+    source: string,
+    tagName: string,
+): Array<{ readonly Attrs: string; readonly Body: string }> {
+    const lower = source.toLowerCase();
+    const openPrefix = `<${tagName.toLowerCase()}`;
+    const closeTag = `</${tagName.toLowerCase()}>`;
+    const results: Array<{ readonly Attrs: string; readonly Body: string }> = [];
+    let cursor = 0;
+
+    while (cursor < source.length) {
+        const start = lower.indexOf(openPrefix, cursor);
+        if (start === -1) break;
+        const boundaryChar = source[start + openPrefix.length];
+        if (!isTagNameBoundary(boundaryChar)) {
+            cursor = start + openPrefix.length;
+            continue;
+        }
+        const openEnd = source.indexOf('>', start + openPrefix.length);
+        if (openEnd === -1) break;
+        // Self-closing tag has no body
+        if (source[openEnd - 1] === '/') {
+            results.push({
+                Attrs: source.slice(start + openPrefix.length, openEnd - 1),
+                Body: '',
+            });
+            cursor = openEnd + 1;
+            continue;
+        }
+        const closeStart = lower.indexOf(closeTag, openEnd + 1);
+        if (closeStart === -1) {
+            // Unclosed tag: stop scanning this tag cleanly in O(1) instead of rescanning quadratically
+            break;
+        }
+        results.push({
+            Attrs: source.slice(start + openPrefix.length, openEnd),
+            Body: source.slice(openEnd + 1, closeStart),
+        });
+        cursor = closeStart + closeTag.length;
+    }
+
+    return results;
+}
+
 function parseSkosRdfXml(xml: string): {
     concepts: SkosRawConcept[];
     title: string | null;
@@ -134,43 +222,38 @@ function parseSkosRdfXml(xml: string): {
     const errors: CanonImportValidationError[] = [];
     const concepts: SkosRawConcept[] = [];
 
-    const titleMatch = xml.match(/<(?:dc|dcterms|dct):title[^>]*>([\s\S]*?)<\/(?:dc|dcterms|dct):title>/i);
-    const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : null;
+    const lowerXml = xml.toLowerCase();
+    if (lowerXml.includes('<!doctype') || lowerXml.includes('<!entity')) {
+        errors.push({
+            Path: 'root',
+            Message: 'XML DOCTYPE and ENTITY declarations are disallowed in SKOS RDF/XML imports.',
+        });
+        return { concepts, title: null, errors };
+    }
 
-    const conceptBlockRegex = /<skos:Concept\b([^>]*)>([\s\S]*?)<\/skos:Concept>/gi;
-    let match: RegExpExecArray | null = conceptBlockRegex.exec(xml);
+    const titleEl =
+        scanXmlElements(xml, 'dc:title')[0] ??
+        scanXmlElements(xml, 'dcterms:title')[0] ??
+        scanXmlElements(xml, 'dct:title')[0];
+    const title = titleEl?.Body ? decodeXmlEntities(titleEl.Body) : null;
+
+    const conceptBlocks = scanXmlElements(xml, 'skos:Concept');
     let idx = 0;
 
-    while (match !== null) {
+    for (const block of conceptBlocks) {
         idx += 1;
-        const attrs = match[1] ?? '';
-        const body = match[2] ?? '';
-        const aboutMatch = attrs.match(/rdf:about\s*=\s*["']([^"']+)["']/i);
-        const uri = aboutMatch ? aboutMatch[1].trim() : `urn:skos:concept:${idx}`;
+        const about = readXmlAttribute(block.Attrs, 'rdf:about');
+        const uri = about || `urn:skos:concept:${idx}`;
 
-        const readTagValues = (localName: string): string[] => {
-            const re = new RegExp(`<skos:${localName}\\b[^>]*>([\\s\\S]*?)<\\/skos:${localName}>`, 'gi');
-            const vals: string[] = [];
-            let m: RegExpExecArray | null = re.exec(body);
-            while (m !== null) {
-                const decoded = decodeXmlEntities(m[1]);
-                if (decoded) vals.push(decoded);
-                m = re.exec(body);
-            }
-            return vals;
-        };
+        const readTagValues = (localName: string): string[] =>
+            scanXmlElements(block.Body, `skos:${localName}`)
+                .map((el) => decodeXmlEntities(el.Body))
+                .filter((val) => val.length > 0);
 
-        const readResourceRefs = (localName: string): string[] => {
-            const re = new RegExp(`<skos:${localName}\\b[^>]*rdf:resource\\s*=\\s*["']([^"']+)["'][^>]*\\/?>`, 'gi');
-            const refs: string[] = [];
-            let m: RegExpExecArray | null = re.exec(body);
-            while (m !== null) {
-                const ref = m[1].trim();
-                if (ref) refs.push(ref);
-                m = re.exec(body);
-            }
-            return refs;
-        };
+        const readResourceRefs = (localName: string): string[] =>
+            scanXmlElements(block.Body, `skos:${localName}`)
+                .map((el) => readXmlAttribute(el.Attrs, 'rdf:resource'))
+                .filter((ref): ref is string => Boolean(ref));
 
         const prefLabels = readTagValues('prefLabel');
         if (prefLabels.length === 0) {
@@ -182,21 +265,19 @@ function parseSkosRdfXml(xml: string): {
             const altLabels = readTagValues('altLabel');
             const definitions = readTagValues('definition');
             const scopeNotes = readTagValues('scopeNote');
-            const mjTypeMatch = body.match(/<mj:conceptType[^>]*>([\s\S]*?)<\/mj:conceptType>/i);
+            const mjTypeEl = scanXmlElements(block.Body, 'mj:conceptType')[0];
             concepts.push({
                 Uri: uri,
                 PrefLabel: prefLabels[0],
                 AltLabels: altLabels,
                 Definition: definitions[0] ?? null,
                 ScopeNote: scopeNotes[0] ?? null,
-                ConceptType: mjTypeMatch ? decodeXmlEntities(mjTypeMatch[1]) : null,
+                ConceptType: mjTypeEl?.Body ? decodeXmlEntities(mjTypeEl.Body) : null,
                 BroaderUris: readResourceRefs('broader'),
                 NarrowerUris: readResourceRefs('narrower'),
                 RelatedUris: readResourceRefs('related'),
             });
         }
-
-        match = conceptBlockRegex.exec(xml);
     }
 
     if (concepts.length === 0 && errors.length === 0) {
@@ -416,7 +497,8 @@ export class SkosCanonImporter implements ICanonTaxonomyImporter {
                     warnings.push(`SKOS broader target '${broaderUri}' referenced by '${c.PrefLabel}' was not found in payload.`);
                     continue;
                 }
-                addEdge('Subsets', c.PrefLabel, parentName, 'skos:broader');
+                // BroaderThan is directed parent -> child (`AllowStored: true`)
+                addEdge('BroaderThan', parentName, c.PrefLabel, 'skos:broader');
             }
             for (const narrowerUri of c.NarrowerUris) {
                 const childName = uriToName.get(narrowerUri);
@@ -424,7 +506,8 @@ export class SkosCanonImporter implements ICanonTaxonomyImporter {
                     warnings.push(`SKOS narrower target '${narrowerUri}' referenced by '${c.PrefLabel}' was not found in payload.`);
                     continue;
                 }
-                addEdge('Subsets', childName, c.PrefLabel, 'skos:narrower');
+                // BroaderThan is directed parent -> child (`AllowStored: true`)
+                addEdge('BroaderThan', c.PrefLabel, childName, 'skos:narrower');
             }
             for (const relatedUri of c.RelatedUris) {
                 const otherName = uriToName.get(relatedUri);

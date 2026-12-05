@@ -117,6 +117,8 @@ export interface ApprovalOfferingEligibilityInput {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    /** Optional proposal sampler strategy; `'Taxonomy Import'` is a steward-initiated import eligible for human approval (D48 / MJ#6811). */
+    readonly SamplerStrategy?: string | null;
 }
 
 /** Result of {@link IsProposalEligibleForApprovalOffering} (D61). */
@@ -263,6 +265,13 @@ function readNumericField(obj: Record<string, unknown> | null, keys: readonly st
 export function IsProposalEligibleForApprovalOffering(
     input: ApprovalOfferingEligibilityInput,
 ): ApprovalOfferingEligibilityResult {
+    if (input.SamplerStrategy === 'Taxonomy Import') {
+        return {
+            Eligible: true,
+            RequiredBacking: 'None',
+            Reason: 'Taxonomy Import proposals are steward-initiated imports eligible for human approval offering (D48 / MJ#6811).',
+        };
+    }
     if (input.SourceKind !== 'EmployeeStatement') {
         return {
             Eligible: true,
@@ -299,11 +308,19 @@ export function EvaluateD61ProposalPolicy(input: {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    readonly SamplerStrategy?: string | null;
 }): D61ProposalPolicyEvaluation {
     const offering = IsProposalEligibleForApprovalOffering(input);
     if (!offering.Eligible) {
         return {
             EligibleForApprovalOffering: false,
+            DefaultPromotionRoute: 'Human',
+            OfferingReason: offering.Reason,
+        };
+    }
+    if (input.SamplerStrategy === 'Taxonomy Import') {
+        return {
+            EligibleForApprovalOffering: true,
             DefaultPromotionRoute: 'Human',
             OfferingReason: offering.Reason,
         };

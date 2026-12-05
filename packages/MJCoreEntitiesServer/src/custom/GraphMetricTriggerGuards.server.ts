@@ -69,13 +69,15 @@ import {
 } from './ProtectedEntityReadHookHelper';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
-const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
 
 export const GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE =
     'Access denied: MJ: Graph Metric Trigger Events is a system-written table; use Graph.AcknowledgeMetricTriggerEvent to acknowledge or resolve events (Decisions A55 & A60).';
 
 export const GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR =
     'GraphID on MJ: Graph Metric Triggers must match the owning GraphID of GraphConceptID (Decision A61).';
+
+export const GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR =
+    'Cannot move an existing MJ: Graph Metric Triggers record to a different GraphID or GraphConceptID after creation (Decision A61).';
 
 export const GRAPH_TRIGGER_S19_NON_BREACH_STATUS_ERROR =
     'Recovered and Error metric trigger events must have Status = Resolved (Decision S13/S19).';
@@ -171,11 +173,11 @@ async function resolveConceptGraphId(
     return row?.GraphID ?? null;
 }
 
-async function resolveTriggerGraphId(
+async function resolveTriggerScope(
     triggerId: string,
     provider: IMetadataProvider,
     fallbackUser?: UserInfo,
-): Promise<string | null> {
+): Promise<{ readonly GraphID: string; readonly GraphConceptID: string } | null> {
     if (!IsValidUUID(triggerId)) {
         return null;
     }
@@ -183,11 +185,11 @@ async function resolveTriggerGraphId(
     if (!sysUser) {
         return null;
     }
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string }>(
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; GraphConceptID: string }>(
         {
             EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
             ExtraFilter: `[ID] = '${EscapeSQLString(triggerId)}'`,
-            Fields: ['ID', 'GraphID'],
+            Fields: ['ID', 'GraphID', 'GraphConceptID'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -196,7 +198,16 @@ async function resolveTriggerGraphId(
         sysUser,
     );
     const row = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
-    return row?.GraphID ?? null;
+    return row ? { GraphID: row.GraphID, GraphConceptID: row.GraphConceptID } : null;
+}
+
+async function resolveTriggerGraphId(
+    triggerId: string,
+    provider: IMetadataProvider,
+    fallbackUser?: UserInfo,
+): Promise<string | null> {
+    const scope = await resolveTriggerScope(triggerId, provider, fallbackUser);
+    return scope?.GraphID ?? null;
 }
 
 async function canManageTriggerOnGraph(
@@ -258,6 +269,54 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
             return result;
         }
         this.GraphID = derivedGraphId;
+
+        // ADV-2 / A61: On update, prevent cross-graph re-parenting and verify Approve on the ORIGINAL graph.
+        if (this.IsSaved) {
+            const persistedScope = await resolveTriggerScope(this.ID, provider, this.ContextCurrentUser);
+            const oldGraphVal = this.GetFieldByName('GraphID')?.OldValue;
+            const oldConceptVal = this.GetFieldByName('GraphConceptID')?.OldValue;
+            const originalGraphId =
+                persistedScope?.GraphID ??
+                (typeof oldGraphVal === 'string' && oldGraphVal.trim().length > 0 ? oldGraphVal.trim() : null);
+            const originalConceptId =
+                persistedScope?.GraphConceptID ??
+                (typeof oldConceptVal === 'string' && oldConceptVal.trim().length > 0 ? oldConceptVal.trim() : null);
+
+            if (originalGraphId && !UUIDsEqual(originalGraphId, derivedGraphId)) {
+                result.Errors.push(
+                    new ValidationErrorInfo('GraphID', GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR, this.GraphID, ValidationErrorType.Failure),
+                );
+                result.Success = false;
+                return result;
+            }
+            if (originalConceptId && !UUIDsEqual(originalConceptId, this.GraphConceptID)) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'GraphConceptID',
+                        GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR,
+                        this.GraphConceptID,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                result.Success = false;
+                return result;
+            }
+            if (originalGraphId) {
+                const allowedOnOriginal = await canManageTriggerOnGraph(originalGraphId, this.ContextCurrentUser, provider);
+                if (!allowedOnOriginal) {
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'GraphID',
+                            'Access denied: updating MJ: Graph Metric Triggers requires Approve permission on the owning graph or Owner.',
+                            originalGraphId,
+                            ValidationErrorType.Failure,
+                        ),
+                    );
+                    result.Success = false;
+                    return result;
+                }
+            }
+        }
 
         // Require graph Approve (or Owner/System) on the derived GraphID.
         const allowed = await canManageTriggerOnGraph(derivedGraphId, this.ContextCurrentUser, provider);
@@ -756,58 +815,26 @@ export class GraphAcknowledgeMetricTriggerEventServerOperation extends GraphAckn
 // Per-graph Read security hooks (Decision A55 & A56)
 // ============================================================================
 
-async function loadReadableGraphIdsForTriggerRead(
+/**
+ * Resolves the caller's readable graph IDs by delegating directly to {@link GraphEngine}
+ * (ADV-7: honors Administrator role, global permissions, and explicit `None` overrides identically
+ * to `GraphEngine.CheckGraphPermission`).
+ */
+export async function LoadReadableGraphIdsForTriggerRead(
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<UUIDSet | null> {
     if (IsProtectedHookSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
         return null;
     }
-    const sysUser = await resolveSystemUser(provider);
-    if (!sysUser) {
-        return new UUIDSet();
-    }
-    const roleIds = new UUIDSet((user.UserRoles ?? []).map((r) => r.RoleID).filter((id): id is string => Boolean(id)));
-    const permRes = await RunView.FromMetadataProvider(provider).RunView<{
-        GraphID: string;
-        UserID: string | null;
-        RoleID: string | null;
-        PermissionLevel: string;
-    }>(
-        {
-            EntityName: GRAPH_PERMISSIONS_ENTITY,
-            Fields: ['GraphID', 'UserID', 'RoleID', 'PermissionLevel'],
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
-        sysUser,
+    await GraphEngine.Instance.Config(false, user, provider);
+    const readableGraphs = await GraphEngine.Instance.FilterReadableGraphs(
+        GraphEngine.Instance.Graphs,
+        user,
+        undefined,
+        provider,
     );
-    if (!permRes.Success || !Array.isArray(permRes.Results)) {
-        return new UUIDSet();
-    }
-    const explicitNone = new UUIDSet();
-    const granted = new UUIDSet();
-    for (const row of permRes.Results) {
-        const isUserRow = row.UserID != null && UUIDsEqual(row.UserID, user.ID);
-        const isRoleRow = row.RoleID != null && roleIds.Has(row.RoleID);
-        if (!isUserRow && !isRoleRow) {
-            continue;
-        }
-        if (isUserRow && row.PermissionLevel === 'None') {
-            explicitNone.Add(row.GraphID);
-            continue;
-        }
-        if (row.PermissionLevel === 'Read' || row.PermissionLevel === 'Use' || row.PermissionLevel === 'Approve') {
-            granted.Add(row.GraphID);
-        }
-    }
-    const allowed = new UUIDSet();
-    for (const gid of granted) {
-        if (!explicitNone.Has(gid)) {
-            allowed.Add(gid);
-        }
-    }
-    return allowed;
+    return new UUIDSet(readableGraphs.map((g) => g.ID));
 }
 
 const triggerHooks = CreateProtectedEntityReadHooks({
@@ -816,7 +843,7 @@ const triggerHooks = CreateProtectedEntityReadHooks({
     ExemptOwners: true,
     RequiredFields: () => ['ID', 'GraphID'],
     EvaluateRows: async (rows, _params, user, provider): Promise<ProtectedRowDecision[]> => {
-        const readable = await loadReadableGraphIdsForTriggerRead(user, provider);
+        const readable = await LoadReadableGraphIdsForTriggerRead(user, provider);
         if (readable === null) {
             return rows.map(() => ({ Action: 'Keep' }));
         }
@@ -833,7 +860,7 @@ const triggerEventHooks = CreateProtectedEntityReadHooks({
     ExemptOwners: true,
     RequiredFields: () => ['ID', 'GraphID'],
     EvaluateRows: async (rows, _params, user, provider): Promise<ProtectedRowDecision[]> => {
-        const readable = await loadReadableGraphIdsForTriggerRead(user, provider);
+        const readable = await LoadReadableGraphIdsForTriggerRead(user, provider);
         if (readable === null) {
             return rows.map(() => ({ Action: 'Keep' }));
         }

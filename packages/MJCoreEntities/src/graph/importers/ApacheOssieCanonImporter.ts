@@ -28,70 +28,66 @@ import {
 export const APACHE_OSSIE_FORMAT = 'Apache-Ossie';
 export const APACHE_OSSIE_PINNED_SPEC_VERSION = '0.1.1';
 
-const OssieFieldSchema = z.object({
-    name: z.string().min(1, 'Field name is required.'),
-    expression: z
-        .union([
-            z.string().min(1),
-            z.object({
-                dialects: z
-                    .array(
-                        z.object({
-                            dialect: z.string().min(1),
-                            expression: z.string().min(1),
-                        }),
-                    )
-                    .min(1),
-            }),
-        ])
-        .optional(),
-    description: z.string().optional(),
-    label: z.string().optional(),
-    synonyms: z.array(z.string().min(1)).optional(),
-    dimension: z
-        .object({
-            is_time: z.boolean().optional(),
-        })
-        .optional(),
-});
+const OssieDialectItemSchema = z
+    .object({
+        dialect: z.string().min(1),
+        expression: z.string().min(1),
+    })
+    .strict();
 
-const OssieDatasetSchema = z.object({
-    name: z.string().min(1, 'Dataset name is required.'),
-    source: z.string().min(1, 'Dataset source is required.'),
-    description: z.string().optional(),
-    primary_key: z.array(z.string().min(1)).optional(),
-    unique_keys: z.array(z.array(z.string().min(1)).min(1)).optional(),
-    fields: z.array(OssieFieldSchema).optional().default([]),
-});
+const OssieDialectExpressionSchema = z
+    .object({
+        dialects: z.array(OssieDialectItemSchema).min(1),
+    })
+    .strict();
 
-const OssieRelationshipSchema = z.object({
-    name: z.string().min(1, 'Relationship name is required.'),
-    from: z.string().min(1, 'Relationship `from` dataset is required.'),
-    to: z.string().min(1, 'Relationship `to` dataset is required.'),
-    from_columns: z.array(z.string().min(1)).min(1, 'Relationship `from_columns` must have at least one column.'),
-    to_columns: z.array(z.string().min(1)).min(1, 'Relationship `to_columns` must have at least one column.'),
-    description: z.string().optional(),
-});
+const OssieFieldSchema = z
+    .object({
+        name: z.string().min(1, 'Field name is required.'),
+        expression: z.union([z.string().min(1), OssieDialectExpressionSchema]).optional(),
+        description: z.string().optional(),
+        label: z.string().optional(),
+        synonyms: z.array(z.string().min(1)).optional(),
+        dimension: z
+            .object({
+                is_time: z.boolean().optional(),
+            })
+            .strict()
+            .optional(),
+    })
+    .strict();
 
-const OssieMetricSchema = z.object({
-    name: z.string().min(1, 'Metric name is required.'),
-    expression: z.union([
-        z.string().min(1, 'Metric expression is required.'),
-        z.object({
-            dialects: z
-                .array(
-                    z.object({
-                        dialect: z.string().min(1),
-                        expression: z.string().min(1),
-                    }),
-                )
-                .min(1),
-        }),
-    ]),
-    description: z.string().optional(),
-    dataset: z.string().min(1).optional(),
-    synonyms: z.array(z.string().min(1)).optional(),
-});
+const OssieDatasetSchema = z
+    .object({
+        name: z.string().min(1, 'Dataset name is required.'),
+        source: z.string().min(1, 'Dataset source is required.'),
+        description: z.string().optional(),
+        primary_key: z.array(z.string().min(1)).optional(),
+        unique_keys: z.array(z.array(z.string().min(1)).min(1)).optional(),
+        fields: z.array(OssieFieldSchema).optional().default([]),
+    })
+    .strict();
+
+const OssieRelationshipSchema = z
+    .object({
+        name: z.string().min(1, 'Relationship name is required.'),
+        from: z.string().min(1, 'Relationship `from` dataset is required.'),
+        to: z.string().min(1, 'Relationship `to` dataset is required.'),
+        from_columns: z.array(z.string().min(1)).min(1, 'Relationship `from_columns` must have at least one column.'),
+        to_columns: z.array(z.string().min(1)).min(1, 'Relationship `to_columns` must have at least one column.'),
+        description: z.string().optional(),
+    })
+    .strict();
+
+const OssieMetricSchema = z
+    .object({
+        name: z.string().min(1, 'Metric name is required.'),
+        expression: z.union([z.string().min(1, 'Metric expression is required.'), OssieDialectExpressionSchema]),
+        description: z.string().optional(),
+        dataset: z.string().min(1).optional(),
+        synonyms: z.array(z.string().min(1)).optional(),
+    })
+    .strict();
 
 interface OssieDialectExpression {
     readonly dialects?: ReadonlyArray<{ readonly dialect?: string; readonly expression?: string }>;
@@ -140,24 +136,31 @@ interface OssieSemanticModelBody {
     readonly metrics: readonly OssieMetricDef[];
 }
 
-const OssieSemanticModelBodySchema = z.object({
-    name: z.string().min(1, 'Semantic model name is required.'),
-    description: z.string().optional(),
-    datasets: z.array(OssieDatasetSchema).min(1, 'Ossie 0.1.1 model must define at least one dataset.'),
-    relationships: z.array(OssieRelationshipSchema).optional().default([]),
-    metrics: z.array(OssieMetricSchema).optional().default([]),
-});
+const OssieSemanticModelBodySchema = z
+    .object({
+        name: z.string().min(1, 'Semantic model name is required.'),
+        description: z.string().optional(),
+        datasets: z.array(OssieDatasetSchema).min(1, 'Ossie 0.1.1 model must define at least one dataset.'),
+        relationships: z.array(OssieRelationshipSchema).optional().default([]),
+        metrics: z.array(OssieMetricSchema).optional().default([]),
+    })
+    .strict();
 
 /**
  * Strict Zod schema pinned to Apache Ossie / OSI specification `0.1.1`.
- * Accepts either `{ version: '0.1.1', semantic_model: { ... } }` or a top-level
- * `{ version: '0.1.1', name, datasets, relationships?, metrics? }` document.
+ * Accepts JSON representations of:
+ * - `{ version: '0.1.1', semantic_model: [ { name, datasets, ... } ] }` (OSI 0.1.1 multi-model array)
+ * - `{ version: '0.1.1', semantic_model: { name, datasets, ... } }` (single semantic_model object)
+ * - `{ version: '0.1.1', name, datasets, relationships?, metrics? }` (single top-level model)
  */
 export const ApacheOssieModelV011Schema = z.union([
     z
         .object({
             version: z.literal(APACHE_OSSIE_PINNED_SPEC_VERSION),
-            semantic_model: OssieSemanticModelBodySchema,
+            semantic_model: z.union([
+                OssieSemanticModelBodySchema,
+                z.array(OssieSemanticModelBodySchema).min(1, 'Ossie 0.1.1 semantic_model array must not be empty.'),
+            ]),
         })
         .strict(),
     z
@@ -270,52 +273,65 @@ export class ApacheOssieCanonImporter implements ICanonTaxonomyImporter {
             };
         }
 
-        const rawData = validated.data as { semantic_model?: OssieSemanticModelBody } & Partial<OssieSemanticModelBody>;
-        const model: OssieSemanticModelBody = rawData.semantic_model
+        const rawData = validated.data as {
+            semantic_model?: OssieSemanticModelBody | readonly OssieSemanticModelBody[];
+        } & Partial<OssieSemanticModelBody>;
+        const models: readonly OssieSemanticModelBody[] = Array.isArray(rawData.semantic_model)
             ? rawData.semantic_model
-            : {
-                  name: rawData.name ?? '',
-                  description: rawData.description,
-                  datasets: rawData.datasets ?? [],
-                  relationships: rawData.relationships ?? [],
-                  metrics: rawData.metrics ?? [],
-              };
+            : rawData.semantic_model
+              ? [rawData.semantic_model]
+              : [
+                    {
+                        name: rawData.name ?? '',
+                        description: rawData.description,
+                        datasets: rawData.datasets ?? [],
+                        relationships: rawData.relationships ?? [],
+                        metrics: rawData.metrics ?? [],
+                    },
+                ];
+        const modelTitle = models.map((m) => m.name).join(', ');
         const errors: CanonImportValidationError[] = [];
-        const datasetNames = new Set<string>();
+        const concepts: CanonImportConceptItem[] = [];
+        const edges: CanonImportEdgeItem[] = [];
 
-        for (const ds of model.datasets) {
-            datasetNames.add(ds.name);
-        }
+        for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+            const model = models[mIdx];
+            const pathPrefix = models.length > 1 ? `semantic_model[${mIdx}].` : '';
+            const datasetNames = new Set<string>();
+            for (const ds of model.datasets) {
+                datasetNames.add(ds.name);
+            }
 
-        for (let i = 0; i < model.relationships.length; i += 1) {
-            const rel = model.relationships[i];
-            if (!datasetNames.has(rel.from)) {
-                errors.push({
-                    Path: `relationships[${i}].from`,
-                    Message: `Relationship '${rel.name}' references unknown dataset '${rel.from}'.`,
-                });
+            for (let i = 0; i < model.relationships.length; i += 1) {
+                const rel = model.relationships[i];
+                if (!datasetNames.has(rel.from)) {
+                    errors.push({
+                        Path: `${pathPrefix}relationships[${i}].from`,
+                        Message: `Relationship '${rel.name}' references unknown dataset '${rel.from}'.`,
+                    });
+                }
+                if (!datasetNames.has(rel.to)) {
+                    errors.push({
+                        Path: `${pathPrefix}relationships[${i}].to`,
+                        Message: `Relationship '${rel.name}' references unknown dataset '${rel.to}'.`,
+                    });
+                }
+                if (rel.from_columns.length !== rel.to_columns.length) {
+                    errors.push({
+                        Path: `${pathPrefix}relationships[${i}]`,
+                        Message: `Relationship '${rel.name}' column count mismatch: from_columns (${rel.from_columns.length}) != to_columns (${rel.to_columns.length}).`,
+                    });
+                }
             }
-            if (!datasetNames.has(rel.to)) {
-                errors.push({
-                    Path: `relationships[${i}].to`,
-                    Message: `Relationship '${rel.name}' references unknown dataset '${rel.to}'.`,
-                });
-            }
-            if (rel.from_columns.length !== rel.to_columns.length) {
-                errors.push({
-                    Path: `relationships[${i}]`,
-                    Message: `Relationship '${rel.name}' column count mismatch: from_columns (${rel.from_columns.length}) != to_columns (${rel.to_columns.length}).`,
-                });
-            }
-        }
 
-        for (let i = 0; i < model.metrics.length; i += 1) {
-            const metric = model.metrics[i];
-            if (metric.dataset && !datasetNames.has(metric.dataset)) {
-                errors.push({
-                    Path: `metrics[${i}].dataset`,
-                    Message: `Metric '${metric.name}' references unknown dataset '${metric.dataset}'.`,
-                });
+            for (let i = 0; i < model.metrics.length; i += 1) {
+                const metric = model.metrics[i];
+                if (metric.dataset && !datasetNames.has(metric.dataset)) {
+                    errors.push({
+                        Path: `${pathPrefix}metrics[${i}].dataset`,
+                        Message: `Metric '${metric.name}' references unknown dataset '${metric.dataset}'.`,
+                    });
+                }
             }
         }
 
@@ -323,7 +339,7 @@ export class ApacheOssieCanonImporter implements ICanonTaxonomyImporter {
             return {
                 Format: this.Format,
                 SpecVersion: this.SpecVersion,
-                Title: model.name,
+                Title: modelTitle,
                 Concepts: [],
                 Edges: [],
                 Warnings: [],
@@ -331,101 +347,100 @@ export class ApacheOssieCanonImporter implements ICanonTaxonomyImporter {
             };
         }
 
-        const concepts: CanonImportConceptItem[] = [];
-        const edges: CanonImportEdgeItem[] = [];
-
-        for (const ds of model.datasets) {
-            const dsSpecParts = [`Apache Ossie 0.1.1 dataset`, `Source: ${ds.source}`];
-            if (ds.primary_key && ds.primary_key.length > 0) {
-                dsSpecParts.push(`Primary key: ${ds.primary_key.join(', ')}`);
-            }
-            concepts.push({
-                Name: ds.name,
-                ConceptType: 'Domain',
-                Description: ds.description ?? `Apache Ossie dataset backed by ${ds.source}.`,
-                Specification: dsSpecParts.join('\n'),
-                Metadata: {
-                    ossieKind: 'dataset',
-                    ossieSource: ds.source,
-                    ossieModelName: model.name,
-                },
-            });
-
-            for (const field of ds.fields) {
-                const fieldConceptName = `${ds.name}.${field.name}`;
-                const expr = formatOssieExpression(field.expression);
-                const specParts = [`Apache Ossie 0.1.1 field on dataset '${ds.name}'`];
-                if (expr) {
-                    specParts.push(`Expression: ${expr}`);
-                }
-                if (field.dimension?.is_time) {
-                    specParts.push('Time dimension: true');
+        for (const model of models) {
+            for (const ds of model.datasets) {
+                const dsSpecParts = [`Apache Ossie 0.1.1 dataset`, `Source: ${ds.source}`];
+                if (ds.primary_key && ds.primary_key.length > 0) {
+                    dsSpecParts.push(`Primary key: ${ds.primary_key.join(', ')}`);
                 }
                 concepts.push({
-                    Name: fieldConceptName,
-                    ConceptType: 'Term',
-                    Description: field.description ?? field.label ?? `Field '${field.name}' of dataset '${ds.name}'.`,
-                    Specification: specParts.join('\n'),
-                    Synonyms: field.synonyms ?? (field.label ? [field.label] : []),
+                    Name: ds.name,
+                    ConceptType: 'Domain',
+                    Description: ds.description ?? `Apache Ossie dataset backed by ${ds.source}.`,
+                    Specification: dsSpecParts.join('\n'),
                     Metadata: {
-                        ossieKind: 'field',
-                        ossieDataset: ds.name,
-                        ossieFieldName: field.name,
+                        ossieKind: 'dataset',
+                        ossieSource: ds.source,
+                        ossieModelName: model.name,
                     },
                 });
-                edges.push({
-                    EdgeTypeName: 'Subsets',
-                    Source: { Kind: 'Concept', ConceptName: fieldConceptName },
-                    Target: { Kind: 'Concept', ConceptName: ds.name },
-                    Description: `Field '${field.name}' belongs to Ossie dataset '${ds.name}'.`,
-                });
+
+                for (const field of ds.fields) {
+                    const fieldConceptName = `${ds.name}.${field.name}`;
+                    const expr = formatOssieExpression(field.expression);
+                    const specParts = [`Apache Ossie 0.1.1 field on dataset '${ds.name}'`];
+                    if (expr) {
+                        specParts.push(`Expression: ${expr}`);
+                    }
+                    if (field.dimension?.is_time) {
+                        specParts.push('Time dimension: true');
+                    }
+                    concepts.push({
+                        Name: fieldConceptName,
+                        ConceptType: 'Term',
+                        Description: field.description ?? field.label ?? `Field '${field.name}' of dataset '${ds.name}'.`,
+                        Specification: specParts.join('\n'),
+                        Synonyms: field.synonyms ?? (field.label ? [field.label] : []),
+                        Metadata: {
+                            ossieKind: 'field',
+                            ossieDataset: ds.name,
+                            ossieFieldName: field.name,
+                        },
+                    });
+                    edges.push({
+                        EdgeTypeName: 'BroaderThan',
+                        Source: { Kind: 'Concept', ConceptName: ds.name },
+                        Target: { Kind: 'Concept', ConceptName: fieldConceptName },
+                        Description: `Ossie dataset '${ds.name}' contains field '${field.name}'.`,
+                    });
+                }
             }
-        }
 
-        for (const rel of model.relationships) {
-            edges.push({
-                EdgeTypeName: 'RelatedTo',
-                Source: { Kind: 'Concept', ConceptName: rel.from },
-                Target: { Kind: 'Concept', ConceptName: rel.to },
-                Description:
-                    rel.description ??
-                    `Ossie relationship '${rel.name}' (${rel.from_columns.join(', ')} -> ${rel.to_columns.join(', ')}).`,
-                Attributes: {
-                    ossieRelationshipName: rel.name,
-                    fromColumns: [...rel.from_columns],
-                    toColumns: [...rel.to_columns],
-                },
-            });
-        }
-
-        for (const metric of model.metrics) {
-            const expr = formatOssieExpression(metric.expression);
-            concepts.push({
-                Name: metric.name,
-                ConceptType: 'Metric',
-                Description: metric.description ?? `Apache Ossie 0.1.1 metric '${metric.name}'.`,
-                Specification: expr ? `Expression:\n${expr}` : null,
-                Synonyms: metric.synonyms ?? [],
-                Metadata: {
-                    ossieKind: 'metric',
-                    ossieDataset: metric.dataset ?? null,
-                    ossieModelName: model.name,
-                },
-            });
-            if (metric.dataset) {
+            for (const rel of model.relationships) {
                 edges.push({
                     EdgeTypeName: 'RelatedTo',
-                    Source: { Kind: 'Concept', ConceptName: metric.name },
-                    Target: { Kind: 'Concept', ConceptName: metric.dataset },
-                    Description: `Ossie metric '${metric.name}' computed over dataset '${metric.dataset}'.`,
+                    Source: { Kind: 'Concept', ConceptName: rel.from },
+                    Target: { Kind: 'Concept', ConceptName: rel.to },
+                    Description:
+                        rel.description ??
+                        `Ossie relationship '${rel.name}' (${rel.from_columns.join(', ')} -> ${rel.to_columns.join(', ')}).`,
+                    Attributes: {
+                        ossieRelationshipName: rel.name,
+                        fromColumns: [...rel.from_columns],
+                        toColumns: [...rel.to_columns],
+                    },
                 });
+            }
+
+            for (const metric of model.metrics) {
+                const expr = formatOssieExpression(metric.expression);
+                concepts.push({
+                    Name: metric.name,
+                    ConceptType: 'Metric',
+                    Description: metric.description ?? `Apache Ossie 0.1.1 metric '${metric.name}'.`,
+                    Specification: expr ? `Expression:\n${expr}` : null,
+                    Synonyms: metric.synonyms ?? [],
+                    Metadata: {
+                        ossieKind: 'metric',
+                        ossieDataset: metric.dataset ?? null,
+                        ossieModelName: model.name,
+                    },
+                });
+                if (metric.dataset) {
+                    edges.push({
+                        EdgeTypeName: 'RelatedTo',
+                        Source: { Kind: 'Concept', ConceptName: metric.name },
+                        Target: { Kind: 'Concept', ConceptName: metric.dataset },
+                        Description: `Ossie metric '${metric.name}' computed over dataset '${metric.dataset}'.`,
+                    });
+                }
             }
         }
 
         return {
             Format: this.Format,
             SpecVersion: this.SpecVersion,
-            Title: model.name,
+            Title: modelTitle,
             Concepts: concepts,
             Edges: edges,
             Warnings: [],

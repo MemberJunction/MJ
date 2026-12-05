@@ -161,8 +161,20 @@ export function FormatSkipBrainCanonSection(payload: Omit<SkipCanonContextPayloa
             'Multiple Canon concepts matched the user question with comparable relevance. Ask the user to clarify which concept they mean before assuming a definition:',
         ];
         for (const c of payload.AmbiguousCandidates) {
-            const statusTag = c.Status ? ` [${c.Status}]` : '';
+            const statusTag = c.Status ? ` ${FormatSkipCanonStatusLabel(c.Status)}` : '';
             lines.push(`- **${c.Name}** (${c.GraphName})${statusTag} — term: "${c.Term}"`);
+        }
+        const ambiguousIds = new Set(payload.AmbiguousCandidates.map((c) => c.ConceptID.toLowerCase()));
+        const unambiguousConcepts = payload.Concepts.filter((c) => !ambiguousIds.has(c.ConceptID.toLowerCase()));
+        if (unambiguousConcepts.length > 0) {
+            lines.push('', '### Unambiguous Canon Concepts Also Matched');
+            for (const c of unambiguousConcepts) {
+                const tierTag = c.AuthorityTier ? ` | Authority: ${c.AuthorityTier}` : '';
+                lines.push(`- **${c.Name}** (${c.ConceptType}) ${c.StatusLabel} — Graph: ${c.GraphName}${tierTag} ${c.CitationToken}`);
+                if (c.Description) {
+                    lines.push(`  - Definition: ${c.Description}`);
+                }
+            }
         }
         return lines.join('\n');
     }

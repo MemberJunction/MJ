@@ -201,5 +201,8 @@ describe('CanonSkipBridge (Wave 8 Slice 8.3 / D40)', () => {
         expect(ambiguous.AmbiguousCandidates).toHaveLength(2);
         expect(ambiguous.DisambiguationPrompt).toContain('Active Member');
         expect(ambiguous.RenderedPromptNote).toContain('AMBIGUOUS_CONCEPT');
+        // ADV-11: Ambiguous candidates use explicit D40 status labels, never raw `[Approved]`
+        expect(ambiguous.RenderedPromptNote).toContain('[Approved Canon]');
+        expect(ambiguous.RenderedPromptNote).not.toContain('[Approved]');
     });
 });

@@ -157,11 +157,12 @@ async function resolveMeasuringQueryId(
 async function resolveRunAsUser(runAsUserId: string, provider: IMetadataProvider): Promise<UserInfo | null> {
     const cached = UserCache.Users.find((u) => UUIDsEqual(u.ID, runAsUserId));
     if (cached) {
-        return cached;
+        // ADV-8: Refuse inactive RunAsUserID so disabled accounts cannot evaluate triggers.
+        return cached.IsActive ? cached : null;
     }
     const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
     if (sysUser && UUIDsEqual(sysUser.ID, runAsUserId)) {
-        return sysUser;
+        return sysUser.IsActive ? sysUser : null;
     }
     return null;
 }
@@ -172,7 +173,8 @@ async function defaultQueryExecutor(params: {
     readonly RunAsUser: UserInfo;
     readonly Provider: IMetadataProvider;
 }): Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }> {
-    const rq = new RunQuery();
+    // ADV-8: Always route RunQuery through the supplied DatabaseProviderBase rather than the global provider.
+    const rq = params.Provider instanceof DatabaseProviderBase ? new RunQuery(params.Provider) : new RunQuery();
     const res = await rq.RunQuery(
         {
             QueryID: params.QueryID,
@@ -187,6 +189,34 @@ async function defaultQueryExecutor(params: {
     };
 }
 
+async function isEventTypeInsideCooldown(
+    trigger: MJGraphMetricTriggerEntity,
+    eventType: 'Error',
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
+    if (cooldownMs <= 0) {
+        return false;
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ TriggeredAt: Date | string }>(
+        {
+            EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+            ExtraFilter: `[MetricTriggerID] = '${EscapeSQLString(trigger.ID)}' AND [EventType] = '${eventType}'`,
+            Fields: ['TriggeredAt'],
+            OrderBy: 'TriggeredAt DESC',
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        sysUser,
+    );
+    const latest = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
+    if (!latest) {
+        return false;
+    }
+    return Date.now() - new Date(latest.TriggeredAt).getTime() < cooldownMs;
+}
+
 async function persistTriggerEvent(
     params: {
         readonly Trigger: MJGraphMetricTriggerEntity;
@@ -196,7 +226,7 @@ async function persistTriggerEvent(
         readonly MeasuredValue: number | null;
         readonly Status: MJGraphMetricTriggerEventEntity['Status'];
         readonly Details: Record<string, unknown>;
-        readonly ResolveOpenBreachEventID?: string | null;
+        readonly ResolveOpenBreachEventIDs?: readonly string[];
     },
     sysUser: UserInfo,
     provider: IMetadataProvider,
@@ -235,14 +265,21 @@ async function persistTriggerEvent(
                     throw new Error(msg);
                 }
 
-                if (params.ResolveOpenBreachEventID) {
+                // ADV-9: Resolve EVERY non-Resolved Breached event for this trigger and fail loudly on save failure.
+                for (const openId of params.ResolveOpenBreachEventIDs ?? []) {
                     const prior = await provider.GetEntityObject<MJGraphMetricTriggerEventEntity>(
                         GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
                         sysUser,
                     );
-                    if (await prior.Load(params.ResolveOpenBreachEventID)) {
+                    if (await prior.Load(openId)) {
                         prior.Status = 'Resolved';
-                        await prior.Save();
+                        if (!(await prior.Save())) {
+                            const msg =
+                                prior.LatestResult?.CompleteMessage ??
+                                `Failed resolving prior open breach event '${openId}'.`;
+                            LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+                            throw new Error(msg);
+                        }
                     }
                 }
                 return ev.ID;
@@ -296,242 +333,243 @@ export async function EvaluateCanonMetricTriggersForGraph(
     let recoveredCount = 0;
     let errorCount = 0;
 
-    for (const trigger of triggers) {
-        const queryId = await resolveMeasuringQueryId(trigger, sysUser, provider);
-        if (!queryId) {
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: null,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Error',
-                    MeasuredValue: null,
-                    Status: 'Resolved',
-                    Details: { error: 'No explicit QueryID or approved Measures edge query found for this metric concept.' },
-                },
-                sysUser,
-                provider,
-            );
-            errorCount += 1;
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: null,
-                MeasuredValue: null,
-                Outcome: 'Error',
-                EventID: eventId,
-                Message: 'No measuring query resolved.',
-            });
-            continue;
-        }
-
-        const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, provider);
-        if (!runAsUser) {
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: queryId,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Error',
-                    MeasuredValue: null,
-                    Status: 'Resolved',
-                    Details: { error: `Configured RunAsUserID '${trigger.RunAsUserID}' could not be resolved (Decision S10).` },
-                },
-                sysUser,
-                provider,
-            );
-            errorCount += 1;
+    const recordTriggerError = async (
+        trigger: MJGraphMetricTriggerEntity,
+        queryId: string | null,
+        errMsg: string,
+        details: Record<string, unknown>,
+    ): Promise<void> => {
+        // ADV-9: Rate-limit repeated Error events inside CooldownMinutes so misconfigured triggers do not flood events.
+        if (await isEventTypeInsideCooldown(trigger, 'Error', sysUser, provider)) {
             outcomes.push({
                 TriggerID: trigger.ID,
                 TriggerName: trigger.Name,
                 GraphConceptID: trigger.GraphConceptID,
                 QueryID: queryId,
                 MeasuredValue: null,
-                Outcome: 'Error',
-                EventID: eventId,
-                Message: 'RunAsUser could not be resolved.',
+                Outcome: 'CooldownSuppressed',
+                EventID: null,
+                Message: `Error suppressed by ${trigger.CooldownMinutes}m cooldown window: ${errMsg}`,
             });
-            continue;
+            return;
         }
-
-        const qRes = await executeQuery({
-            QueryID: queryId,
-            Parameters: parseQueryParameters(trigger.QueryParameters),
-            RunAsUser: runAsUser,
-            Provider: provider,
-        });
-        if (!qRes.Success || !qRes.Results || qRes.Results.length === 0) {
-            const errMsg = qRes.ErrorMessage || 'Measuring query returned no rows.';
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: queryId,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Error',
-                    MeasuredValue: null,
-                    Status: 'Resolved',
-                    Details: { error: errMsg, runAsUserId: runAsUser.ID },
-                },
-                sysUser,
-                provider,
-            );
-            errorCount += 1;
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: null,
-                Outcome: 'Error',
-                EventID: eventId,
-                Message: errMsg,
-            });
-            continue;
-        }
-
-        const measuredValue = extractNumericField(qRes.Results[0], trigger.ValueFieldName);
-        if (measuredValue === null) {
-            const errMsg = `Field '${trigger.ValueFieldName}' missing or non-numeric in measuring query result.`;
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: queryId,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Error',
-                    MeasuredValue: null,
-                    Status: 'Resolved',
-                    Details: { error: errMsg, valueFieldName: trigger.ValueFieldName },
-                },
-                sysUser,
-                provider,
-            );
-            errorCount += 1;
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: null,
-                Outcome: 'Error',
-                EventID: eventId,
-                Message: errMsg,
-            });
-            continue;
-        }
-
-        // Check latest open/recent breach event for cooldown & recovery tracking
-        const latestBreachRes = await rv.RunView<{
-            ID: string;
-            Status: MJGraphMetricTriggerEventEntity['Status'];
-            TriggeredAt: Date | string;
-        }>(
+        const eventId = await persistTriggerEvent(
             {
-                EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
-                ExtraFilter: `[MetricTriggerID] = '${EscapeSQLString(trigger.ID)}' AND [EventType] = 'Breached'`,
-                Fields: ['ID', 'Status', 'TriggeredAt'],
-                OrderBy: 'TriggeredAt DESC',
-                MaxRows: 1,
-                ResultType: 'simple',
+                Trigger: trigger,
+                QueryID: queryId,
+                ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                EventType: 'Error',
+                MeasuredValue: null,
+                Status: 'Resolved',
+                Details: details,
             },
             sysUser,
+            provider,
         );
-        const latestBreach = latestBreachRes.Success && Array.isArray(latestBreachRes.Results)
-            ? latestBreachRes.Results[0]
-            : undefined;
-        const hasOpenBreach = Boolean(latestBreach && latestBreach.Status !== 'Resolved');
+        errorCount += 1;
+        outcomes.push({
+            TriggerID: trigger.ID,
+            TriggerName: trigger.Name,
+            GraphConceptID: trigger.GraphConceptID,
+            QueryID: queryId,
+            MeasuredValue: null,
+            Outcome: 'Error',
+            EventID: eventId,
+            Message: errMsg,
+        });
+    };
 
-        const isBreached = EvaluateMetricThreshold(
-            measuredValue,
-            trigger.ComparisonOperator,
-            trigger.ThresholdValue,
-            trigger.UpperThresholdValue,
-        );
+    for (const trigger of triggers) {
+        try {
+            const queryId = await resolveMeasuringQueryId(trigger, sysUser, provider);
+            if (!queryId) {
+                await recordTriggerError(
+                    trigger,
+                    null,
+                    'No measuring query resolved.',
+                    { error: 'No explicit QueryID or approved Measures edge query found for this metric concept.' },
+                );
+                continue;
+            }
 
-        if (isBreached) {
-            const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
-            const lastMs = latestBreach ? new Date(latestBreach.TriggeredAt).getTime() : 0;
-            if (hasOpenBreach && cooldownMs > 0 && Date.now() - lastMs < cooldownMs) {
+            const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, provider);
+            if (!runAsUser) {
+                await recordTriggerError(
+                    trigger,
+                    queryId,
+                    'RunAsUser could not be resolved or is inactive.',
+                    { error: `Configured RunAsUserID '${trigger.RunAsUserID}' could not be resolved or is inactive (Decision S10).` },
+                );
+                continue;
+            }
+
+            const qRes = await executeQuery({
+                QueryID: queryId,
+                Parameters: parseQueryParameters(trigger.QueryParameters),
+                RunAsUser: runAsUser,
+                Provider: provider,
+            });
+            if (!qRes.Success || !qRes.Results || qRes.Results.length === 0) {
+                const errMsg = qRes.ErrorMessage || 'Measuring query returned no rows.';
+                await recordTriggerError(trigger, queryId, errMsg, { error: errMsg, runAsUserId: runAsUser.ID });
+                continue;
+            }
+
+            const measuredValue = extractNumericField(qRes.Results[0], trigger.ValueFieldName);
+            if (measuredValue === null) {
+                const errMsg = `Field '${trigger.ValueFieldName}' missing or non-numeric in measuring query result.`;
+                await recordTriggerError(trigger, queryId, errMsg, {
+                    error: errMsg,
+                    valueFieldName: trigger.ValueFieldName,
+                });
+                continue;
+            }
+
+            // ADV-9: Query latest Breached event (any status, for cooldown) AND all non-Resolved Breached events (for recovery cleanup).
+            const [latestBreachRes, openBreachesRes] = await Promise.all([
+                rv.RunView<{
+                    ID: string;
+                    Status: MJGraphMetricTriggerEventEntity['Status'];
+                    TriggeredAt: Date | string;
+                }>(
+                    {
+                        EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                        ExtraFilter: `[MetricTriggerID] = '${EscapeSQLString(trigger.ID)}' AND [EventType] = 'Breached'`,
+                        Fields: ['ID', 'Status', 'TriggeredAt'],
+                        OrderBy: 'TriggeredAt DESC',
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    sysUser,
+                ),
+                rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                        ExtraFilter: `[MetricTriggerID] = '${EscapeSQLString(trigger.ID)}' AND [EventType] = 'Breached' AND [Status] <> 'Resolved'`,
+                        Fields: ['ID'],
+                        IgnoreMaxRows: true,
+                        ResultType: 'simple',
+                    },
+                    sysUser,
+                ),
+            ]);
+            const latestBreach = latestBreachRes.Success && Array.isArray(latestBreachRes.Results)
+                ? latestBreachRes.Results[0]
+                : undefined;
+            const openBreachIds = (openBreachesRes.Success && Array.isArray(openBreachesRes.Results)
+                ? openBreachesRes.Results
+                : []
+            ).map((r) => r.ID);
+            const hasOpenBreach = openBreachIds.length > 0;
+
+            const isBreached = EvaluateMetricThreshold(
+                measuredValue,
+                trigger.ComparisonOperator,
+                trigger.ThresholdValue,
+                trigger.UpperThresholdValue,
+            );
+
+            if (isBreached) {
+                const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
+                const lastMs = latestBreach ? new Date(latestBreach.TriggeredAt).getTime() : 0;
+                // ADV-9: Cooldown applies from the latest Breached event regardless of its current Status.
+                if (latestBreach && cooldownMs > 0 && Date.now() - lastMs < cooldownMs) {
+                    outcomes.push({
+                        TriggerID: trigger.ID,
+                        TriggerName: trigger.Name,
+                        GraphConceptID: trigger.GraphConceptID,
+                        QueryID: queryId,
+                        MeasuredValue: measuredValue,
+                        Outcome: 'CooldownSuppressed',
+                        EventID: null,
+                        Message: `Breach suppressed by ${trigger.CooldownMinutes}m cooldown window.`,
+                    });
+                    continue;
+                }
+                const eventId = await persistTriggerEvent(
+                    {
+                        Trigger: trigger,
+                        QueryID: queryId,
+                        ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                        EventType: 'Breached',
+                        MeasuredValue: measuredValue,
+                        Status: 'Open',
+                        Details: {
+                            valueFieldName: trigger.ValueFieldName,
+                            runAsUserId: runAsUser.ID,
+                            measuredValue,
+                        },
+                    },
+                    sysUser,
+                    provider,
+                );
+                breachedCount += 1;
                 outcomes.push({
                     TriggerID: trigger.ID,
                     TriggerName: trigger.Name,
                     GraphConceptID: trigger.GraphConceptID,
                     QueryID: queryId,
                     MeasuredValue: measuredValue,
-                    Outcome: 'CooldownSuppressed',
-                    EventID: null,
-                    Message: `Breach suppressed by ${trigger.CooldownMinutes}m cooldown window.`,
+                    Outcome: 'Breached',
+                    EventID: eventId,
+                    Message: `Threshold breached (${measuredValue} ${trigger.ComparisonOperator} ${trigger.ThresholdValue}).`,
                 });
-                continue;
+            } else if (hasOpenBreach) {
+                const eventId = await persistTriggerEvent(
+                    {
+                        Trigger: trigger,
+                        QueryID: queryId,
+                        ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                        EventType: 'Recovered',
+                        MeasuredValue: measuredValue,
+                        Status: 'Resolved',
+                        Details: {
+                            valueFieldName: trigger.ValueFieldName,
+                            recoveredFromEventIds: openBreachIds,
+                            measuredValue,
+                        },
+                        ResolveOpenBreachEventIDs: openBreachIds,
+                    },
+                    sysUser,
+                    provider,
+                );
+                recoveredCount += 1;
+                outcomes.push({
+                    TriggerID: trigger.ID,
+                    TriggerName: trigger.Name,
+                    GraphConceptID: trigger.GraphConceptID,
+                    QueryID: queryId,
+                    MeasuredValue: measuredValue,
+                    Outcome: 'Recovered',
+                    EventID: eventId,
+                    Message: `Metric returned within bounds (${measuredValue}); resolved ${openBreachIds.length} open breach(es).`,
+                });
+            } else {
+                outcomes.push({
+                    TriggerID: trigger.ID,
+                    TriggerName: trigger.Name,
+                    GraphConceptID: trigger.GraphConceptID,
+                    QueryID: queryId,
+                    MeasuredValue: measuredValue,
+                    Outcome: 'WithinThreshold',
+                    EventID: null,
+                    Message: `Measured value ${measuredValue} within bounds.`,
+                });
             }
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: queryId,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Breached',
-                    MeasuredValue: measuredValue,
-                    Status: 'Open',
-                    Details: {
-                        valueFieldName: trigger.ValueFieldName,
-                        runAsUserId: runAsUser.ID,
-                        measuredValue,
-                    },
-                },
-                sysUser,
-                provider,
-            );
-            breachedCount += 1;
+        } catch (triggerErr: unknown) {
+            // ADV-5: Isolate per-trigger failures so one broken trigger never aborts the rest of the graph sweep.
+            const errMsg = triggerErr instanceof Error ? triggerErr.message : String(triggerErr);
+            LogError(`EvaluateCanonMetricTriggersForGraph: trigger '${trigger.ID}' failed: ${errMsg}`);
+            errorCount += 1;
             outcomes.push({
                 TriggerID: trigger.ID,
                 TriggerName: trigger.Name,
                 GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: measuredValue,
-                Outcome: 'Breached',
-                EventID: eventId,
-                Message: `Threshold breached (${measuredValue} ${trigger.ComparisonOperator} ${trigger.ThresholdValue}).`,
-            });
-        } else if (hasOpenBreach && latestBreach) {
-            const eventId = await persistTriggerEvent(
-                {
-                    Trigger: trigger,
-                    QueryID: queryId,
-                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                    EventType: 'Recovered',
-                    MeasuredValue: measuredValue,
-                    Status: 'Resolved',
-                    Details: {
-                        valueFieldName: trigger.ValueFieldName,
-                        recoveredFromEventId: latestBreach.ID,
-                        measuredValue,
-                    },
-                    ResolveOpenBreachEventID: latestBreach.ID,
-                },
-                sysUser,
-                provider,
-            );
-            recoveredCount += 1;
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: measuredValue,
-                Outcome: 'Recovered',
-                EventID: eventId,
-                Message: `Metric returned within bounds (${measuredValue}); open breach resolved.`,
-            });
-        } else {
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: measuredValue,
-                Outcome: 'WithinThreshold',
+                QueryID: trigger.QueryID ?? null,
+                MeasuredValue: null,
+                Outcome: 'Error',
                 EventID: null,
-                Message: `Measured value ${measuredValue} within bounds.`,
+                Message: errMsg,
             });
         }
     }
