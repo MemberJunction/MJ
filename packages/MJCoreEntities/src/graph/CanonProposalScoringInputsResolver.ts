@@ -265,18 +265,21 @@ function readNumericField(obj: Record<string, unknown> | null, keys: readonly st
 export function IsProposalEligibleForApprovalOffering(
     input: ApprovalOfferingEligibilityInput,
 ): ApprovalOfferingEligibilityResult {
-    if (input.SamplerStrategy === 'Taxonomy Import') {
-        return {
-            Eligible: true,
-            RequiredBacking: 'None',
-            Reason: 'Taxonomy Import proposals are steward-initiated imports eligible for human approval offering (D48 / MJ#6811).',
-        };
-    }
     if (input.SourceKind !== 'EmployeeStatement') {
         return {
             Eligible: true,
             RequiredBacking: 'None',
             Reason: `SourceKind '${input.SourceKind}' is eligible for approval offering.`,
+        };
+    }
+    // ADV-13: Only lift the EmployeeStatement backing requirement for source-less server-authored
+    // Taxonomy Import proposals (guarded on create/update by GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION);
+    // never override OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional) routes.
+    if (input.SamplerStrategy === 'Taxonomy Import' && input.HasDocumentSource !== true) {
+        return {
+            Eligible: true,
+            RequiredBacking: 'None',
+            Reason: 'Taxonomy Import proposals are steward-initiated imports eligible for human approval offering (D48 / MJ#6811).',
         };
     }
     const hasDoc = input.HasDocumentSource === true;
@@ -314,13 +317,6 @@ export function EvaluateD61ProposalPolicy(input: {
     if (!offering.Eligible) {
         return {
             EligibleForApprovalOffering: false,
-            DefaultPromotionRoute: 'Human',
-            OfferingReason: offering.Reason,
-        };
-    }
-    if (input.SamplerStrategy === 'Taxonomy Import') {
-        return {
-            EligibleForApprovalOffering: true,
             DefaultPromotionRoute: 'Human',
             OfferingReason: offering.Reason,
         };

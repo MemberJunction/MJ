@@ -12,11 +12,20 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    EvaluateD61ProposalPolicy,
     GRAPH_METRIC_TRIGGER_ACK_EVENT_OPERATION,
     GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
     GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
+    GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
     GraphEngine,
+    PROPOSAL_LEDGER_ENTITY,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+    type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
+import {
+    ValidateCreateServerOnlyProposalFields,
+    ValidateUpdateServerOnlyProposalFields,
+} from '../custom/canonProposalServerGuards';
 import {
     GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE,
     GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR,
@@ -182,5 +191,66 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             graphsSpy.mockRestore();
             filterSpy.mockRestore();
         }
+    });
+
+    it('refuses client-forged SamplerStrategy=Taxonomy Import on create/update and preserves OrganizingPolicy/ProcessDocumentation D61 routes (ADV-13)', () => {
+        const caller = { ID: '99999999-9999-4999-8999-999999999999', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const makeProposalStub = (strategy: string, dirty: boolean, oldValue?: string): MJAIAgentLearningCycleProposalEntity => {
+            const samplerField = { Name: 'SamplerStrategy', Value: strategy, OldValue: oldValue ?? null, Dirty: dirty };
+            const fields: Record<string, typeof samplerField> = {
+                SamplerStrategy: samplerField,
+            };
+            return {
+                ID: 'p-adv13',
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: strategy,
+                ContextCurrentUser: caller,
+                Fields: [samplerField],
+                GetFieldByName: (name: string) => fields[name],
+            } as unknown as MJAIAgentLearningCycleProposalEntity;
+        };
+
+        // 1. Direct client create outside GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION is refused
+        const createErrors = ValidateCreateServerOnlyProposalFields(
+            makeProposalStub(TAXONOMY_IMPORT_SAMPLER_STRATEGY, true),
+            null,
+        );
+        expect(createErrors.some((e) => e.Source === 'SamplerStrategy' && e.Message.includes('ADV-13'))).toBe(true);
+
+        // 2. Server-authorized create inside GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION is allowed
+        const allowedCreateErrors = ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: caller.ID,
+            },
+            () => ValidateCreateServerOnlyProposalFields(makeProposalStub(TAXONOMY_IMPORT_SAMPLER_STRATEGY, true), null),
+        );
+        expect(allowedCreateErrors.some((e) => e.Source === 'SamplerStrategy')).toBe(false);
+
+        // 3. Direct client update flipping SamplerStrategy to 'Taxonomy Import' is refused
+        const updateResult = ValidateUpdateServerOnlyProposalFields(
+            makeProposalStub(TAXONOMY_IMPORT_SAMPLER_STRATEGY, true, 'Agent Extraction'),
+            null,
+        );
+        expect(updateResult.Errors.some((e) => e.Source === 'SamplerStrategy' && e.Message.includes('ADV-13'))).toBe(true);
+
+        // 4. D61 policy NEVER downgrades OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional)
+        const orgPolicy = EvaluateD61ProposalPolicy({
+            SourceKind: 'OrganizingPolicy',
+            HasDocumentSource: true,
+            DistinctUserCount: 1,
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+        });
+        expect(orgPolicy.DefaultPromotionRoute).toBe('Named Owner');
+
+        const procDoc = EvaluateD61ProposalPolicy({
+            SourceKind: 'ProcessDocumentation',
+            HasDocumentSource: true,
+            DistinctUserCount: 1,
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+        });
+        expect(procDoc.DefaultPromotionRoute).toBe('Provisional');
     });
 });

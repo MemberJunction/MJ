@@ -1598,45 +1598,64 @@ async function applyCreateEdgeProposal(
         let resolvedSourceRecordId = payload.sourceRecordId?.trim() || null;
         let resolvedTargetRecordId = payload.targetRecordId?.trim() || null;
 
-        // Wave 8 ADV-1: Imported edge proposals between newly imported concepts carry sourceConceptName/targetConceptName
-        // because the concepts do not have UUIDs until approved. Resolve them by name in the scope graph at approval time.
-        const resolveConceptIdByName = async (conceptName: string): Promise<string | null> => {
-            const trimmed = conceptName.trim();
-            if (!trimmed) return null;
+        // Wave 8 ADV-1 & ADV-14: Imported edge proposals between newly imported concepts carry sourceConceptName/targetConceptName
+        // because the concepts do not have UUIDs until approved. Resolve both endpoints in ONE targeted SQL query
+        // with deterministic status precedence (Approved > Provisional > Proposed > Draft > Deprecated).
+        const needSourceLookup = Boolean(
+            !resolvedSourceRecordId &&
+                payload.sourceConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.sourceEntityId &&
+                UUIDsEqual(payload.sourceEntityId, conceptsEntityId),
+        );
+        const needTargetLookup = Boolean(
+            !resolvedTargetRecordId &&
+                payload.targetConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.targetEntityId &&
+                UUIDsEqual(payload.targetEntityId, conceptsEntityId),
+        );
+        if (needSourceLookup || needTargetLookup) {
+            const wantedNamesLower = Array.from(
+                new Set(
+                    [
+                        needSourceLookup ? payload.sourceConceptName!.trim().toLowerCase() : null,
+                        needTargetLookup ? payload.targetConceptName!.trim().toLowerCase() : null,
+                    ].filter((n): n is string => Boolean(n)),
+                ),
+            );
+            const inList = wantedNamesLower.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
             const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<{ ID: string; Name: string; Status: string }>(
+            const res = await rv.RunView<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>(
                 {
                     EntityName: CONCEPT_ENTITY,
-                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected'`,
+                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected' AND LOWER([Name]) IN (${inList})`,
                     Fields: ['ID', 'Name', 'Status'],
-                    IgnoreMaxRows: true,
+                    MaxRows: 20, // Targeted lookup for at most 2 endpoint concept names
                     ResultType: 'simple',
                     BypassCache: true,
                 },
                 contextUser,
             );
-            const targetLower = trimmed.toLowerCase();
-            const match = (res.Results ?? []).find((r) => r.Name.trim().toLowerCase() === targetLower);
-            return match?.ID ?? null;
-        };
-
-        if (
-            !resolvedSourceRecordId &&
-            payload.sourceConceptName &&
-            conceptsEntityId &&
-            payload.sourceEntityId &&
-            UUIDsEqual(payload.sourceEntityId, conceptsEntityId)
-        ) {
-            resolvedSourceRecordId = await resolveConceptIdByName(payload.sourceConceptName);
-        }
-        if (
-            !resolvedTargetRecordId &&
-            payload.targetConceptName &&
-            conceptsEntityId &&
-            payload.targetEntityId &&
-            UUIDsEqual(payload.targetEntityId, conceptsEntityId)
-        ) {
-            resolvedTargetRecordId = await resolveConceptIdByName(payload.targetConceptName);
+            const statusRank: Record<string, number> = {
+                Approved: 0,
+                Provisional: 1,
+                Proposed: 2,
+                Draft: 3,
+                Deprecated: 4,
+            };
+            const pickBestMatch = (wantedLower: string): string | null => {
+                const matches = (res.Results ?? [])
+                    .filter((r) => r.Name.trim().toLowerCase() === wantedLower)
+                    .sort((a, b) => (statusRank[a.Status] ?? 99) - (statusRank[b.Status] ?? 99));
+                return matches[0]?.ID ?? null;
+            };
+            if (needSourceLookup) {
+                resolvedSourceRecordId = pickBestMatch(payload.sourceConceptName!.trim().toLowerCase());
+            }
+            if (needTargetLookup) {
+                resolvedTargetRecordId = pickBestMatch(payload.targetConceptName!.trim().toLowerCase());
+            }
         }
 
         if (

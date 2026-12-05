@@ -16,16 +16,19 @@
  * @module @memberjunction/core-entities
  */
 
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity } from '../../generated/entities/__mj';
 import {
     ComputeCanonProposalClaimHash,
+    GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
     HasRejectedProposalWithClaimHash,
+    PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
     type CanonProposalTrustCeiling,
     type ProposalJsonObject,
 } from '../CanonProposalLedger';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../CanonProposalOverrule';
 import { GraphEngine } from '../GraphEngine';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -552,23 +555,33 @@ export async function RunCanonTaxonomyImport(
         };
 
         try {
-            const recorded = await RecordCanonProposal(
+            // ADV-13: Run inside dedicated ServerEngine scope so clients cannot forge SamplerStrategy='Taxonomy Import'.
+            const recorded = await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
-                    ProposalType: 'Create Canon Concept',
-                    SamplerStrategy: 'Taxonomy Import',
-                    Title: `Import ${parsed.Format} concept: ${trimmedName}`,
-                    Claim: claim,
-                    Rationale: `Imported from ${parsed.Format} (${parsed.SpecVersion}, batch=${batchKey})${parsed.Title ? ` '${parsed.Title}'` : ''}. Lands as Proposed pending steward review (D48 / MJ#6811).`,
-                    ProblemKey: problemKey,
-                    ProblemSummary: `External ${parsed.Format} concept candidate '${trimmedName}'`,
-                    ProposedPayload: proposedPayload,
-                    GraphID: graph.ID,
-                    ClaimHash: claimHash,
-                    SourceTrustCeiling: trustCeiling,
-                    InitialStatus: 'Awaiting Approval',
+                    operationKey: GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: contextUser.ID,
                 },
-                contextUser,
-                provider,
+                () =>
+                    RecordCanonProposal(
+                        {
+                            ProposalType: 'Create Canon Concept',
+                            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                            Title: `Import ${parsed.Format} concept: ${trimmedName}`,
+                            Claim: claim,
+                            Rationale: `Imported from ${parsed.Format} (${parsed.SpecVersion}, batch=${batchKey})${parsed.Title ? ` '${parsed.Title}'` : ''}. Lands as Proposed pending steward review (D48 / MJ#6811).`,
+                            ProblemKey: problemKey,
+                            ProblemSummary: `External ${parsed.Format} concept candidate '${trimmedName}'`,
+                            ProposedPayload: proposedPayload,
+                            GraphID: graph.ID,
+                            ClaimHash: claimHash,
+                            SourceTrustCeiling: trustCeiling,
+                            InitialStatus: 'Awaiting Approval',
+                        },
+                        contextUser,
+                        provider,
+                    ),
             );
             writtenProposalCount += 1;
             plannedProposalCount += 1;
@@ -735,23 +748,33 @@ export async function RunCanonTaxonomyImport(
         };
 
         try {
-            const recorded = await RecordCanonProposal(
+            // ADV-13: Run inside dedicated ServerEngine scope so clients cannot forge SamplerStrategy='Taxonomy Import'.
+            const recorded = await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
-                    ProposalType: 'Create Graph Edge',
-                    SamplerStrategy: 'Taxonomy Import',
-                    Title: `Import ${parsed.Format} edge: ${sourceLabel} -[${edgeType.Name}]-> ${targetLabel}`.slice(0, 250),
-                    Claim: claim,
-                    Rationale: `Imported edge from ${parsed.Format} (${parsed.SpecVersion}) validated against MJ: Graph Edge Type Endpoints. Lands as Proposed pending steward review.`,
-                    ProblemKey: problemKey,
-                    ProblemSummary: `External ${parsed.Format} edge '${edgeType.Name}'`,
-                    ProposedPayload: proposedPayload,
-                    GraphID: graph.ID,
-                    ClaimHash: claimHash,
-                    SourceTrustCeiling: trustCeiling,
-                    InitialStatus: 'Awaiting Approval',
+                    operationKey: GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: contextUser.ID,
                 },
-                contextUser,
-                provider,
+                () =>
+                    RecordCanonProposal(
+                        {
+                            ProposalType: 'Create Graph Edge',
+                            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                            Title: `Import ${parsed.Format} edge: ${sourceLabel} -[${edgeType.Name}]-> ${targetLabel}`.slice(0, 250),
+                            Claim: claim,
+                            Rationale: `Imported edge from ${parsed.Format} (${parsed.SpecVersion}) validated against MJ: Graph Edge Type Endpoints. Lands as Proposed pending steward review.`,
+                            ProblemKey: problemKey,
+                            ProblemSummary: `External ${parsed.Format} edge '${edgeType.Name}'`,
+                            ProposedPayload: proposedPayload,
+                            GraphID: graph.ID,
+                            ClaimHash: claimHash,
+                            SourceTrustCeiling: trustCeiling,
+                            InitialStatus: 'Awaiting Approval',
+                        },
+                        contextUser,
+                        provider,
+                    ),
             );
             writtenProposalCount += 1;
             plannedProposalCount += 1;
