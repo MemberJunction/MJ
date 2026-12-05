@@ -406,6 +406,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            readableGraphs.map((g) => g.ID),
+            user,
+            effectiveProvider,
+        );
 
         const includeProposed = options.IncludeProposed === true;
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
@@ -477,6 +482,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (readable.length === 0) {
             return { Status: 'NotFound', Candidates: [] };
         }
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, user, effectiveProvider);
         const entityName = endpoint.EntityName?.trim();
         const recordId = endpoint.RecordID?.trim();
         if (entityName && recordId) {
@@ -895,6 +901,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     ): Promise<{ Status: 'Resolved' | 'Ambiguous' | 'NotFound'; Node?: GraphNodeRef; GraphIDs: UUIDSet; Candidates: ConceptMatch[] }> {
         const effectiveProvider = options.Provider ?? options.provider;
         const graphIdSet = new UUIDSet(graphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            graphs.map((g) => g.ID),
+            user,
+            effectiveProvider,
+        );
         const entityName = endpoint.EntityName?.trim();
         const recordId = endpoint.RecordID?.trim();
         if (entityName && recordId) {
@@ -1014,7 +1025,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
         const md = provider ?? GraphEngine.Instance.ProviderToUse;
         const readable = md.Entities.filter((e) => CanUserReadEntity(e, user));
-        const graphConcepts = GraphEngine.Instance.Concepts.filter((c) => UUIDsEqual(c.GraphID, graph.ID));
+        const conceptProvider = md.EntityByName('MJ: Graph Concepts') ? md : GraphEngine.Instance.ProviderToUse;
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, user, conceptProvider);
+        const graphConcepts = GraphEngine.Instance.ConceptsForGraph(graph.ID);
         // Review 3 non-blocking: only exclude names of concepts the caller can actually see so a
         // hidden concept's name never suppresses a domain proposal and reveals its existence.
         const existing = new Set<string>();
@@ -1179,6 +1192,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return noMatch;
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            readableGraphs.map((g) => g.ID),
+            user,
+            parsed.Provider,
+        );
         return this.explainVisibleConcept(trimmed, user, graphIDs, parsed);
     }
 

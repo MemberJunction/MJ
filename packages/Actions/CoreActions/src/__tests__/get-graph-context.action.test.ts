@@ -148,6 +148,9 @@ describe('GetGraphContextAction', () => {
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockResolvedValue(undefined);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphConceptsLoaded').mockResolvedValue([]);
+        vi.spyOn(GraphEngine.Instance, 'ConceptsForGraph').mockReturnValue([]);
         vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
             new Map([['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }]]),
         );
@@ -898,6 +901,77 @@ describe('GetGraphContextAction', () => {
             } finally {
                 delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
             }
+        });
+    });
+
+    describe('Wave 7 D38 / ADV-1: Seeds-only call on cold engine lazily loads visible graphs and drops out-of-scope concept refs', () => {
+        it('calls EnsureGraphsConceptsLoaded, resolves concept-ID seeds from loaded graph cache, and drops out-of-scope concept record refs via DB probe', async () => {
+            delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            const inScopeConcept = {
+                ID: '11111111-1111-4111-8111-111111111111',
+                GraphID: canon.ID,
+                Name: 'Open AR',
+                Status: 'Approved',
+                EffectiveFrom: null,
+                EffectiveTo: null,
+            } as unknown as MJGraphConceptEntity;
+            const outOfScopeConceptId = '22222222-2222-4222-8222-222222222222';
+
+            const loadedGraphIds: string[] = [];
+            vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockImplementation(async (ids) => {
+                loadedGraphIds.push(...ids);
+            });
+            vi.spyOn(GraphEngine.Instance, 'ConceptsForGraph').mockImplementation((gid) =>
+                gid === canon.ID ? [inScopeConcept] : [],
+            );
+            const graphsEntity = new EntityInfo({ ID: 'e-graphs', Name: 'MJ: Graphs' });
+            vi.spyOn(graphsEntity, 'GetUserPermisions').mockReturnValue({
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            });
+            const probeProvider = new MinimalCanonMetadataProvider([
+                graphsEntity,
+                new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
+            ]);
+            vi.spyOn(probeProvider, 'RunView').mockResolvedValue({
+                Success: true,
+                Results: [{ ID: outOfScopeConceptId, GraphID: 'g-other-unloaded' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+                StartTime: new Date(),
+                EndTime: new Date(),
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            });
+            vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(probeProvider);
+
+            const res = await new TestableGetGraphContextAction().RunForTest({
+                ContextUser: caller,
+                Provider: probeProvider,
+                Params: [
+                    { Name: 'GraphName', Value: 'MJ Canon', Type: 'Input' },
+                    {
+                        Name: 'Seeds',
+                        Value: [
+                            inScopeConcept.ID,
+                            { EntityName: 'MJ: Graph Concepts', RecordID: outOfScopeConceptId },
+                        ],
+                        Type: 'Input',
+                    },
+                ],
+            } as unknown as RunActionParams);
+
+            expect(res.Success).toBe(true);
+            expect(loadedGraphIds).toContain(canon.ID);
+            // Concept-ID seed must NOT fall through to text search
+            expect(resolveSpy).not.toHaveBeenCalled();
+            // Subgraph must receive ONLY the in-scope concept seed; out-of-scope record ref must be dropped
+            expect(subgraphSpy).toHaveBeenCalledTimes(1);
+            const passedSeeds = subgraphSpy.mock.calls[0][1] as Array<{ EntityName: string; RecordID: string }>;
+            expect(passedSeeds).toEqual([{ EntityName: 'MJ: Graph Concepts', RecordID: inScopeConcept.ID }]);
         });
     });
 });

@@ -241,17 +241,22 @@ export interface RunSlice44ContradictionSweepLiveParams {
 }
 
 export function LocateSlice44FixtureDir(explicitRepoRoot?: string): string {
-    const subPath = join('packages', 'TestingFramework', 'integration-test-suite', 'fixtures', 'canon-wave4-eval');
-    if (explicitRepoRoot && existsSync(join(explicitRepoRoot, subPath))) {
-        return join(explicitRepoRoot, subPath);
+    const candidates = [
+        join('metadata-optional', 'canon-eval-demo', 'documents'),
+        join('packages', 'TestingFramework', 'integration-test-suite', 'fixtures', 'canon-wave4-eval'),
+    ];
+    for (const subPath of candidates) {
+        if (explicitRepoRoot && existsSync(join(explicitRepoRoot, subPath))) {
+            return join(explicitRepoRoot, subPath);
+        }
+        let dir = process.cwd();
+        for (let i = 0; i < 10; i++) {
+            const candidate = join(dir, subPath);
+            if (existsSync(candidate)) return candidate;
+            dir = join(dir, '..');
+        }
     }
-    let dir = process.cwd();
-    for (let i = 0; i < 10; i++) {
-        const candidate = join(dir, subPath);
-        if (existsSync(candidate)) return candidate;
-        dir = join(dir, '..');
-    }
-    throw new Error(`Could not locate Slice 4.4 CWRS fixtures directory (${subPath}) from ${process.cwd()}`);
+    throw new Error(`Could not locate Slice 4.4 / D75 CWRS demonstration documents directory from ${process.cwd()}`);
 }
 
 /**
@@ -670,7 +675,7 @@ function buildSlice56LiveReport(input: {
     return {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
         RecordedAtIso: new Date().toISOString(),
-        CorpusSource: 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval',
+        CorpusSource: 'metadata-optional/canon-eval-demo/documents',
         AIConfigurationName: input.AIConfigurationName,
         EmbeddingModelName: input.EmbeddingModelName,
         EmbeddingModelID: input.EmbeddingModelID,

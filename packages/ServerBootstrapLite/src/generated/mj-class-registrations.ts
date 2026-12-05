@@ -1336,7 +1336,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (131 classes)
+// @memberjunction/core-entities-server (135 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1416,8 +1416,12 @@ import {
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1471,7 +1475,7 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (215 classes)
+// @memberjunction/core-actions (218 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1631,6 +1635,7 @@ import {
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
@@ -1646,6 +1651,8 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -2912,8 +2919,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -3013,14 +3024,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
-    DeleteObjectAction,
-    DeleteRecordAction,
-    DirectoryExistsAction,
-    DownloadSignedDocumentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    DeleteObjectAction,
+    DeleteRecordAction,
+    DirectoryExistsAction,
+    DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
@@ -3127,6 +3138,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
@@ -3142,6 +3154,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -3214,6 +3228,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPipelineBuilderAgent,
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioPromoteModelServerOperation,
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
@@ -3221,10 +3239,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioRunModelMonitoringServerOperation,
     PredictiveStudioScheduleModelScoringAction,
     PredictiveStudioScoreRecordSetAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
@@ -3276,7 +3290,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1433;
+export const CLASS_REGISTRATIONS_COUNT = 1440;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

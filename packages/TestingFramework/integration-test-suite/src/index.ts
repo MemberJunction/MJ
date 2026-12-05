@@ -342,6 +342,8 @@ export * from './checks/canon-wave5-promotion.checks';
 export * from './checks/canon-wave5-replay-live.checks';
 export * from './checks/canon-wave5-contradiction-live.checks';
 export * from './checks/canon-wave6-training-learning.checks';
+export * from './checks/canon-wave7-health-and-scale.checks';
+export * from './checks/canon-demo-provenance.validator';
 export * from './checks/conversation-read-hardening.checks';
 export * from './checks/native-rls-proof-slice.checks';
 export * from './checks/phase1b-sensitive-rls.checks';
