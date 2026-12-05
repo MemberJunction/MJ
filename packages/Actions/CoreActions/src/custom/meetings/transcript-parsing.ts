@@ -72,21 +72,58 @@ interface JsonTranscriptPayload {
     entries?: GoogleMeetTranscriptEntryInput[] | null;
 }
 
-const VTT_TIMESTAMP_RANGE =
-    /^\s*(?:(\d{1,3}):)?(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(?:(\d{1,3}):)?(\d{2}):(\d{2})\.(\d{3})(?:\s+.*)?$/;
-const SRT_TIMESTAMP_RANGE =
-    /^\s*(\d{1,3}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2}),(\d{3})(?:\s+.*)?$/;
-const VTT_VOICE_TAG = /^<v(?:\.[^>\s]+)?\s+([^>]+)>([\s\S]*)$/i;
-const SPEAKER_PREFIX = /^([A-Za-z][A-Za-z0-9 .,'()-]{0,60}):\s+(.+)$/;
-const DECISION_LINE = /^(?:[-*•]\s*)?(?:DECISION|DECIDED|AGREED|RESOLUTION)\s*:\s*(.+)$/i;
-const INLINE_DECISION_PATTERN =
-    /(?:^|[.!?;\n]\s+)(?:[-*•]\s*)?(?:DECISION|DECIDED|AGREED|RESOLUTION)\s*:\s*([^\n]+)/gi;
+const VTT_SINGLE_TIMESTAMP = /^(?:(\d{1,3}):)?(\d{2}):(\d{2})\.(\d{3})$/;
+const SRT_SINGLE_TIMESTAMP = /^(\d{1,3}):(\d{2}):(\d{2}),(\d{3})$/;
+const VTT_INLINE_TAG_NAMES = new Set(['v', 'c', 'i', 'b', 'u', 'lang', 'ruby', 'rt']);
+const SPEAKER_PREFIX = /^([A-Za-z][A-Za-z0-9 .,'()-]{0,60}):[ \t]+(.+)$/;
+const DECISION_KEYWORD_PREFIXES = ['decision:', 'decided:', 'agreed:', 'resolution:'];
 
+/**
+ * Linear-time WebVTT inline cue tag stripper (removes `<v ...>`, `</v>`, `<c>`, `<i>`, `<b>`, `<u>`, `<lang>`, `<ruby>`, `<rt>`).
+ * Uses explicit index scanning rather than backtracking regexes to avoid ReDoS and partial tag re-formation.
+ */
 function stripInlineTags(text: string): string {
-    return text
-        .replace(/<\/?(?:v|c|i|b|u|lang|ruby|rt)\b[^>]*>/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+    let out = '';
+    let i = 0;
+    while (i < text.length) {
+        const openIdx = text.indexOf('<', i);
+        if (openIdx === -1) {
+            out += text.slice(i);
+            break;
+        }
+        out += text.slice(i, openIdx);
+        const closeIdx = text.indexOf('>', openIdx + 1);
+        if (closeIdx === -1) {
+            out += text.slice(openIdx);
+            break;
+        }
+        const inner = text.slice(openIdx + 1, closeIdx);
+        const strippedSlash = inner.startsWith('/') ? inner.slice(1) : inner;
+        let nameEnd = 0;
+        while (nameEnd < strippedSlash.length) {
+            const ch = strippedSlash[nameEnd];
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                nameEnd += 1;
+            } else {
+                break;
+            }
+        }
+        const tagName = strippedSlash.slice(0, nameEnd).toLowerCase();
+        const boundary = strippedSlash[nameEnd];
+        const isValidBoundary =
+            boundary === undefined ||
+            boundary === ' ' ||
+            boundary === '\t' ||
+            boundary === '.' ||
+            boundary === '/';
+        if (VTT_INLINE_TAG_NAMES.has(tagName) && isValidBoundary) {
+            i = closeIdx + 1;
+        } else {
+            out += text.slice(openIdx, closeIdx + 1);
+            i = closeIdx + 1;
+        }
+    }
+    return out.replace(/\s+/g, ' ').trim();
 }
 
 function parseTimestampPartsToMs(
@@ -103,24 +140,42 @@ function parseTimestampPartsToMs(
     return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
-function parseVttTimestampRange(line: string): { startMs: number; endMs: number } | null {
-    const match = VTT_TIMESTAMP_RANGE.exec(line);
-    if (!match) {
+function parseTimestampRangeByDelimiter(
+    line: string,
+    singlePattern: RegExp,
+    hasOptionalHours: boolean
+): { startMs: number; endMs: number } | null {
+    const arrowIdx = line.indexOf('-->');
+    if (arrowIdx === -1) {
         return null;
     }
-    const startMs = parseTimestampPartsToMs(match[1], match[2], match[3], match[4]);
-    const rawEndMs = parseTimestampPartsToMs(match[5], match[6], match[7], match[8]);
+    const leftToken = line.slice(0, arrowIdx).trim();
+    const rightPart = line.slice(arrowIdx + 3).trim();
+    if (!leftToken || !rightPart) {
+        return null;
+    }
+    const spaceIdx = rightPart.search(/[ \t]/);
+    const rightToken = spaceIdx === -1 ? rightPart : rightPart.slice(0, spaceIdx);
+    const leftMatch = singlePattern.exec(leftToken);
+    const rightMatch = singlePattern.exec(rightToken);
+    if (!leftMatch || !rightMatch) {
+        return null;
+    }
+    const startMs = hasOptionalHours
+        ? parseTimestampPartsToMs(leftMatch[1], leftMatch[2], leftMatch[3], leftMatch[4])
+        : parseTimestampPartsToMs(leftMatch[1], leftMatch[2], leftMatch[3], leftMatch[4]);
+    const rawEndMs = hasOptionalHours
+        ? parseTimestampPartsToMs(rightMatch[1], rightMatch[2], rightMatch[3], rightMatch[4])
+        : parseTimestampPartsToMs(rightMatch[1], rightMatch[2], rightMatch[3], rightMatch[4]);
     return { startMs, endMs: Math.max(startMs, rawEndMs) };
 }
 
+function parseVttTimestampRange(line: string): { startMs: number; endMs: number } | null {
+    return parseTimestampRangeByDelimiter(line, VTT_SINGLE_TIMESTAMP, true);
+}
+
 function parseSrtTimestampRange(line: string): { startMs: number; endMs: number } | null {
-    const match = SRT_TIMESTAMP_RANGE.exec(line);
-    if (!match) {
-        return null;
-    }
-    const startMs = parseTimestampPartsToMs(match[1], match[2], match[3], match[4]);
-    const rawEndMs = parseTimestampPartsToMs(match[5], match[6], match[7], match[8]);
-    return { startMs, endMs: Math.max(startMs, rawEndMs) };
+    return parseTimestampRangeByDelimiter(line, SRT_SINGLE_TIMESTAMP, false);
 }
 
 function parseProtobufDurationMs(duration: string | null | undefined): number | null {
@@ -206,13 +261,37 @@ function formatTurnsToPlainText(turns: readonly ParsedTranscriptTurn[]): string 
         .join('\n');
 }
 
+function parseLeadingVttVoiceTag(trimmed: string): { speaker: string; remainder: string } | null {
+    if (trimmed.length < 4 || trimmed[0] !== '<' || (trimmed[1] !== 'v' && trimmed[1] !== 'V')) {
+        return null;
+    }
+    const closeIdx = trimmed.indexOf('>');
+    if (closeIdx === -1) {
+        return null;
+    }
+    let idx = 2;
+    if (trimmed[idx] === '.') {
+        // Optional WebVTT class annotation, e.g. <v.loud Alice>
+        while (idx < closeIdx && trimmed[idx] !== ' ' && trimmed[idx] !== '\t') {
+            idx += 1;
+        }
+    }
+    if (idx >= closeIdx || (trimmed[idx] !== ' ' && trimmed[idx] !== '\t')) {
+        return null;
+    }
+    const speaker = trimmed.slice(idx, closeIdx).trim();
+    if (!speaker) {
+        return null;
+    }
+    return { speaker, remainder: trimmed.slice(closeIdx + 1) };
+}
+
 function extractSpeakerAndText(line: string): { speaker: string | null; text: string } {
     const trimmed = line.trim();
-    const voiceMatch = VTT_VOICE_TAG.exec(trimmed);
+    const voiceMatch = parseLeadingVttVoiceTag(trimmed);
     if (voiceMatch) {
-        const speaker = voiceMatch[1].trim();
-        const text = stripInlineTags(voiceMatch[2]);
-        return { speaker: speaker || null, text };
+        const text = stripInlineTags(voiceMatch.remainder);
+        return { speaker: voiceMatch.speaker, text };
     }
 
     const cleaned = stripInlineTags(trimmed);
@@ -626,15 +705,15 @@ export function NormalizeTranscriptText(
         return tryParseJsonTranscript(cleaned) ?? parsePlainTextTranscript(cleaned);
     }
 
-    if (/^WEBVTT(?:\s|$)/i.test(cleaned) || VTT_TIMESTAMP_RANGE.test(cleaned.split(/\r?\n/)[0] ?? '')) {
+    const lines = cleaned.split(/\r?\n/);
+    if (/^WEBVTT(?:\s|$)/i.test(cleaned) || parseVttTimestampRange(lines[0] ?? '') !== null) {
         return ParseWebVttTranscript(cleaned);
     }
 
-    const lines = cleaned.split(/\r?\n/);
-    if (lines.some((line) => VTT_TIMESTAMP_RANGE.test(line.trim()))) {
+    if (lines.some((line) => parseVttTimestampRange(line) !== null)) {
         return ParseWebVttTranscript(cleaned);
     }
-    if (lines.some((line) => SRT_TIMESTAMP_RANGE.test(line.trim()))) {
+    if (lines.some((line) => parseSrtTimestampRange(line) !== null)) {
         return ParseSrtTranscript(cleaned);
     }
 
@@ -644,6 +723,25 @@ export function NormalizeTranscriptText(
     }
 
     return parsePlainTextTranscript(cleaned);
+}
+
+function extractDecisionAfterKeyword(rawClause: string): string | null {
+    let candidate = rawClause.trim();
+    if (candidate.startsWith('-') || candidate.startsWith('*') || candidate.startsWith('•')) {
+        candidate = candidate.slice(1).trim();
+    }
+    const lower = candidate.toLowerCase();
+    for (const prefix of DECISION_KEYWORD_PREFIXES) {
+        const keyword = prefix.slice(0, -1);
+        if (lower.startsWith(keyword)) {
+            const afterKeyword = candidate.slice(keyword.length).trimStart();
+            if (afterKeyword.startsWith(':')) {
+                const value = afterKeyword.slice(1).trim();
+                return value.length > 0 ? value : null;
+            }
+        }
+    }
+    return null;
 }
 
 /**
@@ -662,16 +760,26 @@ export function ExtractDecisionsFromText(text: string): string[] {
     };
 
     for (const rawLine of text.split(/\r?\n/)) {
-        const stripped = rawLine.replace(/^[A-Za-z][A-Za-z0-9 .,'()-]{0,60}:\s+/, '').trim();
-        const lineMatch = DECISION_LINE.exec(stripped);
-        if (lineMatch) {
-            addDecision(lineMatch[1]);
+        const trimmedLine = rawLine.trim();
+        const directDecision = extractDecisionAfterKeyword(trimmedLine);
+        if (directDecision) {
+            addDecision(directDecision);
             continue;
         }
-        INLINE_DECISION_PATTERN.lastIndex = 0;
-        let inlineMatch: RegExpExecArray | null;
-        while ((inlineMatch = INLINE_DECISION_PATTERN.exec(stripped)) !== null) {
-            addDecision(inlineMatch[1]);
+        const speakerMatch = SPEAKER_PREFIX.exec(trimmedLine);
+        const stripped = speakerMatch ? speakerMatch[2].trim() : trimmedLine;
+        const lineDecision = extractDecisionAfterKeyword(stripped);
+        if (lineDecision) {
+            addDecision(lineDecision);
+            continue;
+        }
+        // Check inline decision markers following sentence boundaries (e.g., "Intro. AGREED: Ship Friday.")
+        const sentenceParts = stripped.split(/[.!?;]+[ \t]+/);
+        for (let i = 1; i < sentenceParts.length; i++) {
+            const inlineDecision = extractDecisionAfterKeyword(sentenceParts[i]);
+            if (inlineDecision) {
+                addDecision(inlineDecision);
+            }
         }
     }
     return decisions;

@@ -1,4 +1,4 @@
-import { createSign } from 'crypto';
+import { createPrivateKey, sign as cryptoSign } from 'crypto';
 import type { UserInfo } from '@memberjunction/core';
 import { ClassifyJoinUrl } from '@memberjunction/ai-bridge-server';
 import { MEETING_PROVIDER_IDS } from '@memberjunction/core-entities';
@@ -126,16 +126,12 @@ export function ExtractGoogleMeetCodeFromUrl(joinUrl: string | null | undefined)
 }
 
 function base64UrlEncode(input: string | Buffer): string {
-    return Buffer.from(input)
-        .toString('base64')
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/g, '');
+    return Buffer.from(input).toString('base64url');
 }
 
 /**
  * Signs an RS256 Google Service Account JWT assertion for Domain-Wide Delegation using
- * Node's built-in `crypto.createSign('RSA-SHA256')` with zero external dependencies.
+ * Node's built-in `crypto.sign` with an explicit `KeyObject` (zero external dependencies).
  */
 export function CreateGoogleServiceAccountJwt(params: {
     ServiceAccountEmail: string;
@@ -158,10 +154,8 @@ export function CreateGoogleServiceAccountJwt(params: {
     );
     const signingInput = `${header}.${claims}`;
     const normalizedPem = params.PrivateKeyPem.replace(/\\n/g, '\n');
-    const signer = createSign('RSA-SHA256');
-    signer.update(signingInput);
-    signer.end();
-    const signature = base64UrlEncode(signer.sign(normalizedPem));
+    const privateKey = createPrivateKey(normalizedPem);
+    const signature = cryptoSign('sha256', Buffer.from(signingInput, 'utf8'), privateKey).toString('base64url');
     return `${signingInput}.${signature}`;
 }
 
