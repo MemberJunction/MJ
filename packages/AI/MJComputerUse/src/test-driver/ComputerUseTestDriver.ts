@@ -480,6 +480,11 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // 7b. record the replay script from a green, recordable LLM leg.
             await this.maybeRecordScript({ result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config });
 
+            // 7c. Persist authenticated storageState to `authStateFile` ONLY after a green,
+            //     authenticated run — never on failure/timeout/cancel or unauthenticated pages,
+            //     and never overwriting an existing file unless MJ_TEST_REFRESH_AUTH_STATE is set.
+            await this.maybePersistAuthState({ config, variableValues, input, result, status, context });
+
             // 8. Build result
             const driverResult: DriverExecutionResult = {
                 targetType: 'Computer Use',
@@ -895,7 +900,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // context. No-op if the adapter wasn't produced by GetIsolated
             // (e.g., shared:* legacy modes or "new-clean").
             if (adapter) {
-                await this.releaseIsolatedIfApplicable(adapter, context, workerKey, authStateFile);
+                await this.releaseIsolatedIfApplicable(adapter, context);
             }
         }
     }
@@ -1054,30 +1059,18 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     /**
      * Best-effort cleanup for an isolated adapter — invokes
      * `HeadlessBrowserEngine.ReleaseIsolated`, swallowing errors so a release
-     * failure doesn't mask the test's actual result. When `authStateFile` was
-     * requested and no shared seed was loaded yet (first local login), persists
-     * the captured authenticated state atomically so remaining workers and
-     * subsequent local CLI invocations reuse it without re-logging in.
+     * failure doesn't mask the test's actual result.
      */
     private async releaseIsolatedIfApplicable(
         adapter: BaseBrowserAdapter,
-        context: DriverExecutionContext,
-        workerKey: string,
-        authStateFile?: string
+        context: DriverExecutionContext
     ): Promise<void> {
         try {
             const engine = HeadlessBrowserEngine.Instance;
-            const hadSharedSeedBefore = engine.HasSharedStorageState;
             // ReleaseIsolated is a no-op for adapters that weren't produced
             // by GetIsolated, so it's safe to always call.
             if (adapter instanceof SharedContextBrowserAdapter) {
                 await engine.ReleaseIsolated(adapter);
-            }
-            if (authStateFile && !hadSharedSeedBefore && !engine.HasSharedStorageState) {
-                const persisted = await engine.SaveWorkerStorageStateToFile(workerKey, authStateFile);
-                if (persisted) {
-                    this.logToTestRun(context, 'info', `[auth] persisted authenticated storageState to ${authStateFile} for shared session reuse`);
-                }
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1085,10 +1078,58 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         }
     }
 
+    /**
+     * Persist the worker's captured `storageState` to `authStateFile` and promote
+     * it to the process-wide shared seed ONLY when:
+     *   1. The run completed cleanly and passed all gating oracles (`status === 'Passed' && result.Status === 'Completed'`).
+     *   2. The test actually declared auth bindings (`input.auth.bindings.length > 0`).
+     *   3. An `authStateFile` path was configured and no shared seed is active yet.
+     *   4. The file does not already exist on disk (so an unparseable or externally-managed
+     *      file is never silently overwritten), unless `MJ_TEST_REFRESH_AUTH_STATE=1|true`
+     *      explicitly opted into refreshing it.
+     */
+    protected async maybePersistAuthState(args: {
+        config: ComputerUseTestConfig;
+        variableValues: Record<string, unknown>;
+        input: ComputerUseTestInput;
+        result: ComputerUseResult;
+        status: string;
+        context: DriverExecutionContext;
+        env?: NodeJS.ProcessEnv;
+    }): Promise<boolean> {
+        const { config, variableValues, input, result, status, context } = args;
+        const env = args.env ?? process.env;
+        if (status !== 'Passed' || result.Status !== 'Completed') {
+            return false;
+        }
+        if (!input.auth?.bindings || input.auth.bindings.length === 0) {
+            return false;
+        }
+        const authStateFile = this.resolveAuthStateFile(config, variableValues, env);
+        if (!authStateFile) {
+            return false;
+        }
+        const engine = HeadlessBrowserEngine.Instance;
+        if (engine.HasSharedStorageState) {
+            return false;
+        }
+        const refreshRequested = env.MJ_TEST_REFRESH_AUTH_STATE === '1' || env.MJ_TEST_REFRESH_AUTH_STATE === 'true';
+        if (!refreshRequested && existsSync(authStateFile)) {
+            return false;
+        }
+        const workerKey = `worker-${context.workerIndex ?? 'sequential'}`;
+        const persisted = await engine.SaveWorkerStorageStateToFile(workerKey, authStateFile);
+        if (persisted) {
+            this.logToTestRun(context, 'info', `[auth] persisted authenticated storageState to ${authStateFile} for shared session reuse`);
+        }
+        return persisted;
+    }
+
     /** Resolve the configured Playwright `storageState` file path, if any. */
     private resolveAuthStateFile(
         config: ComputerUseTestConfig,
-        variableValues: Record<string, unknown>
+        variableValues: Record<string, unknown>,
+        env: NodeJS.ProcessEnv = process.env
     ): string | undefined {
         const fromConfig = config.authStateFile?.trim();
         if (fromConfig) {
@@ -1098,7 +1139,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         if (fromVar) {
             return fromVar;
         }
-        const fromEnv = process.env.MJ_TEST_AUTH_STATE_FILE?.trim();
+        const fromEnv = env.MJ_TEST_AUTH_STATE_FILE?.trim();
         return fromEnv || undefined;
     }
 
@@ -1203,15 +1244,16 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // Single-login mode: when authStateFile points at a captured
             // storageState (one up-front login for the whole suite), seed EVERY
             // worker's context from it instead of forcing a per-worker login.
-            // Missing/unreadable file degrades gracefully to per-worker login
-            // (and is persisted once the first run authenticates).
-            if (authStateFile && !browserEngine.HasSharedStorageState) {
+            // Skip loading when MJ_TEST_REFRESH_AUTH_STATE=1|true explicitly asks
+            // to re-authenticate and refresh a stale seed file.
+            const refreshRequested = process.env.MJ_TEST_REFRESH_AUTH_STATE === '1' || process.env.MJ_TEST_REFRESH_AUTH_STATE === 'true';
+            if (authStateFile && !refreshRequested && !browserEngine.HasSharedStorageState) {
                 const ok = await browserEngine.EnsureSharedStorageStateFromFile(authStateFile);
                 if (!ComputerUseTestDriver._sharedAuthLogged) {
                     ComputerUseTestDriver._sharedAuthLogged = true;
-                    this.logToTestRun(context, 'info', ok
+                    this.logToTestRun(context, ok ? 'info' : 'warn', ok
                         ? `[auth] single-login mode active — seeding all browser contexts from ${authStateFile}`
-                        : `[auth] storageState file not yet present (${authStateFile}); will seed after first login`);
+                        : `[auth] storageState file not loadable (${authStateFile}); using per-worker login`);
                 }
             }
             return browserEngine.GetIsolated(workerKey, browserConfig);

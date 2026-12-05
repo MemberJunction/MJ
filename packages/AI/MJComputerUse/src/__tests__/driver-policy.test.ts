@@ -551,14 +551,16 @@ describe('ResolveMjapiHealthcheckUrl', () => {
     it('defaults to localhost:4000/healthcheck outside Docker and mjapi:4000/healthcheck inside Docker', () => {
         expect(ResolveMjapiHealthcheckUrl({ Env: {}, InDocker: false })).toBe('http://localhost:4000/healthcheck');
         expect(ResolveMjapiHealthcheckUrl({ Env: {}, InDocker: true })).toBe('http://mjapi:4000/healthcheck');
+        // In-Docker mjapi container always listens on 4000 even if PORT is set for another process.
+        expect(ResolveMjapiHealthcheckUrl({ Env: { PORT: '9999' }, InDocker: true })).toBe('http://mjapi:4000/healthcheck');
     });
 
-    it('honors GRAPHQL_PORT and PORT for the fallback URL', () => {
+    it('honors GRAPHQL_PORT and PORT for the local non-Docker fallback URL', () => {
         expect(ResolveMjapiHealthcheckUrl({ Env: { PORT: '4005' }, InDocker: false })).toBe('http://localhost:4005/healthcheck');
         expect(ResolveMjapiHealthcheckUrl({ Env: { GRAPHQL_PORT: '4010', PORT: '4005' }, InDocker: false })).toBe('http://localhost:4010/healthcheck');
     });
 
-    it('follows precedence: ConfigHealthcheckUrl > MJAPI_HEALTHCHECK_URL > MJAPI_URL > GRAPHQL_URL > apiUrl var > MJ_TEST_VAR_apiUrl', () => {
+    it('follows precedence: ConfigHealthcheckUrl > MJAPI_HEALTHCHECK_URL > VariableValues.apiUrl > MJAPI_URL > GRAPHQL_URL > MJ_TEST_VAR_apiUrl', () => {
         expect(ResolveMjapiHealthcheckUrl({
             ConfigHealthcheckUrl: 'http://custom:9000/ready',
             Env: { MJAPI_HEALTHCHECK_URL: 'http://env:4000/healthcheck', MJAPI_URL: 'http://api:4000' },
@@ -568,23 +570,30 @@ describe('ResolveMjapiHealthcheckUrl', () => {
             Env: { MJAPI_HEALTHCHECK_URL: 'http://env:4000/healthz', MJAPI_URL: 'http://api:4000' },
         })).toBe('http://env:4000/healthz');
 
+        // Explicit --var apiUrl beats ambient MJAPI_URL / GRAPHQL_URL loaded from .env.
+        expect(ResolveMjapiHealthcheckUrl({
+            Env: { MJAPI_URL: 'http://127.0.0.1:4001/graphql', GRAPHQL_URL: 'http://other:4002/graphql' },
+            VariableValues: { apiUrl: 'http://var:4003/graphql' },
+        })).toBe('http://var:4003/healthcheck');
+
         expect(ResolveMjapiHealthcheckUrl({
             Env: { MJAPI_URL: 'http://127.0.0.1:4001/graphql', GRAPHQL_URL: 'http://other:4002/graphql' },
         })).toBe('http://127.0.0.1:4001/healthcheck');
 
         expect(ResolveMjapiHealthcheckUrl({
-            Env: { GRAPHQL_URL: 'http://localhost:4002/graphql' },
-            VariableValues: { apiUrl: 'http://var:4003' },
+            Env: { GRAPHQL_URL: 'http://localhost:4002/graphql', MJ_TEST_VAR_apiUrl: 'http://envvar:4004' },
         })).toBe('http://localhost:4002/healthcheck');
-
-        expect(ResolveMjapiHealthcheckUrl({
-            Env: { MJ_TEST_VAR_apiUrl: 'http://envvar:4004' },
-            VariableValues: { apiUrl: 'http://var:4003/graphql' },
-        })).toBe('http://var:4003/healthcheck');
 
         expect(ResolveMjapiHealthcheckUrl({
             Env: { MJ_TEST_VAR_apiUrl: 'http://envvar:4004/graphql' },
         })).toBe('http://envvar:4004/healthcheck');
+    });
+
+    it('ignores non-http(s) explicit healthcheck URLs and falls through to valid candidates', () => {
+        expect(ResolveMjapiHealthcheckUrl({
+            ConfigHealthcheckUrl: 'file:///etc/passwd',
+            Env: { MJAPI_URL: 'http://localhost:4001/graphql' },
+        })).toBe('http://localhost:4001/healthcheck');
     });
 
     it('returns null when explicitly disabled', () => {

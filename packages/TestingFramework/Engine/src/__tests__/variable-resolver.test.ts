@@ -2,7 +2,7 @@
  * Unit tests for VariableResolver
  */
 
-import { VariableResolver, VariableResolutionError } from '../utils/variable-resolver';
+import { VariableResolver, VariableResolutionError, RedactSecretVariables } from '../utils/variable-resolver';
 import {
   TestTypeVariablesSchema,
   TestVariablesConfig,
@@ -188,6 +188,25 @@ describe('VariableResolver', () => {
         fromSuite: 'suite',
         fromCli: 'run'
       });
+    });
+
+    it('RedactSecretVariables masks credential keys without mutating the source object', () => {
+      const original = {
+        baseUrl: 'http://localhost:4201',
+        authUsername: 'tester@example.com',
+        authPassword: 'super-secret-password',
+        apiKey: 'sk-1234',
+        accessToken: 'jwt-xyz',
+      };
+      const redacted = RedactSecretVariables(original);
+      expect(redacted).toEqual({
+        baseUrl: 'http://localhost:4201',
+        authUsername: 'tester@example.com',
+        authPassword: '[REDACTED]',
+        apiKey: '[REDACTED]',
+        accessToken: '[REDACTED]',
+      });
+      expect(original.authPassword).toBe('super-secret-password');
     });
 
     it('should use type defaults when no overrides provided', () => {

@@ -646,26 +646,33 @@ export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInterac
     };
 
     // Pass 1: nearest standard interactive element ancestor (including self).
+    // Catch-all `[tabindex]` / `[onclick]` matches are size-bounded so a
+    // full-viewport focusable wrapper cannot claim clicks on empty canvas space.
+    const MAX_VIEWPORT_FRACTION = 0.9;
     let candidate: HTMLElement | null = null;
     let cur: Element | null = hit;
     while (cur && cur !== document.body && cur !== document.documentElement) {
         if (cur instanceof HTMLElement && cur.matches(INTERACTIVE_SELECTOR)) {
+            const matchesSemanticWidget = cur.matches(INTERACTIVE_WITHOUT_TABINDEX);
             const isTabIndexOnlyNegative = cur.getAttribute('tabindex') === '-1'
                 && !cur.hasAttribute('onclick')
-                && !cur.matches(INTERACTIVE_WITHOUT_TABINDEX);
+                && !matchesSemanticWidget;
             if (!isTabIndexOnlyNegative && isVisibleElement(cur)) {
-                candidate = cur;
-                break;
+                const rect = cur.getBoundingClientRect();
+                const isFullPageContainer = rect.width >= vw * MAX_VIEWPORT_FRACTION && rect.height >= vh * MAX_VIEWPORT_FRACTION;
+                if (matchesSemanticWidget || !isFullPageContainer) {
+                    candidate = cur;
+                    break;
+                }
             }
         }
         cur = cur.parentElement;
     }
 
     // Pass 2: fallback for custom framework-clickable elements (e.g. `<div class="nav-item" (click)="...">`)
-    // styled with `cursor: pointer` or carrying `data-testid`. Rejects full-viewport containers so
-    // clicks on empty background still return null.
+    // styled with `cursor: pointer`. Rejects full-viewport containers so clicks on empty background
+    // still return null.
     if (!candidate) {
-        const MAX_VIEWPORT_FRACTION = 0.9;
         const INLINE_DECORATION_TAGS = new Set(['SPAN', 'I', 'EM', 'STRONG', 'B', 'SMALL', 'SVG', 'PATH', 'USE', 'IMG']);
         cur = hit;
         let inlineFallback: HTMLElement | null = null;
@@ -674,7 +681,7 @@ export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInterac
                 const style = window.getComputedStyle(cur);
                 const rect = cur.getBoundingClientRect();
                 const isFullPageContainer = rect.width >= vw * MAX_VIEWPORT_FRACTION && rect.height >= vh * MAX_VIEWPORT_FRACTION;
-                const hasClickAffordance = style.cursor === 'pointer' || cur.hasAttribute('data-testid');
+                const hasClickAffordance = style.cursor === 'pointer';
                 if (!isFullPageContainer && hasClickAffordance && nameOf(cur).length > 0) {
                     if (!INLINE_DECORATION_TAGS.has(cur.tagName)) {
                         candidate = cur;

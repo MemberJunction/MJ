@@ -178,10 +178,10 @@ You do not need Docker or custom `NODE_OPTIONS` bootstrap shims to run Computer 
 
 1. **Zero-boilerplate driver loading:** `mj test run`, `mj test suite`, and `mj test scripts` statically register `ComputerUseTestDriver` out of the box.
 2. **Environment resolution:**
-   - **MJAPI healthcheck:** resolved in order from `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` (or `http://mjapi:...` inside Docker). Set `MJAPI_HEALTHCHECK_URL=off` to skip for non-MJ targets.
+   - **MJAPI healthcheck:** resolved in order from `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl` → `MJAPI_URL` → `GRAPHQL_URL` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` (or `http://mjapi:4000/healthcheck` inside Docker). Set `MJAPI_HEALTHCHECK_URL=off` to skip for non-MJ targets.
    - **Credentials:** `MJ_TEST_VAR_authUsername` / `MJ_TEST_VAR_authPassword` fall back cleanly to `HEADLESS_AUTH0_TEST_UID` / `HEADLESS_AUTH0_TEST_PWD`, then `TEST_UID` / `TEST_PWD`.
    - **Alternate ports/hosts:** pass `--var baseUrl=http://localhost:4201` (or `MJ_TEST_VAR_baseUrl`) — rewrites both `{{baseUrl}}` placeholders and legacy hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, and loaded replay traces.
-   - **Single-login session seeding:** set `MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json` (or `--var authStateFile=...` / `Configuration.authStateFile`). If the file exists, every worker seeds from it; if it does not exist yet, the first authenticated run writes it atomically so remaining tests and subsequent runs skip login.
+   - **Single-login session seeding:** set `MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json` (or `--var authStateFile=...` / `Configuration.authStateFile`). If the file exists, every worker seeds from it; if it does not exist yet, the first **passing** authenticated run writes it atomically so remaining tests and subsequent runs skip login (set `MJ_TEST_REFRESH_AUTH_STATE=1` to force re-capture and overwrite an expired or corrupted state file).
 
 ### Integration-World-Model UI Regression Pattern
 

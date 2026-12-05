@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { MJTestEntity, MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
-import { ComputerUseTrace, ComputerUseResult, ReplayInfo, hashGoal } from '@memberjunction/computer-use';
+import { ComputerUseTrace, ComputerUseResult, ReplayInfo, HeadlessBrowserEngine, hashGoal } from '@memberjunction/computer-use';
 import { ComputerUseTestDriver } from '../test-driver/ComputerUseTestDriver.js';
 import { MJComputerUseEngine, SumPromptRunCosts } from '../engine/MJComputerUseEngine.js';
 import type { DriverExecutionContext } from '@memberjunction/testing-engine';
@@ -44,6 +47,9 @@ class TestableDriver extends ComputerUseTestDriver {
     }
     public record(...args: Parameters<ComputerUseTestDriver['maybeRecordScript']>) {
         return this.maybeRecordScript(...args);
+    }
+    public persistAuth(...args: Parameters<ComputerUseTestDriver['maybePersistAuthState']>) {
+        return this.maybePersistAuthState(...args);
     }
 }
 
@@ -278,12 +284,12 @@ describe('maybeRecordScript gating', () => {
 });
 
 describe('cost aggregation across prompt runs and replay fallback', () => {
-    it('SumPromptRunCosts sums TotalCost, falls back to Cost then fallbackCost, and ignores invalid entries', () => {
+    it('SumPromptRunCosts picks first positive finite cost across TotalCost, Cost, and FallbackCost', () => {
         expect(SumPromptRunCosts([
-            { promptRun: { TotalCost: 0.0125, Cost: 0.01 } },
-            { promptRun: { TotalCost: null, Cost: 0.004 } },
-            { promptRun: undefined, fallbackCost: 0.0035 },
-            { promptRun: { TotalCost: Number.NaN, Cost: -1 }, fallbackCost: 0 },
+            { PromptRun: { TotalCost: 0.0125, Cost: 0.01 } },
+            { PromptRun: { TotalCost: 0, Cost: 0.004 } },
+            { PromptRun: { TotalCost: null, Cost: 0 }, FallbackCost: 0.0035 },
+            { PromptRun: { TotalCost: Number.NaN, Cost: -1 }, FallbackCost: 0 },
         ])).toBeCloseTo(0.02, 8);
     });
 
@@ -298,5 +304,112 @@ describe('cost aggregation across prompt runs and replay fallback', () => {
 
         expect(out.fellBackToLlm).toBe(true);
         expect(out.result.TotalCost).toBeCloseTo(0.03882, 8);
+    });
+});
+
+describe('maybePersistAuthState gating', () => {
+    const authInput: ComputerUseTestInput = {
+        goal: 'log in and open dashboard',
+        auth: { bindings: [{ domains: ['localhost'], method: { Type: 'Basic' } }] },
+    };
+    const unauthInput: ComputerUseTestInput = { goal: 'open public page' };
+
+    it('refuses to persist when the test failed, timed out, or did not complete', async () => {
+        const saveSpy = vi.spyOn(HeadlessBrowserEngine.Instance, 'SaveWorkerStorageStateToFile').mockResolvedValue(true);
+        try {
+            const authPath = join(tmpdir(), `mj-auth-gate-fail-${Date.now()}.json`);
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: authInput,
+                result: result('Failed'),
+                status: 'Failed',
+                context: ctx(fakeTest(null)),
+                env: {},
+            })).toBe(false);
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: authInput,
+                result: result('TimeBudgetExceeded'),
+                status: 'Passed',
+                context: ctx(fakeTest(null)),
+                env: {},
+            })).toBe(false);
+            expect(saveSpy).not.toHaveBeenCalled();
+        } finally {
+            saveSpy.mockRestore();
+        }
+    });
+
+    it('refuses to persist for unauthenticated tests without auth bindings', async () => {
+        const saveSpy = vi.spyOn(HeadlessBrowserEngine.Instance, 'SaveWorkerStorageStateToFile').mockResolvedValue(true);
+        try {
+            const authPath = join(tmpdir(), `mj-auth-gate-unauth-${Date.now()}.json`);
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: unauthInput,
+                result: result('Completed'),
+                status: 'Passed',
+                context: ctx(fakeTest(null)),
+                env: {},
+            })).toBe(false);
+            expect(saveSpy).not.toHaveBeenCalled();
+        } finally {
+            saveSpy.mockRestore();
+        }
+    });
+
+    it('refuses to overwrite an existing unparseable authStateFile unless MJ_TEST_REFRESH_AUTH_STATE is set', async () => {
+        const authPath = join(tmpdir(), `mj-auth-gate-existing-${Date.now()}.json`);
+        writeFileSync(authPath, '{not valid json', 'utf8');
+        const saveSpy = vi.spyOn(HeadlessBrowserEngine.Instance, 'SaveWorkerStorageStateToFile').mockResolvedValue(true);
+        try {
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: authInput,
+                result: result('Completed'),
+                status: 'Passed',
+                context: ctx(fakeTest(null)),
+                env: {},
+            })).toBe(false);
+            expect(saveSpy).not.toHaveBeenCalled();
+
+            // Explicit opt-in refresh IS allowed to overwrite a stale/corrupt file.
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: authInput,
+                result: result('Completed'),
+                status: 'Passed',
+                context: ctx(fakeTest(null)),
+                env: { MJ_TEST_REFRESH_AUTH_STATE: '1' },
+            })).toBe(true);
+            expect(saveSpy).toHaveBeenCalledWith('worker-sequential', authPath);
+        } finally {
+            saveSpy.mockRestore();
+            try { rmSync(authPath); } catch { /* ignore */ }
+        }
+    });
+
+    it('persists authStateFile after a passing authenticated run when the file does not exist yet', async () => {
+        const authPath = join(tmpdir(), `mj-auth-gate-new-${Date.now()}.json`);
+        const saveSpy = vi.spyOn(HeadlessBrowserEngine.Instance, 'SaveWorkerStorageStateToFile').mockResolvedValue(true);
+        try {
+            expect(await driver.persistAuth({
+                config: { authStateFile: authPath },
+                variableValues: {},
+                input: authInput,
+                result: result('Completed'),
+                status: 'Passed',
+                context: ctx(fakeTest(null)),
+                env: {},
+            })).toBe(true);
+            expect(saveSpy).toHaveBeenCalledWith('worker-sequential', authPath);
+        } finally {
+            saveSpy.mockRestore();
+        }
     });
 });

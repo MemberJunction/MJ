@@ -133,16 +133,22 @@ describe('ELEMENTATPOINTPROBE — live DOM element-at-point grounding', () => {
         expect(grounded?.xpath).toMatch(/^\/html\/body\[1\]\/aside\[1\]\/div\[1\]$/);
     });
 
-    it('resolves an element carrying data-testid even without an explicit ARIA role', () => {
-        render('<div data-testid="entity-row-members"><span>Members</span></div>');
+    it('rejects a bare data-testid container without pointer cursor or widget role', () => {
+        render('<div data-testid="layout-wrapper"><span>Static heading</span></div>');
         const span = document.querySelector('span');
         stubElementFromPoint(span);
 
-        const grounded = ELEMENTATPOINTPROBE({ x: 40, y: 20 });
+        expect(ELEMENTATPOINTPROBE({ x: 40, y: 20 })).toBeNull();
+    });
 
-        expect(grounded).not.toBeNull();
-        expect(grounded?.name).toBe('Members');
-        expect(grounded?.xpath).toBe('/html/body[1]/div[1]');
+    it('rejects a full-viewport tabindex="0" wrapper so canvas/background clicks stay unrecordable', () => {
+        render('<div tabindex="0" class="canvas-host"><canvas></canvas></div>');
+        const host = document.querySelector('.canvas-host') as HTMLElement;
+        host.getBoundingClientRect = () =>
+            ({ x: 0, y: 0, width: 1280, height: 720, top: 0, left: 0, right: 1280, bottom: 720, toJSON: () => ({}) }) as DOMRect;
+        stubElementFromPoint(document.querySelector('canvas'));
+
+        expect(ELEMENTATPOINTPROBE({ x: 640, y: 360 })).toBeNull();
     });
 
     it('returns null when clicking plain non-interactive text or empty body', () => {

@@ -110,25 +110,32 @@ export function pickHighestPowerVisionLLM(
 }
 
 /** Shape of one executed prompt run for cost aggregation. */
-export interface PromptRunCostEntry {
-    promptRun?: { TotalCost?: number | null; Cost?: number | null };
-    fallbackCost?: number | null;
+interface PromptRunCostEntry {
+    PromptRun?: { TotalCost?: number | null; Cost?: number | null };
+    FallbackCost?: number | null;
+}
+
+/** Return the first finite positive number in `candidates`, or `0`. */
+function firstPositiveCost(...candidates: Array<number | null | undefined>): number {
+    for (const candidate of candidates) {
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+            return candidate;
+        }
+    }
+    return 0;
 }
 
 /**
  * Sum the USD cost across a list of executed prompt runs (controller, judge,
- * and self-heal). Prefers `promptRun.TotalCost` (which includes descendant cost
- * and server-computed pricing), falling back to `promptRun.Cost`, then to the
- * raw model usage cost when no prompt run entity was saved. Ignores null/NaN/
- * negative entries so missing pricing never produces NaN.
+ * and self-heal). Picks the first positive finite value among `PromptRun.TotalCost`,
+ * `PromptRun.Cost`, and `FallbackCost` so a not-yet-rolled-up `TotalCost: 0`
+ * still falls back to `Cost` or raw model usage cost. Ignores null/NaN/non-positive
+ * entries so missing pricing never produces NaN.
  */
 export function SumPromptRunCosts(entries: readonly PromptRunCostEntry[]): number {
     let total = 0;
     for (const entry of entries) {
-        const candidate = entry.promptRun?.TotalCost ?? entry.promptRun?.Cost ?? entry.fallbackCost;
-        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
-            total += candidate;
-        }
+        total += firstPositiveCost(entry.PromptRun?.TotalCost, entry.PromptRun?.Cost, entry.FallbackCost);
     }
     return total;
 }
@@ -743,8 +750,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         try {
             const result = await this.promptRunner.ExecutePrompt(params);
             this.executedPromptRuns.push({
-                promptRun: result.promptRun,
-                fallbackCost: result.chatResult?.data?.usage?.cost,
+                PromptRun: result.promptRun,
+                FallbackCost: result.chatResult?.data?.usage?.cost,
             });
             this.stepTracker?.EndPromptStep(step, result.promptRun?.ID, result.success, result.errorMessage); // fire-and-forget
             return result;
@@ -752,6 +759,16 @@ export class MJComputerUseEngine extends ComputerUseEngine {
             this.stepTracker?.EndPromptStep(step, undefined, false, err instanceof Error ? err.message : String(err));
             throw err;
         }
+    }
+
+    /**
+     * Flush any pending fire-and-forget `AIPromptRun` saves so server-calculated
+     * `TotalCost`/`Cost` values are populated, then return the summed USD cost
+     * across all controller, judge, and heal prompt runs in this invocation.
+     * Safe to call even if `Run()`/`Replay()` threw mid-execution.
+     */
+    public async GetAccumulatedCost(): Promise<number> {
+        return this.collectAccumulatedCost();
     }
 
     /**

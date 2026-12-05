@@ -534,3 +534,20 @@ export class VariableResolver {
     return this.ParseCliVariables(cliArgs, typeVariablesSchemaJson);
   }
 }
+
+/** Matches variable names that typically carry credentials/secrets and must not be stored in plaintext DB columns. */
+const SECRET_VARIABLE_NAME_RE = /password|passwd|secret|token|apikey|api_key|credential/i;
+
+/**
+ * Return a shallow copy of `values` with secret-shaped keys (e.g. `authPassword`,
+ * `apiKey`, `accessToken`) replaced with `'[REDACTED]'` for safe persistence in
+ * `TestRun.ResolvedVariables` and `TestSuiteRun.ResolvedVariables`. The original
+ * in-memory map passed to test drivers is never mutated.
+ */
+export function RedactSecretVariables<T extends Record<string, unknown>>(values: T): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) {
+    sanitized[key] = SECRET_VARIABLE_NAME_RE.test(key) ? '[REDACTED]' : value;
+  }
+  return sanitized;
+}

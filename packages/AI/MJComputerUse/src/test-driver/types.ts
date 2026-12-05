@@ -300,8 +300,9 @@ export interface ComputerUseTestConfig {
     /**
      * Optional Playwright `storageState` JSON file path for single-login mode.
      * Falls back to `--var authStateFile=...` / `MJ_TEST_VAR_authStateFile` and
-     * `MJ_TEST_AUTH_STATE_FILE`. When the file does not exist yet, the first
-     * authenticated run captures and persists it atomically for subsequent tests.
+     * `MJ_TEST_AUTH_STATE_FILE`. When the file does not exist yet (or when
+     * `MJ_TEST_REFRESH_AUTH_STATE=1` is set), a passing authenticated run
+     * captures and persists it atomically for subsequent tests.
      */
     authStateFile?: string;
 
