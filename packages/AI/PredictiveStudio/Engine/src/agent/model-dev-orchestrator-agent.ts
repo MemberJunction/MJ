@@ -48,7 +48,7 @@ import {
 } from './control-path';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, EXCLUDE_IDENTIFIERS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -600,9 +600,26 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       return (await this.sidecarStoppedStep<P>(params, result, 'profile', true)) ?? result;
     }
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
-    const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}`;
-    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: payload, Calls: [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }], Rationale: rationale });
-    return refused ?? result;
+    const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
+    const excluded = identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '';
+    const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
+    const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
+    if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
+    // The exclusion is an effect replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
+    const after = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
+    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale });
+    if (refused !== null) return refused;
+    // The framework's generic `P` is this agent's payload; see `codeStep`.
+    return after === payload ? result : { ...result, newPayload: after as P };
+  }
+
+  /** The field names a recorded profile marks near-unique (`fields[].nearUnique`). */
+  public static NearUniqueFieldsOf(json: JsonObject): string[] {
+    return (JsonParse.JsonArrayField(json, 'fields') || []).flatMap((f) => {
+      if (!JsonParse.IsJsonObject(f) || JsonParse.JsonBoolean(f, 'nearUnique') !== true) return [];
+      const name = JsonParse.JsonString(f, 'name');
+      return name === null ? [] : [name];
+    });
   }
 
   /** The refusal an Action output carries; an Action that failed or returned neither is `draft-invalid` with its message. */

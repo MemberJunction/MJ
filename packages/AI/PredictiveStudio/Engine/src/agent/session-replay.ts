@@ -43,6 +43,8 @@ export interface ReplayedSession {
 export const PROMPT_OUTPUT_CALL = 'prompt-output';
 export const PRESENT_PLAN_CALL = 'present-plan';
 export const CLAIM_CALL = 'claim';
+/** The call a `profile` row carries when its profile found identifier features: `{ Fields }`, dropped from the plan. */
+export const EXCLUDE_IDENTIFIERS_CALL = 'exclude-identifier-features';
 
 /** Replay of a session from its decision log. */
 export class AgentSessionReplay {
@@ -85,7 +87,8 @@ export class AgentSessionReplay {
   /**
    * One recorded tool call's effect on the payload — the code the orchestrator runs when it applies the transition, so
    * a replay re-executes it: the plan a prompt produced, a unit or protocol draft with the hash of its inputs, the
-   * presented plan's hash and id, the build's claim. Other calls (a profile, a decline) leave the payload unchanged.
+   * presented plan's hash and id, the build's claim, the identifier features a profile found. Other calls (a profile,
+   * a decline) leave the payload unchanged.
    */
   public static ApplyCall(payload: PredictiveStudioBuilderPayload, call: AgentDecisionToolCall): PredictiveStudioBuilderPayload {
     const result = JsonParse.IsJsonObject(call.result) ? call.result : null;
@@ -104,6 +107,7 @@ export class AgentSessionReplay {
       }
       case PRESENT_PLAN_CALL: return { ...payload, PlanHash: AgentControlPath.PlanHash(payload), PlanId: JsonParse.JsonString(result, 'PlanId') || payload.PlanId };
       case CLAIM_CALL: return { ...payload, BuildClaimID: JsonParse.JsonString(result, 'claimId') || payload.BuildClaimID };
+      case EXCLUDE_IDENTIFIERS_CALL: return AgentControlPath.ExcludeIdentifierFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       default: return payload;
     }
   }

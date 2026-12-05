@@ -413,3 +413,29 @@ describe('Task 14b (A7b pure-noise-n1c-7 r3): gather refuses Success while a sta
     expect(AgentControlPath.Gate('gather', chat, noTarget)).toBe(chat);
   });
 });
+
+describe('Task 14b: identifier features (a profile\'s near-unique fields)', () => {
+  const slices = {
+    CandidateFeatures: [
+      { Name: 'SeverityZ', SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'severity' },
+      { Name: 'TicketCode', SourceRef: 'Scn_C4', Kind: 'categorical' as const, Why: 'issue type' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'LogisticRegression', FeatureSet: ['SeverityZ', 'TicketCode'], Rationale: 'baseline', Priority: 1 }],
+    LeakageNotes: [{ Field: 'ticketcode', Risk: 'none', Action: 'allow' as const }, { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' as const }],
+  };
+
+  it('selects a near-unique feature the plan does not read as a number, matching names case-insensitively', () => {
+    expect(AgentControlPath.IdentifierFeatures(slices, ['ticketcode', 'SeverityZ'])).toEqual(['TicketCode']);
+  });
+
+  it('drops it from the features and every feature set and replaces its leakage note with an exclude note', () => {
+    const out = AgentControlPath.ExcludeIdentifierFeatures(slices, ['TicketCode']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['SeverityZ']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['SeverityZ']);
+    expect(out.LeakageNotes.map((n) => `${n.Field}:${n.Action}`)).toEqual(['ProxyOfTarget:exclude', 'TicketCode:exclude']);
+  });
+
+  it('with no identifiers returns the same payload', () => {
+    expect(AgentControlPath.ExcludeIdentifierFeatures(slices, [])).toBe(slices);
+  });
+});
