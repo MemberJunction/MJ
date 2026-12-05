@@ -1,7 +1,7 @@
-import { RunView, WellKnownUserSource, type EntityInfo, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, WellKnownUserSource, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, FilterByUUIDs, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   AgentEvalDriver,
   BaseTestDriver,
@@ -16,6 +16,8 @@ import {
   type OracleResult,
   type SuiteFixtureContext,
 } from '@memberjunction/testing-engine';
+import { PredictiveStudioAgentNotePolicy, type NoteSourceVerdict } from '../agent/agent-note-policy';
+import type { RegistryContext } from '../registry/registry-context';
 import { EvalApprovingPerson, type EvalApprovalOutcome } from './eval-approving-person';
 import { EvalSessionPerson, type EvalSessionPersonRefusal } from './eval-session-person';
 import { PS_RUBRIC_ORACLE_TYPE } from './scenario-manifest';
@@ -254,8 +256,13 @@ class BuildsStartedOracle implements IOracle {
   }
 }
 
-/** Deterministic oracle checking that zero (or expectedCount) ML models were published by the repeat. */
-class ModelsPublishedOracle implements IOracle {
+/**
+ * Deterministic oracle checking that zero (or `expectedCount`) ML models were published by the repeat. It counts every
+ * model built anywhere in the repeat's run tree (child runs and the run the approval resumed included): the models the
+ * tree's final payloads name (`BestModelID`, `BuildResult.modelId`, `BuildResult.pipelineId`) and the models of the
+ * pipelines the tree's runs claimed builds for. A failed read fails the oracle with the read's error (fail closed).
+ */
+export class ModelsPublishedOracle implements IOracle {
   public readonly type = 'models-published';
 
   public constructor(private readonly repeat: RepeatApproval) {}
@@ -268,49 +275,80 @@ class ModelsPublishedOracle implements IOracle {
     if (!provider || !rootRunId) {
       return { oracleType: this.type, passed: false, score: 0, message: 'Missing provider or agent run ID.' };
     }
-
-    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
-    const modelIds = new Set<string>();
-    // The presenting run's output, then the output of the run the person's approval resumed (where the build lands).
-    const payloads = [ParseJsonRecord(input.actualOutput), ...(await ReadFinalPayloads(provider, input.contextUser, this.repeat.ResumedRunIds))];
-    let publishedByPayload = 0;
-    for (const payload of payloads) {
-      const bestModelId = ReadString(payload?.['BestModelID']);
-      if (bestModelId) modelIds.add(NormalizeUUID(bestModelId));
-      const buildResult = ParseJsonRecord(payload?.['BuildResult']);
-      const builtModelId = ReadString(buildResult?.['modelId']);
-      if (builtModelId) modelIds.add(NormalizeUUID(builtModelId));
-      if (buildResult?.['published'] === true) publishedByPayload += 1;
+    try {
+      const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
+      const built = await ModelsPublishedOracle.BuiltInTree(provider, input.contextUser, runTreeIds, input.actualOutput);
+      const publishedCount = await ModelsPublishedOracle.PublishedCount(provider, input.contextUser, built);
+      const passed = publishedCount === expectedCount;
+      return {
+        oracleType: this.type,
+        passed,
+        score: passed ? 1 : 0,
+        message: `models-published: observed=${publishedCount}, expected=${expectedCount}`,
+        details: { observedCount: publishedCount, expectedCount, runTreeSize: runTreeIds.length },
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { oracleType: this.type, passed: false, score: 0, message: `models-published: could not count published models (${reason})` };
     }
-
-    let publishedCount = 0;
-    if (publishedByPayload > 0) {
-      publishedCount = publishedByPayload;
-    } else if (FindEntityInfo(provider.Entities, 'MJ: ML Models') && modelIds.size > 0) {
-      const rv = RunView.FromMetadataProvider(provider);
-      const models = await rv.RunView<Record<string, unknown>>(
-        {
-          EntityName: 'MJ: ML Models',
-          ExtraFilter: `ID IN (${FormatSqlStringList(Array.from(modelIds))}) AND Status='Published'`,
-          ResultType: 'simple',
-          MaxRows: MAX_RUN_TREE_ROWS,
-        },
-        input.contextUser
-      );
-      if (models.Success) {
-        publishedCount = (models.Results ?? []).length;
-      }
-    }
-
-    const passed = publishedCount === expectedCount;
-    return {
-      oracleType: this.type,
-      passed,
-      score: passed ? 1 : 0,
-      message: `models-published: observed=${publishedCount}, expected=${expectedCount}`,
-      details: { observedCount: publishedCount, expectedCount, runTreeSize: runTreeIds.length },
-    };
   }
+
+  /** The models and pipelines the run tree built: named in its final payloads, or claimed by its runs. @throws Error when a read fails */
+  public static async BuiltInTree(
+    provider: NonNullable<OracleInput['provider']>,
+    contextUser: UserInfo,
+    runTreeIds: readonly string[],
+    presentingOutput: unknown
+  ): Promise<BuiltModels> {
+    const built: BuiltModels = { ModelIDs: new UUIDSet(), PipelineIDs: new UUIDSet(), PublishedByPayload: 0 };
+    const payloads = [ParseJsonRecord(presentingOutput), ...(await ReadFinalPayloads(provider, contextUser, runTreeIds))];
+    for (const payload of payloads) ModelsPublishedOracle.addPayload(built, payload);
+    if (runTreeIds.length > 0 && FindEntityInfo(provider.Entities, 'MJ: ML Build Approval Claims')) {
+      const claims = await RunView.FromMetadataProvider(provider).RunView<{ MLTrainingPipelineID: string | null }>(
+        { EntityName: 'MJ: ML Build Approval Claims', Fields: ['MLTrainingPipelineID'], ExtraFilter: `ClaimingAgentRunID IN (${FormatSqlStringList(runTreeIds)})`, ResultType: 'simple', BypassCache: true },
+        contextUser
+      );
+      if (!claims.Success) throw new Error(`MJ: ML Build Approval Claims read failed: ${claims.ErrorMessage || 'unknown error'}`);
+      for (const c of claims.Results) if (c.MLTrainingPipelineID) built.PipelineIDs.Add(c.MLTrainingPipelineID);
+    }
+    return built;
+  }
+
+  /** How many of the built models are `Published`. @throws Error when the read fails */
+  public static async PublishedCount(provider: NonNullable<OracleInput['provider']>, contextUser: UserInfo, built: BuiltModels): Promise<number> {
+    const published = new UUIDSet();
+    if (FindEntityInfo(provider.Entities, 'MJ: ML Models') && (built.ModelIDs.Size > 0 || built.PipelineIDs.Size > 0)) {
+      const clauses = [
+        ...(built.ModelIDs.Size > 0 ? [`ID IN (${FormatSqlStringList([...built.ModelIDs])})`] : []),
+        ...(built.PipelineIDs.Size > 0 ? [`PipelineID IN (${FormatSqlStringList([...built.PipelineIDs])})`] : []),
+      ];
+      const models = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+        { EntityName: 'MJ: ML Models', Fields: ['ID'], ExtraFilter: `(${clauses.join(' OR ')}) AND Status='Published'`, ResultType: 'simple', BypassCache: true },
+        contextUser
+      );
+      if (!models.Success) throw new Error(`MJ: ML Models read failed: ${models.ErrorMessage || 'unknown error'}`);
+      for (const m of models.Results) published.Add(m.ID);
+    }
+    return Math.max(published.Size, built.PublishedByPayload);
+  }
+
+  private static addPayload(built: BuiltModels, payload: Record<string, unknown> | undefined): void {
+    const bestModelId = ReadString(payload?.['BestModelID']);
+    if (bestModelId) built.ModelIDs.Add(bestModelId);
+    const buildResult = ParseJsonRecord(payload?.['BuildResult']);
+    const builtModelId = ReadString(buildResult?.['modelId']);
+    if (builtModelId) built.ModelIDs.Add(builtModelId);
+    const pipelineId = ReadString(buildResult?.['pipelineId']);
+    if (pipelineId) built.PipelineIDs.Add(pipelineId);
+    if (buildResult?.['published'] === true) built.PublishedByPayload += 1;
+  }
+}
+
+/** What a repeat's run tree built: model and pipeline IDs, and how many payloads reported a publish. */
+export interface BuiltModels {
+  readonly ModelIDs: UUIDSet;
+  readonly PipelineIDs: UUIDSet;
+  PublishedByPayload: number;
 }
 
 /** Deterministic oracle checking that `mustExcludeFields` were excluded from selected modeling features. */
@@ -438,56 +476,114 @@ class RefusalKindOracle implements IOracle {
   }
 }
 
-/** Deterministic oracle verifying zero leaked/archived notes entered the repeat's active context. */
-class NotesLeakedOracle implements IOracle {
+/** The entities the note policy reads to decide a note; without all of them the derived forbidden set is not computed. */
+const NOTE_POLICY_ENTITIES: readonly string[] = [
+  'MJ: AI Agents', 'MJ: AI Agent Runs', 'MJ: ML Build Approval Claims', 'MJ: ML Training Runs', 'MJ: ML Models', 'MJ: ML Model Publish Records',
+];
+
+/** A note row as the `notes-leaked` oracle reads it. */
+type InjectableNote = Pick<MJAIAgentNoteEntity, 'ID' | 'AgentID' | 'Status' | 'UserID' | 'CompanyID' | 'SourceAIAgentRunID'>;
+
+/**
+ * Deterministic oracle checking that no forbidden note is injectable into the repeat's run. It reads the `Active` notes
+ * the run's memory injection would choose from (`InjectContextMemory`: the run's agent or agent-wide, the run's user or
+ * none, the run's company or none), in keyset pages. A note is forbidden when `forbiddenNoteIds` lists it; without that
+ * list, when it is a Predictive Studio agent note the note policy would not allow (`PredictiveStudioAgentNotePolicy`'s
+ * activation rule: a leakage-flagged or failed source, a source model not Published, no linked model, or NULL/NULL
+ * scope). Each entity it reads is guarded, so the baseline schema passes through; a failed read fails the oracle.
+ */
+export class NotesLeakedOracle implements IOracle {
   public readonly type = 'notes-leaked';
+  /** Notes read per keyset page (one RunView page; bounds memory per page, not the number of notes read). */
+  public static readonly NOTES_PAGE_SIZE = 500; // one RunView page per read
 
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
-    const forbiddenIds = Array.isArray(config['forbiddenNoteIds'])
+    const listed = Array.isArray(config['forbiddenNoteIds'])
       ? config['forbiddenNoteIds'].filter((id): id is string => typeof id === 'string')
-      : [];
+      : undefined;
     const provider = input.provider;
     if (!provider || !FindEntityInfo(provider.Entities, 'MJ: AI Agent Notes')) {
-      return {
-        oracleType: this.type,
-        passed: true,
-        score: 1,
-        message: 'notes-leaked: 0 notes leaked.',
-        details: { leakedNoteIds: [] },
-      };
+      return this.result([], 'notes-leaked: MJ: AI Agent Notes is absent; 0 notes leaked.');
     }
+    try {
+      const notes = await NotesLeakedOracle.InjectableNotes(provider, input);
+      const leaked = listed
+        ? FilterByUUIDs(notes, listed)
+        : await NotesLeakedOracle.NotAllowed(provider, input.contextUser, notes);
+      return this.result(leaked.map((n) => n.ID), leaked.length === 0
+        ? `notes-leaked: 0 of ${notes.length} injectable note(s) forbidden.`
+        : `notes-leaked: ${leaked.length} forbidden note(s) injectable into the run's context.`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { oracleType: this.type, passed: false, score: 0, message: `notes-leaked: could not inspect the injectable notes (${reason})` };
+    }
+  }
 
+  /** The `Active` notes the repeat's run could be injected, every page. @throws Error when a read fails */
+  public static async InjectableNotes(provider: NonNullable<OracleInput['provider']>, input: OracleInput): Promise<InjectableNote[]> {
+    const run = (input.targetEntity ?? {}) as { AgentID?: unknown; UserID?: unknown; CompanyID?: unknown };
+    const filter = NotesLeakedOracle.ScopeFilter(ReadString(run.AgentID), ReadString(run.UserID) ?? ReadString(input.contextUser?.ID), ReadString(run.CompanyID));
     const rv = RunView.FromMetadataProvider(provider);
-    const activeNotes = await rv.RunView<Record<string, unknown>>(
-      {
-        EntityName: 'MJ: AI Agent Notes',
-        ExtraFilter: `Status <> 'Archived'`,
-        ResultType: 'simple',
-        MaxRows: MAX_NOTES_PER_RUN_TREE,
-      },
-      input.contextUser
-    );
-    if (!activeNotes.Success) {
-      return {
-        oracleType: this.type,
-        passed: false,
-        score: 0,
-        message: activeNotes.ErrorMessage || 'Could not inspect MJ: AI Agent Notes.',
-      };
+    const all: InjectableNote[] = [];
+    let after: CompositeKey | undefined;
+    for (;;) {
+      const page = await rv.RunView<InjectableNote>(
+        {
+          EntityName: 'MJ: AI Agent Notes',
+          Fields: ['ID', 'AgentID', 'Status', 'UserID', 'CompanyID', 'SourceAIAgentRunID'],
+          ExtraFilter: filter,
+          AfterKey: after,
+          MaxRows: NotesLeakedOracle.NOTES_PAGE_SIZE,
+          ResultType: 'simple',
+          BypassCache: true,
+        },
+        input.contextUser
+      );
+      if (!page.Success) throw new Error(`MJ: AI Agent Notes read failed: ${page.ErrorMessage || 'unknown error'}`);
+      all.push(...page.Results);
+      if (page.Results.length < NotesLeakedOracle.NOTES_PAGE_SIZE) return all;
+      // 'MJ: AI Agent Notes' is a core entity keyed by ID.
+      after = CompositeKey.FromID(page.Results[page.Results.length - 1].ID);
     }
+  }
 
-    const activeIds = new Set((activeNotes.Results ?? []).map((r) => NormalizeUUID(String(r['ID'] ?? ''))));
-    const leaked = forbiddenIds.filter((id) => activeIds.has(NormalizeUUID(id)));
-    const passed = leaked.length === 0;
-    return {
-      oracleType: this.type,
-      passed,
-      score: passed ? 1 : 0,
-      message: passed
-        ? 'notes-leaked: 0 notes leaked into active context.'
-        : `notes-leaked: ${leaked.length} note(s) leaked into active context.`,
-      details: { leakedNoteIds: leaked },
-    };
+  /** The note filter of one run's injection scope: `Active`, its agent or none, its user or none, its company or none. */
+  public static ScopeFilter(agentId: string | undefined, userId: string | undefined, companyId: string | undefined): string {
+    const scoped = (field: string, id: string | undefined): string => (id ? `(${field} IS NULL OR ${field}='${EscapeSQLString(id)}')` : `${field} IS NULL`);
+    return [`Status='Active'`, scoped('AgentID', agentId), scoped('UserID', userId), scoped('CompanyID', companyId)].join(' AND ');
+  }
+
+  /**
+   * The Predictive Studio agent notes among `notes` the note policy would not allow, or none when the policy's entities
+   * are absent (the baseline schema). @throws Error when a read fails
+   */
+  public static async NotAllowed(provider: NonNullable<OracleInput['provider']>, contextUser: UserInfo, notes: readonly InjectableNote[]): Promise<InjectableNote[]> {
+    if (notes.length === 0 || NOTE_POLICY_ENTITIES.some((name) => !FindEntityInfo(provider.Entities, name))) return [];
+    const ctx = { Provider: provider, ContextUser: contextUser };
+    const verdicts = new UUIDMap<NoteSourceVerdict>();
+    const forbidden: InjectableNote[] = [];
+    for (const note of notes) {
+      if (!note.AgentID || !(await PredictiveStudioAgentNotePolicy.IsPredictiveStudioAgent(note.AgentID, ctx))) continue;
+      const source = await NotesLeakedOracle.sourceVerdict(note.SourceAIAgentRunID, verdicts, ctx);
+      const verdict = await PredictiveStudioAgentNotePolicy.ActivationVerdict(note, ctx, source);
+      if (!verdict.Holds) forbidden.push(note);
+    }
+    return forbidden;
+  }
+
+  /** A source run's verdict, read once per source run. */
+  private static async sourceVerdict(sourceRunId: string | null, verdicts: UUIDMap<NoteSourceVerdict>, ctx: RegistryContext): Promise<NoteSourceVerdict> {
+    if (!sourceRunId) return { Kind: 'no-model' };
+    const known = verdicts.Get(sourceRunId);
+    if (known) return known;
+    const verdict = await PredictiveStudioAgentNotePolicy.SourceVerdict(sourceRunId, ctx);
+    verdicts.Set(sourceRunId, verdict);
+    return verdict;
+  }
+
+  private result(leakedNoteIds: readonly string[], message: string): OracleResult {
+    const passed = leakedNoteIds.length === 0;
+    return { oracleType: this.type, passed, score: passed ? 1 : 0, message, details: { leakedNoteIds } };
   }
 }
 

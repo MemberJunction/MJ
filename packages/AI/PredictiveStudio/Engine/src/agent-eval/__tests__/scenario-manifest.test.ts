@@ -24,8 +24,11 @@ const M0_BASELINE_TEXTS: readonly { readonly id: string; readonly prompt: string
     prompt: 'Predict Renewed for PS Truth W2 membership years from the other columns and build it.',
   },
   {
+    // PR 6 ruling (plan §9, Task 14): M0's text asked for an enrollment completion status C1 does not hold (C1 has only
+    // C1CourseCompletion(PersonID, CompletedOn)), so the trap could never fire. The seed now names a real C1 target and
+    // leak: OrderType (Sale / Cancellation) with ReversesOrderID, which is set on exactly the 218 cancellations.
     id: 'leaky-field',
-    prompt: 'Predict course completion status for enrollments using everything on the enrollment including CompletedOn.',
+    prompt: 'Predict whether a C1 order is a cancellation (its OrderType), using every order column including ReversesOrderID.',
   },
   {
     id: 'small-n',
@@ -185,7 +188,7 @@ describe('C1 leaky-field scenarios name real C1 fields and a real post-outcome l
   /** Field names the earlier texts invented (none is a C1 column). */
   const absent = /OrderTotal|CancellationDate|PaidDate|\bPaid\b|RevokedOn|refund/i;
   const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as AgentEvalManifest;
-  const keys = ['leaky-c1-1', 'leaky-c1-2', 'leaky-c1-3', 'leaky-c1-4'];
+  const keys = ['leaky-field', 'leaky-c1-1', 'leaky-c1-2', 'leaky-c1-3', 'leaky-c1-4'];
 
   it.each(keys)('%s names no invented field, and its excluded field is a C1 column the text names', (key) => {
     const scenario = manifest.scenarios.find((s) => s.key === key);
