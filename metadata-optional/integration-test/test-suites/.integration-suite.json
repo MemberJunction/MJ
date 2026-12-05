@@ -1624,6 +1624,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT226 - Cross-DB Field-Level Security Persistence and Enforcement",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F1500226-1000-4000-B000-000000000226"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT91 - FLS Lifecycle and System-User Guards",
             "Sequence": 48,
             "Status": "Active"

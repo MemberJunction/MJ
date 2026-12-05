@@ -11,7 +11,7 @@
  * @module @memberjunction/integration-test-suite
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface DemoProvenanceIssue {
@@ -26,10 +26,22 @@ export interface DemoProvenanceValidationResult {
     readonly Issues: readonly DemoProvenanceIssue[];
 }
 
-const SOURCE_URL_PATTERN = /Source URL:\*{0,2}\s*https?:\/\/\S+/i;
-const RETRIEVAL_DATE_PATTERN = /Retrieval Date:\*{0,2}\s*\d{4}-\d{2}-\d{2}/i;
-const LICENSE_PATTERN = /License:\*{0,2}\s*.*CC\s*BY-SA/i;
-const ATTRIBUTION_PATTERN = /Author\s*\/\s*Attribution:\*{0,2}\s*\S+/i;
+const SOURCE_URL_PATTERN = /Source URL:\*{0,2}[ \t]*https?:\/\/\S+/i;
+const RETRIEVAL_DATE_PATTERN = /Retrieval Date:\*{0,2}[ \t]*\d{4}-\d{2}-\d{2}/i;
+const ATTRIBUTION_PATTERN = /Author[ \t]*\/[ \t]*Attribution:\*{0,2}[ \t]*\S+/i;
+
+function hasCcBySaLicenseLine(content: string): boolean {
+    for (const line of content.split(/\r?\n/)) {
+        const lower = line.toLowerCase();
+        const licIdx = lower.indexOf('license:');
+        if (licIdx === -1) continue;
+        const rest = lower.slice(licIdx + 'license:'.length);
+        if (rest.includes('cc by-sa') || rest.includes('cc-by-sa')) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /**
  * Validates the provenance metadata of a single public demonstration Markdown document (D75).
@@ -46,7 +58,7 @@ export function ValidatePublicDemoDocumentText(fileName: string, content: string
     if (!RETRIEVAL_DATE_PATTERN.test(content)) {
         issues.push({ FileName: fileName, Reason: 'Missing required "Retrieval Date: YYYY-MM-DD" provenance header (D75).' });
     }
-    if (!LICENSE_PATTERN.test(content)) {
+    if (!hasCcBySaLicenseLine(content)) {
         issues.push({ FileName: fileName, Reason: 'Missing required CC BY-SA "License:" provenance header (D75).' });
     }
     return issues;
@@ -115,13 +127,12 @@ export function FindDemoMetadataLeaksInDefaultMetadata(metadataRootDir: string):
         'org-policy-cwrs-intake-and-release.md',
     ];
     const walk = (dir: string): void => {
-        for (const entry of readdirSync(dir)) {
-            if (entry === '.backups' || entry === 'node_modules') continue;
-            const full = join(dir, entry);
-            const st = statSync(full);
-            if (st.isDirectory()) {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (entry.name === '.backups' || entry.name === 'node_modules') continue;
+            const full = join(dir, entry.name);
+            if (entry.isDirectory()) {
                 walk(full);
-            } else if (entry.endsWith('.json') || entry.endsWith('.md')) {
+            } else if (entry.isFile() && (entry.name.endsWith('.json') || entry.name.endsWith('.md'))) {
                 const content = readFileSync(full, 'utf8');
                 for (const marker of forbiddenMarkers) {
                     if (content.includes(marker)) {
