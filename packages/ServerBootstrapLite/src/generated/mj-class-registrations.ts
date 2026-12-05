@@ -1480,9 +1480,11 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (222 classes)
+// @memberjunction/core-actions (228 classes)
 import {
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -1649,6 +1651,8 @@ import {
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
@@ -1679,6 +1683,7 @@ import {
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -1690,6 +1695,7 @@ import {
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
@@ -2991,6 +2997,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJVectorIndexEntityServer,
     QueryRefreshExtractionServerOperation,
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -3031,12 +3039,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
-    CreateSVGWordCloudAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CreateSVGSketchDiagramAction,
+    CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
     Create_Conversation_Record_Action,
     DataMapperAction,
@@ -3161,6 +3169,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
@@ -3191,6 +3201,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -3202,6 +3213,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
@@ -3231,16 +3243,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     DraftPredictionUnitAction,
     MLModelInferenceProcessor,
     MLModelScoreEnricher,
     PredictiveStudioAgentEvalDriver,
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioCreateScoringProcessServerOperation,
     PredictiveStudioGetModelEvidenceServerOperation,
     PredictiveStudioMigratePipelinesAction,
@@ -3308,7 +3320,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1449;
+export const CLASS_REGISTRATIONS_COUNT = 1455;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

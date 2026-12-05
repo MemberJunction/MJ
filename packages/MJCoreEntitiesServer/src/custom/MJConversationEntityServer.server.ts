@@ -37,6 +37,7 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
 import {
     IsSuggestionAcceptInFlight,
     IsSuggestionDispositionInFlight,
+    IsSuggestionUndoInFlight,
 } from './ConversationAndCommentDrivers';
 import {
     MarkInternalConversationSecurityQuery,
@@ -608,7 +609,11 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
     // Legitimate Field Suggestion Accept / Reject / Supersede dispositions update IsResolved /
     // ResolvedByUserID / ResolvedAt on the parent anchored conversation after target-record write
     // authorization has succeeded, without altering anchor bindings or AnchorMetadata.
-    if (IsSuggestionAcceptInFlight(entity.ID) || IsSuggestionDispositionInFlight(entity.ID)) {
+    if (
+        IsSuggestionAcceptInFlight(entity.ID) ||
+        IsSuggestionDispositionInFlight(entity.ID) ||
+        IsSuggestionUndoInFlight(entity.ID)
+    ) {
         const anchorBindingFields = [
             'AnchorMetadata',
             'AnchorType',
