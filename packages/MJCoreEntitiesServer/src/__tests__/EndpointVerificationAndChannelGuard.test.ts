@@ -193,6 +193,57 @@ describe('MJCommunicationEndpointPrincipalEntityServer & MJAIAgentUserPolicyComm
             const crossUser = buildChannel({ isSaved: true, oldMode: 'Disabled', mode: 'Receive Only' });
             expect(await crossUser.entity.Save()).toBe(false);
             expect(crossUser.results[0]?.Message).toMatch(/private to the owning user/);
+
+            // 4. Executing agent trying to Delete a restrictive channel row is refused
+            parentPolicyOwner = USER_ID;
+            const superDeleteSpy = vi
+                .spyOn(
+                    Object.getPrototypeOf(MJAIAgentUserPolicyCommunicationChannelEntityServer.prototype) as BaseEntity,
+                    'Delete'
+                )
+                .mockResolvedValue(true);
+            try {
+                const delChan = buildChannel({ isSaved: true, oldMode: 'Disabled', mode: 'Disabled' });
+                const delByAgent = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                    AGENT_ID,
+                    () => delChan.entity.Delete()
+                );
+                expect(delByAgent).toBe(false);
+                expect(delChan.results[0]?.Message).toMatch(/cannot delete communication channel policy/);
+
+                // 5. Executing agent keeping Mode unchanged while re-keying CommunicationBaseMessageTypeID is refused
+                const rekeyResults: Array<{ Message: string }> = [];
+                const rekeyInst = Object.create(
+                    MJAIAgentUserPolicyCommunicationChannelEntityServer.prototype
+                ) as MJAIAgentUserPolicyCommunicationChannelEntityServer;
+                Object.defineProperties(rekeyInst, {
+                    IsSaved: { get: () => true },
+                    AgentUserPolicyID: { get: () => POLICY_ID },
+                    Mode: { get: () => 'Reply Autonomous' },
+                    ProviderToUse: { get: () => provider },
+                    ContextCurrentUser: { get: () => user },
+                    GetFieldByName: {
+                        value: (name: string) => {
+                            if (name === 'Mode') {
+                                return { Name: 'Mode', OldValue: 'Reply Autonomous', Dirty: false };
+                            }
+                            if (name === 'CommunicationBaseMessageTypeID') {
+                                return { Name: 'CommunicationBaseMessageTypeID', OldValue: 'old-type', Dirty: true };
+                            }
+                            return null;
+                        },
+                    },
+                    RegisterResultHistoryEntry: { value: (e: { Message: string }) => rekeyResults.push(e) },
+                });
+                const rekeyOk = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                    AGENT_ID,
+                    () => rekeyInst.Save()
+                );
+                expect(rekeyOk).toBe(false);
+                expect(rekeyResults[0]?.Message).toMatch(/cannot modify 'CommunicationBaseMessageTypeID'/);
+            } finally {
+                superDeleteSpy.mockRestore();
+            }
         } finally {
             superSaveSpy.mockRestore();
         }

@@ -12,7 +12,7 @@
  * @module @memberjunction/server/services/CommsWorkQueueHandlers
  */
 import crypto from 'node:crypto';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import {
     CommsActivityWorker,
@@ -20,6 +20,9 @@ import {
     InboundCommsProcessor,
     type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
+import { CredentialEngine } from '@memberjunction/credentials';
+import type { MJCredentialEntity } from '@memberjunction/core-entities';
+import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
     MessagePayload,
@@ -183,6 +186,8 @@ export function ConfigureCommsV2WorkQueue(
             communicationLogID: message.CommunicationLogID ?? undefined,
             receivedAtISO: message.ReceivedAtISO,
             allowUntrustedRouting: true,
+            requireSenderAuth: message.Channel === 'Email',
+            senderAuthVerified: message.SenderAuthVerified === true,
             systemContextUser: systemUser,
         });
         return {
@@ -397,10 +402,34 @@ export class CommsInboundWorkHandler extends BaseWorkHandler<CommsInboundWorkPay
             return Outcome.DeadLetter('Invalid comms.inbound payload: missing CommunicationProviderID or Notification');
         }
         try {
+            let credentials: ProviderCredentialsBase | undefined;
+            if (payload.CredentialID && this.Provider) {
+                const rv = RunView.FromMetadataProvider(this.Provider);
+                const credRes = await rv.RunView<MJCredentialEntity>(
+                    {
+                        EntityName: 'MJ: Credentials',
+                        ExtraFilter: `ID='${EscapeSQLString(payload.CredentialID)}'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    this.ContextUser
+                );
+                const credRow =
+                    credRes.Success && Array.isArray(credRes.Results) && credRes.Results.length > 0
+                        ? credRes.Results[0]
+                        : null;
+                if (credRow?.Name) {
+                    const resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(
+                        credRow.Name,
+                        { contextUser: this.ContextUser, subsystem: 'CommsInboundWorker' }
+                    );
+                    credentials = resolved?.values as ProviderCredentialsBase | undefined;
+                }
+            }
             const result = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
                 payload,
                 this.ContextUser,
-                { provider: this.Provider }
+                { provider: this.Provider, credentials }
             );
             if (!result.Success) {
                 return Outcome.Retry(result.ErrorMessage ?? 'Failed to process inbound communication notification');

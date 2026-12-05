@@ -59,7 +59,27 @@ interface ReplyApprovalBinding {
     communicationLogID: string;
     channel: InboundCommsChannel;
     recipientNormalized: string;
+    subjectSha256: string;
     bodySha256: string;
+}
+
+interface ApprovalConsumptionRecord {
+    consumedByReplyAction?: boolean;
+    consumedAtISO?: string;
+    communicationLogID?: string;
+}
+
+function computeReplyBindingDigest(binding: ReplyApprovalBinding): string {
+    return sha256Hex(
+        JSON.stringify({
+            action: binding.action,
+            communicationLogID: binding.communicationLogID.toLowerCase(),
+            channel: binding.channel,
+            recipientNormalized: binding.recipientNormalized,
+            subjectSha256: binding.subjectSha256,
+            bodySha256: binding.bodySha256,
+        })
+    );
 }
 
 function sha256Hex(value: string): string {
@@ -298,32 +318,33 @@ export class ReplyToInboundMessageAction extends BaseAction {
 
         // 6. Enforce SMS STOP suppression BEFORE requesting approval or sending
         if (channel === 'SMS' || channel === 'Phone') {
-            const suppressed = await IsEndpointSuppressedForChannel(
+            const suppression = await IsEndpointSuppressedForChannel(
                 md,
                 baseMessageTypeId,
                 channel,
                 replyToRaw,
                 contextUser
             );
-            if (suppressed) {
+            if (suppression.Suppressed) {
                 return {
                     Success: false,
                     ResultCode: 'RECIPIENT_SUPPRESSED',
-                    Message: `Recipient '${replyToRaw}' has opted out (active MJ: Communication Suppressions record); outbound ${channel} reply refused.`,
+                    Message: `Recipient '${replyToRaw}' has opted out (${suppression.Reason ?? 'active MJ: Communication Suppressions record'}); outbound ${channel} reply refused.`,
                 };
             }
         }
 
-        // 7. Enforce cryptographically bound approval for Reply With Approval
+        // 7. Enforce single-use, cryptographically bound approval for Reply With Approval
         if (channelPolicy.Mode === 'Reply With Approval') {
             const expectedBinding: ReplyApprovalBinding = {
                 action: 'Reply To Inbound Message',
                 communicationLogID: inboundLog.ID,
                 channel,
                 recipientNormalized: normalizedRecipient,
+                subjectSha256: sha256Hex(effectiveSubject ?? ''),
                 bodySha256: sha256Hex(body),
             };
-            const approved = await this.verifyBoundApprovalRequest(
+            const approvalVerification = await this.verifyAndConsumeBoundApprovalRequest(
                 approvedRequestId,
                 contextUser.ID,
                 resolvedAgent.ID,
@@ -331,7 +352,21 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 contextUser,
                 md
             );
-            if (!approved) {
+            if (approvalVerification === 'already_consumed') {
+                return {
+                    Success: false,
+                    ResultCode: 'APPROVAL_ALREADY_CONSUMED',
+                    Message: `Approved request '${approvedRequestId}' has already been consumed by a prior reply send.`,
+                };
+            }
+            if (approvalVerification === 'consume_save_failed') {
+                return {
+                    Success: false,
+                    ResultCode: 'APPROVAL_CONSUME_FAILED',
+                    Message: `Failed to mark approved request '${approvedRequestId}' as consumed; reply was not sent.`,
+                };
+            }
+            if (approvalVerification !== 'approved_and_consumed') {
                 const pendingRequest = await this.createPendingApprovalRequest(
                     md,
                     resolvedAgent.ID,
@@ -341,7 +376,14 @@ export class ReplyToInboundMessageAction extends BaseAction {
                     effectiveSubject ?? null,
                     body
                 );
-                upsertOutputParam(params, 'ApprovalRequestID', pendingRequest?.ID ?? null);
+                if (!pendingRequest) {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                        Message: 'Failed to create pending MJ: AI Agent Request for reply approval.',
+                    };
+                }
+                upsertOutputParam(params, 'ApprovalRequestID', pendingRequest.ID);
                 upsertOutputParam(
                     params,
                     'ResultJSON',
@@ -349,7 +391,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
                         mode: channelPolicy.Mode,
                         sent: false,
                         approvalRequired: true,
-                        approvalRequestID: pendingRequest?.ID ?? null,
+                        approvalRequestID: pendingRequest.ID,
                         communicationLogID: inboundLog.ID,
                         channel,
                         to: replyToRaw,
@@ -486,17 +528,17 @@ export class ReplyToInboundMessageAction extends BaseAction {
         return { ID: baseAgentId, Name: null };
     }
 
-    private async verifyBoundApprovalRequest(
+    private async verifyAndConsumeBoundApprovalRequest(
         approvedRequestId: string | null,
         ownerUserId: string,
         targetAgentId: string,
         expected: ReplyApprovalBinding,
         contextUser: UserInfo,
         md: IMetadataProvider
-    ): Promise<boolean> {
+    ): Promise<'not_approved' | 'already_consumed' | 'consume_save_failed' | 'approved_and_consumed'> {
         const trimmed = (approvedRequestId ?? '').trim();
         if (!trimmed) {
-            return false;
+            return 'not_approved';
         }
         const rv = RunView.FromMetadataProvider(md);
         const res = await rv.RunView<MJAIAgentRequestEntity>(
@@ -512,7 +554,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
             contextUser
         );
         if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-            return false;
+            return 'not_approved';
         }
         const row = res.Results[0];
         if (
@@ -520,20 +562,45 @@ export class ReplyToInboundMessageAction extends BaseAction {
             !UUIDsEqual(row.RequestForUserID, ownerUserId) ||
             !UUIDsEqual(row.AgentID, targetAgentId)
         ) {
-            return false;
+            return 'not_approved';
+        }
+
+        // Single-use check: reject if this approval request was already consumed by a prior send.
+        const priorResponseData = row.ResponseData
+            ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(row.ResponseData)
+            : null;
+        if (priorResponseData?.consumedByReplyAction === true) {
+            return 'already_consumed';
+        }
+
+        // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
+        const expectedDigest = computeReplyBindingDigest(expected);
+        if (typeof row.Request !== 'string' || !row.Request.includes(`[reply-binding:${expectedDigest}]`)) {
+            return 'not_approved';
         }
         const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
-        if (!parsed) {
-            return false;
+        if (
+            !parsed ||
+            parsed.action !== expected.action ||
+            typeof parsed.communicationLogID !== 'string' ||
+            !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
+            parsed.channel !== expected.channel ||
+            parsed.recipientNormalized !== expected.recipientNormalized ||
+            parsed.subjectSha256 !== expected.subjectSha256 ||
+            parsed.bodySha256 !== expected.bodySha256
+        ) {
+            return 'not_approved';
         }
-        return (
-            parsed.action === expected.action &&
-            typeof parsed.communicationLogID === 'string' &&
-            UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) &&
-            parsed.channel === expected.channel &&
-            parsed.recipientNormalized === expected.recipientNormalized &&
-            parsed.bodySha256 === expected.bodySha256
-        );
+
+        // Atomically mark approval consumed BEFORE sending so retries cannot double-send.
+        row.ResponseData = JSON.stringify({
+            ...(priorResponseData ?? {}),
+            consumedByReplyAction: true,
+            consumedAtISO: new Date().toISOString(),
+            communicationLogID: expected.communicationLogID,
+        });
+        const consumed = typeof row.Save === 'function' ? await row.Save() : false;
+        return consumed ? 'approved_and_consumed' : 'consume_save_failed';
     }
 
     private async createPendingApprovalRequest(
@@ -550,7 +617,8 @@ export class ReplyToInboundMessageAction extends BaseAction {
         req.AgentID = agentId;
         req.RequestForUserID = contextUser.ID;
         req.Status = 'Requested';
-        req.Request = `Approve ${binding.channel} reply to ${recipientRaw}${subject ? ` ("${subject}")` : ''}:\n\n${body}`;
+        const digest = computeReplyBindingDigest(binding);
+        req.Request = `Approve ${binding.channel} reply to ${recipientRaw}${subject ? ` ("${subject}")` : ''}:\n\n${body}\n\n[reply-binding:${digest}]`;
         req.Comments = JSON.stringify(binding);
         const saved = await req.Save();
         return saved ? req : null;

@@ -58,6 +58,8 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
             Save: () => Promise<boolean>;
         }> = [];
 
+        let failSuppressionSave = false;
+
         const md = {
             ProviderType: 'Database',
             RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
@@ -65,7 +67,7 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
                     const match = savedLogs.find(
                         (l) => params.ExtraFilter?.includes(String(l.ProviderMessageID))
                     );
-                    return { Success: true, Results: match ? [{ ID: match.ID }] : [] };
+                    return { Success: true, Results: match ? [match] : [] };
                 }
                 if (params.EntityName === 'MJ: Communication Endpoints') {
                     return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
@@ -83,9 +85,12 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
                 if (entityName === 'MJ: Communication Logs') {
                     const row: Record<string, unknown> = {
                         ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                        Status: 'Pending',
                         NewRecord: vi.fn(),
                         Save: vi.fn(async () => {
-                            savedLogs.push({ ...row });
+                            if (!savedLogs.includes(row)) {
+                                savedLogs.push(row);
+                            }
                             return true;
                         }),
                     };
@@ -102,6 +107,9 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
                         RevokedByUserID: null as string | null,
                         NewRecord: vi.fn(),
                         Save: vi.fn(async () => {
+                            if (failSuppressionSave) {
+                                return false;
+                            }
                             if (!savedSuppressions.includes(supp)) {
                                 savedSuppressions.push(supp);
                             }
@@ -234,5 +242,89 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         expect(routerSpy).toHaveBeenCalledTimes(1);
         expect(normalRes.Message?.Body).toBe('Move board meeting to Friday');
         expect(normalRes.CommunicationLogID).toBeTruthy();
+
+        // 6. Transient router failure leaves log In-Progress so retry is NOT swallowed by dedup
+        let attempts = 0;
+        const flakyRouter = vi.fn(async () => {
+            attempts++;
+            if (attempts === 1) {
+                throw new Error('Transient DB timeout during wake scheduling');
+            }
+            return { Routed: true, ReasonCode: 'WAKE_SCHEDULED', Message: 'routed on retry' };
+        });
+        const retryPayload = {
+            ProviderKey: 'twilio',
+            CommunicationProviderID: PROVIDER_ID,
+            CredentialID: null,
+            BaseMessageTypeID: SMS_TYPE_ID,
+            Channel: 'SMS' as const,
+            ReceivedAtISO: '2026-12-05T00:03:00Z',
+            Notification: {
+                Kind: 'message' as const,
+                ChangeType: 'created' as const,
+                MessageIDs: ['SM0004'],
+                Identifier: '+15550001111',
+                Message: { From: '+15559998888', To: '+15550001111', Body: 'Retry me safely' },
+            },
+        };
+        await expect(
+            InboundCommsProcessor.Instance.ProcessInboundWorkItem(retryPayload, systemUser, {
+                provider: md,
+                router: flakyRouter,
+            })
+        ).rejects.toThrow(/Transient DB timeout/);
+        // Attempt 2 must NOT be deduplicated; it reuses the In-Progress log and routes successfully!
+        const retryOk = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(retryPayload, systemUser, {
+            provider: md,
+            router: flakyRouter,
+        });
+        expect(retryOk.Success).toBe(true);
+        expect(retryOk.Deduplicated).toBe(false);
+        expect(retryOk.RouteResult?.Routed).toBe(true);
+        expect(flakyRouter).toHaveBeenCalledTimes(2);
+        // Attempt 3 AFTER Complete IS deduplicated!
+        const afterCompleteDup = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            retryPayload,
+            systemUser,
+            { provider: md, router: flakyRouter }
+        );
+        expect(afterCompleteDup.Deduplicated).toBe(true);
+        expect(flakyRouter).toHaveBeenCalledTimes(2);
+
+        // 7. Failed SMS STOP suppression Save fails closed (returns Success=false so WorkQueue retries)
+        failSuppressionSave = true;
+        const failedStopPayload = {
+            ProviderKey: 'twilio',
+            CommunicationProviderID: PROVIDER_ID,
+            CredentialID: null,
+            BaseMessageTypeID: SMS_TYPE_ID,
+            Channel: 'SMS' as const,
+            ReceivedAtISO: '2026-12-05T00:04:00Z',
+            Notification: {
+                Kind: 'message' as const,
+                ChangeType: 'created' as const,
+                MessageIDs: ['SM0005'],
+                Identifier: '+15550001111',
+                Message: { From: '+15559998888', To: '+15550001111', Body: 'STOP' },
+            },
+        };
+        const failedStopRes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            failedStopPayload,
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(failedStopRes.Success).toBe(false);
+        expect(failedStopRes.HandledByCompliance).toBe(false);
+
+        // Retry after DB recovers succeeds and records the suppression
+        failSuppressionSave = false;
+        const recoveredStopRes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            failedStopPayload,
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(recoveredStopRes.Success).toBe(true);
+        expect(recoveredStopRes.HandledByCompliance).toBe(true);
+        expect(recoveredStopRes.Deduplicated).toBe(false);
     });
 });

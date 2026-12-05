@@ -67,6 +67,14 @@ export interface InboundCredentialSecrets extends ProviderCredentialsBase {
     webhookVerificationKey?: string;
 }
 
+/** Subscription fields needed by inbound ingress authentication and channel matching. */
+export type InboundIngressSubscription = Pick<
+    MJCommunicationSubscriptionEntity,
+    'ID' | 'BaseMessageTypeID' | 'ClientStateHash' | 'AddressOrMailbox' | 'Status'
+> & {
+    readonly ProviderSubscriptionID?: string | null;
+};
+
 /** Resolved provider + credential + active subscriptions bundle for an inbound ingress request. */
 export interface ResolvedInboundIngressContext {
     readonly ProviderKey: string;
@@ -74,12 +82,7 @@ export interface ResolvedInboundIngressContext {
     readonly ProviderInstance: BaseCommunicationProvider;
     readonly CredentialID: string;
     readonly Credentials: InboundCredentialSecrets | null;
-    readonly Subscriptions: ReadonlyArray<
-        Pick<
-            MJCommunicationSubscriptionEntity,
-            'ID' | 'BaseMessageTypeID' | 'ClientStateHash' | 'AddressOrMailbox' | 'Status'
-        >
-    >;
+    readonly Subscriptions: ReadonlyArray<InboundIngressSubscription>;
 }
 
 export interface CommsInboundHandlerOptions {
@@ -317,7 +320,7 @@ async function defaultResolveIngressContext(
     const candidateNames = normalizeProviderLookupName(providerKey);
     const providerMeta = CommunicationEngine.Instance.Providers.find((p) => {
         const lowerName = (p.Name ?? '').trim().toLowerCase();
-        return candidateNames.some((c) => lowerName === c || lowerName.includes(c));
+        return candidateNames.some((c) => lowerName === c);
     });
     if (!providerMeta) {
         return null;
@@ -340,7 +343,8 @@ async function defaultResolveIngressContext(
                 ExtraFilter:
                     `CommunicationProviderID='${EscapeSQLString(providerMeta.ID)}'` +
                     ` AND CredentialID='${EscapeSQLString(credentialId)}'` +
-                    ` AND Status IN ('Active', 'Pending', 'Expiring')`,
+                    ` AND Status IN ('Active', 'Pending', 'Expiring', 'Error')`,
+                OrderBy: 'ID ASC',
                 ResultType: 'entity_object',
             },
             systemUser
@@ -350,7 +354,14 @@ async function defaultResolveIngressContext(
     const credRow = credRes.Success && Array.isArray(credRes.Results) && credRes.Results.length > 0
         ? credRes.Results[0]
         : null;
-    const subscriptions = subRes.Success && Array.isArray(subRes.Results) ? subRes.Results : [];
+    const nowMs = Date.now();
+    const rawSubs = subRes.Success && Array.isArray(subRes.Results) ? subRes.Results : [];
+    // Include 'Error' rows ONLY when they still hold a live unexpired subscription so transient renewal errors do not break ingress.
+    const subscriptions = rawSubs.filter(
+        (s) =>
+            s.Status !== 'Error' ||
+            (Boolean(s.ProviderSubscriptionID) && s.ExpiresAt != null && new Date(s.ExpiresAt).getTime() > nowMs)
+    );
 
     if (!credRow && subscriptions.length === 0) {
         return null;
@@ -496,10 +507,21 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             RequestUrl: resolveRequestUrl(req),
         };
 
-        const parseResult = await ctx.ProviderInstance.ParseNotification(
-            webhookInput,
-            ctx.Credentials ?? undefined
-        );
+        let parseResult: ParseNotificationResult;
+        try {
+            parseResult = await ctx.ProviderInstance.ParseNotification(
+                webhookInput,
+                ctx.Credentials ?? undefined
+            );
+        } catch (err) {
+            LogError(
+                `[CommsInbound] ParseNotification threw for '${providerKey}/${credentialId}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            res.status(500).json({ error: 'Internal error parsing inbound notification.' });
+            return;
+        }
         if (!parseResult.Success) {
             res.status(parseResult.SuggestedResponseStatus ?? 400).json({
                 error: parseResult.ErrorMessage ?? 'Malformed inbound notification.',
@@ -523,33 +545,69 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
         }
 
         const receivedAtISO = new Date().toISOString();
-        const primarySub = ctx.Subscriptions[0] ?? null;
-        const { Channel, BaseMessageTypeID } = inferChannelFromProviderAndSubscription(
-            providerKey,
-            primarySub?.BaseMessageTypeID
+        const messageNotifications = (parseResult.Notifications ?? []).filter(
+            (n) => !n.Kind || n.Kind === 'message'
         );
 
-        const workItems: CommsInboundWorkPayload[] = (parseResult.Notifications ?? []).map((notification) => ({
-            ProviderKey: providerKey,
-            CommunicationProviderID: ctx!.CommunicationProviderID,
-            CredentialID: credentialId,
-            SubscriptionID: primarySub?.ID ?? null,
-            BaseMessageTypeID,
-            Channel,
-            ReceivedAtISO: receivedAtISO,
-            Notification: notification,
-        }));
+        const matchSubscriptionForNotification = (
+            notification: NonNullable<ParseNotificationResult['Notifications']>[number]
+        ): InboundIngressSubscription | null => {
+            if (ctx!.Subscriptions.length === 0) {
+                return null;
+            }
+            if (notification.SubscriptionID) {
+                const bySubId = ctx!.Subscriptions.find(
+                    (s) => s.ProviderSubscriptionID === notification.SubscriptionID
+                );
+                if (bySubId) return bySubId;
+            }
+            if (notification.ClientState) {
+                const hash = ComputeClientStateHash(notification.ClientState);
+                const byState = ctx!.Subscriptions.find(
+                    (s) => s.ClientStateHash && timingSafeHexOrUtf8Equal(s.ClientStateHash, hash)
+                );
+                if (byState) return byState;
+            }
+            const candidateAddr = (notification.Identifier ?? notification.Message?.To ?? '').trim().toLowerCase();
+            if (candidateAddr) {
+                const byAddr = ctx!.Subscriptions.find(
+                    (s) => s.AddressOrMailbox && s.AddressOrMailbox.trim().toLowerCase() === candidateAddr
+                );
+                if (byAddr) return byAddr;
+            }
+            return ctx!.Subscriptions[0] ?? null;
+        };
 
-        try {
-            await enqueueInbound(workItems);
-        } catch (err) {
-            LogError(
-                `[CommsInbound] Failed to enqueue ${workItems.length} inbound notification(s) for '${providerKey}/${credentialId}': ${
-                    err instanceof Error ? err.message : String(err)
-                }`
+        const workItems: CommsInboundWorkPayload[] = messageNotifications.map((notification) => {
+            const matchedSub = matchSubscriptionForNotification(notification);
+            const { Channel, BaseMessageTypeID } = inferChannelFromProviderAndSubscription(
+                providerKey,
+                matchedSub?.BaseMessageTypeID
             );
-            res.status(503).json({ error: 'Unable to enqueue inbound notification; retry later.' });
-            return;
+            return {
+                ProviderKey: providerKey,
+                CommunicationProviderID: ctx!.CommunicationProviderID,
+                CredentialID: credentialId,
+                SubscriptionID: matchedSub?.ID ?? null,
+                BaseMessageTypeID,
+                Channel,
+                ReceivedAtISO: receivedAtISO,
+                Notification: notification,
+            };
+        });
+
+        if (workItems.length > 0) {
+            try {
+                await enqueueInbound(workItems);
+            } catch (err) {
+                LogError(
+                    `[CommsInbound] Failed to enqueue ${workItems.length} inbound notification(s) for '${providerKey}/${credentialId}': ${
+                        err instanceof Error ? err.message : String(err)
+                    }`
+                );
+                res.status(503).json({ error: 'Unable to enqueue inbound notification; retry later.' });
+                return;
+            }
         }
 
         res.status(202).json({ accepted: workItems.length });
@@ -559,12 +617,30 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
         '/:providerKey/:credentialId',
         BodyParser.raw({ type: '*/*', limit: INBOUND_BODY_LIMIT }),
         (req, res) => {
-            void handleInboundRequest(req, res);
+            void handleInboundRequest(req, res).catch((err) => {
+                LogError(
+                    `[CommsInbound] Unhandled error in inbound POST handler: ${
+                        err instanceof Error ? err.message : String(err)
+                    }`
+                );
+                if (!res.headersSent) {
+                    res.status(500).json({ error: 'Internal server error handling inbound notification.' });
+                }
+            });
         }
     );
 
     router.get('/:providerKey/:credentialId', (req, res) => {
-        void handleInboundRequest(req, res);
+        void handleInboundRequest(req, res).catch((err) => {
+            LogError(
+                `[CommsInbound] Unhandled error in inbound GET handler: ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            if (!res.headersSent) {
+                res.status(500).json({ error: 'Internal server error handling inbound notification.' });
+            }
+        });
     });
 
     return router;

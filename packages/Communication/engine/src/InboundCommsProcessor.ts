@@ -39,6 +39,7 @@ import { CommunicationEngine } from './Engine';
 import {
     ClassifySmsComplianceKeyword,
     CommsInboundWorkPayload,
+    EvaluateInboundEmailSenderAuth,
     ExtractTwilioMediaAttachments,
     HashNormalizedAddress,
     InboundCommsAttachment,
@@ -188,55 +189,27 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             };
         }
 
-        // 1. Resolve provider message ID (stable external key for deduplication).
-        const candidateMsgId =
-            (notification.MessageIDs && notification.MessageIDs[0]?.trim()) ||
-            (typeof notification.RawData?.['MessageSid'] === 'string'
-                ? notification.RawData['MessageSid'].trim()
-                : '') ||
-            this.computeSyntheticMessageId(payload);
-
-        // 2. Deduplicate by (CommunicationProviderID, ProviderMessageID) on Direction = 'Receiving'.
-        const existingLogId = await this.findExistingInboundLogId(
-            md,
-            payload.CommunicationProviderID,
-            candidateMsgId,
-            contextUser
-        );
-        if (existingLogId) {
+        // Ignore non-message notifications (e.g. Graph lifecycle events or SendGrid activity batches).
+        if (notification.Kind && notification.Kind !== 'message') {
             return {
                 Success: true,
-                Deduplicated: true,
-                CommunicationLogID: existingLogId,
+                Deduplicated: false,
+                CommunicationLogID: null,
                 HandledByCompliance: false,
                 ComplianceAction: null,
                 ComplianceReplyText: null,
                 Message: null,
-                RouteResult: null,
+                RouteResult: {
+                    Routed: false,
+                    ReasonCode: 'NON_MESSAGE_NOTIFICATION',
+                    Message: `Skipped non-message notification kind '${notification.Kind}'.`,
+                },
             };
         }
 
-        // 3. Resolve message content (inline or pointer fetch).
-        let rawMsg: GetMessageMessage | null = notification.Message ?? null;
-        if (!rawMsg && candidateMsgId) {
-            if (options?.fetchMessageById) {
-                rawMsg = await options.fetchMessageById(
-                    payload.CommunicationProviderID,
-                    candidateMsgId,
-                    notification.Identifier
-                );
-            } else {
-                rawMsg = await this.fetchMessageFromProvider(
-                    payload.CommunicationProviderID,
-                    candidateMsgId,
-                    notification.Identifier,
-                    options?.credentials,
-                    contextUser,
-                    md
-                );
-            }
-        }
-        if (!rawMsg) {
+        // 1. Resolve one or more messages from inline payload or provider pointer fetch.
+        const resolvedItems = await this.resolveMessagesForNotification(payload, contextUser, md, options);
+        if (!resolvedItems.Success || resolvedItems.Items.length === 0) {
             return {
                 Success: false,
                 Deduplicated: false,
@@ -246,7 +219,69 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                 ComplianceReplyText: null,
                 Message: null,
                 RouteResult: null,
-                ErrorMessage: `Unable to resolve inbound message body for ProviderMessageID '${candidateMsgId}'.`,
+                ErrorMessage:
+                    resolvedItems.ErrorMessage ?? 'Unable to resolve inbound message content for notification.',
+            };
+        }
+
+        let lastResult: ProcessInboundWorkItemResult | null = null;
+        for (const item of resolvedItems.Items) {
+            lastResult = await this.processSingleResolvedMessage(
+                payload,
+                item.ProviderMessageID,
+                item.RawMessage,
+                contextUser,
+                md,
+                options
+            );
+            if (!lastResult.Success) {
+                return lastResult;
+            }
+        }
+
+        return (
+            lastResult ?? {
+                Success: true,
+                Deduplicated: true,
+                CommunicationLogID: null,
+                HandledByCompliance: false,
+                ComplianceAction: null,
+                ComplianceReplyText: null,
+                Message: null,
+                RouteResult: null,
+            }
+        );
+    }
+
+    private async processSingleResolvedMessage(
+        payload: CommsInboundWorkPayload,
+        providerMessageId: string,
+        rawMsg: GetMessageMessage,
+        contextUser: UserInfo,
+        md: IMetadataProvider,
+        options?: ProcessInboundWorkItemOptions
+    ): Promise<ProcessInboundWorkItemResult> {
+        const notification = payload.Notification;
+
+        // 1. Check existing inbound log for (CommunicationProviderID, ProviderMessageID, Direction='Receiving').
+        //    Only deduplicate when the prior attempt reached Status='Complete'; if an earlier attempt
+        //    failed mid-compliance or mid-routing (Status='In-Progress'), reuse that log and resume!
+        const existingLog = await this.findExistingInboundLog(
+            md,
+            payload.CommunicationProviderID,
+            providerMessageId,
+            contextUser
+        );
+        if (existingLog && existingLog.Status === 'Complete') {
+            return {
+                Success: true,
+                Deduplicated: true,
+                CommunicationLogID: existingLog.ID,
+                HandledByCompliance: false,
+                ComplianceAction: null,
+                ComplianceReplyText: null,
+                Message: null,
+                RouteResult: null,
             };
         }
 
@@ -260,33 +295,42 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             payload.ProviderKey.toLowerCase() === 'twilio'
                 ? ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined)
                 : [];
+        const rawDataRecord = notification.RawData as Record<string, unknown> | undefined;
+        const senderAuth =
+            payload.Channel === 'Email'
+                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord)
+                : { Verified: false, Detail: null };
 
-        // 4. Ensure sender endpoint exists for SMS compliance & tracking, then record Direction='Receiving' log.
+        // 2. Ensure sender endpoint exists for SMS compliance & tracking, then create/reuse 'In-Progress' log.
         const senderEndpoint =
             from && (payload.Channel === 'SMS' || payload.Channel === 'Email')
                 ? await this.ensureCommunicationEndpoint(md, payload.BaseMessageTypeID, payload.Channel, from, contextUser)
                 : null;
 
-        const logId = await this.recordInboundCommunicationLog(
-            md,
-            {
-                CommunicationProviderID: payload.CommunicationProviderID,
-                BaseMessageTypeID: payload.BaseMessageTypeID,
-                ProviderMessageID: candidateMsgId,
-                RecipientAddress: to || from,
-                CommunicationEndpointID: senderEndpoint?.ID ?? null,
-                ReceivedAtISO: receivedAtISO,
-                From: from,
-                To: to,
-                Subject: subject,
-                Body: body,
-                ThreadKey: threadKey,
-                Channel: payload.Channel,
-                ProviderKey: payload.ProviderKey,
-                CredentialID: payload.CredentialID,
-            },
-            contextUser
-        );
+        let logEntity: MJCommunicationLogEntity | null = existingLog;
+        if (!logEntity) {
+            logEntity = await this.recordInboundCommunicationLog(
+                md,
+                {
+                    CommunicationProviderID: payload.CommunicationProviderID,
+                    BaseMessageTypeID: payload.BaseMessageTypeID,
+                    ProviderMessageID: providerMessageId,
+                    RecipientAddress: to || from,
+                    CommunicationEndpointID: senderEndpoint?.ID ?? null,
+                    ReceivedAtISO: receivedAtISO,
+                    From: from,
+                    To: to,
+                    Subject: subject,
+                    Body: body,
+                    ThreadKey: threadKey,
+                    Channel: payload.Channel,
+                    ProviderKey: payload.ProviderKey,
+                    CredentialID: payload.CredentialID,
+                },
+                contextUser
+            );
+        }
+        const logId = logEntity?.ID ?? null;
 
         const normalizedMessage: InboundCommsMessage = {
             Channel: payload.Channel,
@@ -299,13 +343,16 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             Subject: subject,
             Body: body,
             Attachments: attachments,
-            ProviderMessageID: candidateMsgId,
+            ProviderMessageID: providerMessageId,
             ThreadKey: threadKey,
             ReceivedAtISO: receivedAtISO,
             CommunicationLogID: logId,
+            SenderAuthVerified: payload.Channel === 'Email' ? senderAuth.Verified : undefined,
+            SenderAuthDetail: senderAuth.Detail,
         };
 
-        // 5. Handle SMS compliance keywords (STOP / HELP / START) BEFORE routing to any agent.
+        // 3. Handle SMS compliance keywords (STOP / HELP / START) BEFORE routing to any agent.
+        //    Fail closed: if STOP/START persistence fails, return Success: false (leaving log In-Progress) so WorkQueue retries.
         if (payload.Channel === 'SMS') {
             const keyword = ClassifySmsComplianceKeyword(body);
             if (keyword !== null) {
@@ -317,6 +364,20 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                     logId,
                     contextUser
                 );
+                if (!compliance.Success) {
+                    return {
+                        Success: false,
+                        Deduplicated: false,
+                        CommunicationLogID: logId,
+                        HandledByCompliance: false,
+                        ComplianceAction: keyword,
+                        ComplianceReplyText: null,
+                        Message: normalizedMessage,
+                        RouteResult: null,
+                        ErrorMessage: compliance.ErrorMessage ?? `Failed to persist SMS ${keyword} compliance state.`,
+                    };
+                }
+                await this.markInboundLogComplete(logEntity);
                 return {
                     Success: true,
                     Deduplicated: false,
@@ -330,9 +391,12 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             }
         }
 
-        // 6. Route normalized message through registered router callback (e.g. AgentWakeTriggerService).
+        // 4. Route normalized message through registered router callback (e.g. AgentWakeTriggerService).
+        //    If routing throws, log remains 'In-Progress' so retry will NOT be deduplicated away!
         const router = options?.router ?? this._routerCallback;
         const routeResult = router ? await router(normalizedMessage) : null;
+
+        await this.markInboundLogComplete(logEntity);
 
         return {
             Success: true,
@@ -346,47 +410,135 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         };
     }
 
-    private computeSyntheticMessageId(payload: CommsInboundWorkPayload): string {
+    private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {
+        if (!logEntity || logEntity.Status === 'Complete') {
+            return;
+        }
+        logEntity.Status = 'Complete';
+        if (typeof logEntity.Save === 'function') {
+            await logEntity.Save();
+        }
+    }
+
+    private async resolveMessagesForNotification(
+        payload: CommsInboundWorkPayload,
+        contextUser: UserInfo,
+        md: IMetadataProvider,
+        options?: ProcessInboundWorkItemOptions
+    ): Promise<{ Success: boolean; Items: Array<{ ProviderMessageID: string; RawMessage: GetMessageMessage }>; ErrorMessage?: string }> {
+        const notification = payload.Notification;
+        // Inline delivery (Twilio SMS/MMS, SendGrid Inbound Parse)
+        if (notification.Message) {
+            const msgId =
+                (notification.MessageIDs && notification.MessageIDs[0]?.trim()) ||
+                notification.Message.ExternalSystemRecordID?.trim() ||
+                (typeof notification.RawData?.['MessageSid'] === 'string'
+                    ? notification.RawData['MessageSid'].trim()
+                    : '') ||
+                this.computeStableSyntheticMessageId(payload);
+            return { Success: true, Items: [{ ProviderMessageID: msgId, RawMessage: notification.Message }] };
+        }
+
+        // Pointer fetch for explicit MessageIDs (e.g. Microsoft Graph)
+        const messageIds = (notification.MessageIDs ?? []).map((id) => id.trim()).filter((id) => id.length > 0);
+        if (messageIds.length > 0) {
+            const items: Array<{ ProviderMessageID: string; RawMessage: GetMessageMessage }> = [];
+            for (const msgId of messageIds) {
+                const fetched = options?.fetchMessageById
+                    ? await options.fetchMessageById(payload.CommunicationProviderID, msgId, notification.Identifier)
+                    : await this.fetchSingleMessageFromProvider(
+                          payload.CommunicationProviderID,
+                          msgId,
+                          notification.Identifier,
+                          options?.credentials,
+                          contextUser,
+                          md
+                      );
+                if (!fetched) {
+                    return {
+                        Success: false,
+                        Items: [],
+                        ErrorMessage: `Unable to fetch inbound message '${msgId}' from provider '${payload.ProviderKey}'.`,
+                    };
+                }
+                items.push({ ProviderMessageID: fetched.ExternalSystemRecordID?.trim() || msgId, RawMessage: fetched });
+            }
+            return { Success: true, Items: items };
+        }
+
+        // Hint-only notification (e.g. Gmail Pub/Sub historyId without explicit MessageIDs)
+        const recent = await this.fetchRecentMailboxMessagesFromProvider(
+            payload.CommunicationProviderID,
+            notification.Identifier,
+            options?.credentials,
+            contextUser,
+            md
+        );
+        if (recent.length === 0) {
+            return {
+                Success: false,
+                Items: [],
+                ErrorMessage: `No fetchable messages returned for hint notification on provider '${payload.ProviderKey}'.`,
+            };
+        }
+        return {
+            Success: true,
+            Items: recent.map((m) => ({
+                ProviderMessageID: m.ExternalSystemRecordID?.trim() || this.computeStableSyntheticMessageId(payload, m),
+                RawMessage: m,
+            })),
+        };
+    }
+
+    private computeStableSyntheticMessageId(
+        payload: CommsInboundWorkPayload,
+        msg?: GetMessageMessage
+    ): string {
+        // Never include ingress-time ReceivedAtISO so webhook redeliveries produce the exact same dedup key.
         const hash = crypto
             .createHash('sha256')
             .update(
                 JSON.stringify({
                     provider: payload.CommunicationProviderID,
-                    receivedAt: payload.ReceivedAtISO,
-                    notification: payload.Notification,
+                    subscriptionId: payload.Notification.SubscriptionID ?? null,
+                    identifier: payload.Notification.Identifier ?? null,
+                    from: msg?.From ?? payload.Notification.Message?.From ?? null,
+                    to: msg?.To ?? payload.Notification.Message?.To ?? null,
+                    subject: msg?.Subject ?? payload.Notification.Message?.Subject ?? null,
+                    body: msg?.Body ?? payload.Notification.Message?.Body ?? null,
+                    externalId: msg?.ExternalSystemRecordID ?? payload.Notification.Message?.ExternalSystemRecordID ?? null,
                 })
             )
             .digest('hex');
         return `synthetic:${hash.slice(0, 32)}`;
     }
 
-    private async findExistingInboundLogId(
+    private async findExistingInboundLog(
         md: IMetadataProvider,
         providerId: string,
         providerMessageId: string,
         contextUser: UserInfo
-    ): Promise<string | null> {
+    ): Promise<MJCommunicationLogEntity | null> {
         const rv = RunView.FromMetadataProvider(md);
-        const res = await rv.RunView<ExistingInboundLogRow>(
+        const res = await rv.RunView<MJCommunicationLogEntity>(
             {
                 EntityName: 'MJ: Communication Logs',
                 ExtraFilter:
                     `CommunicationProviderID='${EscapeSQLString(providerId)}'` +
                     ` AND ProviderMessageID='${EscapeSQLString(providerMessageId)}'` +
                     ` AND Direction='Receiving'`,
-                Fields: ['ID'],
                 MaxRows: 1,
-                ResultType: 'simple',
+                ResultType: 'entity_object',
             },
             contextUser
         );
         if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
-            return res.Results[0].ID;
+            return res.Results[0];
         }
         return null;
     }
 
-    private async fetchMessageFromProvider(
+    private async fetchSingleMessageFromProvider(
         providerId: string,
         messageId: string,
         identifier: string | undefined,
@@ -405,30 +557,69 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             const providerInstance: BaseCommunicationProvider = CommunicationEngine.Instance.GetProvider(
                 providerMeta.Name
             );
-            if (typeof providerInstance.GetMessages !== 'function') {
-                return null;
-            }
-            const res = await providerInstance.GetMessages(
-                {
-                    NumMessages: 1,
-                    ContextData: {
+            if (typeof providerInstance.GetSingleMessage === 'function') {
+                const singleRes = await providerInstance.GetSingleMessage(
+                    {
                         MessageID: messageId,
-                        Mailbox: identifier,
+                        ContextData: identifier ? { Email: identifier } : undefined,
                     },
-                },
-                credentials
-            );
-            if (!res.Success || !Array.isArray(res.Messages) || res.Messages.length === 0) {
-                return null;
+                    credentials
+                );
+                if (singleRes.Success && singleRes.Message) {
+                    return singleRes.Message;
+                }
             }
-            return res.Messages[0];
+            return null;
         } catch (err) {
             LogError(
-                `InboundCommsProcessor.fetchMessageFromProvider failed for provider='${providerId}', messageId='${messageId}': ${
+                `InboundCommsProcessor.fetchSingleMessageFromProvider failed for provider='${providerId}', messageId='${messageId}': ${
                     err instanceof Error ? err.message : String(err)
                 }`
             );
             return null;
+        }
+    }
+
+    private async fetchRecentMailboxMessagesFromProvider(
+        providerId: string,
+        identifier: string | undefined,
+        credentials: ProviderCredentialsBase | undefined,
+        contextUser: UserInfo,
+        md: IMetadataProvider
+    ): Promise<GetMessageMessage[]> {
+        try {
+            await CommunicationEngine.Instance.Config(false, contextUser, md);
+            const providerMeta = CommunicationEngine.Instance.Providers.find((p) =>
+                UUIDsEqual(p.ID, providerId)
+            );
+            if (!providerMeta) {
+                return [];
+            }
+            const providerInstance: BaseCommunicationProvider = CommunicationEngine.Instance.GetProvider(
+                providerMeta.Name
+            );
+            if (typeof providerInstance.GetMessages !== 'function') {
+                return [];
+            }
+            // Fetch recent unread inbox messages for hint-mode providers (e.g. Gmail Pub/Sub).
+            const HINT_MODE_FETCH_BATCH_SIZE = 10;
+            const res = await providerInstance.GetMessages(
+                {
+                    NumMessages: HINT_MODE_FETCH_BATCH_SIZE,
+                    UnreadOnly: true,
+                    Identifier: identifier,
+                    ContextData: identifier ? { Email: identifier, query: 'in:inbox' } : { query: 'in:inbox' },
+                },
+                credentials
+            );
+            return res.Success && Array.isArray(res.Messages) ? res.Messages : [];
+        } catch (err) {
+            LogError(
+                `InboundCommsProcessor.fetchRecentMailboxMessagesFromProvider failed for provider='${providerId}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            return [];
         }
     }
 
@@ -489,7 +680,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             CredentialID: string | null;
         },
         contextUser: UserInfo
-    ): Promise<string | null> {
+    ): Promise<MJCommunicationLogEntity | null> {
         const providerMessageTypeId = await this.resolveProviderMessageTypeId(
             md,
             data.CommunicationProviderID,
@@ -511,7 +702,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         log.CommunicationProviderID = data.CommunicationProviderID;
         log.CommunicationProviderMessageTypeID = providerMessageTypeId;
         log.Direction = 'Receiving';
-        log.Status = 'Complete';
+        log.Status = 'In-Progress';
         log.MessageDate = new Date(data.ReceivedAtISO);
         log.ProviderMessageID = data.ProviderMessageID;
         log.RecipientAddress = data.RecipientAddress || null;
@@ -537,7 +728,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             );
             return null;
         }
-        return log.ID;
+        return log;
     }
 
     private async resolveProviderMessageTypeId(
@@ -572,9 +763,10 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         senderEndpoint: MJCommunicationEndpointEntity | null,
         communicationLogId: string | null,
         contextUser: UserInfo
-    ): Promise<{ ReplyText: string }> {
+    ): Promise<{ Success: boolean; ReplyText: string; ErrorMessage?: string }> {
         if (keyword === 'HELP') {
             return {
+                Success: true,
                 ReplyText:
                     'You are receiving assistant messages from MemberJunction. Reply STOP to opt out or START to resume.',
             };
@@ -582,10 +774,9 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
 
         if (!senderEndpoint) {
             return {
-                ReplyText:
-                    keyword === 'STOP'
-                        ? 'You have been unsubscribed from SMS messages. Reply START to resubscribe.'
-                        : 'You have been resubscribed to SMS messages. Reply STOP to opt out.',
+                Success: false,
+                ReplyText: '',
+                ErrorMessage: `Cannot persist SMS ${keyword} compliance state because sender endpoint could not be resolved or created.`,
             };
         }
 
@@ -601,8 +792,14 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             },
             contextUser
         );
-        const activeSuppressions =
-            existingRes.Success && Array.isArray(existingRes.Results) ? existingRes.Results : [];
+        if (!existingRes.Success) {
+            return {
+                Success: false,
+                ReplyText: '',
+                ErrorMessage: `Failed to query existing SMS suppressions for endpoint '${senderEndpoint.ID}': ${existingRes.ErrorMessage ?? 'unknown'}`,
+            };
+        }
+        const activeSuppressions = Array.isArray(existingRes.Results) ? existingRes.Results : [];
 
         if (keyword === 'STOP') {
             if (activeSuppressions.length === 0) {
@@ -620,14 +817,20 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                 supp.CommunicationLogID = communicationLogId;
                 const saved = await supp.Save();
                 if (!saved) {
+                    const errMsg =
+                        supp.LatestResult?.CompleteMessage || supp.LatestResult?.Message || 'unknown';
                     LogError(
-                        `InboundCommsProcessor: failed to persist SMS STOP suppression for endpoint '${senderEndpoint.ID}': ${
-                            supp.LatestResult?.CompleteMessage || supp.LatestResult?.Message || 'unknown'
-                        }`
+                        `InboundCommsProcessor: failed to persist SMS STOP suppression for endpoint '${senderEndpoint.ID}': ${errMsg}`
                     );
+                    return {
+                        Success: false,
+                        ReplyText: '',
+                        ErrorMessage: `Failed to persist SMS STOP suppression: ${errMsg}`,
+                    };
                 }
             }
             return {
+                Success: true,
                 ReplyText: 'You have been unsubscribed from SMS messages. Reply START to resubscribe.',
             };
         }
@@ -638,9 +841,19 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             supp.Status = 'Revoked';
             supp.RevokedAt = now;
             supp.RevokedByUserID = contextUser.ID;
-            await supp.Save();
+            const saved = await supp.Save();
+            if (!saved) {
+                const errMsg =
+                    supp.LatestResult?.CompleteMessage || supp.LatestResult?.Message || 'unknown';
+                return {
+                    Success: false,
+                    ReplyText: '',
+                    ErrorMessage: `Failed to revoke SMS suppression on START: ${errMsg}`,
+                };
+            }
         }
         return {
+            Success: true,
             ReplyText: 'You have been resubscribed to SMS messages. Reply STOP to opt out.',
         };
     }

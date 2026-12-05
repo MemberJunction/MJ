@@ -40,6 +40,10 @@ export interface InboundCommsMessage {
     readonly ThreadKey: string | null;
     readonly ReceivedAtISO: string;
     readonly CommunicationLogID: string | null;
+    /** True when the provider supplied passing SPF/DKIM/DMARC sender authentication aligned with the From domain. */
+    readonly SenderAuthVerified?: boolean;
+    /** Diagnostic summary of the inbound sender authentication result (e.g. SPF/DKIM/DMARC). */
+    readonly SenderAuthDetail?: string | null;
     readonly RawMetadata?: Record<string, string | number | boolean | null>;
 }
 
@@ -156,6 +160,82 @@ export function ExtractTwilioMediaAttachments(
         }
     }
     return attachments;
+}
+
+/**
+ * Evaluates provider-supplied email sender authentication evidence (SendGrid Inbound Parse
+ * `SPF` / `dkim` fields, or RFC 8601 `Authentication-Results` header from Microsoft Graph / Gmail)
+ * aligned with the normalized `From` domain. Strictly fail-closed: returns `Verified: false`
+ * whenever passing authentication evidence is absent or fails.
+ */
+export function EvaluateInboundEmailSenderAuth(
+    fromAddress: string,
+    rawData?: Record<string, unknown>,
+    headers?: Record<string, string>
+): { Verified: boolean; Detail: string } {
+    const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
+    const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1] : '';
+    if (!fromDomain) {
+        return { Verified: false, Detail: 'Missing From domain for email sender authentication.' };
+    }
+
+    // 1. SendGrid Inbound Parse supplies top-level `SPF` (e.g. "pass") and `dkim` (e.g. "{@domain.com : pass}").
+    if (rawData && typeof rawData === 'object') {
+        const spfRaw = typeof rawData['SPF'] === 'string' ? rawData['SPF'] : typeof rawData['spf'] === 'string' ? rawData['spf'] : '';
+        const dkimRaw = typeof rawData['dkim'] === 'string' ? rawData['dkim'] : typeof rawData['DKIM'] === 'string' ? rawData['DKIM'] : '';
+        if (spfRaw || dkimRaw) {
+            const spfPassed = spfRaw.trim().toLowerCase() === 'pass';
+            const dkimLower = dkimRaw.toLowerCase();
+            const dkimAlignedPass =
+                dkimLower.includes(`@${fromDomain}`) && dkimLower.includes('pass');
+            if (spfPassed && dkimAlignedPass) {
+                return { Verified: true, Detail: `SendGrid SPF=pass & aligned DKIM=pass (${fromDomain})` };
+            }
+            if (dkimAlignedPass) {
+                return { Verified: true, Detail: `SendGrid aligned DKIM=pass (${fromDomain})` };
+            }
+            return {
+                Verified: false,
+                Detail: `SendGrid sender auth failed or unaligned (SPF='${spfRaw}', dkim='${dkimRaw}', fromDomain='${fromDomain}').`,
+            };
+        }
+    }
+
+    // 2. Standard RFC 8601 Authentication-Results header (Microsoft Graph / Gmail / SMTP).
+    const authHeader =
+        (headers &&
+            Object.entries(headers).find(([k]) => k.toLowerCase() === 'authentication-results')?.[1]) ??
+        (rawData && typeof rawData['authenticationResults'] === 'string'
+            ? rawData['authenticationResults']
+            : rawData && typeof rawData['Authentication-Results'] === 'string'
+              ? rawData['Authentication-Results']
+              : '');
+
+    if (authHeader && authHeader.trim().length > 0) {
+        const lower = authHeader.toLowerCase();
+        const dmarcPass = /\bdmarc=pass\b/.test(lower);
+        const dkimPass = /\bdkim=pass\b/.test(lower);
+        const spfPass = /\bspf=pass\b/.test(lower);
+        const alignedDomainPresent =
+            lower.includes(`header.d=${fromDomain}`) ||
+            lower.includes(`header.from=${fromDomain}`) ||
+            lower.includes(`@${fromDomain}`);
+        if (dmarcPass && alignedDomainPresent) {
+            return { Verified: true, Detail: `Authentication-Results dmarc=pass (${fromDomain})` };
+        }
+        if (dkimPass && spfPass && alignedDomainPresent) {
+            return { Verified: true, Detail: `Authentication-Results spf=pass & dkim=pass (${fromDomain})` };
+        }
+        return {
+            Verified: false,
+            Detail: `Authentication-Results did not prove aligned pass for '${fromDomain}'.`,
+        };
+    }
+
+    return {
+        Verified: false,
+        Detail: 'No SPF/DKIM/DMARC authentication results supplied by provider.',
+    };
 }
 
 /** Result returned by the pluggable inbound message router callback. */

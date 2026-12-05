@@ -67,6 +67,13 @@ export interface InboundCommsMessageWakeInput {
      * Defaults to `false` (returns `UNVERIFIED_EXTERNAL_SENDER`).
      */
     allowUntrustedRouting?: boolean;
+    /**
+     * When true (public webhook ingress), Email senders require provider SPF/DKIM/DMARC pass
+     * (`senderAuthVerified === true`) to receive `verified_owner` trust.
+     */
+    requireSenderAuth?: boolean;
+    /** Provider-supplied SPF/DKIM/DMARC sender authentication result for Email. */
+    senderAuthVerified?: boolean;
     /** Optional per-call sender resolver override (defaults to {@link InboundSenderResolverRegistry}). */
     senderResolver?: IInboundSenderResolver;
     /** Optional pre-loaded `MJ: AI Agent User Policy Communication Channels` rows (for unit tests). */
@@ -224,6 +231,8 @@ export async function RouteInboundCommsMessageWakeImpl(
               SystemContextUser: input.systemContextUser,
               MetadataProvider: md,
               Users: input.users,
+              RequireSenderAuth: input.requireSenderAuth,
+              SenderAuthVerified: input.senderAuthVerified,
           })
         : { Verified: false, User: null, Reason: `No sender resolver registered for channel '${channel}'.` };
 

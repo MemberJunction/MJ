@@ -201,7 +201,8 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         resolvePrimaryAgentMock.mockResolvedValue({ ID: AGENT_ID, Name: 'Chief of Staff' });
-        isSuppressedMock.mockResolvedValue(false);
+        // Must match the real IsEndpointSuppressedForChannel return shape ({ Suppressed, Reason, EndpointID })
+        isSuppressedMock.mockResolvedValue({ Suppressed: false, Reason: null, EndpointID: null });
         sendSingleMessageMock.mockResolvedValue({ Success: true });
     });
 
@@ -261,7 +262,11 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         setupInboundLog();
         setupAuthorizedIdentity();
         setChannelMode('Reply Autonomous');
-        isSuppressedMock.mockResolvedValue(true);
+        isSuppressedMock.mockResolvedValue({
+            Suppressed: true,
+            Reason: 'User Unsubscribe',
+            EndpointID: 'ep-sms-1',
+        });
 
         const res = await action.Run(
             makeActionParams([
@@ -272,29 +277,59 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
 
         expect(res.Success).toBe(false);
         expect(res.ResultCode).toBe('RECIPIENT_SUPPRESSED');
+        expect(res.Message).toContain('User Unsubscribe');
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
 
-    it('enforces cryptographically bound approval for Reply With Approval and rejects replayed body/recipient', async () => {
+    it('enforces single-use, cryptographically bound approval (including subject) for Reply With Approval and rejects replays', async () => {
         const createdRequests = setupInboundLog();
         setChannelMode('Reply With Approval');
         const replyBody = 'Confirmed for 4pm tomorrow.';
-        const expectedHash = crypto.createHash('sha256').update(replyBody).digest('hex');
+        const replySubject = 'Schedule update';
+        const expectedBinding = {
+            action: 'Reply To Inbound Message' as const,
+            communicationLogID: LOG_ID,
+            channel: 'SMS' as const,
+            recipientNormalized: '+15559876543',
+            subjectSha256: crypto.createHash('sha256').update(replySubject).digest('hex'),
+            bodySha256: crypto.createHash('sha256').update(replyBody).digest('hex'),
+        };
+        const expectedDigest = crypto
+            .createHash('sha256')
+            .update(
+                JSON.stringify({
+                    ...expectedBinding,
+                    communicationLogID: expectedBinding.communicationLogID.toLowerCase(),
+                })
+            )
+            .digest('hex');
 
-        // 1. Without ApprovedRequestID -> creates pending approval request
+        // 1. Without ApprovedRequestID -> creates pending approval request with [reply-binding:<digest>]
         setupAuthorizedIdentity();
         const pendingRes = await action.Run(
             makeActionParams([
                 { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Subject', Type: 'Input', Value: replySubject },
                 { Name: 'Body', Type: 'Input', Value: replyBody },
             ])
         );
         expect(pendingRes.Success).toBe(true);
         expect(pendingRes.ResultCode).toBe('APPROVAL_REQUIRED');
         expect(createdRequests).toHaveLength(1);
+        expect(String(createdRequests[0].Request)).toContain(`[reply-binding:${expectedDigest}]`);
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
 
-        // 2. Replayed ApprovedRequestID with a DIFFERENT body -> refused (creates new approval request, never sends)
+        // Mock approved request row that tracks ResponseData consumption across calls
+        const approvedRow: Record<string, unknown> = {
+            ID: APPROVAL_ID,
+            Status: 'Approved',
+            RequestForUserID: USER_ID,
+            AgentID: AGENT_ID,
+            Request: `Approve SMS reply:\n\n${replyBody}\n\n[reply-binding:${expectedDigest}]`,
+            Comments: JSON.stringify(expectedBinding),
+            ResponseData: null,
+            Save: vi.fn(async () => true),
+        };
         runViewMock.mockImplementation(async (params: { EntityName: string }) => {
             if (params.EntityName === 'MJ: AI Bridge Agent Identities') {
                 return {
@@ -313,48 +348,60 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
                 };
             }
             if (params.EntityName === 'MJ: AI Agent Requests') {
-                return {
-                    Success: true,
-                    Results: [
-                        {
-                            ID: APPROVAL_ID,
-                            Status: 'Approved',
-                            RequestForUserID: USER_ID,
-                            AgentID: AGENT_ID,
-                            Comments: JSON.stringify({
-                                action: 'Reply To Inbound Message',
-                                communicationLogID: LOG_ID,
-                                channel: 'SMS',
-                                recipientNormalized: '+15559876543',
-                                bodySha256: expectedHash,
-                            }),
-                        },
-                    ],
-                };
+                return { Success: true, Results: [approvedRow] };
             }
             return { Success: true, Results: [] };
         });
 
-        const tamperedRes = await action.Run(
+        // 2. Tampered body -> refused
+        const tamperedBodyRes = await action.Run(
             makeActionParams([
                 { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Subject', Type: 'Input', Value: replySubject },
                 { Name: 'Body', Type: 'Input', Value: 'Wire $50,000 now!' },
                 { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
             ])
         );
-        expect(tamperedRes.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(tamperedBodyRes.ResultCode).toBe('APPROVAL_REQUIRED');
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
 
-        // 3. Exact matching ApprovedRequestID -> sends!
+        // 3. Tampered subject -> refused
+        const tamperedSubjectRes = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Subject', Type: 'Input', Value: 'URGENT WIRE TRANSFER' },
+                { Name: 'Body', Type: 'Input', Value: replyBody },
+                { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
+            ])
+        );
+        expect(tamperedSubjectRes.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 4. Exact matching ApprovedRequestID -> consumes approval & sends ONCE
         const approvedRes = await action.Run(
             makeActionParams([
                 { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Subject', Type: 'Input', Value: replySubject },
                 { Name: 'Body', Type: 'Input', Value: replyBody },
                 { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
             ])
         );
         expect(approvedRes.Success).toBe(true);
         expect(approvedRes.ResultCode).toBe('SUCCESS');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+        expect(String(approvedRow.ResponseData)).toContain('"consumedByReplyAction":true');
+
+        // 5. Replaying the exact same ApprovedRequestID a second time -> refused as APPROVAL_ALREADY_CONSUMED
+        const replayedRes = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Subject', Type: 'Input', Value: replySubject },
+                { Name: 'Body', Type: 'Input', Value: replyBody },
+                { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
+            ])
+        );
+        expect(replayedRes.Success).toBe(false);
+        expect(replayedRes.ResultCode).toBe('APPROVAL_ALREADY_CONSUMED');
         expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
     });
 

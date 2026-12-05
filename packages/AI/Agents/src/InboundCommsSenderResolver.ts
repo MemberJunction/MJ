@@ -28,6 +28,14 @@ export interface InboundSenderResolutionInput {
     readonly MetadataProvider: IMetadataProvider;
     /** Optional pre-loaded users (used in unit tests). */
     readonly Users?: readonly UserInfo[];
+    /**
+     * When true (required for all public webhook ingress routes such as `/comms/inbound`),
+     * Email senders are granted `Verified: true` ONLY when `SenderAuthVerified === true`
+     * (provider-supplied passing SPF/DKIM/DMARC aligned with the From domain).
+     */
+    readonly RequireSenderAuth?: boolean;
+    /** Provider-supplied SPF/DKIM/DMARC authentication verification result for Email. */
+    readonly SenderAuthVerified?: boolean;
 }
 
 export interface ResolvedInboundSender {
@@ -117,10 +125,18 @@ async function resolveVerifiedPrincipalUserForEndpoint(
         md.Entities?.find((e) => e.Name.toLowerCase() === 'mj: users') ??
         null;
 
-    const entityFilter = usersEntity?.ID
-        ? ` AND EntityID='${EscapeSQLString(usersEntity.ID)}'`
-        : '';
+    // Fail closed if MJ: Users entity metadata cannot be resolved (never query cross-entity principals).
+    if (!usersEntity?.ID) {
+        return {
+            Verified: false,
+            User: null,
+            EndpointID: endpointId,
+            Reason: 'Unable to resolve MJ: Users entity metadata; failing closed on principal verification.',
+        };
+    }
 
+    // Fetch up to 2 verified principals so ambiguous multi-user claims on one endpoint fail closed.
+    const AMBIGUOUS_PRINCIPAL_LIMIT = 2;
     const princRes = await rv.RunView<{
         ID: string;
         EntityID: string;
@@ -132,9 +148,10 @@ async function resolveVerifiedPrincipalUserForEndpoint(
             EntityName: 'MJ: Communication Endpoint Principals',
             ExtraFilter:
                 `CommunicationEndpointID='${EscapeSQLString(endpointId)}'` +
-                `${entityFilter} AND IsVerified=1`,
+                ` AND EntityID='${EscapeSQLString(usersEntity.ID)}' AND IsVerified=1`,
             Fields: ['ID', 'EntityID', 'RecordID', 'IsVerified', 'VerificationMethod'],
-            MaxRows: 1,
+            OrderBy: 'VerifiedAt DESC, ID ASC',
+            MaxRows: AMBIGUOUS_PRINCIPAL_LIMIT,
             ResultType: 'simple',
         },
         systemContextUser
@@ -146,6 +163,21 @@ async function resolveVerifiedPrincipalUserForEndpoint(
             User: null,
             EndpointID: endpointId,
             Reason: `Communication endpoint "${normalizedAddress}" has no verified MJ: Users principal (IsVerified = true required).`,
+        };
+    }
+
+    const distinctUserIds = new Set(
+        princRes.Results.filter((r) => r.IsVerified === true).map((r) => {
+            const raw = r.RecordID?.trim() ?? '';
+            return (raw.startsWith('ID|') ? raw.slice(3) : raw).toLowerCase();
+        })
+    );
+    if (distinctUserIds.size !== 1) {
+        return {
+            Verified: false,
+            User: null,
+            EndpointID: endpointId,
+            Reason: `Communication endpoint "${normalizedAddress}" has ambiguous or unverified principal mappings (${distinctUserIds.size} distinct users).`,
         };
     }
 
@@ -191,6 +223,15 @@ export class EmailInboundSenderResolver implements IInboundSenderResolver {
         const normalizedEmail = normalizeEmailAddress(input.FromAddress);
         if (!normalizedEmail) {
             return { Verified: false, User: null, Reason: 'Missing sender email address.' };
+        }
+
+        // Prevent From-header spoofing on public webhook ingress: require provider SPF/DKIM/DMARC pass.
+        if (input.RequireSenderAuth === true && input.SenderAuthVerified !== true) {
+            return {
+                Verified: false,
+                User: null,
+                Reason: `Inbound email from "${input.FromAddress}" failed or lacked provider SPF/DKIM/DMARC sender authentication.`,
+            };
         }
 
         if (input.Users) {

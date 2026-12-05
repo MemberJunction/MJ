@@ -16,10 +16,15 @@ import {
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { MJCommunicationSubscriptionEntity, MJScheduledJobEntity } from '@memberjunction/core-entities';
+import {
+    MJCommunicationSubscriptionEntity,
+    MJCredentialEntity,
+    MJScheduledJobEntity,
+} from '@memberjunction/core-entities';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
-import { BaseCommunicationProvider } from '@memberjunction/communication-types';
-import { IndexByUUID, RegisterClass } from '@memberjunction/global';
+import { BaseCommunicationProvider, ProviderCredentialsBase } from '@memberjunction/communication-types';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { EscapeSQLString, IndexByUUID, RegisterClass } from '@memberjunction/global';
 import {
     NotificationContent,
     ScheduledJobConfiguration,
@@ -34,6 +39,8 @@ const DEFAULT_RENEWAL_LEAD_MINUTES = 1440;
 export interface CommunicationSubscriptionRenewalConfig extends ScheduledJobConfiguration {
     /** Renew active subscriptions whose ExpiresAt falls within this many minutes from now. */
     RenewalLeadMinutes?: number;
+    /** Optional default Pub/Sub topic name (projects/<proj>/topics/<topic>) for Gmail subscriptions. */
+    GmailPubSubTopicName?: string;
 }
 
 /**
@@ -99,6 +106,41 @@ export class CommunicationSubscriptionRenewalDriver extends BaseScheduledJob {
                     continue;
                 }
 
+                // Resolve subscription credential secrets (so multi-tenant/per-credential subscriptions never fall back to env defaults).
+                let resolvedCreds: (ProviderCredentialsBase & Record<string, string | undefined>) | undefined;
+                if (sub.CredentialID) {
+                    const credRes = await rv.RunView<MJCredentialEntity>(
+                        {
+                            EntityName: 'MJ: Credentials',
+                            ExtraFilter: `ID='${EscapeSQLString(sub.CredentialID)}'`,
+                            MaxRows: 1,
+                            ResultType: 'entity_object',
+                        },
+                        context.ContextUser
+                    );
+                    const credRow =
+                        credRes.Success && Array.isArray(credRes.Results) && credRes.Results.length > 0
+                            ? credRes.Results[0]
+                            : null;
+                    if (credRow?.Name) {
+                        const dec = await CredentialEngine.Instance.getCredential<Record<string, string>>(
+                            credRow.Name,
+                            { contextUser: context.ContextUser, subsystem: 'CommunicationSubscriptionRenewal' }
+                        );
+                        resolvedCreds = dec?.values as (ProviderCredentialsBase & Record<string, string | undefined>) | undefined;
+                    }
+                }
+
+                const isGmail = providerMeta.Name.toLowerCase().includes('gmail');
+                const gmailTopic =
+                    resolvedCreds?.['topicName'] ||
+                    resolvedCreds?.['pubsubTopicName'] ||
+                    (sub.WebhookCallbackURL?.startsWith('projects/') ? sub.WebhookCallbackURL : undefined) ||
+                    config.GmailPubSubTopicName;
+                const providerContextData = isGmail && gmailTopic ? { topicName: gmailTopic } : undefined;
+                // Only providers that echo ClientState (e.g. Microsoft Graph) should rotate ClientStateHash on create.
+                const usesClientState = caps.RequiresEndpointValidation === true;
+
                 const needsCreate =
                     !sub.ProviderSubscriptionID ||
                     sub.Status === 'Pending' ||
@@ -106,24 +148,29 @@ export class CommunicationSubscriptionRenewalDriver extends BaseScheduledJob {
                     (sub.ExpiresAt != null && new Date(sub.ExpiresAt).getTime() <= now.getTime());
 
                 if (needsCreate) {
-                    if (!sub.WebhookCallbackURL) {
+                    if (!isGmail && !sub.WebhookCallbackURL) {
                         sub.Status = 'Error';
                         sub.LastError = 'WebhookCallbackURL is required to create a provider subscription.';
                         await sub.Save();
                         errorCount++;
                         continue;
                     }
-                    // Generate a fresh cryptographically random clientState and persist only its SHA-256 hash.
-                    const freshClientState = crypto.randomBytes(32).toString('hex');
-                    const createResult = await commProvider.CreateSubscription({
-                        NotificationUrl: sub.WebhookCallbackURL,
-                        Identifier: sub.AddressOrMailbox,
-                        ChangeTypes: ['created'],
-                        ClientState: freshClientState,
-                    });
+                    const freshClientState = usesClientState ? crypto.randomBytes(32).toString('hex') : '';
+                    const createResult = await commProvider.CreateSubscription(
+                        {
+                            NotificationUrl: sub.WebhookCallbackURL ?? '',
+                            Identifier: sub.AddressOrMailbox,
+                            ChangeTypes: ['created'],
+                            ClientState: freshClientState,
+                            ContextData: providerContextData,
+                        },
+                        resolvedCreds
+                    );
                     if (createResult.Success && createResult.SubscriptionID) {
                         sub.ProviderSubscriptionID = createResult.SubscriptionID;
-                        sub.ClientStateHash = ComputeClientStateHash(freshClientState);
+                        if (usesClientState && freshClientState) {
+                            sub.ClientStateHash = ComputeClientStateHash(freshClientState);
+                        }
                         sub.ExpiresAt = createResult.ExpiresAt ?? null;
                         sub.LastRenewedAt = now;
                         sub.Status = 'Active';
@@ -140,9 +187,13 @@ export class CommunicationSubscriptionRenewalDriver extends BaseScheduledJob {
                 }
 
                 if (sub.ExpiresAt && new Date(sub.ExpiresAt).getTime() <= renewCutoff.getTime()) {
-                    const renewResult = await commProvider.RenewSubscription({
-                        SubscriptionID: sub.ProviderSubscriptionID!,
-                    });
+                    const renewResult = await commProvider.RenewSubscription(
+                        {
+                            SubscriptionID: sub.ProviderSubscriptionID!,
+                            ContextData: providerContextData,
+                        },
+                        resolvedCreds
+                    );
                     if (renewResult.Success) {
                         sub.ExpiresAt = renewResult.ExpiresAt ?? sub.ExpiresAt;
                         sub.LastRenewedAt = now;
@@ -162,7 +213,12 @@ export class CommunicationSubscriptionRenewalDriver extends BaseScheduledJob {
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 LogError(`CommunicationSubscriptionRenewalDriver error on subscription '${sub.ID}': ${msg}`);
-                sub.Status = 'Error';
+                // Preserve 'Expiring' when a live unexpired ProviderSubscriptionID still exists so ingress keeps validating notifications.
+                const hasLiveSub =
+                    Boolean(sub.ProviderSubscriptionID) &&
+                    sub.ExpiresAt != null &&
+                    new Date(sub.ExpiresAt).getTime() > now.getTime();
+                sub.Status = hasLiveSub ? 'Expiring' : 'Error';
                 sub.LastError = msg;
                 await sub.Save();
                 errorCount++;
