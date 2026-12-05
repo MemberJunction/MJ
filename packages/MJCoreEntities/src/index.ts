@@ -15,6 +15,7 @@ export * from './custom/MJEnvironmentEntityExtended';
 export * from './custom/MJTemplateEntityExtended';
 export * from './custom/MJConversationDetailEntityExtended';
 export * from './custom/TranscriptSegmentReference';
+export * from './custom/meetingProviderConstants';
 export * from './custom/MJProjectEntityExtended';
 export * from './custom/ConversationWriteAccess';
 export * from './custom/ConversationForkAccess';

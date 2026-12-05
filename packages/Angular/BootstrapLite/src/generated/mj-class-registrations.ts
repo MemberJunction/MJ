@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (587 classes)
+// @memberjunction/core-entities (591 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -105,6 +105,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -451,6 +452,7 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -580,6 +582,8 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -960,6 +964,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1079,11 +1084,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationActivityEntity,
     MJCommunicationBaseMessageTypeEntity,
     MJCommunicationComplianceRegimeEntity,
-    MJCommunicationComplianceRegimeJurisdictionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCommunicationComplianceRegimeJurisdictionEntity,
     MJCommunicationComplianceRegimeRuleEntity,
     MJCommunicationComplianceRuleTypeEntity,
     MJCommunicationConsentAuditLogEntity,
@@ -1283,11 +1288,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMCPServerEntity,
     MJMCPServerToolEntity,
     MJMCPToolExecutionLogEntity,
-    MJMCPToolFavoriteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJMCPToolFavoriteEntity,
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
@@ -1314,6 +1319,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1443,6 +1449,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1484,14 +1492,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     QueryPermissionProvider,
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
-    ResourcePermissionProvider,
-    SavedQueryDocumentBlock,
-    SharedConceptEdgeProvider,
-    TagEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    ResourcePermissionProvider,
+    SavedQueryDocumentBlock,
+    SharedConceptEdgeProvider,
+    TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
@@ -1682,7 +1690,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 776;
+export const CLASS_REGISTRATIONS_COUNT = 780;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

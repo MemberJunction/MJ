@@ -519,6 +519,28 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT221 - Canon Wave 5: Proposal Scoring, AI Reviewer, and Governed Promotion (Slices 5.1-5.3 / Frozen Tests #9-#12)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F1D8AC4E-A990-43FD-9C2A-5D8FA9874953"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT224 - Canon Wave 5: Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.4-5.6)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4D8A2C91-5E7B-4F36-8A12-9C3E6B4D7F85"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -2949,7 +2971,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT223 - Agent Relationship Mapping",
+            "TestID": "@lookup:MJ: Tests.Name=IT227 - Agent Relationship Mapping",
             "Sequence": 49,
             "Status": "Active"
           },
@@ -3334,6 +3356,28 @@
           "sync": {
             "lastModified": "2026-12-03T23:24:36.844Z",
             "checksum": "8ef00be25f3ac69e16d782200bd6bd7cb5750e30f9ab13aa29b2eb227251c824"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT222 - Canon Wave 5 Live-Model Counterfactual Replay",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9D4C2F81-6E1A-4B73-8C59-1A7E2D4B8F30"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT223 - Canon Wave 5 Live-Model Contradiction Sweep",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3C9E8B52-4A71-4F6D-9B28-6E1F4C3A9D82"
           }
         }
       ]

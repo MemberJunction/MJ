@@ -17,29 +17,18 @@ import { performance } from 'node:perf_hooks';
 import sql from 'mssql';
 import {
     BuildRLSSessionStamp,
-    MarkInternalRLSSessionStampSkip,
-    RowLevelSecurityFilterInfo,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import {
-    BuildRLSFilterCatalogFromMetadata,
-    GenerateEntityRLSEnforcementPlan,
-    GenericDatabaseProvider,
-    SENSITIVE_RLS_ENTITY_NAMES,
-    type IRowLevelSecurityEnforcementDriver,
-} from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
     BuildFoldedPostgreSQLBeginAndStampSQL,
     PostgreSQLDataProvider,
     PostgreSQLProviderConfigData,
-    PostgreSQLRLSEnforcementDriver,
 } from '@memberjunction/postgresql-dataprovider';
 import {
     BuildSQLServerSessionStampPrefix,
     SQLServerDataProvider,
-    SQLServerRLSEnforcementDriver,
 } from '@memberjunction/sqlserver-dataprovider';
 import {
     Assert,
@@ -48,6 +37,11 @@ import {
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
+import {
+    RunTeardownStepsOrThrow,
+    SetupProductionSensitiveRLSForTest,
+    type ProductionRLSReconcileSession,
+} from './rls-test-reconcile-helper.js';
 
 const UI_ROLE_ID = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
 const SYSTEM_ROLE_ID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1';
@@ -60,17 +54,17 @@ const PERF_SEED_DETAILS_PER_CONV = 5; // 5,000 conversation details
 const PERF_SEED_PROMPT_RUNS = 1000;
 const PERF_MEASURED_ITERATIONS = 5;
 
-/** Deterministic I/O & buffer ceilings (zero-flake across slow/fast CPUs). */
-const MAX_OPEN_CONV_SQLSERVER_LOGICAL_READS = 1200; // Measured baseline ~80-150 logical reads for 5 details under index-backed RLS; 1200 catches O(N) table scans (>5,000 reads).
-const MAX_OPEN_CONV_PG_BUFFERS = 1200; // Measured baseline ~40-180 shared buffer hits under index-backed RLS; 1200 catches seq-scan regressions (>20,000 buffers).
-const MAX_INSERT_DETAIL_SQLSERVER_LOGICAL_READS = 1500; // Measured baseline ~120-250 reads with FORCESEEK trigger fix; 1500 catches trigger full-table scan regressions (>4M reads).
-const MAX_INSERT_DETAIL_PG_BUFFERS = 1500; // Measured baseline ~80-250 buffers for INSERT + trigger + RLS CHECK; 1500 catches seq-scan regressions.
-const MAX_LIST_OWN_SQLSERVER_LOGICAL_READS = 4000; // Measured baseline ~300-600 reads for 25-row page over 50 owned conversations via IDX_RLS_Conversation_UserID_CreatedAt.
-const MAX_LIST_OWN_PG_BUFFERS = 4000; // Measured baseline ~200-500 buffers for 25-row page over 50 owned conversations via IDX_RLS_Conversation_UserID_CreatedAt.
-const MAX_CROSS_USER_SQLSERVER_LOGICAL_READS = 800; // Cross-user 0-row point lookup by PK must seek Conversation PK and exit early (~10-50 reads).
-const MAX_CROSS_USER_PG_BUFFERS = 800; // Cross-user 0-row point lookup by PK must index-scan Conversation PK and exit early (~10-50 buffers).
-const MAX_INSERT_PROMPT_RUN_SQLSERVER_LOGICAL_READS = 800; // Standalone/linked AIPromptRun insert + RLS CHECK takes ~50-150 logical reads on SQL Server.
-const MAX_INSERT_PROMPT_RUN_PG_BUFFERS = 800; // Standalone/linked AIPromptRun insert + RLS CHECK takes ~50-150 shared buffers on PostgreSQL.
+/** Deterministic index-seek I/O & buffer ceilings (Item 5: strictly below full-scan cost of 5,000 details / 1,000 conversations). */
+const MAX_OPEN_CONV_SQLSERVER_LOGICAL_READS = 250; // Index-seek baseline ~40-150 logical reads for 5 details; full scan exceeds 300+ pages.
+const MAX_OPEN_CONV_PG_BUFFERS = 250; // Index-scan baseline ~30-160 shared buffers; Seq Scan regresses well past ceiling.
+const MAX_INSERT_DETAIL_SQLSERVER_LOGICAL_READS = 350; // Index-seek INSERT + FORCESEEK trigger baseline ~60-220 reads; trigger scan regresses to >1,500 reads.
+const MAX_INSERT_DETAIL_PG_BUFFERS = 350; // Index-scan INSERT + trigger + RLS CHECK baseline ~40-220 buffers.
+const MAX_LIST_OWN_SQLSERVER_LOGICAL_READS = 500; // Index-seek 25-row page over 50 owned conversations via IDX_RLS_Conversation_UserID_CreatedAt (~100-320 reads).
+const MAX_LIST_OWN_PG_BUFFERS = 500; // Index-scan 25-row page over 50 owned conversations (~80-320 buffers).
+const MAX_CROSS_USER_SQLSERVER_LOGICAL_READS = 150; // Cross-user 0-row lookup must seek Conversation PK and exit early (~10-60 reads).
+const MAX_CROSS_USER_PG_BUFFERS = 150; // Cross-user 0-row lookup must index-scan Conversation PK and exit early (~10-60 buffers).
+const MAX_INSERT_PROMPT_RUN_SQLSERVER_LOGICAL_READS = 250; // Standalone AIPromptRun insert + RLS CHECK (~30-140 logical reads).
+const MAX_INSERT_PROMPT_RUN_PG_BUFFERS = 250; // Standalone AIPromptRun insert + RLS CHECK (~20-140 shared buffers).
 
 /** CI-safe wall-clock median ceilings (generous for shared GitHub runners; catches 5x-700x regressions). */
 const MAX_MEDIAN_WALL_MS = 1500;
@@ -116,115 +110,44 @@ function computeMedian(values: readonly number[]): number {
     return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function splitTSQLBatches(ddl: string): string[] {
-    return ddl
-        .split(/^\s*GO\s*$/gim)
-        .map(b => b.trim())
-        .filter(b => b.length > 0);
+/**
+ * Extracts physical scan/seek operators and their target tables from SQL Server `STATISTICS XML`
+ * ShowPlan XML documents (including nested trigger plans).
+ */
+function extractSQLServerScanOpsFromXml(xmlDocs: readonly string[]): Array<{ PhysicalOp: string; TableName: string }> {
+    const ops: Array<{ PhysicalOp: string; TableName: string }> = [];
+    const relOpRegex = /<RelOp\b[^>]*\bPhysicalOp="([^"]+)"[^>]*>[\s\S]*?(?=<RelOp\b|<\/RelOp>)/g;
+    for (const doc of xmlDocs) {
+        let m: RegExpExecArray | null;
+        while ((m = relOpRegex.exec(doc)) !== null) {
+            const physicalOp = m[1];
+            if (!/(?:Scan|Seek)/i.test(physicalOp)) continue;
+            const tableMatch = /\bTable="\[([^\]]+)\]"/.exec(m[0]);
+            if (tableMatch) {
+                ops.push({ PhysicalOp: physicalOp, TableName: tableMatch[1] });
+            }
+        }
+    }
+    return ops;
 }
 
-async function hasLiveSensitivePolicies(adminProvider: GenericDatabaseProvider): Promise<boolean> {
-    const coreSchema = adminProvider.MJCoreSchemaName || '__mj';
-    if (isSQLServer(adminProvider)) {
-        const rows = (await adminProvider.ExecuteSQL(
-            `SELECT COUNT(*) AS cnt FROM sys.security_policies WHERE schema_id = SCHEMA_ID(N'${EscapeSQLString(coreSchema)}') AND name LIKE N'sp_rls_%' AND is_enabled = 1`,
-            undefined,
-            MarkInternalRLSSessionStampSkip({ description: 'IT219 check policies', ignoreLogging: true }, 'clear-only'),
-            undefined
-        )) as Array<{ cnt?: number }> | undefined;
-        return Number(rows?.[0]?.cnt ?? 0) >= SENSITIVE_RLS_ENTITY_NAMES.size;
-    }
-    if (isPostgreSQL(adminProvider)) {
-        const r = await adminProvider.DatabaseConnection.query<{ cnt: string }>(
-            `SELECT COUNT(DISTINCT p.polrelid)::text AS cnt FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND p.polname LIKE 'pol_rls_%'`,
-            [coreSchema]
+function assertNoFullTableScan(
+    checkId: string,
+    isPG: boolean,
+    planSummary: string,
+    planScanOps: ReadonlyArray<{ PhysicalOp: string; TableName: string }>,
+    protectedTables: readonly string[]
+): void {
+    const lowerTargets = new Set(protectedTables.map(t => t.toLowerCase()));
+    for (const op of planScanOps) {
+        if (!lowerTargets.has(op.TableName.toLowerCase())) continue;
+        const isFullScan = isPG
+            ? op.PhysicalOp === 'Seq Scan'
+            : /^(?:Table Scan|Clustered Index Scan)$/i.test(op.PhysicalOp);
+        Assert(
+            !isFullScan,
+            `${checkId}: full-table scan regression detected (${op.PhysicalOp} on ${op.TableName}; plan=${planSummary})`
         );
-        return Number(r.rows[0]?.cnt ?? 0) >= SENSITIVE_RLS_ENTITY_NAMES.size;
-    }
-    return false;
-}
-
-async function reconcileSensitivePoliciesForPerf(
-    adminProvider: GenericDatabaseProvider,
-    action: 'apply' | 'drop',
-    savedViewBodies: Map<string, string>
-): Promise<void> {
-    const isPG = isPostgreSQL(adminProvider);
-    const driver: IRowLevelSecurityEnforcementDriver = isPG
-        ? new PostgreSQLRLSEnforcementDriver()
-        : new SQLServerRLSEnforcementDriver();
-    const entities = adminProvider.Entities ?? [];
-    const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
-    for (const f of adminProvider.RowLevelSecurityFilters ?? []) {
-        filtersById.set(NormalizeUUID(f.ID), f);
-    }
-    const catalog = BuildRLSFilterCatalogFromMetadata(entities);
-
-    const execDDL = async (ddl: string): Promise<void> => {
-        if (!ddl.trim()) return;
-        if (isPG) {
-            await adminProvider.DatabaseConnection.query(ddl);
-        } else {
-            for (const batch of splitTSQLBatches(ddl)) {
-                await adminProvider.ExecuteSQL(
-                    batch,
-                    undefined,
-                    MarkInternalRLSSessionStampSkip({ description: 'IT219 RLS DDL', ignoreLogging: true }, 'ddl-or-non-tx'),
-                    undefined
-                );
-            }
-        }
-    };
-
-    const readSSViewBody = async (schema: string, viewName: string): Promise<string | undefined> => {
-        if (isPG) return undefined;
-        const rows = (await adminProvider.ExecuteSQL(
-            `SELECT m.definition AS def FROM sys.views v JOIN sys.schemas s ON s.schema_id = v.schema_id JOIN sys.sql_modules m ON m.object_id = v.object_id WHERE s.name = N'${schema.replace(/'/g, "''")}' AND v.name = N'${viewName.replace(/'/g, "''")}'`,
-            undefined,
-            MarkInternalRLSSessionStampSkip({ description: 'IT219 read view def', ignoreLogging: true }, 'clear-only'),
-            undefined
-        )) as Array<{ def?: string }> | undefined;
-        const rawDef = rows?.[0]?.def;
-        if (!rawDef) return undefined;
-        const m = /CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+[\s\S]*?\bAS\b\s*([\s\S]*)$/i.exec(rawDef);
-        return m?.[1]?.trim().replace(/;\s*$/, '');
-    };
-
-    for (const entity of entities) {
-        if (!SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name)) continue;
-        const viewKey = `${entity.SchemaName}.${entity.BaseView}`;
-        if (action === 'apply') {
-            let baseViewSelectSQL: string | undefined;
-            if (!isPG) {
-                baseViewSelectSQL =
-                    (await readSSViewBody(entity.SchemaName, `${entity.BaseView}_Unfiltered`)) ??
-                    (await readSSViewBody(entity.SchemaName, entity.BaseView));
-                if (baseViewSelectSQL) {
-                    savedViewBodies.set(viewKey, baseViewSelectSQL);
-                }
-            }
-            const plan = GenerateEntityRLSEnforcementPlan(
-                driver,
-                entity,
-                entity.Permissions ?? [],
-                filtersById,
-                catalog,
-                { Mode: 'sensitive', AllowBootstrapEntities: false },
-                { BypassRoleName: 'mj_rls_bypass', ...(baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : {}) },
-                entities
-            );
-            if (plan.Enabled && plan.EnforcementDDL.trim()) {
-                await execDDL(plan.EnforcementDDL);
-            }
-        } else if (driver.GenerateDropEnforcement) {
-            const origBody = savedViewBodies.get(viewKey);
-            const dropDDL = driver.GenerateDropEnforcement(
-                entity,
-                { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },
-                origBody ? { BaseViewSelectSQL: origBody } : undefined
-            );
-            await execDDL(dropDDL);
-        }
     }
 }
 
@@ -248,9 +171,7 @@ async function createPerfFixture(ctx: IntegrationCheckContext): Promise<PerfFixt
     const detPrefix = `${prefixHex.slice(0, 3)}4`;
     const prPrefix = `${prefixHex.slice(0, 3)}5`;
 
-    const savedViewBodies = new Map<string, string>();
-    const policiesExistedBefore = await hasLiveSensitivePolicies(adminProvider);
-    let policiesAppliedBySetup = false;
+    let reconcileSession: ProductionRLSReconcileSession | null = null;
 
     let svcSQLPool: sql.ConnectionPool | undefined;
     let svcPGProvider: PostgreSQLDataProvider | undefined;
@@ -314,8 +235,7 @@ async function createPerfFixture(ctx: IntegrationCheckContext): Promise<PerfFixt
                 `ANALYZE "${coreSchema}"."Conversation", "${coreSchema}"."ConversationDetail", "${coreSchema}"."AIPromptRun", "${coreSchema}"."UserRole", "${coreSchema}"."ResourcePermission"`
             );
 
-            await reconcileSensitivePoliciesForPerf(adminProvider, 'apply', savedViewBodies);
-            policiesAppliedBySetup = true;
+            reconcileSession = await SetupProductionSensitiveRLSForTest(adminProvider, sysUser, { SuiteTag: 'IT219' });
 
             await pool.query(
                 `CREATE ROLE "${svcName}" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${password.replace(/'/g, "''")}'`
@@ -425,12 +345,13 @@ async function createPerfFixture(ctx: IntegrationCheckContext): Promise<PerfFixt
                 EXEC sys.sp_set_session_context @key = N'mj.is_system', @value = NULL;
             `);
 
-            await reconcileSensitivePoliciesForPerf(adminProvider, 'apply', savedViewBodies);
-            policiesAppliedBySetup = true;
+            reconcileSession = await SetupProductionSensitiveRLSForTest(adminProvider, sysUser, { SuiteTag: 'IT219' });
 
             await adminPool.request().query(`CREATE LOGIN [${svcName}] WITH PASSWORD = N'${password.replace(/'/g, "''")}', CHECK_POLICY = OFF`);
             await adminPool.request().query(`CREATE USER [${svcName}] FOR LOGIN [${svcName}]`);
             await adminPool.request().query(`GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[${coreSchema}] TO [${svcName}]`);
+            await adminPool.request().query(`GRANT SHOWPLAN TO [${svcName}]`);
+            await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_trigger_exec') GRANT SHOWPLAN TO [mj_rls_trigger_exec]`);
 
             const poolWithCfg = adminPool as sql.ConnectionPool & { config: sql.config };
             svcSQLPool = await new sql.ConnectionPool({
@@ -443,48 +364,78 @@ async function createPerfFixture(ctx: IntegrationCheckContext): Promise<PerfFixt
     } catch (err) {
         if (svcSQLPool) await svcSQLPool.close().catch(() => undefined);
         if (svcPGProvider) await svcPGProvider.Dispose().catch(() => undefined);
-        if (policiesAppliedBySetup && !policiesExistedBefore) {
-            await reconcileSensitivePoliciesForPerf(adminProvider, 'drop', savedViewBodies).catch(() => undefined);
+        if (reconcileSession) {
+            await reconcileSession.Restore().catch(() => undefined);
         }
         throw err;
     }
 
     const dispose = async (): Promise<void> => {
-        if (svcSQLPool) await svcSQLPool.close().catch(() => undefined);
-        if (svcPGProvider) await svcPGProvider.Dispose().catch(() => undefined);
-        if (policiesAppliedBySetup && !policiesExistedBefore) {
-            await reconcileSensitivePoliciesForPerf(adminProvider, 'drop', savedViewBodies).catch(() => undefined);
+        const steps: Array<{ readonly Label: string; readonly Run: () => Promise<void> }> = [];
+        if (svcSQLPool) {
+            const p = svcSQLPool;
+            steps.push({ Label: 'close svcSQLPool', Run: async () => { await p.close(); } });
+        }
+        if (svcPGProvider) {
+            const p = svcPGProvider;
+            steps.push({ Label: 'dispose svcPGProvider', Run: async () => { await p.Dispose(); } });
+        }
+        if (reconcileSession) {
+            const session = reconcileSession;
+            steps.push({ Label: 'restore RLS policies', Run: async () => { await session.Restore(); } });
         }
         if (isPG) {
             const pool = adminProvider.DatabaseConnection;
-            await pool.query(`DELETE FROM "${coreSchema}"."AIPromptRun" WHERE "RunName" = $1`, [benchTag]).catch(() => undefined);
-            await pool.query(`DELETE FROM "${coreSchema}"."ConversationDetail" WHERE "Message" = $1`, [benchTag]).catch(() => undefined);
-            await pool.query(`DELETE FROM "${coreSchema}"."Conversation" WHERE "Description" = $1`, [benchTag]).catch(() => undefined);
-            await pool.query(`DELETE FROM "${coreSchema}"."UserRole" WHERE "UserID" IN (SELECT "ID" FROM "${coreSchema}"."User" WHERE "LastName" = $1)`, [benchTag]).catch(() => undefined);
-            await pool.query(`DELETE FROM "${coreSchema}"."User" WHERE "LastName" = $1`, [benchTag]).catch(() => undefined);
-            await pool.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${coreSchema}" FROM "${svcName}"`).catch(() => undefined);
-            await pool.query(`REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA "${coreSchema}" FROM "${svcName}"`).catch(() => undefined);
-            await pool.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA "${coreSchema}" FROM "${svcName}"`).catch(() => undefined);
-            await pool.query(`REVOKE USAGE ON SCHEMA "${coreSchema}" FROM "${svcName}"`).catch(() => undefined);
-            await pool.query(`DROP ROLE IF EXISTS "${svcName}"`).catch(() => undefined);
+            steps.push({
+                Label: 'delete PG bench seed rows',
+                Run: async () => {
+                    await pool.query(`DELETE FROM "${coreSchema}"."AIPromptRun" WHERE "RunName" = $1`, [benchTag]);
+                    await pool.query(`DELETE FROM "${coreSchema}"."ConversationDetail" WHERE "Message" = $1`, [benchTag]);
+                    await pool.query(`DELETE FROM "${coreSchema}"."Conversation" WHERE "Description" = $1`, [benchTag]);
+                    await pool.query(`DELETE FROM "${coreSchema}"."UserRole" WHERE "UserID" IN (SELECT "ID" FROM "${coreSchema}"."User" WHERE "LastName" = $1)`, [benchTag]);
+                    await pool.query(`DELETE FROM "${coreSchema}"."User" WHERE "LastName" = $1`, [benchTag]);
+                },
+            });
+            steps.push({
+                Label: 'drop PG service role',
+                Run: async () => {
+                    await pool.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${coreSchema}" FROM "${svcName}"`);
+                    await pool.query(`REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA "${coreSchema}" FROM "${svcName}"`);
+                    await pool.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA "${coreSchema}" FROM "${svcName}"`);
+                    await pool.query(`REVOKE USAGE ON SCHEMA "${coreSchema}" FROM "${svcName}"`);
+                    await pool.query(`DROP ROLE IF EXISTS "${svcName}"`);
+                },
+            });
         } else if (isSQLServer(adminProvider)) {
             const adminPool = adminProvider.ConfigData.ConnectionPool;
-            await adminPool.request().query(`
-                EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = N'${sysUser.ID}';
-                EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = N'${SYSTEM_ROLE_ID.toLowerCase()}';
-                EXEC sys.sp_set_session_context @key = N'mj.is_system', @value = N'1';
-                DELETE FROM [${coreSchema}].[AIPromptRun] WHERE [RunName] = N'${benchTag}';
-                DELETE FROM [${coreSchema}].[ConversationDetail] WHERE [Message] = N'${benchTag}';
-                DELETE FROM [${coreSchema}].[Conversation] WHERE [Description] = N'${benchTag}';
-                DELETE FROM [${coreSchema}].[UserRole] WHERE [UserID] IN (SELECT [ID] FROM [${coreSchema}].[User] WHERE [LastName] = N'${benchTag}');
-                DELETE FROM [${coreSchema}].[User] WHERE [LastName] = N'${benchTag}';
-                EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
-                EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
-                EXEC sys.sp_set_session_context @key = N'mj.is_system', @value = NULL;
-            `).catch(() => undefined);
-            await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${svcName}') DROP USER [${svcName}]`).catch(() => undefined);
-            await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${svcName}') DROP LOGIN [${svcName}]`).catch(() => undefined);
+            steps.push({
+                Label: 'delete SQL Server bench seed rows',
+                Run: async () => {
+                    await adminPool.request().query(`
+                        EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = N'${sysUser.ID}';
+                        EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = N'${SYSTEM_ROLE_ID.toLowerCase()}';
+                        EXEC sys.sp_set_session_context @key = N'mj.is_system', @value = N'1';
+                        DELETE FROM [${coreSchema}].[AIPromptRun] WHERE [RunName] = N'${benchTag}';
+                        DELETE FROM [${coreSchema}].[ConversationDetail] WHERE [Message] = N'${benchTag}';
+                        DELETE FROM [${coreSchema}].[Conversation] WHERE [Description] = N'${benchTag}';
+                        DELETE FROM [${coreSchema}].[UserRole] WHERE [UserID] IN (SELECT [ID] FROM [${coreSchema}].[User] WHERE [LastName] = N'${benchTag}');
+                        DELETE FROM [${coreSchema}].[User] WHERE [LastName] = N'${benchTag}';
+                        EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+                        EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+                        EXEC sys.sp_set_session_context @key = N'mj.is_system', @value = NULL;
+                    `);
+                },
+            });
+            steps.push({
+                Label: 'drop SQL Server service user/login',
+                Run: async () => {
+                    await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_trigger_exec') REVOKE SHOWPLAN FROM [mj_rls_trigger_exec]`);
+                    await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${svcName}') DROP USER [${svcName}]`);
+                    await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${svcName}') DROP LOGIN [${svcName}]`);
+                },
+            });
         }
+        await RunTeardownStepsOrThrow('IT219', steps);
     };
 
     return {
@@ -523,6 +474,7 @@ interface MeasuredRunResult {
     readonly MedianMs: number;
     readonly TotalIOBlocks: number;
     readonly PlanSummary: string;
+    readonly PlanScanOps: ReadonlyArray<{ readonly PhysicalOp: string; readonly TableName: string }>;
 }
 
 function sumPGPlanBuffers(node: Record<string, unknown>): number {
@@ -589,15 +541,16 @@ async function measureStampedOp(
             const totalBuffers = sumPGPlanBuffers(rootPlan);
             const nodes: Array<{ NodeType: string; RelationName?: string }> = [];
             collectPGPlanNodes(rootPlan, nodes);
-            const summary = nodes
-                .filter(n => n.RelationName)
-                .map(n => `${n.NodeType}(${n.RelationName})`)
-                .join(', ');
+            const scanOps = nodes
+                .filter(n => Boolean(n.RelationName))
+                .map(n => ({ PhysicalOp: n.NodeType, TableName: n.RelationName! }));
+            const summary = scanOps.map(n => `${n.PhysicalOp}(${n.TableName})`).join(', ');
             return {
                 RowCount: rowCount,
                 MedianMs: computeMedian(times),
                 TotalIOBlocks: totalBuffers,
                 PlanSummary: summary,
+                PlanScanOps: scanOps,
             };
         } finally {
             client.release();
@@ -605,7 +558,15 @@ async function measureStampedOp(
     }
 
     const parts = BuildSQLServerSessionStampPrefix(stamp);
-    const runSSOnce = async (captureIO: boolean): Promise<{ ms: number; rowCount: number; logicalReads: number; ioLines: string[] }> => {
+    const runSSOnce = async (
+        captureIOAndPlan: boolean
+    ): Promise<{
+        ms: number;
+        rowCount: number;
+        logicalReads: number;
+        ioLines: string[];
+        scanOps: Array<{ PhysicalOp: string; TableName: string }>;
+    }> => {
         const req = f.SvcSQLPool!.request();
         for (const p of parts.Parameters) {
             req.input(p.Name, sql.NVarChar(4000), p.Value);
@@ -613,7 +574,7 @@ async function measureStampedOp(
         bindSS?.(req);
         let logicalReads = 0;
         const ioLines: string[] = [];
-        if (captureIO) {
+        if (captureIOAndPlan) {
             req.on('info', (info: { message?: string }) => {
                 const msg = info?.message ?? '';
                 const m = /Table '([^']+)'.*?logical reads (\d+)/i.exec(msg);
@@ -623,13 +584,31 @@ async function measureStampedOp(
                 }
             });
         }
-        const ioPrefix = captureIO ? 'SET STATISTICS IO ON;\n' : '';
-        const ioSuffix = captureIO ? '\nSET STATISTICS IO OFF;' : '';
+        const ioPrefix = captureIOAndPlan ? 'SET STATISTICS IO ON;\nSET STATISTICS XML ON;\n' : '';
+        const ioSuffix = captureIOAndPlan ? '\nSET STATISTICS XML OFF;\nSET STATISTICS IO OFF;' : '';
         const body = `${parts.PrefixSQL}\n${ioPrefix}${ssSQL}${ioSuffix}`;
         const fullSQL = isWrite ? `BEGIN TRAN;\n${body}\nROLLBACK TRAN;` : body;
         const t0 = performance.now();
         const res = await req.query(fullSQL);
-        return { ms: performance.now() - t0, rowCount: res.recordset?.length ?? 0, logicalReads, ioLines };
+        const xmlDocs: string[] = [];
+        if (captureIOAndPlan && Array.isArray(res.recordsets)) {
+            for (const rs of res.recordsets as unknown as ReadonlyArray<ReadonlyArray<Record<string, unknown>>>) {
+                for (const row of rs) {
+                    for (const val of Object.values(row)) {
+                        if (typeof val === 'string' && val.includes('<ShowPlanXML')) {
+                            xmlDocs.push(val);
+                        }
+                    }
+                }
+            }
+        }
+        return {
+            ms: performance.now() - t0,
+            rowCount: res.recordset?.length ?? 0,
+            logicalReads,
+            ioLines,
+            scanOps: extractSQLServerScanOpsFromXml(xmlDocs),
+        };
     };
 
     await runSSOnce(false); // warmup
@@ -641,11 +620,13 @@ async function measureStampedOp(
         rowCount = r.rowCount;
     }
     const ioRun = await runSSOnce(true);
+    const opSummary = ioRun.scanOps.map(o => `${o.PhysicalOp}(${o.TableName})`).join(', ');
     return {
         RowCount: rowCount,
         MedianMs: computeMedian(times),
         TotalIOBlocks: ioRun.logicalReads,
-        PlanSummary: ioRun.ioLines.join(', '),
+        PlanSummary: `${ioRun.ioLines.join(', ')}${opSummary ? ` | ops=[${opSummary}]` : ''}`,
+        PlanScanOps: ioRun.scanOps,
     };
 }
 
@@ -667,12 +648,7 @@ export async function CheckRP1OpenConversationPlanAndIO(ctx: IntegrationCheckCon
             m.TotalIOBlocks <= ioLimit,
             `RP1: openConversation I/O regression (${m.TotalIOBlocks} > ${ioLimit}; plan/IO=${m.PlanSummary})`
         );
-        if (f.IsPG) {
-            Assert(
-                !m.PlanSummary.includes('Seq Scan(ConversationDetail)'),
-                `RP1: PG openConversation fell back to Seq Scan on ConversationDetail (${m.PlanSummary})`
-            );
-        }
+        assertNoFullTableScan('RP1', f.IsPG, m.PlanSummary, m.PlanScanOps, ['ConversationDetail', 'Conversation']);
         Assert(
             m.MedianMs <= MAX_MEDIAN_WALL_MS,
             `RP1: openConversation median latency regression (${m.MedianMs.toFixed(2)}ms > ${MAX_MEDIAN_WALL_MS}ms)`
@@ -700,6 +676,7 @@ export async function CheckRP2InsertConversationDetailPlanAndIO(ctx: Integration
             m.TotalIOBlocks <= ioLimit,
             `RP2: insertDetail I/O regression (${m.TotalIOBlocks} > ${ioLimit}; plan/IO=${m.PlanSummary})`
         );
+        assertNoFullTableScan('RP2', f.IsPG, m.PlanSummary, m.PlanScanOps, ['ConversationDetail', 'Conversation']);
         Assert(
             m.MedianMs <= MAX_MEDIAN_WALL_MS,
             `RP2: insertDetail median latency regression (${m.MedianMs.toFixed(2)}ms > ${MAX_MEDIAN_WALL_MS}ms)`
@@ -725,6 +702,7 @@ export async function CheckRP3ListOwnConversationsPlanAndIO(ctx: IntegrationChec
             m.TotalIOBlocks <= ioLimit,
             `RP3: listOwnFirstPage I/O regression (${m.TotalIOBlocks} > ${ioLimit}; plan/IO=${m.PlanSummary})`
         );
+        assertNoFullTableScan('RP3', f.IsPG, m.PlanSummary, m.PlanScanOps, ['Conversation']);
         Assert(
             m.MedianMs <= MAX_MEDIAN_WALL_MS,
             `RP3: listOwnFirstPage median latency regression (${m.MedianMs.toFixed(2)}ms > ${MAX_MEDIAN_WALL_MS}ms)`
@@ -750,6 +728,7 @@ export async function CheckRP4CrossUserNegativeAndPromptRunIO(ctx: IntegrationCh
             cross.TotalIOBlocks <= crossLimit,
             `RP4: cross-user negative read I/O regression (${cross.TotalIOBlocks} > ${crossLimit}; plan/IO=${cross.PlanSummary})`
         );
+        assertNoFullTableScan('RP4-cross', f.IsPG, cross.PlanSummary, cross.PlanScanOps, ['ConversationDetail', 'Conversation']);
         Assert(
             cross.MedianMs <= MAX_MEDIAN_WALL_MS,
             `RP4: cross-user negative read latency regression (${cross.MedianMs.toFixed(2)}ms > ${MAX_MEDIAN_WALL_MS}ms)`
@@ -774,6 +753,7 @@ export async function CheckRP4CrossUserNegativeAndPromptRunIO(ctx: IntegrationCh
             insPr.TotalIOBlocks <= prLimit,
             `RP4: insertPromptRun I/O regression (${insPr.TotalIOBlocks} > ${prLimit}; plan/IO=${insPr.PlanSummary})`
         );
+        assertNoFullTableScan('RP4-insertPromptRun', f.IsPG, insPr.PlanSummary, insPr.PlanScanOps, ['AIPromptRun']);
         Assert(
             insPr.MedianMs <= MAX_MEDIAN_WALL_MS,
             `RP4: insertPromptRun latency regression (${insPr.MedianMs.toFixed(2)}ms > ${MAX_MEDIAN_WALL_MS}ms)`

@@ -65,6 +65,57 @@ function matched(...nodes: GraphNodeView[]): ConceptResolution {
     return { Status: 'Matched', Matches: nodes.map((n) => match(n)), Candidates: [] };
 }
 
+class MinimalCanonMetadataProvider extends ProviderBase {
+    private readonly entitiesList: EntityInfo[];
+
+    constructor(entities: EntityInfo[]) {
+        super();
+        this.entitiesList = entities;
+    }
+
+    public override get Entities(): EntityInfo[] {
+        return this.entitiesList;
+    }
+
+    public override EntityByName(entityName: string): EntityInfo | undefined {
+        const lower = entityName.trim().toLowerCase();
+        return this.entitiesList.find((e) => e.Name.toLowerCase() === lower);
+    }
+
+    public override EntityByID(entityID: string): EntityInfo | undefined {
+        const lower = entityID.trim().toLowerCase();
+        return this.entitiesList.find((e) => e.ID.toLowerCase() === lower);
+    }
+
+    public override async GetEntityObject<T extends BaseEntity>(): Promise<T> {
+        throw new Error('MinimalCanonMetadataProvider: GetEntityObject not used');
+    }
+
+    public get ProviderType(): ProviderType { return 'Database'; }
+    public get DatabaseConnection(): null { return null; }
+    public get InstanceConnectionString(): string { return ''; }
+    public get LocalStorageProvider(): ILocalStorageProvider { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected get AllowRefresh(): boolean { return false; }
+    protected get Metadata(): IMetadataProvider { return this; }
+    protected InternalGetEntityRecordName(): Promise<string> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordFavoriteStatus(): Promise<boolean> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public SetRecordFavoriteStatus(): Promise<void> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunView<T>(): Promise<RunViewResult<T>> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunQuery(): Promise<RunQueryResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunQueries(): Promise<RunQueryResult[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected GetCurrentUser(): Promise<UserInfo> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordDependencies(): Promise<RecordDependency[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public MergeRecords(): Promise<RecordMergeResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetDatasetByName(): Promise<DatasetResultType> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public CreateTransactionGroup(): Promise<TransactionGroupBase> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+}
+
 class TestableGetGraphContextAction extends GetGraphContextAction {
     public async RunForTest(params: RunActionParams): Promise<GetGraphContextActionResult> {
         return this.InternalRunAction(params);
@@ -827,11 +878,17 @@ describe('GetGraphContextAction', () => {
                 expect(resolveSpy).toHaveBeenCalledTimes(1);
                 expect(optedOut.BudgetStats).toBeUndefined();
 
-                // 3. Host flag ON with Use permission returns BudgetStats on result and output params
+                // 3. Host flag ON with Use permission returns BudgetStats on result and output params (Finding 576: proper IMetadataProvider mock)
                 canUseSpy.mockResolvedValue(true);
+                const canonMetadataProvider = new MinimalCanonMetadataProvider([
+                    new EntityInfo({ ID: 'e-graphs', Name: 'MJ: Graphs' }),
+                    new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
+                ]);
+                vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(canonMetadataProvider);
                 const params: ActionParam[] = [{ Name: 'Question', Value: 'Open AR', Type: 'Input' }];
                 const res = await new TestableGetGraphContextAction().RunForTest({
                     ContextUser: caller,
+                    Provider: canonMetadataProvider,
                     Params: params,
                 } as unknown as RunActionParams);
                 expect(res.Success).toBe(true);

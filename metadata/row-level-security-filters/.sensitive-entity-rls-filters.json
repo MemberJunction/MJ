@@ -108,15 +108,15 @@
     "fields": {
       "Name": "UI: Own Conversation Details",
       "Description": "Restricts update/delete of ConversationDetail records to the message author or owning conversation user.",
-      "FilterText": "([UserID] = '{{UserID}}' OR EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE [c].[ID] = [ConversationID] AND ([c].[UserID] = '{{UserID}}')))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND (c.\\\"UserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "(([UserID] = '{{UserID}}' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE [c].[ID] = [ConversationID] AND (((([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND [c].[UserID] = '{{UserID}}') OR (([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND ([c].[TypeID] IS NULL OR [c].[TypeID] <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND [c].[ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND [rp].[Status] = N'Approved' AND [rp].[PermissionLevel] IN (N'Edit', N'Owner') AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))))) OR (([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND [c].[TypeID] = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND [c].[ID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = '{{UserID}}')) OR ([c].[AnchorType] IS NOT NULL AND [c].[LinkedEntityID] IS NOT NULL AND [c].[LinkedRecordID] IS NOT NULL AND [c].[LinkedEntityID] IN (SELECT [ep].[EntityID] FROM [__mj].[EntityPermission] [ep] INNER JOIN [__mj].[UserRole] [ur] ON [ur].[RoleID] = [ep].[RoleID] WHERE [ur].[UserID] = '{{UserID}}' AND [ep].[CanRead] = 1 AND ([ep].[Type] IS NULL OR [ep].[Type] <> N'Deny')) AND [c].[LinkedEntityID] NOT IN (SELECT [epd].[EntityID] FROM [__mj].[EntityPermission] [epd] INNER JOIN [__mj].[UserRole] [urd] ON [urd].[RoleID] = [epd].[RoleID] WHERE [urd].[UserID] = '{{UserID}}' AND [epd].[CanRead] = 1 AND [epd].[Type] = N'Deny')))))) OR EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE [c].[ID] = [ConversationID] AND ([c].[UserID] = '{{UserID}}')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"UserID\\\" = '{{UserID}}' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND rp.\\\"PermissionLevel\\\" IN ('Edit', 'Owner') AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))))) OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND (c.\\\"UserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "D3CD173C-F112-4044-B6A6-BB5BF2235030"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:58.860Z",
-      "checksum": "0947ce5367b22f73fb38a4b8386b1b7b0a904cbaf27ae1518f0251a2c78b18c2"
+      "lastModified": "2026-12-04T17:14:00.549Z",
+      "checksum": "b121770af123a751e6f2b7cd9cf212231a6693b9c91fe6d9238273f84e59004d"
     }
   },
   {
@@ -342,6 +342,21 @@
     "sync": {
       "lastModified": "2026-12-03T23:21:59.950Z",
       "checksum": "afcb5ffa5c4f5941fed560f2be5a5c4fc78ea9457ca30de91d79e474ee06c436"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: User Connected Accounts - Owner Rows",
+      "Description": "Restricts UserConnectedAccount rows strictly to the owning user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T21:12:11.790Z",
+      "checksum": "d598e4c25ca78d7539183a6864d06b81e0f09c73b5c384f09cc86a8a21311fe1"
     }
   }
 ]

@@ -1422,7 +1422,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Secondary Scopes
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON specification matching ScopedPromptPart/AIAgentNote SecondaryScopes isolation filters.`),
-    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
+    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Ratify Provisional Item'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
         * * Field Name: ProposalType
         * * Display Name: Proposal Type
         * * SQL Data Type: nvarchar(40)
@@ -1438,12 +1438,13 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Promote To Canon
     *   * Promote Workflow
     *   * Prompt Revision
+    *   * Ratify Provisional Item
     *   * Resolve Graph Contradiction
     *   * Revise Concept
     *   * Supersede Notes
     *   * Update Concept Profile
         * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).`),
-    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
+    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Provisional Expiry'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
         * * Field Name: SamplerStrategy
         * * Display Name: Sampler Strategy
         * * SQL Data Type: nvarchar(40)
@@ -1459,6 +1460,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Graph Bridge Walk
     *   * Graph Overlay Conflict
     *   * Harness Refiner Probe
+    *   * Provisional Expiry
     *   * Resolution By Meaning
     *   * Source Retraction
     *   * Successful Trajectory
@@ -1785,6 +1787,28 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AIReviewAttemptCount: z.number().describe(`
+        * * Field Name: AIReviewAttemptCount
+        * * Display Name: AI Review Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of AI review batch execution attempts recorded for this proposal (resettable by an Owner or Approve steward).`),
+    AIReviewState: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Pending'), z.literal('Retrying')]).nullable().describe(`
+        * * Field Name: AIReviewState
+        * * Display Name: AI Review State
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Pending
+    *   * Retrying
+        * * Description: Batch AI review execution state (Pending, Retrying, Completed, Failed) tracked independently of ReviewBrief.`),
+    AIReviewLastError: z.string().nullable().describe(`
+        * * Field Name: AIReviewLastError
+        * * Display Name: AI Review Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last failure message recorded when AI review batch execution did not complete.`),
     LearningCycle: z.string().nullable().describe(`
         * * Field Name: LearningCycle
         * * Display Name: Learning Cycle Name
@@ -2687,6 +2711,70 @@ export const MJAIAgentPromptSchema = z.object({
 });
 
 export type MJAIAgentPromptEntityType = z.infer<typeof MJAIAgentPromptSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Proposal Blind Reviews
+ */
+export const MJAIAgentProposalBlindReviewSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key of the server-only blind-sample AI review record.`),
+    ProposalID: z.string().describe(`
+        * * Field Name: ProposalID
+        * * Display Name: Proposal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
+        * * Description: Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.`),
+    AIReviewerDecision: z.union([z.literal('Approve'), z.literal('Needs Revision'), z.literal('Reject')]).describe(`
+        * * Field Name: AIReviewerDecision
+        * * Display Name: AI Reviewer Decision
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * Needs Revision
+    *   * Reject
+        * * Description: Withheld AI reviewer decision (Approve, Reject, Needs Revision) copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerRationale: z.string().nullable().describe(`
+        * * Field Name: AIReviewerRationale
+        * * Display Name: AI Reviewer Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Withheld AI reviewer rationale copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerConfidence: z.number().nullable().describe(`
+        * * Field Name: AIReviewerConfidence
+        * * Display Name: AI Reviewer Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.`),
+    RecommendationJSON: z.string().describe(`
+        * * Field Name: RecommendationJSON
+        * * Display Name: Recommendation JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized CanonReviewBriefRecommendation JSON spliced back into AIAgentLearningCycleProposal.ReviewBrief upon settlement.`),
+    RevealedAt: z.date().nullable().describe(`
+        * * Field Name: RevealedAt
+        * * Display Name: Revealed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this blind review was revealed and copied onto AIAgentLearningCycleProposal inside the settlement transaction.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Proposal: z.string().nullable().describe(`
+        * * Field Name: Proposal
+        * * Display Name: Proposal
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentProposalBlindReviewEntityType = z.infer<typeof MJAIAgentProposalBlindReviewSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agent Relationships
@@ -35805,6 +35893,117 @@ export const MJMeetingParticipantSchema = z.object({
 export type MJMeetingParticipantEntityType = z.infer<typeof MJMeetingParticipantSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Providers
+ */
+export const MJMeetingProviderSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Unique stable code identifying the meeting provider (for example Zoom, Teams, GoogleMeet).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the meeting platform.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of the meeting provider, prerequisites, and supported capabilities.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed in UI surfaces for this meeting provider.`),
+    ConnectedAccountProvider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).nullable().describe(`
+        * * Field Name: ConnectedAccountProvider
+        * * Display Name: Connected Account Provider
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+        * * Description: Provider key in UserConnectedAccount used to resolve a caller's per-user OAuth connection (for example Microsoft 365 for Teams, Google for Google Meet, Zoom for Zoom).`),
+    UserCredentialTypeID: z.string().nullable().describe(`
+        * * Field Name: UserCredentialTypeID
+        * * Display Name: User Credential Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credential Types (vwCredentialTypes.ID)
+        * * Description: CredentialType defining the per-user OAuth sign-in schema for this meeting provider.`),
+    OrgCredentialTypeID: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialTypeID
+        * * Display Name: Org Credential Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credential Types (vwCredentialTypes.ID)
+        * * Description: CredentialType defining the administrator-configured organization-wide credential schema (Zoom Server-to-Server OAuth, Microsoft Graph application permissions, Google Workspace domain-wide delegation).`),
+    OrgCredentialID: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialID
+        * * Display Name: Org Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying the organization-wide credential when configured by an administrator.`),
+    ConfigSchema: z.string().nullable().describe(`
+        * * Field Name: ConfigSchema
+        * * Display Name: Config Schema
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON Schema describing non-secret provider configuration options.`),
+    DefaultConfiguration: z.string().nullable().describe(`
+        * * Field Name: DefaultConfiguration
+        * * Display Name: Default Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Default JSON configuration for this meeting provider.`),
+    TranscriptDriverClass: z.string().nullable().describe(`
+        * * Field Name: TranscriptDriverClass
+        * * Display Name: Transcript Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseTranscriptSource for retrieving transcripts from this meeting platform.`),
+    SupportsTranscriptReadyNotification: z.boolean().describe(`
+        * * Field Name: SupportsTranscriptReadyNotification
+        * * Display Name: Supports Transcript Ready Notification
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this platform supports push notifications when a meeting transcript becomes ready.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this meeting provider is active and available for use.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    UserCredentialType: z.string().nullable().describe(`
+        * * Field Name: UserCredentialType
+        * * Display Name: User Credential Type
+        * * SQL Data Type: nvarchar(100)`),
+    OrgCredentialType: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialType
+        * * Display Name: Org Credential Type
+        * * SQL Data Type: nvarchar(100)`),
+    OrgCredential: z.string().nullable().describe(`
+        * * Field Name: OrgCredential
+        * * Display Name: Org Credential
+        * * SQL Data Type: nvarchar(200)`),
+});
+
+export type MJMeetingProviderEntityType = z.infer<typeof MJMeetingProviderSchema>;
+
+/**
  * zod schema definition for the entity MJ: Meetings
  */
 export const MJMeetingSchema = z.object({
@@ -47226,6 +47425,17 @@ export const MJTranscriptSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MeetingProviderID: z.string().nullable().describe(`
+        * * Field Name: MeetingProviderID
+        * * Display Name: Meeting Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+        * * Description: Optional MeetingProvider that produced this transcript (NULL for local notetaker captures and attached files).`),
+    ExternalTranscriptKey: z.string().nullable().describe(`
+        * * Field Name: ExternalTranscriptKey
+        * * Display Name: External Transcript Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Server-set provider-unique key identifying the external transcript (unique with MeetingProviderID when both are set for idempotent retrieval).`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
@@ -47234,6 +47444,10 @@ export const MJTranscriptSchema = z.object({
         * * Field Name: HostEntity
         * * Display Name: Host Entity
         * * SQL Data Type: nvarchar(255)`),
+    MeetingProvider: z.string().nullable().describe(`
+        * * Field Name: MeetingProvider
+        * * Display Name: Meeting Provider
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJTranscriptEntityType = z.infer<typeof MJTranscriptSchema>;
@@ -47337,6 +47551,165 @@ export const MJUserApplicationSchema = z.object({
 });
 
 export type MJUserApplicationEntityType = z.infer<typeof MJUserApplicationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Connected Account Tokens
+ */
+export const MJUserConnectedAccountTokenSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserConnectedAccountID: z.string().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: 1:1 parent UserConnectedAccount record (ON DELETE CASCADE).`),
+    EncryptedTokenJSON: z.string().describe(`
+        * * Field Name: EncryptedTokenJSON
+        * * Display Name: Encrypted Token JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Encrypted JSON payload holding OAuth access/refresh tokens via MJ Base Encryption Key. Never exposed to API clients or any non-System role.`),
+    TokenType: z.string().describe(`
+        * * Field Name: TokenType
+        * * Display Name: Token Type
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: Bearer
+        * * Description: OAuth token type (for example Bearer).`),
+    RefreshCount: z.number().describe(`
+        * * Field Name: RefreshCount
+        * * Display Name: Refresh Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total number of times the token has been refreshed.`),
+    LastRefreshedAt: z.date().nullable().describe(`
+        * * Field Name: LastRefreshedAt
+        * * Display Name: Last Refreshed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the token payload was last refreshed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJUserConnectedAccountTokenEntityType = z.infer<typeof MJUserConnectedAccountTokenSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Connected Accounts
+ */
+export const MJUserConnectedAccountSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MemberJunction user who owns this connected account.`),
+    Provider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).describe(`
+        * * Field Name: Provider
+        * * Display Name: Provider
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+        * * Description: External identity and collaboration provider (Microsoft 365, Google, Slack, or Zoom).`),
+    ExternalAccountID: z.string().nullable().describe(`
+        * * Field Name: ExternalAccountID
+        * * Display Name: External Account ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Provider-assigned account or subject identifier.`),
+    ExternalEmail: z.string().nullable().describe(`
+        * * Field Name: ExternalEmail
+        * * Display Name: External Email
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Email address associated with the connected external account.`),
+    DisplayName: z.string().nullable().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable label for the connected external account.`),
+    TenantID: z.string().nullable().describe(`
+        * * Field Name: TenantID
+        * * Display Name: Tenant ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: External workspace, organization, or tenant identifier (for example Azure AD tenant ID or Slack workspace ID).`),
+    GrantedScopes: z.string().nullable().describe(`
+        * * Field Name: GrantedScopes
+        * * Display Name: Granted Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Space-delimited or JSON list of OAuth scopes granted by the user.`),
+    Status: z.union([z.literal('Connected'), z.literal('Disconnected'), z.literal('Error'), z.literal('Expired'), z.literal('Revoked')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Connected
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Connected
+    *   * Disconnected
+    *   * Error
+    *   * Expired
+    *   * Revoked
+        * * Description: Current connection lifecycle status (Connected, Expired, Revoked, Error, or Disconnected).`),
+    ConnectedAt: z.date().describe(`
+        * * Field Name: ConnectedAt
+        * * Display Name: Connected At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the user completed connecting this account.`),
+    LastRefreshedAt: z.date().nullable().describe(`
+        * * Field Name: LastRefreshedAt
+        * * Display Name: Last Refreshed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the most recent OAuth token refresh.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Access token expiration timestamp.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last non-secret error message recorded during token refresh or verification.`),
+    DisconnectedAt: z.date().nullable().describe(`
+        * * Field Name: DisconnectedAt
+        * * Display Name: Disconnected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the user disconnected this account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJUserConnectedAccountEntityType = z.infer<typeof MJUserConnectedAccountSchema>;
 
 /**
  * zod schema definition for the entity MJ: User Favorites

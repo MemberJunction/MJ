@@ -176,7 +176,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJNotetakerTemplates', sectionName: 'Notetaker Templates', isExpanded: false },
             { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
             { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false }
         ]);
     }
 }

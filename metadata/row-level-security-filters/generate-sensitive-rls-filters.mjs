@@ -218,7 +218,7 @@ export function BuildSensitiveRLSFilterRecords() {
     wrapConversationChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildOwnDetail = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${buildOwnConvChild(d)})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationChild(d, BuildConversationWritablePredicate(d, 'c'))}) OR ${buildOwnConvChild(d)})`;
 
   const buildOwnDetailChild = (d) =>
     wrapConversationDetailChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
@@ -406,6 +406,13 @@ export function BuildSensitiveRLSFilterRecords() {
       'd7114066-7a70-428e-a2a4-198f7420cb17',
       'Widget Guest: Own Prompt Runs (Create)',
       'Restricts Widget Guest AI Prompt Run creation to rows owned by the current guest user (no blanket Create exemption).',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+      'UI: User Connected Accounts - Owner Rows',
+      'Restricts UserConnectedAccount rows strictly to the owning user.',
       `[UserID] = '{{UserID}}'`,
       `"UserID" = '{{UserID}}'`
     ),

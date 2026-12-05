@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "IT: Relationship Specialist",
-      "Description": "Deterministic fixture agent for IT223 (agent-relationship-mapping). Uses DriverClass=ITRelationshipSpecialistAgent, which removes one dependency from the spec it receives and adds a review note, with no model call. Its StartingPayloadValidation requires spec.dependencies, so a parent that maps no spec into it fails before it runs. (mj-integration-test — safe to delete)",
+      "Description": "Deterministic fixture agent for IT227 (agent-relationship-mapping). Uses DriverClass=ITRelationshipSpecialistAgent, which removes one dependency from the spec it receives and adds a review note, with no model call. Its StartingPayloadValidation requires spec.dependencies, so a parent that maps no spec into it fails before it runs. (mj-integration-test — safe to delete)",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "DriverClass": "ITRelationshipSpecialistAgent",
@@ -40,7 +40,7 @@
   {
     "fields": {
       "Name": "IT: Relationship Flow Parent",
-      "Description": "Flow agent for IT223 (agent-relationship-mapping) whose only step runs IT: Relationship Specialist. The specialist is reached through this agent's MJ: AI Agent Relationships row, whose input mapping passes the whole payload and whose output mapping replaces spec.dependencies and appends the review note to notes. (mj-integration-test — safe to delete)",
+      "Description": "Flow agent for IT227 (agent-relationship-mapping) whose only step runs IT: Relationship Specialist. The specialist is reached through this agent's MJ: AI Agent Relationships row, whose input mapping passes the whole payload and whose output mapping replaces spec.dependencies and appends the review note to notes. (mj-integration-test — safe to delete)",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",

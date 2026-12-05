@@ -160,6 +160,7 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { CanonWave5BatchReplaySweepChecks, CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
@@ -337,7 +338,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['search-provider-trust', SearchProviderTrustChecks, 2], // SPT1 external-index hits verified, SPT2 unresolvable scope refused (IT118)
         ['search-scope-bound', SearchScopeBoundChecks, 3], // SSB1-SSB3 a scoped search is bounded by its scope's rows (IT123)
         ['agent-consult', AgentConsultChecks, 1], // AC1 deterministic sub-agent consult, escalation, request resume, open-consult reload, and resumeRunId chain (IT153)
-        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT223)
+        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT227)
         ['agent-handoff', AgentHandoffChecks, 6], // AH1-AH6 top-level peer-to-peer handoff, FollowHandoffs, preset precedence, continuity, refusals, and non-handoff host guard (IT125)
         ['video-data-snapshot', VideoDataSnapshotChecks, 3], // VDS1-VDS3 CaptureDataSnapshot + LoadDataSnapshotValues RLS and permission enforcement per contextUser (IT154)
         ['video-generation-cost', VideoGenerationCostChecks, 2], // VGC1-VGC2 AIVideoRunner.RunGenerateVideo server-calculated Per Second cost and driver-reported cost preservation (IT155)
@@ -394,6 +395,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
         ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
         ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
+        ['canon-wave5-promotion', CanonWave5PromotionChecks, 2], // W5P1-W5P2 Wave 5 Slices 5.1-5.3 & Frozen Tests #9-#12 (IT221)
+        ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -486,6 +489,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cache-immutability': 15,
         'calendar-event-links': 2,
         'canon-answer-eval-live': 1,
+        'canon-wave5-batch-replay-sweep': 1,
+        'canon-wave5-contradiction-live': 1,
+        'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
         'canon-wave1-push': 4,
@@ -506,6 +512,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
         'canon-wave4-scope-graphs': 1,
+        'canon-wave5-replay-live': 1,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -797,7 +804,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(333);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(337);
     });
 });
 
@@ -1478,6 +1485,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.DRAFT_REPORTING_LIVE',
         'canon-wave1b-extraction-live.JUDGE_LIVE',
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
+        'canon-wave5-contradiction-live.W5CL1',
+        'canon-wave5-replay-live.W5RL1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',
