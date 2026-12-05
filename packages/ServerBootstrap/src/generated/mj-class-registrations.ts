@@ -1884,7 +1884,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (216 classes)
+// @memberjunction/core-actions (221 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1896,6 +1896,7 @@ import {
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -1975,6 +1976,7 @@ import {
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
+    GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
@@ -2004,6 +2006,7 @@ import {
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GoogleMeetTranscriptSource,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
@@ -2082,6 +2085,7 @@ import {
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
+    TeamsTranscriptSource,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -2102,6 +2106,7 @@ import {
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
 // @memberjunction/actions-content-autotag (2 classes)
@@ -3583,6 +3588,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3611,11 +3617,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
-    CreateSVGInfographicAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateSVGInfographicAction,
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
@@ -3666,6 +3672,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
+    GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
@@ -3695,6 +3702,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GoogleMeetTranscriptSource,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
@@ -3773,6 +3781,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
+    TeamsTranscriptSource,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -3793,6 +3802,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
     SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
@@ -3811,15 +3821,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WorkQueueValidateBindingsServerOperation,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
@@ -3867,7 +3877,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1628;
+export const CLASS_REGISTRATIONS_COUNT = 1633;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
