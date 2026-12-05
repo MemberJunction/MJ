@@ -102,7 +102,7 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
                     NewRecord: vi.fn(),
                     Save: vi.fn(async () => {
                         savedSuggestion = { ...record };
-                        sawTrustedAutoApply = IsTrustedSuggestionAutoApplyActive();
+                        sawTrustedAutoApply = IsTrustedSuggestionAutoApplyActive(record as MJFieldSuggestionEntity);
                         return true;
                     }),
                 };
@@ -263,6 +263,15 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         );
         expect(undoRes.Success).toBe(true);
         expect(outcomesSeen).toEqual(['Accepted', 'Rejected', 'Undone']);
+
+        // ADV-2: Executing agent context cannot invoke AcceptFieldSuggestionAction directly
+        const agentAcceptRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(AGENT_ID, () =>
+            new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, user)
+            )
+        );
+        expect(agentAcceptRes.Success).toBe(false);
+        expect(agentAcceptRes.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
     });
 
     it('AcceptSuggestionGroupAction runs all members in one transaction and rolls back the whole group if ANY member is refused', async () => {
@@ -339,5 +348,13 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         );
         expect(rejectGroupRes.Success).toBe(true);
         expect(commitSpy).toHaveBeenCalledTimes(2);
+
+        // ADV-2: Executing agent context cannot invoke AcceptSuggestionGroupAction directly
+        const agentGroupAcceptRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+            AGENT_ID,
+            () => acceptGroup.Run(makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user))
+        );
+        expect(agentGroupAcceptRes.Success).toBe(false);
+        expect(agentGroupAcceptRes.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
     });
 });

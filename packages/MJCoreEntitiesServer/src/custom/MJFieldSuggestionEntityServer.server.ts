@@ -40,6 +40,7 @@ import {
     EndSuggestionUndoInFlight,
     FieldSuggestionCommentDriver,
     GetTrustedSuggestionSource,
+    IsSuggestionSupersedeInFlight,
     IsTrustedSuggestionAutoApplyActive,
 } from './ConversationAndCommentDrivers';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
@@ -219,7 +220,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
 
         if (!options?.ReplayOnly) {
             // 1. Block direct client writes to server-managed lifecycle/resolution fields.
-            if (!isSystem) {
+            if (!isSystem && !IsSuggestionSupersedeInFlight(this.ID)) {
                 const forgedLifecycleField = this.findForgedLifecycleField(wasNew);
                 if (forgedLifecycleField) {
                     this.recordSaveDenied(
@@ -473,12 +474,14 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         nextOutcome: MJFieldSuggestionEntity['Outcome'],
         isSystem: boolean
     ): string | null {
+        const activeAgentId = AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+
         if (wasNew) {
             if (nextOutcome === null || nextOutcome === undefined) {
                 return null;
             }
             if (nextOutcome === 'Auto Applied') {
-                if (IsTrustedSuggestionAutoApplyActive() || isSystem) {
+                if (IsTrustedSuggestionAutoApplyActive(this) || isSystem) {
                     return null;
                 }
                 return "Field suggestion Outcome 'Auto Applied' requires server-trusted auto-apply policy evaluation.";
@@ -494,11 +497,20 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         }
 
         if (prevOutcome === null) {
-            if (nextOutcome === 'Accepted' || nextOutcome === 'Rejected' || nextOutcome === 'Superseded') {
+            if (nextOutcome === 'Accepted') {
+                // Security invariant: an executing agent may NEVER accept a pending field
+                // suggestion directly as 'Accepted' (which would bypass the auto-apply policy
+                // and fabricate human approval in the audit trail).
+                if (activeAgentId && !isSystem) {
+                    return "Executing agents cannot accept field suggestions directly; 'Accepted' requires explicit human action (autonomous writes must satisfy auto-apply policy as 'Auto Applied').";
+                }
+                return null;
+            }
+            if (nextOutcome === 'Rejected' || nextOutcome === 'Superseded') {
                 return null;
             }
             if (nextOutcome === 'Auto Applied') {
-                if (IsTrustedSuggestionAutoApplyActive() || isSystem) {
+                if (IsTrustedSuggestionAutoApplyActive(this) || isSystem) {
                     return null;
                 }
                 return "Field suggestion Outcome 'Auto Applied' requires server-trusted auto-apply policy evaluation.";

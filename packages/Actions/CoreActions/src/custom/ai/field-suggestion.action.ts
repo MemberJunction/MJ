@@ -514,7 +514,7 @@ export class SuggestFieldChangeAction extends BaseAction {
             suggestion.Outcome = shouldAutoApply ? 'Auto Applied' : null;
 
             const saved = shouldAutoApply
-                ? await RunWithTrustedSuggestionAutoApply(() => suggestion.Save())
+                ? await RunWithTrustedSuggestionAutoApply(suggestion, () => suggestion.Save())
                 : await suggestion.Save();
 
             if (!saved) {
@@ -592,6 +592,19 @@ export class AcceptFieldSuggestionAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Accept Field Suggestion requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+
+            if (
+                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() &&
+                !WellKnownUserSource.Instance.IsSystemUser(contextUser)
+            ) {
+                return {
+                    Success: false,
+                    ResultCode: 'AGENT_ACCEPT_FORBIDDEN',
+                    Message:
+                        'Executing agents cannot invoke Accept Field Suggestion directly; autonomous changes must satisfy auto-apply policy.',
                     Params: params.Params,
                 };
             }
@@ -841,6 +854,19 @@ export class AcceptSuggestionGroupAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Accept Suggestion Group requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+
+            if (
+                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() &&
+                !WellKnownUserSource.Instance.IsSystemUser(contextUser)
+            ) {
+                return {
+                    Success: false,
+                    ResultCode: 'AGENT_ACCEPT_FORBIDDEN',
+                    Message:
+                        'Executing agents cannot invoke Accept Suggestion Group directly; autonomous changes must satisfy auto-apply policy.',
                     Params: params.Params,
                 };
             }

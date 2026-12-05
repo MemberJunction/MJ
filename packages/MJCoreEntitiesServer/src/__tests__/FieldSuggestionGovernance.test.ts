@@ -261,6 +261,58 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
         expect(state.UndoneByUserID).toBe(USER_ID);
     });
 
+    it('ADV-1: refuses OnUndo when target field changed after accept or when a second accepted suggestion overwrote it', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 3 as number | null };
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async (_ck: CompositeKey) => true),
+            GetFieldByName: (name: string) => (name === 'HoursEstimated' ? hoursFieldState : null),
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const provider = {
+            ProviderType: 'Network',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const user = makeUser();
+        // S1: 3 -> 8
+        const s1 = buildServerSuggestion(provider, user, { SuggestedValue: '8' });
+        await driver.OnAccept({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s1.entity });
+        expect(hoursFieldState.Value).toBe(8);
+
+        // Case 1: Direct user edit changes field 8 -> 12; undoing S1 must fail instead of clobbering 12 back to 3!
+        hoursFieldState.Value = 12;
+        await expect(
+            driver.OnUndo({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s1.entity })
+        ).rejects.toThrow(/has changed since this suggestion was applied/);
+        expect(hoursFieldState.Value).toBe(12);
+
+        // Case 2: Out-of-order undo of two accepted suggestions (S1: 3->8, S2: 8->10):
+        // Undoing S1 while field holds 10 fails; undoing S2 succeeds (10->8); then undoing S1 succeeds (8->3).
+        hoursFieldState.Value = 8;
+        const s2 = buildServerSuggestion(provider, user, {
+            ID: '55555555-5555-4555-8555-555555555556',
+            SuggestedValue: '10',
+        });
+        await driver.OnAccept({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s2.entity });
+        expect(hoursFieldState.Value).toBe(10);
+
+        await expect(
+            driver.OnUndo({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s1.entity })
+        ).rejects.toThrow(/has changed since this suggestion was applied/);
+
+        await driver.OnUndo({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s2.entity });
+        expect(hoursFieldState.Value).toBe(8);
+
+        await driver.OnUndo({ Provider: provider, ContextUser: user, Comment: null, ExtensionEntity: s1.entity });
+        expect(hoursFieldState.Value).toBe(3);
+    });
+
     it('server-stamps Source from execution context (Person / Agent / TrustedSource)', async () => {
         const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
         const provider = {
@@ -379,27 +431,58 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
                 Outcome: 'Auto Applied',
                 SuggestedValue: '9',
             });
-            const autoSaved = await RunWithTrustedSuggestionAutoApply(() => trustedAuto.entity.Save());
+            const autoSaved = await RunWithTrustedSuggestionAutoApply(trustedAuto.entity, () =>
+                trustedAuto.entity.Save()
+            );
             expect(autoSaved).toBe(true);
             expect(hoursFieldState.Value).toBe(9);
             expect(trustedAuto.state.PreviousValue).toBe('5');
             expect(commitSpy).toHaveBeenCalledTimes(1);
 
-            // Undo rolls back when super.Save returns false
+            // ADV-4: A different suggestion inside the trusted scope cannot inherit 'Auto Applied'
+            const bystanderAuto = buildServerSuggestion(txProvider, user, {
+                ID: '55555555-5555-4555-8555-555555555559',
+                Outcome: 'Auto Applied',
+                SuggestedValue: '99',
+            });
+            const bystanderSaved = await RunWithTrustedSuggestionAutoApply(trustedAuto.entity, () =>
+                bystanderAuto.entity.Save()
+            );
+            expect(bystanderSaved).toBe(false);
+            expect(bystanderAuto.results[0]?.Message).toMatch(/server-trusted auto-apply/);
+
+            // ADV-2: Executing agent context cannot transition pending -> 'Accepted' directly
+            const agentAcceptAttempt = buildServerSuggestion(txProvider, user, {
+                IsSaved: true,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '99',
+            });
+            const agentAccepted = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () => agentAcceptAttempt.entity.Save()
+            );
+            expect(agentAccepted).toBe(false);
+            expect(agentAcceptAttempt.results[0]?.Message).toMatch(/Executing agents cannot accept/);
+
+            // Undo rolls back when super.Save returns false (field currently holds 9 == SuggestedValue)
             const undoFail = buildServerSuggestion(txProvider, user, {
                 IsSaved: true,
                 PreviousOutcome: 'Auto Applied',
                 Outcome: 'Undone',
+                SuggestedValue: '9',
                 PreviousValue: '5',
             });
             expect(await undoFail.entity.Save()).toBe(false);
             expect(rollbackSpy).toHaveBeenCalledTimes(1);
 
             // Undo commits when super.Save returns true
+            hoursFieldState.Value = 9;
             const undoOk = buildServerSuggestion(txProvider, user, {
                 IsSaved: true,
                 PreviousOutcome: 'Accepted',
                 Outcome: 'Undone',
+                SuggestedValue: '9',
                 PreviousValue: '5',
             });
             expect(await undoOk.entity.Save()).toBe(true);

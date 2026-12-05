@@ -47,10 +47,11 @@ const IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS = new Map<string, number>();
 const IN_FLIGHT_UNDO_SUGGESTION_COUNTS = new Map<string, number>();
 
 /**
- * Async-local scope indicating that server-trusted auto-apply policy evaluation succeeded
- * and `Outcome = 'Auto Applied'` is authorized for the enclosed save.
+ * Async-local scope binding server-trusted auto-apply authorization to the exact
+ * `MJFieldSuggestionEntity` instance whose policy evaluation succeeded (preventing any
+ * nested/re-entrant save of another suggestion from inheriting `'Auto Applied'`).
  */
-const TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE = new AsyncLocalStorage<boolean>();
+const TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE = new AsyncLocalStorage<MJFieldSuggestionEntity>();
 
 /**
  * Async-local scope allowing trusted server pipelines (e.g. integrations or LLM pipelines)
@@ -148,12 +149,24 @@ export function EndSuggestionUndoInFlight(suggestionId: string | null | undefine
     }
 }
 
-export function IsTrustedSuggestionAutoApplyActive(): boolean {
-    return TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.getStore() === true;
+export function IsTrustedSuggestionAutoApplyActive(
+    targetSuggestion?: MJFieldSuggestionEntity | null
+): boolean {
+    const authorized = TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.getStore();
+    if (!authorized) {
+        return false;
+    }
+    if (!targetSuggestion) {
+        return true;
+    }
+    return authorized === targetSuggestion;
 }
 
-export function RunWithTrustedSuggestionAutoApply<T>(fn: () => Promise<T>): Promise<T> {
-    return TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.run(true, fn);
+export function RunWithTrustedSuggestionAutoApply<T>(
+    suggestion: MJFieldSuggestionEntity,
+    fn: () => Promise<T>
+): Promise<T> {
+    return TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.run(suggestion, fn);
 }
 
 export function GetTrustedSuggestionSource(): MJFieldSuggestionEntity['Source'] | null {
@@ -363,8 +376,9 @@ function extractFieldSuggestionFromEntity(entity: BaseEntity): MJFieldSuggestion
  * 2. Enforces full entity `Update`, RLS, and FLS write permissions on `OnAccept` and `OnReject`.
  * 3. Applies `SuggestedValue` to the target record via a normal `targetRecord.Save()` as the
  *    accepting user on `OnAccept`, producing a standard `Record Changes` audit entry.
- * 4. Supersedes older pending suggestions when a newer pending suggestion is created for the same
- *    `(LinkedEntityID, LinkedRecordID, AnchorKey)` or when any save modifies the target field.
+ * 4. Allows multiple pending suggestions to coexist on the same field (coalesced by the UI),
+ *    while marking pending suggestions `'Superseded'` via `OnRecordChanged` when the target field
+ *    is edited directly or via accepting another suggestion.
  */
 @RegisterClass(CommentTypeDriver, 'FieldSuggestionCommentDriver')
 export class FieldSuggestionCommentDriver extends CommentTypeDriver {
@@ -646,6 +660,19 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
                 `Field '${targetField.Name}' was not found on loaded instance of '${targetEntityInfo.Name}'.`
             );
         }
+
+        // Staleness guard: verify the target field still holds the exact value this suggestion
+        // applied before restoring PreviousValue so later edits or out-of-order accepted
+        // suggestions are never silently overwritten.
+        const currentSerialized = SerializeFieldValueForSuggestionSnapshot(recordField.Value);
+        const expectedApplied = coerceSuggestedValueForField(suggestion.SuggestedValue, targetField);
+        const expectedAppliedSerialized = SerializeFieldValueForSuggestionSnapshot(expectedApplied);
+        if (currentSerialized !== expectedAppliedSerialized) {
+            throw new Error(
+                `Cannot undo field suggestion: field '${targetField.DisplayNameOrName}' has changed since this suggestion was applied.`
+            );
+        }
+
         recordField.Value = coercedPrevious;
 
         BeginSuggestionUndoInFlight(suggestion.ID);
