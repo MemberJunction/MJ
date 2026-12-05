@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T159 - Home Dashboard Workspace Load",
+    "Description": "Navigates to the Home application and verifies the redesigned Home dashboard loads cleanly with workspace sections and application navigation.",
+    "InputDefinition": "{\n  \"goal\": \"Ensure you are on the Home landing screen (click the Home icon/logo in the top-left bar if needed). Wait for the Home dashboard to finish loading. Verify that the Home workspace displays its primary dashboard widgets/sections (such as greeting/shortcuts, Pinned items, or Quick Access/Applications) cleanly with no error banners or blank screens.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"The Home dashboard is displayed and finished loading\",\n    \"Home workspace content (widgets, shortcuts, or applications) is visibly rendered\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 25
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t159-home-dashboard-workspace-load.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,home",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "E159A001-7230-4C05-9A01-000000000159"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T16:46:14.518Z",
+    "checksum": "b977ab8a66e1b99d613211a0e66be1204ecb1eb36c0219bfc6af6de101bf7d08"
+  }
+}

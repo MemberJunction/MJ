@@ -9,6 +9,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { LoadMJConfig, type MJConfig } from '../utils/config-loader';
 import { DiscoverMJConfig, EffectiveProcessId, LoadDynamicPackages, StderrDynamicPackagesLogger } from '@memberjunction/dynamic-packages';
+import { LoadMJComputerUse } from '@memberjunction/computer-use-engine';
 
 // Load environment variables from .env file.
 // `override` is deliberately FALSE so an explicitly-set variable wins over `.env`
@@ -29,6 +30,10 @@ let activeProvider: IMetadataProvider | null = null;
 let pgProvider: { Close?: () => Promise<void> } | null = null;
 
 export async function InitializeMJProvider(): Promise<void> {
+  // Ensure built-in ComputerUseTestDriver is registered with ClassFactory before any
+  // `mj test run` / `mj test suite` / `mj test scripts` execution (no NODE_OPTIONS needed).
+  LoadMJComputerUse();
+
   if (isInitialized) {
     return;
   }
