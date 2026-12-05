@@ -1351,11 +1351,11 @@ describe('LearningCycleProposalMaterializer', () => {
         const env = makeInMemoryProvider();
         const recorded = await RecordCanonProposal(
             {
-                ProposalType: 'Prompt Revision',
+                ProposalType: 'Evolve Workflow',
                 SamplerStrategy: 'Usage Retrospective',
                 GraphID: GRAPH_ID,
-                Title: 'Unsupported in Wave 4',
-                Claim: 'Adjust prompt wording',
+                Title: 'Unsupported workflow evolution type',
+                Claim: 'Adjust workflow topology',
                 Rationale: 'Test',
                 ProblemKey: 'canon:unsupported-type',
                 ProposedPayload: { graphId: GRAPH_ID },

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT225 - Canon Wave 6: Concept Profiles, Learning & D46 Hooks, and Usage Measures Proposer (Slices 6.2-6.4)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 6 Slices 6.2, 6.3, and 6.4 (W6_1-W6_3) across SQL Server and PostgreSQL: Slice 6.2 D23 Concept Profiles with verified visible SourcedFrom chunk links, fail-closed ungrounded rejection, dedup, and settlement (W6_1); Slice 6.3 MJ 6213 & D46 off-by-default flags, D46 governing policy pre-action context with visibility isolation, Dreaming cost cap, Untrusted External monotonic ceiling, and DraftSkillProposal (W6_2); Slice 6.4 Usage-driven Measures edge proposals deduplicated to one proposal across repeated query runs (W6_3).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W6_1, W6_2, and W6_3 pass against SQL Server and PostgreSQL with zero visibility leaks and clean idempotent teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave6-training-learning"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "1D5A2150-50AE-46B8-AE96-B1B75399E32B"
+  }
+}

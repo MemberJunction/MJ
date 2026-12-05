@@ -541,6 +541,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT225 - Canon Wave 6: Concept Profiles, Learning & D46 Hooks, and Usage Measures Proposer (Slices 6.2-6.4)",
+            "Sequence": 50,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8F4C2D81-0696-46A3-878C-F3EAB901748E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"

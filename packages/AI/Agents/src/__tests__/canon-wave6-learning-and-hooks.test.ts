@@ -1,0 +1,453 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    FormatVisibilityNodeKey,
+    ResolveVisibility,
+    RunQuery,
+    RunView,
+    type IMetadataProvider,
+    type UserInfo,
+    type VisibilityDecision,
+} from '@memberjunction/core';
+import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import {
+    ApplicationSettingEngine,
+    GraphEngine,
+} from '@memberjunction/core-entities';
+import {
+    DEFAULT_CANON_CONTEXT_CONFIG,
+    CANON_CONTEXT_SETTING_KEYS,
+} from '../canon/CanonContextConfig';
+import {
+    AgentMiddlewareHookRegistry,
+    BaseAgentMiddlewareHook,
+} from '../hooks/BaseAgentMiddlewareHook';
+import {
+    CanonD46GoverningPolicyHook,
+    D46_GOVERNING_POLICIES_CONTEXT_KEY,
+} from '../hooks/CanonD46GoverningPolicyHook';
+import { MemoryToolManager } from '../MemoryToolManager';
+import {
+    CanonVerificationRouter,
+    EnforceMonotonicSourceTrustCeiling,
+    SelectDefaultVerificationMethod,
+} from '../learning/CanonVerificationRouter';
+import {
+    BuildDistantNotePairs,
+    BuildFailedRunClusters,
+    CanonDreamingCycleService,
+} from '../learning/CanonDreamingCycleService';
+import {
+    CanonHarnessRefinerService,
+    EvaluateCandidateBlindProbes,
+} from '../learning/CanonHarnessRefinerService';
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        ResolveVisibility: vi.fn(),
+        RunView: {
+            ...actual.RunView,
+            FromMetadataProvider: vi.fn(),
+        },
+        RunQuery: vi.fn(),
+    };
+});
+
+const GRAPH_ID = '11111111-1111-1111-1111-111111111111';
+const ACTION_ID = '22222222-2222-2222-2222-222222222222';
+const POLICY_VISIBLE_ID = '33333333-3333-3333-3333-333333333333';
+const POLICY_HIDDEN_ID = '44444444-4444-4444-4444-444444444444';
+const AGENT_ID = '55555555-5555-5555-5555-555555555555';
+
+const user = { ID: 'user-1', Name: 'Operator' } as UserInfo;
+const entityIds: Record<string, string> = {
+    'MJ: Graph Concepts': 'ent-concepts',
+    'MJ: Actions': 'ent-actions',
+    'MJ: AI Agent Notes': 'ent-notes',
+};
+const provider = {
+    Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+    EntityByName: (name: string) => (entityIds[name] ? { ID: entityIds[name], Name: name } : undefined),
+} as unknown as IMetadataProvider;
+
+function mockSettings(values: Record<string, string | undefined>): void {
+    vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) => values[key]);
+}
+
+describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness Refiner & Verification', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        mockSettings({});
+    });
+
+    afterEach(() => {
+        AgentMiddlewareHookRegistry.Instance.UnregisterHook('TestCustomHook');
+    });
+
+    it('ships all Slice 6.3 / D46 features switched OFF by default', () => {
+        expect(DEFAULT_CANON_CONTEXT_CONFIG.GoverningPoliciesBeforeActionEnabled).toBe(false);
+        expect(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled).toBe(false);
+        expect(DEFAULT_CANON_CONTEXT_CONFIG.HarnessRefinerEnabled).toBe(false);
+        expect(DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD).toBeGreaterThan(0);
+    });
+
+    it('D46 hook is a no-op when off, and when on injects ONLY visible Approved Policy concepts without blocking', async () => {
+        const hook = new CanonD46GoverningPolicyHook();
+        const actionEntity = { ID: ACTION_ID, Name: 'Refund Customer' } as MJActionEntityExtended;
+        const baseCtx = {
+            Action: { name: 'Refund Customer', params: {} },
+            ActionEntity: actionEntity,
+            Params: { contextUser: user, provider, conversationMessages: [] } as never,
+            ContextUser: user,
+            Provider: provider,
+            InjectedContexts: [] as string[],
+            Metadata: {} as Record<string, unknown>,
+        };
+
+        // 1. OFF as shipped -> returns undefined without querying RunView
+        const offResult = await hook.BeforeAction(baseCtx);
+        expect(offResult).toBeUndefined();
+        expect(RunView.FromMetadataProvider).not.toHaveBeenCalled();
+
+        // 2. Turn D46 ON -> visible Approved Policy shown, hidden Policy NEVER shown, never blocks
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled]: 'true' });
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'e1', GraphID: GRAPH_ID, SourceRecordID: POLICY_VISIBLE_ID },
+                            { ID: 'e2', GraphID: GRAPH_ID, SourceRecordID: POLICY_HIDDEN_ID },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: POLICY_VISIBLE_ID,
+                                GraphID: GRAPH_ID,
+                                Name: 'Refund Cap Policy',
+                                ConceptType: 'Policy',
+                                Description: 'Refunds over $500 require manager sign-off.',
+                                Specification: null,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, _principals, opts) => {
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: r.RecordID === POLICY_HIDDEN_ID ? 'Hidden' : 'Allowed',
+                    Reason: r.RecordID === POLICY_HIDDEN_ID ? 'Hidden' : 'Allowed',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        const onResult = await hook.BeforeAction(baseCtx);
+        expect(onResult).toBeDefined();
+        expect(onResult?.Blocked).toBe(false);
+        expect(onResult?.InjectedContext).toContain(`[[MJ: Graph Concepts|${POLICY_VISIBLE_ID}|Refund Cap Policy]]`);
+        expect(onResult?.InjectedContext).toContain('Refunds over $500');
+        expect(onResult?.InjectedContext).not.toContain(POLICY_HIDDEN_ID);
+        const policies = onResult?.Metadata?.[D46_GOVERNING_POLICIES_CONTEXT_KEY] as Array<{ ConceptID: string }>;
+        expect(policies).toHaveLength(1);
+        expect(policies[0].ConceptID).toBe(POLICY_VISIBLE_ID);
+    });
+
+    it('AgentMiddlewareHookRegistry runs BeforeAction hooks in priority order', async () => {
+        const order: string[] = [];
+        class CustomHook extends BaseAgentMiddlewareHook {
+            public readonly Name = 'TestCustomHook';
+            public override readonly Priority = 10;
+            public override BeforeAction() {
+                order.push('custom');
+                return { InjectedContext: 'custom-note', Metadata: { customKey: 42 } };
+            }
+        }
+        AgentMiddlewareHookRegistry.Instance.RegisterHook(new CustomHook());
+
+        const summary = await AgentMiddlewareHookRegistry.Instance.RunBeforeAction({
+            Action: { name: 'A', params: {} },
+            ActionEntity: { ID: ACTION_ID, Name: 'A' } as MJActionEntityExtended,
+            Params: { contextUser: user, provider } as never,
+            ContextUser: user,
+            Provider: provider,
+        });
+        expect(order).toEqual(['custom']);
+        expect(summary.Blocked).toBe(false);
+        expect(summary.InjectedContexts).toContain('custom-note');
+        expect(summary.Metadata.customKey).toBe(42);
+    });
+
+    it('MemoryToolManager gates strictly on AllowInFlightMemorySearch and hides restricted concepts', async () => {
+        const manager = new MemoryToolManager();
+        manager.Initialize({ Enabled: false, AgentID: AGENT_ID, ContextUser: user, Provider: provider });
+        expect(manager.IsAvailable).toBe(false);
+        const denied = await manager.ExecuteSingleToolCall({ tool: 'searchMemory', input: { query: 'refund' } });
+        expect(denied.result.success).toBe(false);
+
+        manager.Initialize({ Enabled: true, AgentID: AGENT_ID, ContextUser: user, Provider: provider });
+        expect(manager.IsAvailable).toBe(true);
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: POLICY_VISIBLE_ID, GraphID: GRAPH_ID, Name: 'Refund Policy', Description: 'Visible', Status: 'Approved', EffectiveFrom: null, EffectiveTo: null },
+                            { ID: POLICY_HIDDEN_ID, GraphID: GRAPH_ID, Name: 'Secret Refund Rule', Description: 'Hidden', Status: 'Approved', EffectiveFrom: null, EffectiveTo: null },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, _principals, opts) => {
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: r.RecordID === POLICY_HIDDEN_ID ? 'Hidden' : 'Allowed',
+                    Reason: 'test',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        const res = await manager.ExecuteSingleToolCall({ tool: 'searchMemory', input: { query: 'Refund' } });
+        expect(res.result.success).toBe(true);
+        const data = res.result.data as { Concepts: Array<{ ConceptID: string }> };
+        expect(data.Concepts).toHaveLength(1);
+        expect(data.Concepts[0].ConceptID).toBe(POLICY_VISIBLE_ID);
+    });
+
+    it('Dreaming stops at MaxDreamCycleCostUSD, stops fail-closed on unknown cost (A2), and caps Untrusted External at Provisional', async () => {
+        const dreaming = new CanonDreamingCycleService();
+        const samples = [
+            {
+                SamplerStrategy: 'Distant Note Pair' as const,
+                Key: 's1',
+                Summary: 'Sample 1',
+                Sources: [{ Kind: 'Note' as const, NoteID: 'n1', Role: 'Supporting Note' as const, TrustTier: 'Untrusted External' as const }],
+            },
+            {
+                SamplerStrategy: 'Distant Note Pair' as const,
+                Key: 's2',
+                Summary: 'Sample 2',
+                Sources: [{ Kind: 'Note' as const, NoteID: 'n2', Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const }],
+            },
+            {
+                SamplerStrategy: 'Distant Note Pair' as const,
+                Key: 's3',
+                Summary: 'Sample 3',
+                Sources: [{ Kind: 'Note' as const, NoteID: 'n3', Role: 'Supporting Note' as const, TrustTier: 'Verified Active' as const }],
+            },
+        ];
+
+        // 1. Disabled by default
+        const skipped = await dreaming.RunCycle(
+            { AgentID: AGENT_ID, Samples: samples, DryRun: true, Synthesizer: async () => ({ Candidates: [], CostUSD: 0.01 }) },
+            user,
+            provider,
+        );
+        expect(skipped.Executed).toBe(false);
+
+        // 2. Enabled with $0.10 cost cap -> stops after sample 2 ($0.06 + $0.05 = $0.11 >= $0.10), sample 3 NEVER runs!
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD]: '0.10',
+        });
+
+        let synthCalls = 0;
+        const capped = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                Samples: samples,
+                DryRun: true,
+                Synthesizer: async (sample) => {
+                    synthCalls++;
+                    return {
+                        CostUSD: synthCalls === 1 ? 0.06 : 0.05,
+                        Candidates: [
+                            {
+                                ProposalType: 'Create Note',
+                                Title: `Dream ${sample.Key}`,
+                                Claim: `Claim from ${sample.Key}`,
+                                Rationale: 'Test',
+                                ProblemKey: `dream:${sample.Key}`,
+                                SourceTrustCeiling: 'Approved Canon', // Deliberately overstated; MUST clamp to Untrusted External for s1!
+                                ProposedPayload: { note: 'hello' },
+                            },
+                        ],
+                    };
+                },
+            },
+            user,
+            provider,
+        );
+
+        expect(capped.Executed).toBe(true);
+        expect(capped.StoppedAtCostCap).toBe(true);
+        expect(capped.StoppedForUnknownCost).toBe(false);
+        expect(synthCalls).toBe(2); // Sample 3 was NEVER called!
+        expect(capped.Outcomes[0].TrustCeiling.EffectiveCeiling).toBe('Untrusted External');
+        expect(capped.Outcomes[0].TrustCeiling.MaxAllowedStatus).toBe('Provisional');
+        expect(capped.Outcomes[0].TrustCeiling.CanRiseAboveProvisional).toBe(false);
+
+        // 3. A2 unknown cost fail-closed -> stops immediately when CostUSD is null
+        let unknownCalls = 0;
+        const unknownRes = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                Samples: samples,
+                DryRun: true,
+                Synthesizer: async () => {
+                    unknownCalls++;
+                    return { CostUSD: null, Candidates: [] };
+                },
+            },
+            user,
+            provider,
+        );
+        expect(unknownRes.StoppedForUnknownCost).toBe(true);
+        expect(unknownCalls).toBe(1);
+
+        // Samplers work deterministically
+        expect(
+            BuildDistantNotePairs([
+                { ID: 'n1', Type: 'Preference', Note: 'Pref A', Status: 'Active', SourceConversationID: 'c1' },
+                { ID: 'n2', Type: 'Constraint', Note: 'Const B', Status: 'Provisional', SourceConversationID: 'c2' },
+            ]),
+        ).toHaveLength(1);
+        expect(
+            BuildFailedRunClusters([
+                { ID: 'r1', ErrorMessage: 'Timeout on SQL', Status: 'Failed' },
+                { ID: 'r2', ErrorMessage: 'Timeout on SQL', Status: 'Failed' },
+            ]),
+        ).toHaveLength(1);
+    });
+
+    it('Harness Refiner cancels positional bias via blind A/B+B/A probing and flags model-change supersession', async () => {
+        const candidate = {
+            ProposalType: 'Prompt Revision' as const,
+            Title: 'Tighten citation prompt',
+            Claim: 'Cite Canon tokens explicitly.',
+            Rationale: 'Improves citation coverage.',
+            TestablePrediction: 'Win rate improves >= 0.2.',
+            PredictedEffect: 0.3,
+            EffectMetric: 'citation_accuracy',
+            ProposedPayload: { patch: 'add citation rule' },
+        };
+
+        // Positional-biased judge always picks 'A' -> MUST cancel out to 0 observed effect (Tie)!
+        const biasedProbe = await EvaluateCandidateBlindProbes(
+            candidate,
+            [{ CaseID: 'c1', InputSummary: 'Q1' }, { CaseID: 'c2', InputSummary: 'Q2' }],
+            async () => 'A',
+        );
+        expect(biasedProbe.CandidateWins).toBe(0);
+        expect(biasedProbe.BaselineWins).toBe(0);
+        expect(biasedProbe.Ties).toBe(2);
+        expect(biasedProbe.ObservedEffect).toBe(0);
+
+        // Consistent judge prefers Candidate regardless of presentation order -> ObservedEffect = 1.0
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true' });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'prior-prop-1',
+                        Title: 'Old prompt revision',
+                        Status: 'Applied',
+                        ObservedEffect: 0.4,
+                        EffectMetric: 'citation_accuracy',
+                        EvaluationContext: JSON.stringify({ modelFingerprint: 'model-v1' }),
+                        ClaimHash: 'old-hash',
+                    },
+                ],
+            }),
+        } as unknown as RunView);
+
+        const refiner = new CanonHarnessRefinerService();
+        const runRes = await refiner.RunRefinement(
+            {
+                TargetAgentID: AGENT_ID,
+                ProblemKey: 'citation-coverage',
+                CurrentModelFingerprint: 'model-v2',
+                ProbeCases: [{ CaseID: 'c1', InputSummary: 'Q1' }],
+                DryRun: true,
+                Proposer: async () => [candidate],
+                BlindJudge: async ({ PresentationOrder }) => (PresentationOrder === 'CandidateFirst' ? 'A' : 'B'),
+            },
+            user,
+            provider,
+        );
+
+        expect(runRes.Executed).toBe(true);
+        expect(runRes.ProposalsRecorded).toBe(1);
+        expect(runRes.Outcomes[0].Accepted).toBe(true);
+        expect(runRes.Outcomes[0].ReVerifiedForModelChange).toBe(true);
+        expect(runRes.Outcomes[0].SupersedesProposalID).toBe('prior-prop-1');
+        expect(runRes.Outcomes[0].Probe?.ObservedEffect).toBe(1);
+    });
+
+    it('CanonVerificationRouter enforces monotonic trust ceiling and routes Hybrid replay + read-only Query Check', async () => {
+        expect(EnforceMonotonicSourceTrustCeiling(undefined, []).EffectiveCeiling).toBe('Untrusted External');
+        expect(EnforceMonotonicSourceTrustCeiling(undefined, []).MaxAllowedStatus).toBe('Provisional');
+        expect(
+            EnforceMonotonicSourceTrustCeiling('Approved Canon', [{ TrustTier: 'Untrusted External' }]).MaxAllowedStatus,
+        ).toBe('Provisional');
+        expect(SelectDefaultVerificationMethod('Prompt Revision')).toBe('Counterfactual Replay');
+
+        vi.mocked(RunQuery).mockImplementation(function MockRunQuery() {
+            return { RunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [{ cnt: 5 }] }) } as unknown as RunQuery;
+        });
+
+        const router = new CanonVerificationRouter();
+        const res = await router.Verify(
+            {
+                ProposalType: 'Create Canon Concept',
+                Method: 'Hybrid',
+                SourceTrustCeiling: 'Approved Canon',
+                Sources: [{ Kind: 'Note', NoteID: 'n1', Role: 'Supporting Note', TrustTier: 'Untrusted External' }],
+                QueryCheck: { QueryID: 'q-check-1', ExpectPredicate: (rows) => rows.length === 1 },
+                ReplayRunner: async () => ({
+                    TrialsCount: 4,
+                    WinsCount: 3,
+                    LossesCount: 0,
+                    WinDelta: 0.75,
+                    EvidenceSummary: '3/4 wins',
+                }),
+            },
+            user,
+            provider,
+        );
+
+        expect(res.Passed).toBe(true);
+        expect(res.QueryCheckPassed).toBe(true);
+        expect(res.ReplayWinDelta).toBe(0.75);
+        // Even though verification PASSED, Untrusted External ceiling caps MaxAllowedStatus at Provisional!
+        expect(res.MaxAllowedStatus).toBe('Provisional');
+        expect(res.TrustCeiling.CanRiseAboveProvisional).toBe(false);
+    });
+});

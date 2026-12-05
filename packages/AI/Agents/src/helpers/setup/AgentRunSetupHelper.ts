@@ -29,6 +29,7 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { AttachCanonContextBudgetStatsToRunData, IsCanonContextResolverEnabled } from '../../canon/CanonContextConfig';
@@ -346,6 +347,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ctx.ProviderToUse
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, wrappedParams.userId, wrappedParams.companyId);
 
             const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
             ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
@@ -766,6 +768,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.AudienceReaders = undefined;
         ctx.AudienceSource = undefined;
         ctx.ConversationToolManager.Clear();
+        ctx.MemoryToolManager?.Clear();
         ctx.ConversationBranches = [];
         ctx.ActionSpilloverManager.Clear();
     }

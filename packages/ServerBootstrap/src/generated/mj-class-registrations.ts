@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (588 classes)
+// @memberjunction/core-entities (590 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -826,7 +826,9 @@ import {
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2826,7 +2828,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2971,12 +2975,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
     InstagramGetCommentsAction,
-    InstagramGetPostInsightsAction,
-    InstagramSchedulePostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    InstagramGetPostInsightsAction,
+    InstagramSchedulePostAction,
     InstagramSearchPostsAction,
     LinkedInCreateArticleAction,
     LinkedInCreatePostAction,
@@ -3175,12 +3179,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ActionsStepHandler,
     AgentActionPolicyHelper,
     AgentActionsHelper,
-    AgentCompactionHelper,
-    AgentIterationHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    AgentCompactionHelper,
+    AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
     AgentPayloadHelper,
@@ -3379,12 +3383,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJContentSourceTypeEntityServer,
     MJConversationArtifactEntityServer,
     MJConversationBranchEntityServer,
-    MJConversationDetailArtifactEntityServer,
-    MJConversationDetailAttachmentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJConversationDetailArtifactEntityServer,
+    MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
     MJConversationDetailRatingEntityServer,
     MJConversationEntityServer,
@@ -3583,12 +3587,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
-    ExternalChangeDetectionAction,
-    FileCompressAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ExternalChangeDetectionAction,
+    FileCompressAction,
     FinalizeDocumentAction,
     FindBestActionAction,
     FindBestAgentAction,
@@ -3787,12 +3791,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
     DiagnosticsUploadClientCaptureServerOperation,
-    MJDiagnosticSenderRegistrationEntityServer,
-    HelloWorldHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJDiagnosticSenderRegistrationEntityServer,
+    HelloWorldHandler,
     WorkQueueServerExtension,
 ];
 
@@ -3813,7 +3817,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1601;
+export const CLASS_REGISTRATIONS_COUNT = 1603;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

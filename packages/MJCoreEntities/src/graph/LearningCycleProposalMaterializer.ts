@@ -30,7 +30,7 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -51,6 +51,7 @@ import {
     LockAndReadProposalRowInTx,
     type LockedCanonProposalRow,
     PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
     type ProposalJsonObject,
     type ProposalJsonValue,
     ResolveAuthoritativeProposalTargetGraphIDs,
@@ -1135,6 +1136,82 @@ async function dispatchProposalTargetSettlement(
                 throw new Error(`Failed updating skill '${skill.ID}': ${skill.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
             return { TargetEntityName: SKILL_ENTITY, TargetRecordID: skill.ID, TargetStatus: skill.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
+        }
+        case 'Supersede Notes': {
+            const supersededIds = Array.isArray(rawPayload['supersededNoteIds'])
+                ? (rawPayload['supersededNoteIds'] as ProposalJsonValue[]).filter(
+                      (id): id is string => typeof id === 'string' && id.trim().length > 0,
+                  )
+                : [];
+            if (supersededIds.length === 0 && !proposal.AppliedNoteID) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' (Supersede Notes) has neither AppliedNoteID nor supersededNoteIds.`,
+                );
+            }
+            if (decision === 'Approved' && supersededIds.length > 0) {
+                // Verify every note targeted for archival is backed by a persisted Proposal Source row.
+                const rv = RunView.FromMetadataProvider(provider);
+                const srcRes = await rv.RunView<{ SourceNoteID: string | null }>(
+                    {
+                        EntityName: PROPOSAL_SOURCE_ENTITY,
+                        Fields: ['SourceNoteID'],
+                        ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposal.ID)}' AND [SourceNoteID] IS NOT NULL`,
+                        ResultType: 'simple',
+                        IgnoreMaxRows: true,
+                    },
+                    contextUser,
+                );
+                const backedNoteIds = new UUIDSet(
+                    (srcRes.Results ?? [])
+                        .map((r) => r.SourceNoteID)
+                        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+                );
+                for (const oldNoteId of supersededIds) {
+                    if (!backedNoteIds.Has(oldNoteId)) {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: note '${oldNoteId}' is not linked in MJ: AI Agent Learning Cycle Proposal Sources.`,
+                        );
+                    }
+                    const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+                    if (!(await oldNote.InnerLoad(CompositeKey.FromID(oldNoteId)))) { // first-pk-ok: single PK ID
+                        throw new Error(`Superseded note '${oldNoteId}' for proposal '${proposal.ID}' not found.`);
+                    }
+                    oldNote.Status = 'Archived';
+                    if (!(await oldNote.Save())) {
+                        throw new Error(`Failed archiving superseded note '${oldNote.ID}': ${oldNote.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                }
+            }
+            if (proposal.AppliedNoteID) {
+                const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+                if (await replacement.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID))) { // first-pk-ok: single PK ID
+                    replacement.OriginProposalID = proposal.ID;
+                    replacement.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                    if (!(await replacement.Save())) {
+                        throw new Error(`Failed updating replacement note '${replacement.ID}': ${replacement.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                    return { TargetEntityName: NOTE_ENTITY, TargetRecordID: replacement.ID, TargetStatus: replacement.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
+                }
+            }
+            return {
+                TargetEntityName: NOTE_ENTITY,
+                TargetRecordID: supersededIds[0] ?? null,
+                TargetStatus: decision === 'Approved' ? 'Archived' : 'Provisional',
+                AppliedConceptID: appliedConceptID,
+                AppliedEdgeID: appliedEdgeID,
+            };
+        }
+        case 'Prompt Revision': {
+            if (!proposal.TargetAgentID?.trim()) {
+                throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
+            }
+            return {
+                TargetEntityName: 'MJ: AI Agents',
+                TargetRecordID: proposal.TargetAgentID,
+                TargetStatus: decision,
+                AppliedConceptID: appliedConceptID,
+                AppliedEdgeID: appliedEdgeID,
+            };
         }
         default: {
             throw new Error(
