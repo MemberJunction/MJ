@@ -3831,10 +3831,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
 const CLASS_REGISTRATIONS_8: any[] = [
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
