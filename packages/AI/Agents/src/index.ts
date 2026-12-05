@@ -215,3 +215,4 @@ export * from './ChiefOfStaffTeamBriefing';
 export * from './GrowthCoachService';
 export * from './InboundCommsWakeRouter';
 export * from './canon/CanonSkipBridge';
+export * from './notetaker';

@@ -169,6 +169,7 @@ export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
 export * from './custom/MJNotetakerRecordingShardEntityServer.server';
 export * from './custom/MJNotetakerSessionEntityServer.server';
+export * from './custom/NotetakerArtifactPermissionDelegate.server';
 export * from './custom/MJTranscriptEntityServer.server';
 export * from './custom/MJUserConnectedAccountEntityServer.server';
 export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
