@@ -761,17 +761,36 @@ export async function RecordCanonProposal(
         promotionRoute: d61Policy.DefaultPromotionRoute,
     };
 
+    const derivedMaxAllowedStatus =
+        facts.DerivedSourceTrustCeiling === 'Untrusted External' ? 'Provisional' : 'Approved';
+    const payloadWithDerivedCeiling: ProposalJsonObject = {
+        ...payloadWithProposer,
+        sourceTrustCeiling: facts.DerivedSourceTrustCeiling,
+        maxAllowedStatus: derivedMaxAllowedStatus,
+    };
+    const effectiveReviewRequestWithCeiling = d61.effectiveReviewRequest
+        ? {
+              ...d61.effectiveReviewRequest,
+              RequestText: d61.effectiveReviewRequest.RequestText.includes('SourceTrustCeiling:')
+                  ? d61.effectiveReviewRequest.RequestText
+                  : `${d61.effectiveReviewRequest.RequestText} [SourceTrustCeiling: ${facts.DerivedSourceTrustCeiling}; maxStatus: ${derivedMaxAllowedStatus}]`,
+          }
+        : undefined;
+
     return persistProposalAndSourcesInTx({
         input,
         validated,
         claimHash,
         trustCeiling: facts.DerivedSourceTrustCeiling,
         derivedTrustTierBySourceIndex: facts.DerivedTrustTierByPendingIndex,
-        payloadWithProposer,
+        payloadWithProposer: payloadWithDerivedCeiling,
         scope,
         effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
         scoringInput,
-        d61,
+        d61: {
+            ...d61,
+            effectiveReviewRequest: effectiveReviewRequestWithCeiling,
+        },
         sources,
         contextUser,
         provider,

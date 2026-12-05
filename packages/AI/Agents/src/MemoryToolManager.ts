@@ -27,7 +27,8 @@ import {
     type MJAIAgentNoteEntity,
     type MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import type { SecondaryScopeConfig, SecondaryScopeValue } from '@memberjunction/ai-core-plus';
 
 /** Single source of truth for in-flight memory tool names. */
 export const MemoryToolNames = ['searchMemory', 'expandMemoryGraph'] as const;
@@ -92,8 +93,14 @@ export interface MemoryToolManagerInitOptions {
     readonly ContextUser?: UserInfo;
     readonly Provider?: IMetadataProvider;
     readonly AudienceReaders?: readonly UserInfo[];
+    /** True when the run targets a shared room or ScopeCommonReach audience (excludes per-user private notes). */
+    readonly SharedOnly?: boolean;
     readonly UserID?: string;
     readonly CompanyID?: string;
+    readonly PrimaryScopeEntityID?: string;
+    readonly PrimaryScopeRecordID?: string;
+    readonly SecondaryScopes?: Record<string, SecondaryScopeValue>;
+    readonly SecondaryScopeConfig?: SecondaryScopeConfig | null;
 }
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -115,7 +122,17 @@ type ConceptSearchRow = Pick<
 
 type NoteSearchRow = Pick<
     MJAIAgentNoteEntity,
-    'ID' | 'Type' | 'Status' | 'IsCanonical' | 'Note' | 'AgentID' | 'UserID' | 'CompanyID'
+    | 'ID'
+    | 'Type'
+    | 'Status'
+    | 'IsCanonical'
+    | 'Note'
+    | 'AgentID'
+    | 'UserID'
+    | 'CompanyID'
+    | 'PrimaryScopeEntityID'
+    | 'PrimaryScopeRecordID'
+    | 'SecondaryScopes'
 >;
 
 function clampInt(val: number | undefined, fallback: number, min: number, max: number): number {
@@ -149,8 +166,13 @@ export class MemoryToolManager {
     private _contextUser: UserInfo | undefined;
     private _provider: IMetadataProvider | undefined;
     private _audienceReaders: readonly UserInfo[] | undefined;
+    private _sharedOnly = false;
     private _userId: string | undefined;
     private _companyId: string | undefined;
+    private _primaryScopeEntityId: string | undefined;
+    private _primaryScopeRecordId: string | undefined;
+    private _secondaryScopes: Record<string, SecondaryScopeValue> | undefined;
+    private _secondaryScopeConfig: SecondaryScopeConfig | null | undefined;
 
     /** True only when initialized with `Enabled: true` (i.e. `agent.AllowInFlightMemorySearch === true`). */
     public get IsAvailable(): boolean {
@@ -163,8 +185,13 @@ export class MemoryToolManager {
         this._contextUser = options.ContextUser;
         this._provider = options.Provider ?? options.ContextUser?.OwningProvider;
         this._audienceReaders = options.AudienceReaders;
+        this._sharedOnly = Boolean(options.SharedOnly || (options.AudienceReaders && options.AudienceReaders.length > 0));
         this._userId = options.UserID ?? options.ContextUser?.ID;
         this._companyId = options.CompanyID;
+        this._primaryScopeEntityId = options.PrimaryScopeEntityID;
+        this._primaryScopeRecordId = options.PrimaryScopeRecordID;
+        this._secondaryScopes = options.SecondaryScopes;
+        this._secondaryScopeConfig = options.SecondaryScopeConfig;
     }
 
     public Clear(): void {
@@ -173,8 +200,13 @@ export class MemoryToolManager {
         this._contextUser = undefined;
         this._provider = undefined;
         this._audienceReaders = undefined;
+        this._sharedOnly = false;
         this._userId = undefined;
         this._companyId = undefined;
+        this._primaryScopeEntityId = undefined;
+        this._primaryScopeRecordId = undefined;
+        this._secondaryScopes = undefined;
+        this._secondaryScopeConfig = undefined;
     }
 
     /** Returns concise prompt documentation for `memoryToolCalls` when enabled. */
@@ -262,7 +294,18 @@ export class MemoryToolManager {
     }
 
     private getPrincipals(contextUser: UserInfo): readonly UserInfo[] {
-        return this._audienceReaders?.length ? this._audienceReaders : [contextUser];
+        if (!this._audienceReaders?.length) {
+            return [contextUser];
+        }
+        const seen = new UUIDSet();
+        const result: UserInfo[] = [];
+        for (const principal of [contextUser, ...this._audienceReaders]) {
+            if (!principal?.ID || !seen.Has(principal.ID)) {
+                if (principal?.ID) seen.Add(principal.ID);
+                result.push(principal);
+            }
+        }
+        return result;
     }
 
     private async executeSearchMemory(
@@ -357,35 +400,60 @@ export class MemoryToolManager {
             }
         }
 
-        // 2. Search visible active/provisional agent notes scoped to this agent / user.
+        // 2. Search visible active/provisional agent notes scoped to this agent / user / room / tenant.
         const noteClauses: string[] = [
             `[Status] IN ('Active', 'Provisional')`,
             `[Note] LIKE '%${escaped}%'`,
         ];
         if (this._agentId) {
             noteClauses.push(`([AgentID] = '${EscapeSQLString(this._agentId)}' OR [AgentID] IS NULL)`);
+        } else {
+            noteClauses.push(`[AgentID] IS NULL`);
         }
-        if (this._userId && !this._audienceReaders?.length) {
-            noteClauses.push(`([UserID] = '${EscapeSQLString(this._userId)}' OR [UserID] IS NULL)`);
-        } else if (this._audienceReaders && this._audienceReaders.length > 1) {
-            // Shared room: never leak single-user private notes to other room participants.
+        const sharedOnly = this._sharedOnly || Boolean(this._audienceReaders && this._audienceReaders.length > 0);
+        if (sharedOnly || !this._userId) {
+            // Shared room or ScopeCommonReach: NEVER leak single-user private notes to room participants.
             noteClauses.push(`[UserID] IS NULL`);
+        } else {
+            noteClauses.push(`([UserID] = '${EscapeSQLString(this._userId)}' OR [UserID] IS NULL)`);
         }
         if (this._companyId) {
             noteClauses.push(`([CompanyID] = '${EscapeSQLString(this._companyId)}' OR [CompanyID] IS NULL)`);
+        } else {
+            noteClauses.push(`[CompanyID] IS NULL`);
         }
 
         const noteRes = await rv.RunView<NoteSearchRow>(
             {
                 EntityName: NOTES_ENTITY,
-                Fields: ['ID', 'Type', 'Status', 'IsCanonical', 'Note', 'AgentID', 'UserID', 'CompanyID'],
+                Fields: [
+                    'ID',
+                    'Type',
+                    'Status',
+                    'IsCanonical',
+                    'Note',
+                    'AgentID',
+                    'UserID',
+                    'CompanyID',
+                    'PrimaryScopeEntityID',
+                    'PrimaryScopeRecordID',
+                    'SecondaryScopes',
+                ],
                 ExtraFilter: noteClauses.join(' AND '),
-                MaxRows: maxResults * 2,
+                MaxRows: maxResults * 3,
                 ResultType: 'simple',
             },
             contextUser,
         );
-        const rawNotes = noteRes.Results ?? [];
+        const rawNotes = (noteRes.Results ?? []).filter((n) =>
+            matchesMemoryNoteScope(
+                n,
+                this._primaryScopeEntityId,
+                this._primaryScopeRecordId,
+                this._secondaryScopes,
+                this._secondaryScopeConfig,
+            ),
+        );
         const notes: MemorySearchNoteHit[] = [];
         if (rawNotes.length > 0) {
             const noteVis = await ResolveVisibility(
@@ -499,9 +567,86 @@ export class MemoryToolManager {
     }
 }
 
+function matchesSecondaryDimensionValue(
+    userVal: SecondaryScopeValue | undefined,
+    noteVal: string,
+): boolean {
+    if (userVal === undefined) return false;
+    if (Array.isArray(userVal)) {
+        return userVal.some((v) => String(v).toLowerCase() === noteVal.toLowerCase());
+    }
+    return String(userVal).toLowerCase() === noteVal.toLowerCase();
+}
+
+function matchesNoteSecondaryScopes(
+    noteSecondaryJson: string,
+    runSecondary: Record<string, SecondaryScopeValue>,
+    scopeConfig?: SecondaryScopeConfig | null,
+): boolean {
+    const parsed = SafeJSONParse<Record<string, string>>(noteSecondaryJson);
+    if (!parsed || typeof parsed !== 'object') {
+        return false;
+    }
+    const defaultMode = scopeConfig?.defaultInheritanceMode ?? 'cascading';
+    const dimMap = new Map<string, 'strict' | 'cascading'>();
+    for (const dim of scopeConfig?.dimensions ?? []) {
+        dimMap.set(dim.name, dim.inheritanceMode ?? defaultMode);
+    }
+    for (const [key, noteVal] of Object.entries(parsed)) {
+        const mode = dimMap.get(key) ?? defaultMode;
+        const runVal = runSecondary[key];
+        if (mode === 'strict') {
+            if (!matchesSecondaryDimensionValue(runVal, noteVal)) return false;
+        } else if (runVal !== undefined && !matchesSecondaryDimensionValue(runVal, noteVal)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Matches note primary & secondary scoping identically to `AgentContextInjector.matchesSecondaryScope`. */
+function matchesMemoryNoteScope(
+    note: Pick<NoteSearchRow, 'PrimaryScopeEntityID' | 'PrimaryScopeRecordID' | 'SecondaryScopes'>,
+    primaryScopeEntityId: string | undefined,
+    primaryScopeRecordId: string | undefined,
+    secondaryScopes: Record<string, SecondaryScopeValue> | undefined,
+    scopeConfig?: SecondaryScopeConfig | null,
+): boolean {
+    const hasSecondary = Boolean(secondaryScopes && Object.keys(secondaryScopes).length > 0);
+    const allowSecondaryOnly = scopeConfig?.allowSecondaryOnly ?? false;
+    const noteSecondary = note.SecondaryScopes?.trim() ?? '';
+    const hasNoteSecondary = noteSecondary.length > 0 && noteSecondary !== '{}';
+
+    if (!note.PrimaryScopeRecordID && !hasNoteSecondary) {
+        return true;
+    }
+    if (allowSecondaryOnly && !primaryScopeRecordId && hasSecondary) {
+        if (!note.PrimaryScopeRecordID && hasNoteSecondary) {
+            return matchesNoteSecondaryScopes(noteSecondary, secondaryScopes!, scopeConfig);
+        }
+        return false;
+    }
+    if (!primaryScopeRecordId) {
+        return false;
+    }
+    if (!note.PrimaryScopeRecordID || !UUIDsEqual(note.PrimaryScopeRecordID, primaryScopeRecordId)) {
+        return false;
+    }
+    if (primaryScopeEntityId && note.PrimaryScopeEntityID && !UUIDsEqual(note.PrimaryScopeEntityID, primaryScopeEntityId)) {
+        return false;
+    }
+    if (!hasNoteSecondary) {
+        return true;
+    }
+    if (!hasSecondary) {
+        return false;
+    }
+    return matchesNoteSecondaryScopes(noteSecondary, secondaryScopes!, scopeConfig);
+}
+
 /**
- * Convenience initializer invoked from `AgentRunSetupHelper` to configure a run's
- * {@link MemoryToolManager} from `params.agent.AllowInFlightMemorySearch`.
+ * Convenience initializer invoked from `AgentRunSetupHelper` after audience & run scope resolution
+ * to configure a run's {@link MemoryToolManager} from `params.agent.AllowInFlightMemorySearch`.
  */
 export function InitializeMemoryToolManagerForRun(
     manager: MemoryToolManager | undefined,
@@ -511,6 +656,13 @@ export function InitializeMemoryToolManagerForRun(
     audienceReaders: readonly UserInfo[] | undefined,
     userId: string | undefined,
     companyId: string | undefined,
+    scope?: {
+        readonly SharedOnly?: boolean;
+        readonly PrimaryScopeEntityID?: string;
+        readonly PrimaryScopeRecordID?: string;
+        readonly SecondaryScopes?: Record<string, SecondaryScopeValue>;
+        readonly SecondaryScopeConfig?: SecondaryScopeConfig | null;
+    },
 ): void {
     manager?.Initialize({
         Enabled: Boolean(agent?.AllowInFlightMemorySearch),
@@ -518,7 +670,12 @@ export function InitializeMemoryToolManagerForRun(
         ContextUser: contextUser,
         Provider: provider,
         AudienceReaders: audienceReaders,
+        SharedOnly: scope?.SharedOnly,
         UserID: userId ?? contextUser?.ID,
         CompanyID: companyId,
+        PrimaryScopeEntityID: scope?.PrimaryScopeEntityID,
+        PrimaryScopeRecordID: scope?.PrimaryScopeRecordID,
+        SecondaryScopes: scope?.SecondaryScopes,
+        SecondaryScopeConfig: scope?.SecondaryScopeConfig,
     });
 }

@@ -69,8 +69,9 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
     });
 
     function createProvider(): IMetadataProvider {
-        return {
+        const prov = {
             EntityByName: (name: string) => (entityIds[name] ? { ID: entityIds[name], Name: name } : undefined),
+            RunView: (...args: Parameters<RunView['RunView']>) => RunView.FromMetadataProvider(prov).RunView(...args),
             GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
                 if (entityName === 'MJ: Graph Edges') {
                     const edgeObj: Record<string, unknown> = {
@@ -86,6 +87,7 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
                 throw new Error(`Unexpected GetEntityObject(${entityName})`);
             }),
         } as unknown as IMetadataProvider;
+        return prov;
     }
 
     it('produces EXACTLY ONE Measures proposal when a query runs 10 times against a concept entity (Slice 6.4 Done when)', async () => {
@@ -274,5 +276,80 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
         expect(dryRes.Outcomes[0].SourceKind).toBe('ApprovedQuery');
         expect(dryRes.Outcomes[0].Status).toBe('DryRun');
         expect(savedEdges).toHaveLength(0);
+    });
+
+    it('ADV-3: does not re-propose or throw when a Measures pair was previously Rejected and run count changes', async () => {
+        const provider = createProvider();
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Queries') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: QUERY_ID, Name: 'Monthly Revenue', Description: null, Status: 'Pending' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Query Entities') {
+                    return { Success: true, Results: [{ QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Revenue', Status: 'Approved' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'edge-1',
+                                GraphID: GRAPH_ID,
+                                EdgeType: 'Describes',
+                                SourceEntityID: 'ent-entities',
+                                SourceRecordID: TARGET_ENTITY_ID,
+                                TargetEntityID: 'ent-concepts',
+                                TargetRecordID: CONCEPT_ID,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edge Types') {
+                    return { Success: true, Results: [{ ID: MEASURES_EDGE_TYPE_ID, Name: 'Measures' }] };
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    // Must include 'Rejected' in the existing-proposal status check!
+                    if (params.ExtraFilter?.includes("'Rejected'")) {
+                        return { Success: true, Results: [{ ID: 'rejected-measures-prop' }] };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const proposer = new CanonUsageMeasuresProposer();
+        const result = await proposer.ProposeMeasuresEdges(
+            {
+                GraphID: GRAPH_ID,
+                MinRunCount: 2,
+                IncludeAuditLogRuns: false,
+                IncludeApprovedQueries: false,
+                ObservedQueryRuns: [
+                    { QueryID: QUERY_ID, UserID: 'u1' },
+                    { QueryID: QUERY_ID, UserID: 'u2' },
+                    { QueryID: QUERY_ID, UserID: 'u3' },
+                    { QueryID: QUERY_ID, UserID: 'u4' },
+                ],
+            },
+            user,
+            provider,
+        );
+
+        expect(result.CreatedProposals).toBe(0);
+        expect(result.SkippedExistingProposals).toBe(1);
+        expect(result.Outcomes[0].Status).toBe('SkippedExistingProposal');
+        expect(RecordCanonProposal).not.toHaveBeenCalled();
     });
 });

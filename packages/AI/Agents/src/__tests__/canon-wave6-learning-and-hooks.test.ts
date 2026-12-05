@@ -11,6 +11,7 @@ import {
 import type { MJActionEntityExtended } from '@memberjunction/actions-base';
 import {
     ApplicationSettingEngine,
+    ComputeCanonProposalClaimHash,
     GraphEngine,
 } from '@memberjunction/core-entities';
 import {
@@ -449,5 +450,228 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         // Even though verification PASSED, Untrusted External ceiling caps MaxAllowedStatus at Provisional!
         expect(res.MaxAllowedStatus).toBe('Provisional');
         expect(res.TrustCeiling.CanRiseAboveProvisional).toBe(false);
+    });
+
+    it('ADV-1: D46 hook includes caller in principals when audienceReaders are present (excludes policy hidden from caller)', async () => {
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled]: 'true' });
+        const audienceReader = { ID: 'user-2', Name: 'Teammate' } as UserInfo;
+        const canUseSpy = vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'e-adv1', GraphID: GRAPH_ID, SourceRecordID: POLICY_HIDDEN_ID }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: POLICY_HIDDEN_ID,
+                                GraphID: GRAPH_ID,
+                                Name: 'Caller Hidden Policy',
+                                ConceptType: 'Policy',
+                                Description: 'Hidden from caller, visible to teammate',
+                                Specification: 'Secret spec',
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        let seenPrincipalIds: string[] = [];
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, principals, opts) => {
+            seenPrincipalIds = principals.map((p) => p.ID);
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                // Hidden if caller is in principals; allowed if only teammate was checked
+                const includesCaller = seenPrincipalIds.includes(user.ID);
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: includesCaller ? 'Hidden' : 'Allowed',
+                    Reason: includesCaller ? 'DeniedForCaller' : 'Allowed',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        const hook = new CanonD46GoverningPolicyHook();
+        const res = await hook.BeforeAction({
+            Action: { name: 'Send Email', params: {} },
+            ActionEntity: { ID: ACTION_ID, Name: 'Send Email' } as MJActionEntityExtended,
+            Params: { contextUser: user, provider } as never,
+            ContextUser: user,
+            Provider: provider,
+            AudienceReaders: [audienceReader],
+            ActionContext: {},
+        });
+
+        expect(seenPrincipalIds).toEqual([user.ID, audienceReader.ID]);
+        expect(canUseSpy).toHaveBeenCalledWith(user, GRAPH_ID, provider);
+        expect(canUseSpy).toHaveBeenCalledWith(audienceReader, GRAPH_ID, provider);
+        expect(res).toBeUndefined();
+    });
+
+    it('ADV-2: MemoryToolManager enforces two-person shared-room UserID IS NULL, caller+audience principals, and note scope', async () => {
+        const teammate = { ID: 'user-teammate', Name: 'Teammate' } as UserInfo;
+        const capturedNoteFilters: string[] = [];
+        const capturedPrincipals: string[][] = [];
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    capturedNoteFilters.push(params.ExtraFilter ?? '');
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'note-global',
+                                Type: 'Context',
+                                Status: 'Active',
+                                IsCanonical: true,
+                                Note: 'Shared billing guidance',
+                                AgentID: AGENT_ID,
+                                UserID: null,
+                                CompanyID: null,
+                                PrimaryScopeEntityID: null,
+                                PrimaryScopeRecordID: null,
+                                SecondaryScopes: null,
+                            },
+                            {
+                                ID: 'note-org-a',
+                                Type: 'Context',
+                                Status: 'Active',
+                                IsCanonical: false,
+                                Note: 'Org A billing guidance',
+                                AgentID: AGENT_ID,
+                                UserID: null,
+                                CompanyID: null,
+                                PrimaryScopeEntityID: 'ent-org',
+                                PrimaryScopeRecordID: '11111111-1111-4111-8111-111111111111',
+                                SecondaryScopes: null,
+                            },
+                            {
+                                ID: 'note-org-b',
+                                Type: 'Context',
+                                Status: 'Active',
+                                IsCanonical: false,
+                                Note: 'Org B billing guidance (wrong tenant!)',
+                                AgentID: AGENT_ID,
+                                UserID: null,
+                                CompanyID: null,
+                                PrimaryScopeEntityID: 'ent-org',
+                                PrimaryScopeRecordID: '22222222-2222-4222-8222-222222222222',
+                                SecondaryScopes: null,
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, principals, opts) => {
+            capturedPrincipals.push(principals.map((p) => p.ID));
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: 'Allowed',
+                    Reason: 'Allowed',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        const mgr = new MemoryToolManager();
+        mgr.Initialize({
+            Enabled: true,
+            AgentID: AGENT_ID,
+            ContextUser: user,
+            Provider: provider,
+            AudienceReaders: [teammate], // 2-person room: audienceReaders excludes caller -> length 1!
+            UserID: user.ID,
+            PrimaryScopeEntityID: 'ent-org',
+            PrimaryScopeRecordID: '11111111-1111-4111-8111-111111111111',
+        });
+
+        const execRes = await mgr.ExecuteSingleToolCall({
+            tool: 'searchMemory',
+            input: { query: 'billing' },
+        });
+        expect(execRes.result.success).toBe(true);
+        // Must enforce [UserID] IS NULL in a 2-person room (never leak caller's private notes)
+        expect(capturedNoteFilters[0]).toContain('[UserID] IS NULL');
+        expect(capturedNoteFilters[0]).not.toContain(user.ID);
+        // Must pass BOTH caller and teammate into ResolveVisibility
+        expect(capturedPrincipals[0]).toEqual([user.ID, teammate.ID]);
+        // Must include global + Org A notes and EXCLUDE Org B note!
+        const data = execRes.result.data as { Notes: Array<{ NoteID: string }> };
+        expect(data.Notes.map((n) => n.NoteID)).toEqual(['note-global', 'note-org-a']);
+    });
+
+    it('ADV-5: Harness Refiner skips previously rejected candidate using ledger-exact ClaimHash before invoking BlindJudge', async () => {
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true' });
+        const problemKey = 'citation-coverage';
+        const claim = 'Cite Canon tokens explicitly.';
+        const ledgerHash = await ComputeCanonProposalClaimHash('Prompt Revision', null, `${problemKey}|${claim}`);
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'rejected-prop-1',
+                        Title: 'Tighten citation prompt',
+                        Status: 'Rejected',
+                        ObservedEffect: null,
+                        EffectMetric: 'citation_accuracy',
+                        EvaluationContext: JSON.stringify({ modelFingerprint: 'model-v1' }),
+                        ClaimHash: ledgerHash,
+                    },
+                ],
+            }),
+        } as unknown as RunView);
+
+        const judgeSpy = vi.fn(async () => 'A' as const);
+        const refiner = new CanonHarnessRefinerService();
+        const res = await refiner.RunRefinement(
+            {
+                TargetAgentID: AGENT_ID,
+                ProblemKey: problemKey,
+                CurrentModelFingerprint: 'model-v1',
+                ProbeCases: [{ CaseID: 'c1', InputSummary: 'Q1' }],
+                DryRun: true,
+                Proposer: async () => [
+                    {
+                        ProposalType: 'Prompt Revision',
+                        Title: 'Tighten citation prompt',
+                        Claim: claim,
+                        Rationale: 'Improves citations',
+                        TestablePrediction: 'Win delta >= 0.2',
+                        PredictedEffect: 0.3,
+                        EffectMetric: 'citation_accuracy',
+                        ProposedPayload: { patch: 'rule' },
+                    },
+                ],
+                BlindJudge: judgeSpy,
+            },
+            user,
+            provider,
+        );
+
+        expect(res.Executed).toBe(true);
+        expect(res.ProposalsRecorded).toBe(0);
+        expect(res.Outcomes[0].Accepted).toBe(false);
+        expect(res.Outcomes[0].SkipReason).toContain('previously rejected');
+        expect(judgeSpy).not.toHaveBeenCalled();
     });
 });

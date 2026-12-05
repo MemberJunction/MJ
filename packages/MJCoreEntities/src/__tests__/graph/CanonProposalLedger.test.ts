@@ -221,6 +221,7 @@ interface InMemoryProviderState {
     chunks: Map<string, MockRecord>;
     notes: Map<string, MockRecord>;
     skills: Map<string, MockRecord>;
+    agents: Map<string, MockRecord>;
     recordChanges: InMemoryRecordChange[];
     graphPermissions: GraphPermSeed[];
     seq: number;
@@ -248,6 +249,8 @@ function buildInMemoryEntities(includeLedgerEntity: boolean) {
         { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444c', Name: 'MJ: Users', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444d', Name: 'MJ: AI Agent Learning Cycle Proposal Sources', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444e', Name: 'MJ: AI Agent Notes', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444f', Name: 'MJ: AI Agents', PrimaryKeys: pk },
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444447', Name: 'MJ: AI Agent Requests', PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentRequest' },
@@ -432,6 +435,17 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
             : csrcs;
         return makeOkRunView(rows);
     }
+    if (params.EntityName === 'MJ: AI Agent Notes') {
+        const eqMatch = /\[ID\] = '([^']+)'/.exec(filter);
+        const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        let rows = Array.from(state.notes.values());
+        if (eqMatch) rows = rows.filter((n) => n.ID.toLowerCase() === eqMatch[1].toLowerCase());
+        else if (inMatch) {
+            const ids = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase());
+            rows = rows.filter((n) => ids.includes(n.ID.toLowerCase()));
+        }
+        return makeOkRunView(rows);
+    }
     if (params.EntityName === 'MJ: Users') {
         const allUsers = [PROPOSER_USER, OWNER_STEWARD, APPROVE_STEWARD, USE_ONLY_USER];
         const rows = allUsers
@@ -517,6 +531,7 @@ function makeInMemoryProvider(opts?: {
         chunks: new Map(),
         notes: new Map(),
         skills: new Map(),
+        agents: new Map(),
         recordChanges: [],
         graphPermissions: opts?.graphPermissions ?? [
             { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
@@ -565,6 +580,7 @@ function makeInMemoryProvider(opts?: {
         'MJ: Graph Edges': { table: state.edges, prefix: 'edge' },
         'MJ: AI Agent Notes': { table: state.notes, prefix: 'note' },
         'MJ: AI Skills': { table: state.skills, prefix: 'skill' },
+        'MJ: AI Agents': { table: state.agents, prefix: 'agent' },
     };
 
     const provider = {
@@ -602,6 +618,7 @@ function makeInMemoryProvider(opts?: {
         seedChunk,
         seedNote: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.notes, 'note', id, fields),
         seedSkill: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.skills, 'skill', id, fields),
+        seedAgent: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.agents, 'agent', id, fields),
         seedRequest: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.requests, 'request', id, fields),
         getLedgerRunViewCount: () => state.ledgerRunViewCount,
         resetLedgerRunViewCount: () => { state.ledgerRunViewCount = 0; },
@@ -3654,5 +3671,177 @@ describe('LearningCycleProposalMaterializer', () => {
         const provResult = await asHuman(() => SettleCanonProposal(procDoc.Proposal, 'Provisional', APPROVE_STEWARD, env.provider));
         expect(provResult.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Provisional');
+    });
+
+    it('ADV-6 & ADV-7: enforces Untrusted External ceiling on Supersede Notes / Draft Skill settlement and verifies Prompt Revision target agent', async () => {
+        const env = makeInMemoryProvider();
+        const oldNoteId = '99999999-9999-4999-8999-999999999901';
+        const replacementNoteId = '99999999-9999-4999-8999-999999999902';
+        const unbackedNoteId = '99999999-9999-4999-8999-999999999903';
+        const skillId = '99999999-9999-4999-8999-999999999904';
+        const agentId = '99999999-9999-4999-8999-999999999905';
+        const missingAgentId = '99999999-9999-4999-8999-999999999906';
+
+        env.seedNote(oldNoteId, { Status: 'Active', IsCanonical: false, Note: 'Old note' });
+        env.seedNote(replacementNoteId, { Status: 'Pending', IsCanonical: false, Note: 'Consolidated replacement note' });
+        env.seedNote(unbackedNoteId, { Status: 'Active', IsCanonical: false, Note: 'Unrelated note' });
+        env.seedSkill(skillId, { Status: 'Pending', IsCanonical: false, Name: 'Untrusted Draft Skill' });
+        env.seedAgent(agentId, { Name: 'Canon Analyst Agent', Status: 'Active' });
+
+        // 1. Supersede Notes backed by an Untrusted External chunk: ledger stamps ceiling 'Untrusted External',
+        //    ReviewRequest text reflects server-derived ceiling, 'Approved' settlement is REFUSED, and 'Provisional' succeeds.
+        const untrustedSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Untrusted supersede',
+                Claim: 'Replace old note using untrusted source.',
+                Rationale: 'Dreaming test',
+                ProblemKey: 'wave6:adv6-supersede-untrusted',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [oldNoteId], maxAllowedStatus: 'Approved' },
+                Sources: [
+                    { Kind: 'Note', NoteID: oldNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Approved Canon' },
+                ],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review supersede' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(untrustedSupersede.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const untrustedPayload = JSON.parse(String(untrustedSupersede.Proposal.ProposedPayload)) as Record<string, unknown>;
+        expect(untrustedPayload['maxAllowedStatus']).toBe('Provisional');
+        const untrustedReq = env.requests.get(untrustedSupersede.ApprovalRequestID!)!;
+        expect(String(untrustedReq.Request)).toContain('SourceTrustCeiling: Untrusted External; maxStatus: Provisional');
+
+        await expect(
+            asHuman(() => SettleCanonProposal(untrustedSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/SourceTrustCeiling 'Untrusted External'.*cannot settle as 'Approved'/i);
+
+        const provSupersede = await asHuman(() =>
+            SettleCanonProposal(untrustedSupersede.Proposal, 'Provisional', OWNER_STEWARD, env.provider),
+        );
+        expect(provSupersede.Settled).toBe(true);
+        expect(env.notes.get(replacementNoteId)!.Status).toBe('Provisional');
+        expect(env.notes.get(oldNoteId)!.Status).toBe('Active');
+
+        // 2. Draft Skill backed by Untrusted External chunk: 'Approved' settlement is REFUSED!
+        const untrustedSkill = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Draft Skill',
+                SamplerStrategy: 'Successful Trajectory',
+                Title: 'Draft skill from untrusted source',
+                Claim: 'Draft reusable skill.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-skill-untrusted',
+                AppliedSkillID: skillId,
+                ProposedPayload: { skillId },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Approved Canon' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review skill' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(untrustedSkill.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        await expect(
+            asHuman(() => SettleCanonProposal(untrustedSkill.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/SourceTrustCeiling 'Untrusted External'.*cannot settle as 'Approved'/i);
+
+        // 3. Verified Supersede Notes: archives backed Proposal Source note and refuses unbacked note IDs.
+        const unbackedSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Supersede with unbacked note',
+                Claim: 'Archive unbacked note.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-supersede-unbacked',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [unbackedNoteId] },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(unbackedSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/not linked in MJ: AI Agent Learning Cycle Proposal Sources/i);
+
+        const canonicalOldNoteId = '99999999-9999-4999-8999-999999999907';
+        env.seedNote(canonicalOldNoteId, { Status: 'Active', IsCanonical: true, Note: 'Canonical old note' });
+        const validSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Verified supersede',
+                Claim: 'Consolidate verified note.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-supersede-valid',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [canonicalOldNoteId] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: canonicalOldNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                ],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const approvedSupersede = await asHuman(() =>
+            SettleCanonProposal(validSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedSupersede.Settled).toBe(true);
+        expect(env.notes.get(canonicalOldNoteId)!.Status).toBe('Archived');
+        expect(env.notes.get(replacementNoteId)!.Status).toBe('Active');
+
+        // 4. Prompt Revision: unauthorized user gets 'agent-scoped proposal' error, missing agent fails closed, valid agent settles cleanly.
+        const promptRevMissing = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Prompt Revision',
+                SamplerStrategy: 'Harness Refiner Probe',
+                Title: 'Prompt rev missing agent',
+                Claim: 'Revise nonexistent agent prompt.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv7-prompt-missing',
+                TargetAgentID: missingAgentId,
+                ProposedPayload: { patch: 'rule' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(promptRevMissing.Proposal, 'Approved', USE_ONLY_USER, env.provider)),
+        ).rejects.toThrow(/agent-scoped proposal/i);
+        await expect(
+            asHuman(() => SettleCanonProposal(promptRevMissing.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/Target agent.*not found/i);
+
+        const promptRevValid = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Prompt Revision',
+                SamplerStrategy: 'Harness Refiner Probe',
+                Title: 'Prompt rev valid agent',
+                Claim: 'Revise valid agent prompt.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv7-prompt-valid',
+                TargetAgentID: agentId,
+                ProposedPayload: { patch: 'rule' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const approvedPrompt = await asHuman(() =>
+            SettleCanonProposal(promptRevValid.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedPrompt.Settled).toBe(true);
+        expect(approvedPrompt.TargetEntityName).toBe('MJ: AI Agents');
+        expect(approvedPrompt.TargetRecordID).toBe(agentId);
     });
 });

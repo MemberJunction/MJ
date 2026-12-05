@@ -24,6 +24,8 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    ComputeCanonProposalClaimHash,
+    HasRejectedProposalWithClaimHash,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
@@ -31,8 +33,9 @@ import {
     type CanonProposalTrustCeiling,
     type MJAIAgentLearningCycleEntity,
     type MJAIAgentLearningCycleProposalEntity,
+    type ProposalJsonObject,
 } from '@memberjunction/core-entities';
-import { ComputeContentHashAsync, EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 import { ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     EnforceMonotonicSourceTrustCeiling,
@@ -66,7 +69,7 @@ export interface HarnessRefinerCandidate {
     readonly EffectMetric: string;
     readonly SourceTrustCeiling?: CanonProposalTrustCeiling;
     readonly Sources?: readonly CanonProposalSourceInput[];
-    readonly ProposedPayload: Record<string, string | number | boolean | null>;
+    readonly ProposedPayload: ProposalJsonObject;
     readonly AppliedNoteID?: string | null;
     readonly AppliedSkillID?: string | null;
 }
@@ -298,20 +301,27 @@ export class CanonHarnessRefinerService {
             });
 
             for (const candidate of candidates) {
-                const trustVerdict = EnforceMonotonicSourceTrustCeiling(
+                let trustVerdict = EnforceMonotonicSourceTrustCeiling(
                     candidate.SourceTrustCeiling,
                     candidate.Sources,
                 );
-                const claimHash = await ComputeContentHashAsync({
-                    kind: 'HarnessRefiner',
-                    targetAgentId: input.TargetAgentID,
-                    problemKey: input.ProblemKey,
-                    proposalType: candidate.ProposalType,
-                    claim: candidate.Claim,
-                });
+                // ADV-5: Match the exact ledger ClaimHash formula (`ComputeCanonProposalClaimHash(type, null, ProblemKey|Claim)`).
+                // When re-verifying under a NEW model fingerprint, qualify the claim with the new model fingerprint so
+                // D68 permits one re-verification under the new model while still blocking repeat rejections under it.
+                const effectiveClaim = modelChangedSincePrior
+                    ? `${candidate.Claim} [model:${input.CurrentModelFingerprint}]`
+                    : candidate.Claim;
+                const claimHash = await ComputeCanonProposalClaimHash(
+                    candidate.ProposalType,
+                    null,
+                    `${input.ProblemKey}|${effectiveClaim}`,
+                );
 
-                // Self-Improvement Memory guard: do not repeat a previously rejected revision under the same model.
-                if (rejectedHashes.has(claimHash) && !modelChangedSincePrior) {
+                // Self-Improvement Memory + D68 guard: skip previously rejected revision BEFORE blind probing.
+                const alreadyRejectedInMemory = rejectedHashes.has(claimHash);
+                const alreadyRejectedInLedger =
+                    !input.DryRun && (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider));
+                if (alreadyRejectedInMemory || alreadyRejectedInLedger) {
                     outcomes.push({
                         Title: candidate.Title,
                         Accepted: false,
@@ -354,44 +364,67 @@ export class CanonHarnessRefinerService {
                     baselineWins: probe.BaselineWins,
                     ties: probe.Ties,
                     orderConsistentTrials: probe.OrderConsistentTrials,
-                    maxAllowedStatus: trustVerdict.MaxAllowedStatus,
                 });
 
                 let proposalId: string | null = null;
                 if (!input.DryRun) {
-                    const recorded = await RecordCanonProposal(
-                        {
-                            ProposalType: candidate.ProposalType,
-                            SamplerStrategy: 'Harness Refiner Probe',
-                            Title: candidate.Title,
-                            Claim: candidate.Claim,
-                            Rationale: candidate.Rationale,
-                            ProblemKey: input.ProblemKey,
-                            ProblemSummary: input.ProblemSummary ?? null,
-                            TestablePrediction: candidate.TestablePrediction,
-                            ClaimHash: claimHash,
-                            LearningCycleID: cycleEntity?.ID ?? null,
-                            TargetAgentID: input.TargetAgentID,
-                            CompanyID: input.CompanyID ?? null,
-                            AppliedNoteID: candidate.AppliedNoteID ?? null,
-                            AppliedSkillID: candidate.AppliedSkillID ?? null,
-                            SourceTrustCeiling: trustVerdict.EffectiveCeiling,
-                            ProposedPayload: {
-                                ...candidate.ProposedPayload,
-                                observedEffect: probe.ObservedEffect,
-                                effectMetric: candidate.EffectMetric,
-                                modelFingerprint: input.CurrentModelFingerprint,
-                                maxAllowedStatus: trustVerdict.MaxAllowedStatus,
+                    let recorded: Awaited<ReturnType<typeof RecordCanonProposal>>;
+                    try {
+                        recorded = await RecordCanonProposal(
+                            {
+                                ProposalType: candidate.ProposalType,
+                                SamplerStrategy: 'Harness Refiner Probe',
+                                Title: candidate.Title,
+                                Claim: effectiveClaim,
+                                Rationale: candidate.Rationale,
+                                ProblemKey: input.ProblemKey,
+                                ProblemSummary: input.ProblemSummary ?? null,
+                                TestablePrediction: candidate.TestablePrediction,
+                                ClaimHash: claimHash,
+                                LearningCycleID: cycleEntity?.ID ?? null,
+                                TargetAgentID: input.TargetAgentID,
+                                CompanyID: input.CompanyID ?? null,
+                                AppliedNoteID: candidate.AppliedNoteID ?? null,
+                                AppliedSkillID: candidate.AppliedSkillID ?? null,
+                                SourceTrustCeiling: trustVerdict.EffectiveCeiling,
+                                ProposedPayload: {
+                                    ...candidate.ProposedPayload,
+                                    observedEffect: probe.ObservedEffect,
+                                    effectMetric: candidate.EffectMetric,
+                                    modelFingerprint: input.CurrentModelFingerprint,
+                                },
+                                Sources: candidate.Sources ?? [],
+                                ReviewRequest: {
+                                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                                    RequestText: `Review Harness Refiner proposal '${candidate.Title}' (observed effect ${probe.ObservedEffect}).`,
+                                    RequestForUserID: input.RequestForUserID ?? null,
+                                },
                             },
-                            Sources: candidate.Sources ?? [],
-                            ReviewRequest: {
-                                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                                RequestText: `Review Harness Refiner proposal '${candidate.Title}' (observed effect ${probe.ObservedEffect}, ${trustVerdict.MaxAllowedStatus} ceiling).`,
-                                RequestForUserID: input.RequestForUserID ?? null,
-                            },
-                        },
-                        contextUser,
-                        provider,
+                            contextUser,
+                            provider,
+                        );
+                    } catch (err: unknown) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        if (msg.includes('D68 duplicate rejection')) {
+                            outcomes.push({
+                                Title: candidate.Title,
+                                Accepted: false,
+                                SkipReason: 'Skipped: D68 previously rejected claim hash.',
+                                Probe: probe,
+                                SupersedesProposalID: null,
+                                ReVerifiedForModelChange: modelChangedSincePrior,
+                                TrustCeiling: trustVerdict,
+                                ProposalID: null,
+                            });
+                            continue;
+                        }
+                        throw err;
+                    }
+
+                    // Reflect authoritative ledger-derived SourceTrustCeiling back into outcome.
+                    trustVerdict = EnforceMonotonicSourceTrustCeiling(
+                        recorded.Proposal.SourceTrustCeiling,
+                        [{ TrustTier: recorded.Proposal.SourceTrustCeiling }],
                     );
 
                     // Write back Reflect metadata on the persisted ledger proposal.
@@ -406,7 +439,11 @@ export class CanonHarnessRefinerService {
                     recorded.Proposal.ReplayLossesCount = probe.BaselineWins;
                     recorded.Proposal.ReplayWinDelta = probe.ObservedEffect;
                     recorded.Proposal.VerificationEvidence = evaluationContext;
-                    await recorded.Proposal.Save();
+                    if (!(await recorded.Proposal.Save())) {
+                        throw new Error(
+                            `Failed writing Reflect metadata to proposal '${recorded.ProposalID}': ${recorded.Proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
                     proposalId = recorded.ProposalID;
                 }
 

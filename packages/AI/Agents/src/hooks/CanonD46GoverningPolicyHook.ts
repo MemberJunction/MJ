@@ -31,7 +31,7 @@ import {
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     AgentMiddlewareHookRegistry,
@@ -118,7 +118,7 @@ export async function ResolveVisibleGoverningPoliciesForAction(
         return [];
     }
 
-    const principals = audienceReaders?.length ? audienceReaders : [contextUser];
+    const principals = buildPrincipalsWithCaller(contextUser, audienceReaders);
     const platform = (provider as { PlatformKey?: string }).PlatformKey;
     const targetMatch =
         platform === 'postgresql'
@@ -271,7 +271,42 @@ export class CanonD46GoverningPolicyHook extends BaseAgentMiddlewareHook {
     }
 }
 
-/** Registers the built-in D46 governing policy hook in {@link AgentMiddlewareHookRegistry}. */
+const D46_HOOKS_BOOTSTRAPPED_KEY = '___MJ_CANON_D46_HOOKS_BOOTSTRAPPED';
+
+function buildPrincipalsWithCaller(
+    contextUser: UserInfo,
+    audienceReaders?: readonly UserInfo[],
+): readonly UserInfo[] {
+    if (!audienceReaders?.length) {
+        return [contextUser];
+    }
+    const seen = new UUIDSet();
+    const result: UserInfo[] = [];
+    for (const principal of [contextUser, ...audienceReaders]) {
+        if (!principal?.ID || !seen.Has(principal.ID)) {
+            if (principal?.ID) seen.Add(principal.ID);
+            result.push(principal);
+        }
+    }
+    return result;
+}
+
+/**
+ * Registers the built-in D46 governing policy hook once per process in
+ * {@link AgentMiddlewareHookRegistry} so subsequent host `UnregisterHook()` calls are respected.
+ */
+export function EnsureCanonMiddlewareHooksLoaded(): void {
+    const store = GetGlobalObjectStore();
+    if (store[D46_HOOKS_BOOTSTRAPPED_KEY]) {
+        return;
+    }
+    store[D46_HOOKS_BOOTSTRAPPED_KEY] = true;
+    AgentMiddlewareHookRegistry.Instance.RegisterHook(new CanonD46GoverningPolicyHook());
+}
+
+/** Explicitly registers (or re-registers) the built-in D46 governing policy hook. */
 export function LoadCanonMiddlewareHooks(): void {
+    const store = GetGlobalObjectStore();
+    store[D46_HOOKS_BOOTSTRAPPED_KEY] = true;
     AgentMiddlewareHookRegistry.Instance.RegisterHook(new CanonD46GoverningPolicyHook());
 }

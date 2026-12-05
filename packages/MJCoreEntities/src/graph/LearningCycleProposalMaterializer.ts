@@ -327,7 +327,12 @@ async function authorizeProposalSettlement(
 
     if (resolved.RequiresGlobalApproverIfNoGraph) {
         if (!isOwnerOrGlobalGraphApprover(contextUser, provider)) {
-            const label = resolved.ScopeKind === 'skill' ? 'skill proposal' : 'non-graph-scoped note proposal';
+            const label =
+                resolved.ScopeKind === 'skill'
+                    ? 'skill proposal'
+                    : resolved.ScopeKind === 'agent'
+                      ? 'agent-scoped proposal'
+                      : 'non-graph-scoped note proposal';
             throw new Error(
                 `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle ${label} '${proposal.ID}'.`,
             );
@@ -1205,6 +1210,14 @@ async function dispatchProposalTargetSettlement(
             if (!proposal.TargetAgentID?.trim()) {
                 throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
             }
+            const targetAgent = await provider.GetEntityObject('MJ: AI Agents', contextUser);
+            if (!(await targetAgent.InnerLoad(CompositeKey.FromID(proposal.TargetAgentID)))) { // first-pk-ok: MJ: AI Agents single PK ID
+                throw new Error(
+                    `Target agent '${proposal.TargetAgentID}' for Prompt Revision proposal '${proposal.ID}' not found.`,
+                );
+            }
+            // Prompt Revision records human approval of the revision candidate against the verified agent;
+            // actual prompt template/configuration deployment is tracked separately by the host workflow.
             return {
                 TargetEntityName: 'MJ: AI Agents',
                 TargetRecordID: proposal.TargetAgentID,
@@ -1233,6 +1246,26 @@ async function settleApprovedOrProvisional(
 ): Promise<ProposalSettlementResult> {
     const responseData = options?.ResponseData ?? null;
     const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+
+    // ADV-6: Enforce monotonic SourceTrustCeiling at settlement time. Any learning/memory/skill
+    // proposal whose server-derived stored SourceTrustCeiling is 'Untrusted External' may NEVER
+    // settle as 'Approved' (only 'Provisional' or 'Rejected').
+    const UNTRUSTED_CEILING_ENFORCED_TYPES: ReadonlySet<MJAIAgentLearningCycleProposalEntity['ProposalType']> = new Set([
+        'Supersede Notes',
+        'Draft Skill',
+        'Promote To Canon',
+        'Create Note',
+        'Prompt Revision',
+    ]);
+    if (
+        decision === 'Approved' &&
+        lockedStoredProposal.SourceTrustCeiling === 'Untrusted External' &&
+        UNTRUSTED_CEILING_ENFORCED_TYPES.has(lockedStoredProposal.ProposalType)
+    ) {
+        throw new Error(
+            `Proposal '${proposal.ID}' (${lockedStoredProposal.ProposalType}) has server-derived SourceTrustCeiling 'Untrusted External' and cannot settle as 'Approved' (maximum allowed status is 'Provisional').`,
+        );
+    }
 
     // Findings 764, 785 & 841: extending a Provisional ratification window requires a dedicated non-empty
     // `extensionReason`, stored inside `ReviewBrief.ProvisionalExtensions`, and is capped at

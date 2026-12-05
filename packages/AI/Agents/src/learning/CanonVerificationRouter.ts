@@ -399,12 +399,11 @@ export async function DraftSkillProposal(
                     skillId: skill.ID,
                     name: skill.Name,
                     description: skill.Description,
-                    maxAllowedStatus: trustVerdict.MaxAllowedStatus,
                 },
                 Sources: input.Sources ?? [],
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: `Review drafted skill '${skill.ID}' (${trustVerdict.MaxAllowedStatus} ceiling).`,
+                    RequestText: `Review drafted skill '${skill.ID}'.`,
                     RequestForUserID: input.RequestForUserID ?? null,
                 },
             },
@@ -412,12 +411,17 @@ export async function DraftSkillProposal(
             provider,
         );
 
+        const derivedVerdict = EnforceMonotonicSourceTrustCeiling(
+            recorded.Proposal.SourceTrustCeiling,
+            [{ TrustTier: recorded.Proposal.SourceTrustCeiling }],
+        );
+
         return {
             SkillID: skill.ID,
             SkillStatus: skill.Status,
             ProposalID: recorded.ProposalID,
             ApprovalRequestID: recorded.ApprovalRequestID,
-            TrustCeiling: trustVerdict,
+            TrustCeiling: derivedVerdict,
         };
     });
 }

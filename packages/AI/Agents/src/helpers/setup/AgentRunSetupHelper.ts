@@ -347,7 +347,6 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ctx.ProviderToUse
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
-            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, wrappedParams.userId, wrappedParams.companyId);
 
             const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
             ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
@@ -478,6 +477,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const inputText = lastUserMessage?.metadata?.rawContent ?? (lastUserMessage?.content || '');
 
             const runScope = ctx.Hooks.RunScopeForContext(params);
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: ctx.Hooks.RunAudienceAddsReader(params), PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
             const continuationMessage =
                 wrappedParams.conversationMessages[wrappedParams.conversationMessages.length - 1];
 

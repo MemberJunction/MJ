@@ -26,7 +26,9 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    ComputeCanonProposalClaimHash,
     GraphEngine,
+    HasRejectedProposalWithClaimHash,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
@@ -198,7 +200,7 @@ export class CanonUsageMeasuresProposer {
         const lookbackDays = Math.max(1, Math.floor(input.LookbackDays ?? DEFAULT_LOOKBACK_DAYS));
         const includeApproved = input.IncludeApprovedQueries !== false;
         const includeAuditLogs = input.IncludeAuditLogRuns !== false;
-        const principals = input.AudienceReaders?.length ? input.AudienceReaders : [contextUser];
+        const principals = buildPrincipalsWithCaller(contextUser, input.AudienceReaders);
 
         const queriesEntityID = provider.EntityByName?.(QUERIES_ENTITY)?.ID;
         const conceptsEntityID = provider.EntityByName?.(CONCEPTS_ENTITY)?.ID;
@@ -377,15 +379,18 @@ export class CanonUsageMeasuresProposer {
                 }
 
                 const problemKey = BuildUsageMeasuresProblemKey(input.GraphID, query.ID, concept.ID);
-                const claimHash = await ComputeUsageMeasuresClaimHash(input.GraphID, query.ID, concept.ID);
-
-                const existingProposal = await this.hasExistingMeasuresProposal(
-                    problemKey,
-                    claimHash,
-                    contextUser,
-                    provider,
+                const stableClaim = buildStableUsageMeasuresClaim(query, concept);
+                const claimHash = await ComputeCanonProposalClaimHash(
+                    'Create Graph Edge',
+                    input.GraphID,
+                    `${problemKey}|${stableClaim}`,
                 );
-                if (existingProposal) {
+
+                const [existingProposal, rejectedProposal] = await Promise.all([
+                    this.hasExistingMeasuresProposal(problemKey, claimHash, contextUser, provider),
+                    HasRejectedProposalWithClaimHash(claimHash, contextUser, provider),
+                ]);
+                if (existingProposal || rejectedProposal) {
                     skippedExistingProposals++;
                     outcomes.push({
                         QueryID: query.ID,
@@ -420,24 +425,48 @@ export class CanonUsageMeasuresProposer {
                     continue;
                 }
 
-                const created = await this.createProposedMeasuresEdgeAndLedgerRow(
-                    {
-                        GraphID: input.GraphID,
-                        MeasuresEdgeTypeID: measuresEdgeTypeId,
-                        QueriesEntityID: queriesEntityID,
-                        ConceptsEntityID: conceptsEntityID,
-                        Query: query,
-                        Concept: concept,
-                        Usage: usage,
-                        DistinctUsers: distinctUsers,
-                        SourceKind: sourceKind,
-                        ProblemKey: problemKey,
-                        ClaimHash: claimHash,
-                        RequestForUserID: input.RequestForUserID ?? null,
-                    },
-                    contextUser,
-                    provider,
-                );
+                let created: { readonly EdgeID: string; readonly ProposalID: string; readonly ApprovalRequestID: string | null };
+                try {
+                    created = await this.createProposedMeasuresEdgeAndLedgerRow(
+                        {
+                            GraphID: input.GraphID,
+                            MeasuresEdgeTypeID: measuresEdgeTypeId,
+                            QueriesEntityID: queriesEntityID,
+                            ConceptsEntityID: conceptsEntityID,
+                            Query: query,
+                            Concept: concept,
+                            Usage: usage,
+                            DistinctUsers: distinctUsers,
+                            SourceKind: sourceKind,
+                            ProblemKey: problemKey,
+                            StableClaim: stableClaim,
+                            ClaimHash: claimHash,
+                            RequestForUserID: input.RequestForUserID ?? null,
+                        },
+                        contextUser,
+                        provider,
+                    );
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    if (msg.includes('D68 duplicate rejection')) {
+                        skippedExistingProposals++;
+                        outcomes.push({
+                            QueryID: query.ID,
+                            QueryName: query.Name,
+                            ConceptID: concept.ID,
+                            ConceptName: concept.Name,
+                            RunCount: usage.RunCount,
+                            DistinctUserCount: distinctUsers,
+                            SourceKind: sourceKind,
+                            EdgeID: null,
+                            ProposalID: null,
+                            ApprovalRequestID: null,
+                            Status: 'SkippedExistingProposal',
+                        });
+                        continue;
+                    }
+                    throw err;
+                }
 
                 createdProposals++;
                 outcomes.push({
@@ -732,13 +761,18 @@ export class CanonUsageMeasuresProposer {
                 ExtraFilter:
                     `[ProposalType] = 'Create Graph Edge'` +
                     ` AND ([ClaimHash] = '${EscapeSQLString(claimHash)}' OR [ProblemKey] = '${EscapeSQLString(problemKey)}')` +
-                    ` AND [Status] IN ('Draft', 'Verifying', 'Awaiting Approval', 'Approved', 'Applied')`,
+                    ` AND [Status] IN ('Draft', 'Verifying', 'Awaiting Approval', 'Approved', 'Applied', 'Rejected')`,
                 MaxRows: 1,
                 ResultType: 'simple',
             },
             contextUser,
         );
-        return Boolean(res.Success && res.Results && res.Results.length > 0);
+        if (!res.Success) {
+            throw new Error(
+                `CanonUsageMeasuresProposer: failed checking existing Measures proposals: ${res.ErrorMessage}`,
+            );
+        }
+        return Boolean(res.Results && res.Results.length > 0);
     }
 
     private async createProposedMeasuresEdgeAndLedgerRow(
@@ -753,6 +787,7 @@ export class CanonUsageMeasuresProposer {
             readonly DistinctUsers: number;
             readonly SourceKind: UsageMeasuresProposalOutcome['SourceKind'];
             readonly ProblemKey: string;
+            readonly StableClaim: string;
             readonly ClaimHash: string;
             readonly RequestForUserID: string | null;
         },
@@ -812,8 +847,8 @@ export class CanonUsageMeasuresProposer {
                     ProposalType: 'Create Graph Edge',
                     SamplerStrategy: 'Usage Retrospective',
                     Title: `Propose Measures edge: ${params.Query.Name} -> ${params.Concept.Name}`,
-                    Claim: `Query '${params.Query.Name}' measures Approved concept '${params.Concept.Name}' based on ${params.SourceKind} (${params.Usage.RunCount} run(s), ${params.DistinctUsers} user(s)).`,
-                    Rationale: `Aggregated usage telemetry and query-entity links indicate '${params.Query.Name}' repeatedly queries entities grounding '${params.Concept.Name}'. Deduplicated to one Measures proposal per (graph, query, concept).`,
+                    Claim: params.StableClaim,
+                    Rationale: `Aggregated usage telemetry (${params.SourceKind}: ${params.Usage.RunCount} run(s), ${params.DistinctUsers} user(s)) and query-entity links indicate '${params.Query.Name}' repeatedly queries entities grounding '${params.Concept.Name}'. Deduplicated to one Measures proposal per (graph, query, concept).`,
                     ProblemKey: params.ProblemKey,
                     ClaimHash: params.ClaimHash,
                     GraphID: params.GraphID,
@@ -852,4 +887,26 @@ export class CanonUsageMeasuresProposer {
             };
         });
     }
+}
+
+function buildStableUsageMeasuresClaim(query: QueryRow, concept: ConceptRow): string {
+    return `Query '${query.Name}' (${NormalizeUUID(query.ID)}) measures Approved concept '${concept.Name}' (${NormalizeUUID(concept.ID)}).`;
+}
+
+function buildPrincipalsWithCaller(
+    contextUser: UserInfo,
+    audienceReaders?: readonly UserInfo[],
+): readonly UserInfo[] {
+    if (!audienceReaders?.length) {
+        return [contextUser];
+    }
+    const seen = new UUIDSet();
+    const result: UserInfo[] = [];
+    for (const principal of [contextUser, ...audienceReaders]) {
+        if (!principal?.ID || !seen.Has(principal.ID)) {
+            if (principal?.ID) seen.Add(principal.ID);
+            result.push(principal);
+        }
+    }
+    return result;
 }

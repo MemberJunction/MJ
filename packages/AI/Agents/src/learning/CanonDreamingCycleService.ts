@@ -24,6 +24,8 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    ComputeCanonProposalClaimHash,
+    HasRejectedProposalWithClaimHash,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     RecordCanonProposal,
     type CanonProposalSourceInput,
@@ -32,8 +34,9 @@ import {
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentNoteEntity,
     type MJAIAgentRunEntity,
+    type ProposalJsonObject,
 } from '@memberjunction/core-entities';
-import { ComputeContentHashAsync, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     EnforceMonotonicSourceTrustCeiling,
@@ -68,7 +71,7 @@ export interface DreamSynthesizedCandidate {
     readonly TestablePrediction?: string | null;
     readonly SourceTrustCeiling?: CanonProposalTrustCeiling;
     readonly Sources?: readonly CanonProposalSourceInput[];
-    readonly ProposedPayload: Record<string, string | number | boolean | null>;
+    readonly ProposedPayload: ProposalJsonObject;
     readonly AppliedNoteID?: string | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
@@ -108,6 +111,8 @@ export type DreamFalsifierCallback = (
 export interface RunDreamingCycleInput {
     readonly AgentID: string;
     readonly CompanyID?: string | null;
+    /** Optional single-user scope for DB note sampling. When omitted, only shared notes (`UserID IS NULL`) are sampled to prevent cross-user private note leakage. */
+    readonly UserID?: string | null;
     readonly ExecutedByAgentRunID?: string | null;
     /** Optional tighter per-run USD cost cap; cannot exceed host `MaxDreamCycleCostUSD`. */
     readonly MaxCostUSD?: number;
@@ -263,7 +268,7 @@ export class CanonDreamingCycleService {
         const minGateProb = input.MinGateProbability ?? DEFAULT_MIN_GATE_PROBABILITY;
         const samples = input.Samples
             ? input.Samples.slice(0, maxSamples)
-            : await this.sampleFromDatabase(input.AgentID, maxSamples, contextUser, provider);
+            : await this.sampleFromDatabase(input.AgentID, maxSamples, input.UserID ?? null, contextUser, provider);
 
         let cycleEntity: MJAIAgentLearningCycleEntity | null = null;
         if (!input.DryRun) {
@@ -318,10 +323,29 @@ export class CanonDreamingCycleService {
                         ...sample.Sources,
                         ...(candidate.Sources ?? []),
                     ];
-                    const trustVerdict = EnforceMonotonicSourceTrustCeiling(
+                    let trustVerdict = EnforceMonotonicSourceTrustCeiling(
                         candidate.SourceTrustCeiling,
                         mergedSources,
                     );
+                    const claimHash = await ComputeCanonProposalClaimHash(
+                        candidate.ProposalType,
+                        candidate.GraphID ?? null,
+                        `${candidate.ProblemKey}|${candidate.Claim}`,
+                    );
+
+                    // ADV-5: Skip D68 previously rejected claims BEFORE spending falsifier budget or failing the cycle.
+                    if (!input.DryRun && (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider))) {
+                        proposalsFilteredOut++;
+                        outcomes.push({
+                            Title: candidate.Title,
+                            ProblemKey: candidate.ProblemKey,
+                            Kept: false,
+                            FilterReason: 'Skipped: D68 previously rejected claim hash.',
+                            TrustCeiling: trustVerdict,
+                            ProposalID: null,
+                        });
+                        continue;
+                    }
 
                     if (input.Falsifier) {
                         if (totalCostUSD >= effectiveCap) {
@@ -347,17 +371,31 @@ export class CanonDreamingCycleService {
                             });
                             continue;
                         }
+                        const gateProb = falsifierRes.GateProbability;
                         if (
-                            typeof falsifierRes.GateProbability === 'number' &&
-                            Number.isFinite(falsifierRes.GateProbability) &&
-                            falsifierRes.GateProbability < minGateProb
+                            typeof gateProb !== 'number' ||
+                            !Number.isFinite(gateProb) ||
+                            gateProb < 0 ||
+                            gateProb > 1
                         ) {
                             proposalsFilteredOut++;
                             outcomes.push({
                                 Title: candidate.Title,
                                 ProblemKey: candidate.ProblemKey,
                                 Kept: false,
-                                FilterReason: `Gate probability ${falsifierRes.GateProbability.toFixed(3)} below threshold ${minGateProb}`,
+                                FilterReason: 'Falsifier returned missing or invalid GateProbability (fail-closed).',
+                                TrustCeiling: trustVerdict,
+                                ProposalID: null,
+                            });
+                            continue;
+                        }
+                        if (gateProb < minGateProb) {
+                            proposalsFilteredOut++;
+                            outcomes.push({
+                                Title: candidate.Title,
+                                ProblemKey: candidate.ProblemKey,
+                                Kept: false,
+                                FilterReason: `Gate probability ${gateProb.toFixed(3)} below threshold ${minGateProb}`,
                                 TrustCeiling: trustVerdict,
                                 ProposalID: null,
                             });
@@ -367,46 +405,61 @@ export class CanonDreamingCycleService {
 
                     let proposalId: string | null = null;
                     if (!input.DryRun) {
-                        const claimHash = await ComputeContentHashAsync({
-                            kind: 'Dreaming',
-                            proposalType: candidate.ProposalType,
-                            problemKey: candidate.ProblemKey,
-                            claim: candidate.Claim,
-                        });
-                        const recorded = await RecordCanonProposal(
-                            {
-                                ProposalType: candidate.ProposalType,
-                                SamplerStrategy: sample.SamplerStrategy,
-                                Title: candidate.Title,
-                                Claim: candidate.Claim,
-                                Rationale: candidate.Rationale,
-                                ProblemKey: candidate.ProblemKey,
-                                TestablePrediction: candidate.TestablePrediction ?? null,
-                                ClaimHash: claimHash,
-                                LearningCycleID: cycleEntity?.ID ?? null,
-                                TargetAgentID: input.AgentID,
-                                CompanyID: input.CompanyID ?? null,
-                                GraphID: candidate.GraphID ?? null,
-                                AppliedNoteID: candidate.AppliedNoteID ?? null,
-                                AppliedGraphConceptID: candidate.AppliedGraphConceptID ?? null,
-                                AppliedGraphEdgeID: candidate.AppliedGraphEdgeID ?? null,
-                                ProposingModelID: synthRes.ModelID ?? null,
-                                SourceTrustCeiling: trustVerdict.EffectiveCeiling,
-                                ProposedPayload: {
-                                    ...candidate.ProposedPayload,
-                                    maxAllowedStatus: trustVerdict.MaxAllowedStatus,
+                        try {
+                            const recorded = await RecordCanonProposal(
+                                {
+                                    ProposalType: candidate.ProposalType,
+                                    SamplerStrategy: sample.SamplerStrategy,
+                                    Title: candidate.Title,
+                                    Claim: candidate.Claim,
+                                    Rationale: candidate.Rationale,
+                                    ProblemKey: candidate.ProblemKey,
+                                    TestablePrediction: candidate.TestablePrediction ?? null,
+                                    ClaimHash: claimHash,
+                                    LearningCycleID: cycleEntity?.ID ?? null,
+                                    TargetAgentID: input.AgentID,
+                                    CompanyID: input.CompanyID ?? null,
+                                    GraphID: candidate.GraphID ?? null,
+                                    AppliedNoteID: candidate.AppliedNoteID ?? null,
+                                    AppliedGraphConceptID: candidate.AppliedGraphConceptID ?? null,
+                                    AppliedGraphEdgeID: candidate.AppliedGraphEdgeID ?? null,
+                                    ProposingModelID: synthRes.ModelID ?? null,
+                                    SourceTrustCeiling: trustVerdict.EffectiveCeiling,
+                                    ProposedPayload: {
+                                        ...candidate.ProposedPayload,
+                                    },
+                                    Sources: mergedSources,
+                                    ReviewRequest: {
+                                        RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                                        RequestText: `Review Dreaming proposal '${candidate.Title}'.`,
+                                        RequestForUserID: input.RequestForUserID ?? null,
+                                    },
                                 },
-                                Sources: mergedSources,
-                                ReviewRequest: {
-                                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                                    RequestText: `Review Dreaming proposal '${candidate.Title}' (${trustVerdict.MaxAllowedStatus} ceiling).`,
-                                    RequestForUserID: input.RequestForUserID ?? null,
-                                },
-                            },
-                            contextUser,
-                            provider,
-                        );
-                        proposalId = recorded.ProposalID;
+                                contextUser,
+                                provider,
+                            );
+                            proposalId = recorded.ProposalID;
+                            // Reflect authoritative ledger-derived SourceTrustCeiling back into outcome.
+                            trustVerdict = EnforceMonotonicSourceTrustCeiling(
+                                recorded.Proposal.SourceTrustCeiling,
+                                [{ TrustTier: recorded.Proposal.SourceTrustCeiling }],
+                            );
+                        } catch (err: unknown) {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            if (msg.includes('D68 duplicate rejection')) {
+                                proposalsFilteredOut++;
+                                outcomes.push({
+                                    Title: candidate.Title,
+                                    ProblemKey: candidate.ProblemKey,
+                                    Kept: false,
+                                    FilterReason: 'Skipped: D68 previously rejected claim hash.',
+                                    TrustCeiling: trustVerdict,
+                                    ProposalID: null,
+                                });
+                                continue;
+                            }
+                            throw err;
+                        }
                     }
 
                     proposalsGenerated++;
@@ -470,18 +523,24 @@ export class CanonDreamingCycleService {
     private async sampleFromDatabase(
         agentId: string,
         maxSamples: number,
+        scopedUserId: string | null,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<DreamingSamplePair[]> {
         const rv = RunView.FromMetadataProvider(provider);
         const half = Math.max(1, Math.ceil(maxSamples / 2));
+        // ADV-12: Sample shared org/agent notes (UserID IS NULL) by default, or one explicit user's scope,
+        // so private notes from distinct users are never mixed into a shared proposal.
+        const userScopeClause = scopedUserId
+            ? ` AND ([UserID] = '${EscapeSQLString(scopedUserId)}' OR [UserID] IS NULL)`
+            : ` AND [UserID] IS NULL`;
 
         const [notesRes, runsRes] = await Promise.all([
             rv.RunView<NoteSampleRow>(
                 {
                     EntityName: AGENT_NOTES_ENTITY,
                     Fields: ['ID', 'Type', 'Note', 'Status', 'SourceConversationID'],
-                    ExtraFilter: `[AgentID] = '${EscapeSQLString(agentId)}' AND [Status] IN ('Active', 'Provisional')`,
+                    ExtraFilter: `[AgentID] = '${EscapeSQLString(agentId)}' AND [Status] IN ('Active', 'Provisional')${userScopeClause}`,
                     MaxRows: 40,
                     ResultType: 'simple',
                 },

@@ -32,7 +32,7 @@ import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
 import { ClientToolRequestManager } from '../../ClientToolRequestManager';
 import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
-import { LoadCanonMiddlewareHooks } from '../../hooks/CanonD46GoverningPolicyHook';
+import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -122,7 +122,7 @@ export class AgentActionExecutionHelper {
         const actionWaitId = `action:${action.name}:${options?.StepID ?? `seq-${++this._actionWaitSeq}`}`;
         ctx.LivenessWatchdog?.SuspendForExternalWait(actionWaitId, `action:${action.name}`);
         try {
-            LoadCanonMiddlewareHooks();
+            EnsureCanonMiddlewareHooksLoaded();
             const result = await ExecuteActionWithMiddlewareHooks({
                 Action: action,
                 ActionEntity: actionEntity,

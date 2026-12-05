@@ -21,7 +21,9 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    ComputeCanonProposalClaimHash,
     GraphEngine,
+    HasRejectedProposalWithClaimHash,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
@@ -244,7 +246,7 @@ export class CanonConceptProfileBuilder {
 
         const maxConcepts = Math.max(1, Math.floor(input.MaxConcepts ?? DEFAULT_MAX_CONCEPTS));
         const maxFacts = Math.max(1, Math.floor(input.MaxFactsPerConcept ?? DEFAULT_MAX_FACTS_PER_CONCEPT));
-        const principals = input.AudienceReaders?.length ? input.AudienceReaders : [contextUser];
+        const principals = buildPrincipalsWithCaller(contextUser, input.AudienceReaders);
 
         const rankedConcepts = await this.selectMostConnectedApprovedConcepts(
             input.GraphID,
@@ -334,15 +336,19 @@ export class CanonConceptProfileBuilder {
             }
 
             const problemKey = `concept-profile:${NormalizeUUID(input.GraphID)}:${NormalizeUUID(item.Concept.ID)}`;
-            const claimHash = await ComputeContentHashAsync({
-                kind: 'Update Concept Profile',
-                graphId: NormalizeUUID(input.GraphID),
-                conceptId: NormalizeUUID(item.Concept.ID),
-                specification: specificationDraft,
-            });
+            const specDigest = (await ComputeContentHashAsync({ specification: specificationDraft })).slice(0, 16);
+            const claimText = `Synthesize grounded concept profile for '${item.Concept.Name}' (spec:${specDigest}) from ${groundedFacts.length} verified SourcedFrom chunk fact(s).`;
+            const claimHash = await ComputeCanonProposalClaimHash(
+                'Update Concept Profile',
+                input.GraphID,
+                `${problemKey}|${claimText}`,
+            );
 
-            const alreadyOpen = await this.hasOpenProfileProposal(problemKey, claimHash, contextUser, provider);
-            if (alreadyOpen) {
+            const [alreadyOpen, previouslyRejected] = await Promise.all([
+                this.hasOpenProfileProposal(problemKey, claimHash, contextUser, provider),
+                HasRejectedProposalWithClaimHash(claimHash, contextUser, provider),
+            ]);
+            if (alreadyOpen || previouslyRejected) {
                 skippedDuplicates++;
                 outcomes.push({
                     ConceptID: item.Concept.ID,
@@ -384,42 +390,64 @@ export class CanonConceptProfileBuilder {
                 }
             }
 
-            const recorded = await RecordCanonProposal(
-                {
-                    ProposalType: 'Update Concept Profile',
-                    SamplerStrategy: 'Document Extraction',
-                    Title: `Update concept profile for ${item.Concept.Name}`,
-                    Claim: `Synthesize grounded concept profile for '${item.Concept.Name}' from ${groundedFacts.length} verified SourcedFrom chunk fact(s).`,
-                    Rationale: `Concept '${item.Concept.Name}' has ${item.Degree} active graph edge(s) and ${visibleChunks.length} visible SourcedFrom chunk(s). Every fact links directly to its source chunk.`,
-                    ProblemKey: problemKey,
-                    ClaimHash: claimHash,
-                    GraphID: input.GraphID,
-                    AppliedGraphConceptID: item.Concept.ID,
-                    ProposingModelID: input.ProposingModelID ?? null,
-                    ProposedPayload: {
-                        graphId: input.GraphID,
-                        conceptId: item.Concept.ID,
-                        specification: specificationDraft,
-                        facts: groundedFacts.map((f) => ({
-                            statement: f.Statement,
-                            sourceChunkId: f.SourceChunkID,
-                            contentItemId: f.ContentItemID,
-                            contentItemName: f.ContentItemName,
-                            chunkSequence: f.ChunkSequence,
-                            citationToken: f.CitationToken,
-                        })),
-                        sourceChunkIds: Array.from(new Set(groundedFacts.map((f) => f.SourceChunkID))),
+            let recorded: Awaited<ReturnType<typeof RecordCanonProposal>>;
+            try {
+                recorded = await RecordCanonProposal(
+                    {
+                        ProposalType: 'Update Concept Profile',
+                        SamplerStrategy: 'Document Extraction',
+                        Title: `Update concept profile for ${item.Concept.Name}`,
+                        Claim: claimText,
+                        Rationale: `Concept '${item.Concept.Name}' has ${item.Degree} active graph edge(s) and ${visibleChunks.length} visible SourcedFrom chunk(s). Every fact links directly to its source chunk.`,
+                        ProblemKey: problemKey,
+                        ClaimHash: claimHash,
+                        GraphID: input.GraphID,
+                        AppliedGraphConceptID: item.Concept.ID,
+                        ProposingModelID: input.ProposingModelID ?? null,
+                        ProposedPayload: {
+                            graphId: input.GraphID,
+                            conceptId: item.Concept.ID,
+                            specification: specificationDraft,
+                            facts: groundedFacts.map((f) => ({
+                                statement: f.Statement,
+                                sourceChunkId: f.SourceChunkID,
+                                contentItemId: f.ContentItemID,
+                                contentItemName: f.ContentItemName,
+                                chunkSequence: f.ChunkSequence,
+                                citationToken: f.CitationToken,
+                            })),
+                            sourceChunkIds: Array.from(new Set(groundedFacts.map((f) => f.SourceChunkID))),
+                        },
+                        Sources: sources,
+                        ReviewRequest: {
+                            RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                            RequestText: `Review concept profile proposal for concept '${item.Concept.ID}' (${groundedFacts.length} cited fact(s)).`,
+                            RequestForUserID: input.RequestForUserID ?? null,
+                        },
                     },
-                    Sources: sources,
-                    ReviewRequest: {
-                        RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                        RequestText: `Review concept profile proposal for concept '${item.Concept.ID}' (${groundedFacts.length} cited fact(s)).`,
-                        RequestForUserID: input.RequestForUserID ?? null,
-                    },
-                },
-                contextUser,
-                provider,
-            );
+                    contextUser,
+                    provider,
+                );
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (msg.includes('D68 duplicate rejection')) {
+                    skippedDuplicates++;
+                    outcomes.push({
+                        ConceptID: item.Concept.ID,
+                        ConceptName: item.Concept.Name,
+                        EdgeDegree: item.Degree,
+                        VisibleChunkCount: visibleChunks.length,
+                        GroundedFacts: groundedFacts,
+                        DroppedUngroundedFacts: droppedUngrounded,
+                        SpecificationDraft: specificationDraft,
+                        ProposalID: null,
+                        ApprovalRequestID: null,
+                        Status: 'SkippedDuplicate',
+                    });
+                    continue;
+                }
+                throw err;
+            }
 
             createdProposals++;
             outcomes.push({
@@ -681,6 +709,29 @@ export class CanonConceptProfileBuilder {
             },
             contextUser,
         );
-        return Boolean(res.Success && res.Results && res.Results.length > 0);
+        if (!res.Success) {
+            throw new Error(
+                `CanonConceptProfileBuilder: failed checking existing profile proposals: ${res.ErrorMessage}`,
+            );
+        }
+        return Boolean(res.Results && res.Results.length > 0);
     }
+}
+
+function buildPrincipalsWithCaller(
+    contextUser: UserInfo,
+    audienceReaders?: readonly UserInfo[],
+): readonly UserInfo[] {
+    if (!audienceReaders?.length) {
+        return [contextUser];
+    }
+    const seen = new UUIDSet();
+    const result: UserInfo[] = [];
+    for (const principal of [contextUser, ...audienceReaders]) {
+        if (!principal?.ID || !seen.Has(principal.ID)) {
+            if (principal?.ID) seen.Add(principal.ID);
+            result.push(principal);
+        }
+    }
+    return result;
 }

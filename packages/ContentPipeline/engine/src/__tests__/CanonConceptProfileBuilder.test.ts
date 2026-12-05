@@ -48,6 +48,7 @@ const entityIds: Record<string, string> = {
 };
 const provider = {
     EntityByName: (name: string) => (entityIds[name] ? { ID: entityIds[name], Name: name } : undefined),
+    RunView: (...args: Parameters<RunView['RunView']>) => RunView.FromMetadataProvider(provider).RunView(...args),
 } as unknown as IMetadataProvider;
 
 describe('CanonConceptProfileBuilder (Wave 6 / Slice 6.2 / D23)', () => {
@@ -228,5 +229,70 @@ describe('CanonConceptProfileBuilder (Wave 6 / Slice 6.2 / D23)', () => {
         expect(result.SkippedDuplicates).toBe(1);
         expect(result.Outcomes[0].Status).toBe('SkippedDuplicate');
         expect(RecordCanonProposal).not.toHaveBeenCalled();
+    });
+
+    it('ADV-4: skips a D68-rejected concept profile without aborting remaining concepts in the batch', async () => {
+        const runViewMock = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: CONCEPT_TOP_ID, GraphID: GRAPH_ID, Name: 'Net Revenue', Description: null, Specification: null, Status: 'Approved' },
+                        { ID: CONCEPT_LOW_ID, GraphID: GRAPH_ID, Name: 'Gross Margin', Description: null, Specification: null, Status: 'Approved' },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Edges' && params.ExtraFilter?.includes("SourcedFrom")) {
+                return { Success: true, Results: [{ TargetRecordID: CHUNK_VISIBLE_ID }] };
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') {
+                return { Success: true, Results: [{ ID: CHUNK_VISIBLE_ID, ContentItemID: CONTENT_ITEM_ID, Sequence: 1, Text: 'Grounded fact.' }] };
+            }
+            if (params.EntityName === 'MJ: Content Items') {
+                return { Success: true, Results: [{ ID: CONTENT_ITEM_ID, Name: 'Doc' }] };
+            }
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                // First concept's claim hash is rejected (D68); second concept is clean
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({ RunView: runViewMock } as unknown as RunView);
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, _principals, opts) => {
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: 'Allowed',
+                    Reason: 'Allowed',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        let callCount = 0;
+        vi.mocked(RecordCanonProposal).mockImplementation(async (input) => {
+            callCount++;
+            if (callCount === 1) {
+                throw new Error('D68 duplicate rejection: a proposal with ClaimHash was previously Rejected');
+            }
+            return {
+                ProposalID: 'prop-second',
+                ApprovalRequestID: 'req-second',
+                ClaimHash: 'h2',
+                SourceIDs: [],
+                Proposal: { ID: 'prop-second', AppliedGraphConceptID: input.AppliedGraphConceptID } as never,
+            };
+        });
+
+        const builder = new CanonConceptProfileBuilder();
+        const result = await builder.BuildProfiles({ GraphID: GRAPH_ID, MaxConcepts: 2 }, user, provider);
+
+        expect(result.EvaluatedConcepts).toBe(2);
+        expect(result.SkippedDuplicates).toBe(1);
+        expect(result.CreatedProposals).toBe(1);
+        expect(result.Outcomes.map((o) => o.Status)).toEqual(['SkippedDuplicate', 'Proposed']);
     });
 });
