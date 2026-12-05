@@ -1443,7 +1443,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (65 classes)
+// @memberjunction/ai-agents (67 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1500,12 +1500,14 @@ import {
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -3306,12 +3308,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -3441,12 +3445,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
-    MJAISkillEntityServer,
-    MJAISkillPermissionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAISkillEntityServer,
+    MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionEntityServer,
@@ -3645,12 +3649,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CancelAgentWakeAction,
     CensusDataLookupAction,
     CheckUserPermissionAction,
-    CloneRecordAction,
-    CloneRecordsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CloneRecordAction,
+    CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
@@ -3849,12 +3853,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateRecordAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
-    VectorizeEntityAction,
-    VerifyMyCommunicationCapabilitiesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    VectorizeEntityAction,
+    VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
@@ -3937,7 +3941,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1663;
+export const CLASS_REGISTRATIONS_COUNT = 1665;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
