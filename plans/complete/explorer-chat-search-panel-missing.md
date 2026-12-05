@@ -20,10 +20,10 @@ Explorer chat surface does not render.
 
 The panel is real, complete, and matches T098's expectations exactly:
 
-- [`search-panel.component.html`](../packages/Angular/Generic/conversations/src/lib/components/search/search-panel.component.html)
+- [`search-panel.component.html`](../../packages/Angular/Generic/conversations/src/lib/components/search/search-panel.component.html)
   — has the exact placeholder string and all six scope filter buttons.
 - It is rendered by
-  [`conversation-workspace.component.html`](../packages/Angular/Generic/conversations/src/lib/components/workspace/conversation-workspace.component.html)
+  [`conversation-workspace.component.html`](../../packages/Angular/Generic/conversations/src/lib/components/workspace/conversation-workspace.component.html)
   (lines 159–165), gated on `isSearchPanelOpen`.
 - It is opened two ways: the `mjSearchShortcut` directive (**Ctrl/Cmd + K**), and
   `(searchTriggered)` from `mj-conversation-navigation` (the magnifying-glass
@@ -56,7 +56,7 @@ Add `<mj-search-panel>` plus a trigger into `mj-chat-conversations-resource`.
 
 **Blocker to resolve first:** `mjSearchShortcut` binds **Ctrl/Cmd + K**, and
 Explorer's shell already claims that chord for global search
-([`shell.component.ts`](../packages/Angular/Explorer/explorer-core/src/lib/shell/shell.component.ts),
+([`shell.component.ts`](../../packages/Angular/Explorer/explorer-core/src/lib/shell/shell.component.ts),
 `OnGlobalKeydown`). Two handlers on the same chord is exactly the class of silent
 collision that produced the T153 defect. Wiring this up therefore requires either
 a different chord or a visible affordance (a search button in the chat header)

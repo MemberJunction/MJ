@@ -2,7 +2,7 @@
 
 > **Status:** Superseded as of 2026-05-15. This doc described the pre-shared-chrome IA work (Phase 2.3 planning, 2026-05-07).
 >
-> **What replaced it:** [`plans/explorer-chrome-conventions.md`](explorer-chrome-conventions.md) is the canonical rules doc. [`plans/explorer-ia-progress.md`](explorer-ia-progress.md) tracks per-page migration status. [`plans/explorer-sitemap.md`](explorer-sitemap.md) is the app inventory.
+> **What replaced it:** [`plans/explorer-chrome-conventions.md`](../explorer-chrome-conventions.md) is the canonical rules doc. [`plans/explorer-ia-progress.md`](../explorer-ia-progress.md) tracks per-page migration status. [`plans/explorer-sitemap.md`](../explorer-sitemap.md) is the app inventory.
 
 ## Why this doc was retired
 
@@ -16,7 +16,7 @@ If you need the original analysis (per-app template assignments, the original "W
 
 ## Where to look instead
 
-- **The chrome rules** (slots, ordering, exceptions, gotchas): [chrome-conventions.md](explorer-chrome-conventions.md)
-- **What's been migrated**: [ia-progress.md](explorer-ia-progress.md)
-- **App + nav-item inventory**: [explorer-sitemap.md](explorer-sitemap.md)
-- **The single-page exceptions** (Home / Component Studio / Data Explorer / Query Browser / AI Overview / AI Analytics body) and the shell-with-left-nav exceptions (explorer-settings, APIKeys): [chrome-conventions.md Section 9](explorer-chrome-conventions.md#9-documented-exceptions)
+- **The chrome rules** (slots, ordering, exceptions, gotchas): [chrome-conventions.md](../explorer-chrome-conventions.md)
+- **What's been migrated**: [ia-progress.md](../explorer-ia-progress.md)
+- **App + nav-item inventory**: [explorer-sitemap.md](../explorer-sitemap.md)
+- **The single-page exceptions** (Home / Component Studio / Data Explorer / Query Browser / AI Overview / AI Analytics body) and the shell-with-left-nav exceptions (explorer-settings, APIKeys): [chrome-conventions.md Section 9](../explorer-chrome-conventions.md#9-documented-exceptions)

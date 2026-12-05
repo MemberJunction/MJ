@@ -2,9 +2,9 @@
 
 **Status:** Built on branch `claude/serene-ramanujan-7d0chq` (A and B in `8ab6baf74`, C in `82c704ae4`, D in `7c66ed6f9`). §10 records what was built and where it departs from this plan; §9's decisions were taken as recommended.
 **Inspired by:** Tolaria (`refactoringhq/tolaria`, AGPL-3.0: we borrow ideas only, never code).
-**Companion guides:** [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md),
-[`guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md),
-[`guides/CONTENT_PIPELINE_GUIDE.md`](../guides/CONTENT_PIPELINE_GUIDE.md).
+**Companion guides:** [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md),
+[`guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md),
+[`guides/CONTENT_PIPELINE_GUIDE.md`](../../../guides/CONTENT_PIPELINE_GUIDE.md).
 
 ## 1. Goal
 
@@ -188,8 +188,8 @@ B must land before C turns on, so no derived node is ever unprotected.
 ## 10. As built
 
 What landed, and every place it differs from §3–§6. The guides
-([Canon & Semantic Graphs §7](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md#7-mj-docs-in-the-graph),
-[Docs, Slides, Sheets §13](../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md#13-docs-in-the-semantic-graph))
+([Canon & Semantic Graphs — MJ Docs in the Graph](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md#mj-docs-in-the-graph),
+[Docs, Slides, Sheets §13](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md#13-docs-in-the-semantic-graph))
 describe the result for readers who never saw this plan.
 
 **Workstream C**

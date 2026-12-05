@@ -25,7 +25,7 @@ Two scenarios make this real today:
 - **GraphQLDataProvider:** Cache-invalidation publisher attaches `this` provider to remote-invalidate events.
 - **GenericDatabaseProvider:** Cache writes pass `this`.
 - **CLAUDE.md guidance:** Root + Angular CLAUDE.md updated with the rule and patterns.
-- **Compliance ratchet test** ([packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts](../packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts) + [multi-provider-baseline.json](../packages/MJGlobal/src/__tests__/multi-provider-baseline.json)) — scans the repo for `new Metadata()` and `Metadata.Provider` references, fails if any package's count exceeds its baseline. Inline `// global-provider-ok: <reason>` comment suppresses individual lines.
+- **Compliance ratchet test** ([packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts](../../packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts) + [multi-provider-baseline.json](../packages/MJGlobal/src/__tests__/multi-provider-baseline.json)) — scans the repo for `new Metadata()` and `Metadata.Provider` references, fails if any package's count exceeds its baseline. Inline `// global-provider-ok: <reason>` comment suppresses individual lines.
 
 ### 1.3 What this plan covers — Phases 2–6
 
@@ -59,18 +59,18 @@ The phases are sequenced so each one can ship independently if needed, but the r
 
 | File | Sites | Notes |
 |---|---|---|
-| [packages/MJServer/src/resolvers/IntegrationDiscoveryResolver.ts](../packages/MJServer/src/resolvers/IntegrationDiscoveryResolver.ts) | 25 | Reads/writes integration definitions; long-running, multi-step. |
+| [packages/MJServer/src/resolvers/IntegrationDiscoveryResolver.ts](../../packages/MJServer/src/resolvers/IntegrationDiscoveryResolver.ts) | 25 | Reads/writes integration definitions; long-running, multi-step. |
 | [packages/MJServer/src/services/TaskOrchestrator.ts](../packages/MJServer/src/services/TaskOrchestrator.ts) | 11 | Background-task orchestration; spans transactions. |
-| [packages/MJServer/src/rest/RESTEndpointHandler.ts](../packages/MJServer/src/rest/RESTEndpointHandler.ts) | 9 | Dynamic REST surface; per-request. |
-| [packages/MJServer/src/index.ts](../packages/MJServer/src/index.ts) | 8 | Mostly bootstrap (🟢 keep), but verify each. |
-| [packages/MJServer/src/generic/ResolverBase.ts](../packages/MJServer/src/generic/ResolverBase.ts) | 7 | Base class — fix this first; subclasses inherit the pattern. |
-| [packages/MJServer/src/resolvers/SyncRolesUsersResolver.ts](../packages/MJServer/src/resolvers/SyncRolesUsersResolver.ts) | 6 | |
-| [packages/MJServer/src/rest/ViewOperationsHandler.ts](../packages/MJServer/src/rest/ViewOperationsHandler.ts) | 4 | |
-| [packages/MJServer/src/rest/EntityCRUDHandler.ts](../packages/MJServer/src/rest/EntityCRUDHandler.ts) | 4 | |
+| [packages/MJServer/src/rest/RESTEndpointHandler.ts](../../packages/MJServer/src/rest/RESTEndpointHandler.ts) | 9 | Dynamic REST surface; per-request. |
+| [packages/MJServer/src/index.ts](../../packages/MJServer/src/index.ts) | 8 | Mostly bootstrap (🟢 keep), but verify each. |
+| [packages/MJServer/src/generic/ResolverBase.ts](../../packages/MJServer/src/generic/ResolverBase.ts) | 7 | Base class — fix this first; subclasses inherit the pattern. |
+| [packages/MJServer/src/resolvers/SyncRolesUsersResolver.ts](../../packages/MJServer/src/resolvers/SyncRolesUsersResolver.ts) | 6 | |
+| [packages/MJServer/src/rest/ViewOperationsHandler.ts](../../packages/MJServer/src/rest/ViewOperationsHandler.ts) | 4 | |
+| [packages/MJServer/src/rest/EntityCRUDHandler.ts](../../packages/MJServer/src/rest/EntityCRUDHandler.ts) | 4 | |
 | [packages/MJServer/src/agents/skip-sdk.ts](../packages/MJServer/src/agents/skip-sdk.ts) | 4 | |
-| [packages/MJServer/src/resolvers/SyncDataResolver.ts](../packages/MJServer/src/resolvers/SyncDataResolver.ts) | 3 | |
-| [packages/MJServer/src/resolvers/AutotagPipelineResolver.ts](../packages/MJServer/src/resolvers/AutotagPipelineResolver.ts) | 3 | |
-| [packages/MJServer/src/context.ts](../packages/MJServer/src/context.ts) | 3 | Likely 🟢 — bootstrap path. Verify. |
+| [packages/MJServer/src/resolvers/SyncDataResolver.ts](../../packages/MJServer/src/resolvers/SyncDataResolver.ts) | 3 | |
+| [packages/MJServer/src/resolvers/AutotagPipelineResolver.ts](../../packages/MJServer/src/resolvers/AutotagPipelineResolver.ts) | 3 | |
+| [packages/MJServer/src/context.ts](../../packages/MJServer/src/context.ts) | 3 | Likely 🟢 — bootstrap path. Verify. |
 | Other resolvers (~10 files) | 1–2 each | Mechanical once ResolverBase pattern is set. |
 
 **Total:** ~100 sites across ~25 files.
@@ -79,8 +79,8 @@ The phases are sequenced so each one can ship independently if needed, but the r
 
 `AppContext.providers: Array<ProviderInfo>` already exists on every resolver context. Helpers exist:
 
-- [`GetReadOnlyProvider(providers, opts)`](../packages/MJServer/src/util.ts#L175)
-- [`GetReadWriteProvider(providers, opts)`](../packages/MJServer/src/util.ts#L196)
+- [`GetReadOnlyProvider(providers, opts)`](../../packages/MJServer/src/util.ts#L175)
+- [`GetReadWriteProvider(providers, opts)`](../../packages/MJServer/src/util.ts#L196)
 
 **The rule:** every resolver method that reads metadata or runs queries gets the right provider from `ctx.providers` and uses it explicitly. Add a small helper on `ResolverBase` to make this terse:
 
@@ -114,15 +114,15 @@ For RunView calls, use `RunView.FromMetadataProvider(md)` instead of `new RunVie
 1. **Add `ResolverBase.GetProvider(ctx, mode)`** helper. Migrate the 7 calls inside ResolverBase to use it. Don't change subclasses yet.
 2. **Update GraphQL @Mutation handlers first** (write path matters most for transaction isolation). For each mutation resolver, find the `new Metadata()` calls, replace with `this.GetProvider(ctx, 'write')`.
 3. **Update @Query handlers** with `this.GetProvider(ctx, 'read')`.
-4. **REST handlers** ([`RESTEndpointHandler.ts`](../packages/MJServer/src/rest/RESTEndpointHandler.ts), [`ViewOperationsHandler.ts`](../packages/MJServer/src/rest/ViewOperationsHandler.ts), [`EntityCRUDHandler.ts`](../packages/MJServer/src/rest/EntityCRUDHandler.ts)) — they already get a provider via `req` middleware; thread it through.
+4. **REST handlers** ([`RESTEndpointHandler.ts`](../../packages/MJServer/src/rest/RESTEndpointHandler.ts), [`ViewOperationsHandler.ts`](../../packages/MJServer/src/rest/ViewOperationsHandler.ts), [`EntityCRUDHandler.ts`](../../packages/MJServer/src/rest/EntityCRUDHandler.ts)) — they already get a provider via `req` middleware; thread it through.
 5. **TaskOrchestrator and skip-sdk** — these are services invoked by resolvers. Add `provider: IMetadataProvider` to their public method signatures; resolvers pass `this.GetProvider(ctx)`.
 6. **IntegrationDiscoveryResolver (25 sites)** — biggest single file. Audit each method individually; many are admin-mode and may want `'admin'` provider type rather than read/write.
 7. **Per file: confirm `index.ts` bootstrap calls remain on the global** (legitimate — they run before any request context exists).
 
 ### 3.4 Edge cases to flag
 
-- **`Metadata.Provider.ConfigData.MJCoreSchemaName`** ([ResolverBase.ts:1001](../packages/MJServer/src/generic/ResolverBase.ts#L1001)) — used to read the configured schema name. This is process-wide config, not per-provider state, so this *might* be 🟢 legitimate. But verify: in a multi-server deployment, each provider has its own ConfigData. Safer to read from the request's provider.
-- **Encryption engine config** ([ResolverBase.ts:108](../packages/MJServer/src/generic/ResolverBase.ts#L108)) — `EncryptionEngine.Instance.Config(false, contextUser)`. Engine singletons need their own per-provider story (see Phase 5).
+- **`Metadata.Provider.ConfigData.MJCoreSchemaName`** ([ResolverBase.ts:1001](../../packages/MJServer/src/generic/ResolverBase.ts#L1001)) — used to read the configured schema name. This is process-wide config, not per-provider state, so this *might* be 🟢 legitimate. But verify: in a multi-server deployment, each provider has its own ConfigData. Safer to read from the request's provider.
+- **Encryption engine config** ([ResolverBase.ts:108](../../packages/MJServer/src/generic/ResolverBase.ts#L108)) — `EncryptionEngine.Instance.Config(false, contextUser)`. Engine singletons need their own per-provider story (see Phase 5).
 
 ### 3.5 Tests
 
@@ -137,18 +137,18 @@ For RunView calls, use `RunView.FromMetadataProvider(md)` instead of `new RunVie
 
 | File | Sites | Notes |
 |---|---|---|
-| [packages/AI/MCPServer/src/Server.ts](../packages/AI/MCPServer/src/Server.ts) | 12 | MCP server; multi-client. |
-| [packages/AI/MCPClient/src/MCPClientManager.ts](../packages/AI/MCPClient/src/MCPClientManager.ts) | 10 | MCP client manager. |
-| [packages/AI/Agents/src/memory-manager-agent.ts](../packages/AI/Agents/src/memory-manager-agent.ts) | 9 | |
-| [packages/AI/AgentManager/core/src/agent-spec-sync.ts](../packages/AI/AgentManager/core/src/agent-spec-sync.ts) | 9 | |
-| [packages/AI/Agents/src/base-agent.ts](../packages/AI/Agents/src/base-agent.ts) | 4 | Base class — fix first. |
-| [packages/AI/MCPClient/src/ExecutionLogger.ts](../packages/AI/MCPClient/src/ExecutionLogger.ts) | 4 | |
-| [packages/AI/MCPClient/src/oauth/OAuthManager.ts](../packages/AI/MCPClient/src/oauth/OAuthManager.ts) | 3 | |
-| [packages/AI/MCPClient/src/oauth/ClientRegistration.ts](../packages/AI/MCPClient/src/oauth/ClientRegistration.ts) | 3 | |
-| [packages/AI/Knowledge/TagEngine/src/TagGovernanceEngine.ts](../packages/AI/Knowledge/TagEngine/src/TagGovernanceEngine.ts) | 3 | |
+| [packages/AI/MCPServer/src/Server.ts](../../packages/AI/MCPServer/src/Server.ts) | 12 | MCP server; multi-client. |
+| [packages/AI/MCPClient/src/MCPClientManager.ts](../../packages/AI/MCPClient/src/MCPClientManager.ts) | 10 | MCP client manager. |
+| [packages/AI/Agents/src/memory-manager-agent.ts](../../packages/AI/Agents/src/memory-manager-agent.ts) | 9 | |
+| [packages/AI/AgentManager/core/src/agent-spec-sync.ts](../../packages/AI/AgentManager/core/src/agent-spec-sync.ts) | 9 | |
+| [packages/AI/Agents/src/base-agent.ts](../../packages/AI/Agents/src/base-agent.ts) | 4 | Base class — fix first. |
+| [packages/AI/MCPClient/src/ExecutionLogger.ts](../../packages/AI/MCPClient/src/ExecutionLogger.ts) | 4 | |
+| [packages/AI/MCPClient/src/oauth/OAuthManager.ts](../../packages/AI/MCPClient/src/oauth/OAuthManager.ts) | 3 | |
+| [packages/AI/MCPClient/src/oauth/ClientRegistration.ts](../../packages/AI/MCPClient/src/oauth/ClientRegistration.ts) | 3 | |
+| [packages/AI/Knowledge/TagEngine/src/TagGovernanceEngine.ts](../../packages/AI/Knowledge/TagEngine/src/TagGovernanceEngine.ts) | 3 | |
 | [packages/AI/Knowledge/TagEngine/src/TagCoOccurrenceEngine.ts](../packages/AI/Knowledge/TagEngine/src/TagCoOccurrenceEngine.ts) | 3 | |
-| [packages/AI/AgentsClient/src/generic/AgentClientSession.ts](../packages/AI/AgentsClient/src/generic/AgentClientSession.ts) | 3 | |
-| [packages/AI/Recommendations/Engine/src/Engine.ts](../packages/AI/Recommendations/Engine/src/Engine.ts) | 4 | |
+| [packages/AI/AgentsClient/src/generic/AgentClientSession.ts](../../packages/AI/AgentsClient/src/generic/AgentClientSession.ts) | 3 | |
+| [packages/AI/Recommendations/Engine/src/Engine.ts](../../packages/AI/Recommendations/Engine/src/Engine.ts) | 4 | |
 | Other AI files (≤2 sites each) | ~remaining | |
 
 **Total:** ~63 sites.
@@ -198,18 +198,18 @@ public async ListServers(provider?: IMetadataProvider): Promise<MCPServer[]> { .
 
 | File | Sites | Notes |
 |---|---|---|
-| [packages/Integration/engine/src/IntegrationEngine.ts](../packages/Integration/engine/src/IntegrationEngine.ts) | 10 | |
-| [packages/Integration/engine/src/MatchEngine.ts](../packages/Integration/engine/src/MatchEngine.ts) | 2 | |
-| [packages/Integration/engine/src/IntegrationSchemaSync.ts](../packages/Integration/engine/src/IntegrationSchemaSync.ts) | 2 | |
-| [packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts](../packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts) | 9 | Runtime action bridge handlers. |
+| [packages/Integration/engine/src/IntegrationEngine.ts](../../packages/Integration/engine/src/IntegrationEngine.ts) | 10 | |
+| [packages/Integration/engine/src/MatchEngine.ts](../../packages/Integration/engine/src/MatchEngine.ts) | 2 | |
+| [packages/Integration/engine/src/IntegrationSchemaSync.ts](../../packages/Integration/engine/src/IntegrationSchemaSync.ts) | 2 | |
+| [packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts](../../packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts) | 9 | Runtime action bridge handlers. |
 | Actions/CoreActions/src/custom/** (~10 sites) | scattered | Per-action sites. |
-| [packages/ContentAutotagging/src/Engine/generic/AutotagBaseEngine.ts](../packages/ContentAutotagging/src/Engine/generic/AutotagBaseEngine.ts) | 9 | |
-| [packages/ContentAutotagging/src/Entity/generic/AutotagEntity.ts](../packages/ContentAutotagging/src/Entity/generic/AutotagEntity.ts) | 3 | |
+| [packages/ContentAutotagging/src/Engine/generic/AutotagBaseEngine.ts](../../packages/ContentAutotagging/src/Engine/generic/AutotagBaseEngine.ts) | 9 | |
+| [packages/ContentAutotagging/src/Entity/generic/AutotagEntity.ts](../../packages/ContentAutotagging/src/Entity/generic/AutotagEntity.ts) | 3 | |
 | ContentAutotagging cloud-storage providers (~6 sites) | scattered | |
-| [packages/VersionHistory/src/RestoreEngine.ts](../packages/VersionHistory/src/RestoreEngine.ts) | 7 | |
-| [packages/VersionHistory/src/SnapshotBuilder.ts](../packages/VersionHistory/src/SnapshotBuilder.ts) | 5 | |
-| [packages/VersionHistory/src/DependencyGraphWalker.ts](../packages/VersionHistory/src/DependencyGraphWalker.ts) | 3 | |
-| [packages/VersionHistory/src/DiffEngine.ts](../packages/VersionHistory/src/DiffEngine.ts) | 2 | |
+| [packages/VersionHistory/src/RestoreEngine.ts](../../packages/VersionHistory/src/RestoreEngine.ts) | 7 | |
+| [packages/VersionHistory/src/SnapshotBuilder.ts](../../packages/VersionHistory/src/SnapshotBuilder.ts) | 5 | |
+| [packages/VersionHistory/src/DependencyGraphWalker.ts](../../packages/VersionHistory/src/DependencyGraphWalker.ts) | 3 | |
+| [packages/VersionHistory/src/DiffEngine.ts](../../packages/VersionHistory/src/DiffEngine.ts) | 2 | |
 | Other VersionHistory (~3 sites) | scattered | |
 
 **Total:** ~73 sites.
@@ -249,7 +249,7 @@ bridgeHandlers = builder.BuildHandlers({
 });
 ```
 
-Each `handle*` function in [`RuntimeActionBridge.ts`](../packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts) replaces `new Metadata()` with `ctx.provider ?? new Metadata()`.
+Each `handle*` function in [`RuntimeActionBridge.ts`](../../packages/Actions/RuntimeHost/src/RuntimeActionBridge.ts) replaces `new Metadata()` with `ctx.provider ?? new Metadata()`.
 
 **Caller updates:** every server-side resolver that invokes an action must pass `Provider: ctx.GetProvider(ctx)` in `RunActionParams`. Phase 2 should land first so resolvers have the helper.
 
@@ -263,7 +263,7 @@ These are stateful service classes. The pattern from MJ's existing `BaseEngine`:
 
 Migrate each engine to that pattern. The constructor stays parameterless (singletons), but `Config` accepts and stores a provider, and all subsequent methods use the stored value.
 
-For multi-provider scenarios where the same engine class needs to run against multiple providers in parallel: use the existing `BaseEngine.GetProviderInstance(provider, EngineClass)` factory pattern (see [`BaseEngine.SetProvider`](../packages/MJCore/src/generic/baseEngine.ts) and the `ProviderInstances` registry).
+For multi-provider scenarios where the same engine class needs to run against multiple providers in parallel: use the existing `BaseEngine.GetProviderInstance(provider, EngineClass)` factory pattern (see [`BaseEngine.SetProvider`](../../packages/MJCore/src/generic/baseEngine.ts) and the `ProviderInstances` registry).
 
 ### 5.3 Step-by-step
 
@@ -289,20 +289,20 @@ Each affected package has its own test suite. Add focused tests for:
 
 | File | Sites | Notes |
 |---|---|---|
-| [packages/MJCoreEntities/src/engines/conversations.ts](../packages/MJCoreEntities/src/engines/conversations.ts) | 10 | |
-| [packages/MJCoreEntities/src/engines/UserInfoEngine.ts](../packages/MJCoreEntities/src/engines/UserInfoEngine.ts) | 9 | |
-| [packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts](../packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts) | 8 | |
-| [packages/MJCoreEntities/src/engines/UserViewEngine.ts](../packages/MJCoreEntities/src/engines/UserViewEngine.ts) | 2 | |
-| [packages/MJCoreEntities/src/engines/GeoDataEngine.ts](../packages/MJCoreEntities/src/engines/GeoDataEngine.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/PermissionProviders/EntityPermissionProvider.ts](../packages/MJCoreEntities/src/custom/PermissionProviders/EntityPermissionProvider.ts) | 5 | |
-| [packages/MJCoreEntities/src/custom/PermissionProviders/AccessControlRuleProvider.ts](../packages/MJCoreEntities/src/custom/PermissionProviders/AccessControlRuleProvider.ts) | 3 | |
-| [packages/MJCoreEntities/src/custom/PermissionProviders/ApplicationRolePermissionProvider.ts](../packages/MJCoreEntities/src/custom/PermissionProviders/ApplicationRolePermissionProvider.ts) | 3 | |
-| [packages/MJCoreEntities/src/custom/PermissionProviders/ResourcePermissionProvider.ts](../packages/MJCoreEntities/src/custom/PermissionProviders/ResourcePermissionProvider.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/PermissionProviders/QueryPermissionProvider.ts](../packages/MJCoreEntities/src/custom/PermissionProviders/QueryPermissionProvider.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/MJDashboardEntityExtended.ts](../packages/MJCoreEntities/src/custom/MJDashboardEntityExtended.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/MJListDetailEntityExtended.ts](../packages/MJCoreEntities/src/custom/MJListDetailEntityExtended.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/Permissions/MJAccessControlRuleEntityExtended.ts](../packages/MJCoreEntities/src/custom/Permissions/MJAccessControlRuleEntityExtended.ts) | 1 | |
-| [packages/MJCoreEntities/src/custom/ResourcePermissions/ResourcePermissionEngine.ts](../packages/MJCoreEntities/src/custom/ResourcePermissions/ResourcePermissionEngine.ts) | 1 | |
+| [packages/MJCoreEntities/src/engines/conversations.ts](../../packages/MJCoreEntities/src/engines/conversations.ts) | 10 | |
+| [packages/MJCoreEntities/src/engines/UserInfoEngine.ts](../../packages/MJCoreEntities/src/engines/UserInfoEngine.ts) | 9 | |
+| [packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts](../../packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts) | 8 | |
+| [packages/MJCoreEntities/src/engines/UserViewEngine.ts](../../packages/MJCoreEntities/src/engines/UserViewEngine.ts) | 2 | |
+| [packages/MJCoreEntities/src/engines/GeoDataEngine.ts](../../packages/MJCoreEntities/src/engines/GeoDataEngine.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/PermissionProviders/EntityPermissionProvider.ts](../../packages/MJCoreEntities/src/custom/PermissionProviders/EntityPermissionProvider.ts) | 5 | |
+| [packages/MJCoreEntities/src/custom/PermissionProviders/AccessControlRuleProvider.ts](../../packages/MJCoreEntities/src/custom/PermissionProviders/AccessControlRuleProvider.ts) | 3 | |
+| [packages/MJCoreEntities/src/custom/PermissionProviders/ApplicationRolePermissionProvider.ts](../../packages/MJCoreEntities/src/custom/PermissionProviders/ApplicationRolePermissionProvider.ts) | 3 | |
+| [packages/MJCoreEntities/src/custom/PermissionProviders/ResourcePermissionProvider.ts](../../packages/MJCoreEntities/src/custom/PermissionProviders/ResourcePermissionProvider.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/PermissionProviders/QueryPermissionProvider.ts](../../packages/MJCoreEntities/src/custom/PermissionProviders/QueryPermissionProvider.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/MJDashboardEntityExtended.ts](../../packages/MJCoreEntities/src/custom/MJDashboardEntityExtended.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/MJListDetailEntityExtended.ts](../../packages/MJCoreEntities/src/custom/MJListDetailEntityExtended.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/Permissions/MJAccessControlRuleEntityExtended.ts](../../packages/MJCoreEntities/src/custom/Permissions/MJAccessControlRuleEntityExtended.ts) | 1 | |
+| [packages/MJCoreEntities/src/custom/ResourcePermissions/ResourcePermissionEngine.ts](../../packages/MJCoreEntities/src/custom/ResourcePermissions/ResourcePermissionEngine.ts) | 1 | |
 | MJCoreEntitiesServer (~13 sites) | scattered | Server-side counterparts. |
 
 **Total:** ~47+ sites in MJCoreEntities and ~13 in MJCoreEntitiesServer.
@@ -311,11 +311,11 @@ Each affected package has its own test suite. Add focused tests for:
 
 #### Engines
 
-`UserInfoEngine`, `ConversationEngine`, `GeoDataEngine`, `UserViewEngine` — all are `BaseEngine` subclasses. They already inherit `_provider`/`ProviderToUse` from `BaseEngine` (see [`baseEngine.ts:317`](../packages/MJCore/src/generic/baseEngine.ts#L317)). Their bug is that they call `new Metadata()` instead of `this.ProviderToUse`. Mechanical fix once the engine pattern is established.
+`UserInfoEngine`, `ConversationEngine`, `GeoDataEngine`, `UserViewEngine` — all are `BaseEngine` subclasses. They already inherit `_provider`/`ProviderToUse` from `BaseEngine` (see [`baseEngine.ts:317`](../../packages/MJCore/src/generic/baseEngine.ts#L317)). Their bug is that they call `new Metadata()` instead of `this.ProviderToUse`. Mechanical fix once the engine pattern is established.
 
 #### Custom extended entity classes (`MJUserViewEntityExtended`, etc.)
 
-These are `BaseEntity` subclasses. They already inherit `ProviderToUse` from `BaseEntity` ([`baseEntity.ts:1216`](../packages/MJCore/src/generic/baseEntity.ts#L1216)). Same mechanical fix: replace `new Metadata()` with `this.ProviderToUse as unknown as IMetadataProvider`.
+These are `BaseEntity` subclasses. They already inherit `ProviderToUse` from `BaseEntity` ([`baseEntity.ts:1216`](../../packages/MJCore/src/generic/baseEntity.ts#L1216)). Same mechanical fix: replace `new Metadata()` with `this.ProviderToUse as unknown as IMetadataProvider`.
 
 #### Permission providers
 
@@ -339,7 +339,7 @@ CheckPermission(user, resourceType, resourceId, action, provider?): Promise<...>
 
 **Migration order:**
 
-1. Update [`IPermissionProvider`](../packages/MJCore/src/generic/permissionInterfaces.ts#L91) and [`PermissionProviderBase`](../packages/MJCore/src/generic/permissionInterfaces.ts#L172) signatures (optional param — backward compatible).
+1. Update [`IPermissionProvider`](../../packages/MJCore/src/generic/permissionInterfaces.ts#L91) and [`PermissionProviderBase`](../../packages/MJCore/src/generic/permissionInterfaces.ts#L172) signatures (optional param — backward compatible).
 2. Update each concrete provider: `EntityPermissionProvider`, `AccessControlRuleProvider`, etc., to read provider as `provider ?? new Metadata()`. Internal helpers like `ResourcePermissionEngine.Instance` need provider-aware variants — use `Engine.GetProviderInstance(provider, EngineClass)`.
 3. Update **all 97 callers** identified by audit to pass the provider. Most are server resolvers (caught by Phase 2) and Sharing Center components. Coordinate with Phase 2.
 
@@ -362,13 +362,13 @@ CheckPermission(user, resourceType, resourceId, action, provider?): Promise<...>
 
 ### 7.1 Scope
 
-The audit counted ~486 `new Metadata()` calls across 10 Angular sub-packages. Most are in client-side components that should accept `@Input() Provider`. The pattern is already documented in [packages/Angular/CLAUDE.md](../packages/Angular/CLAUDE.md) and exemplified by [`BaseAngularComponent`](../packages/Angular/Generic/base-types/src/base-angular-component.ts).
+The audit counted ~486 `new Metadata()` calls across 10 Angular sub-packages. Most are in client-side components that should accept `@Input() Provider`. The pattern is already documented in [packages/Angular/CLAUDE.md](../../packages/Angular/CLAUDE.md) and exemplified by [`BaseAngularComponent`](../../packages/Angular/Generic/base-types/src/base-angular-component.ts).
 
 **High-volume targets:**
 
-- [packages/Angular/Explorer/explorer-settings/](../packages/Angular/Explorer/explorer-settings/) — `EntityPermissionsComponent`, `UserProfileSettingsComponent`, `PermissionDialogComponent`. ~30 sites identified.
-- [packages/Angular/Explorer/dashboards/](../packages/Angular/Explorer/dashboards/) — many dashboards still use `new Metadata()` directly.
-- [packages/Angular/Generic/](../packages/Angular/Generic/) — generic components in mixed states (some correct, many not).
+- [packages/Angular/Explorer/explorer-settings/](../../packages/Angular/Explorer/explorer-settings/) — `EntityPermissionsComponent`, `UserProfileSettingsComponent`, `PermissionDialogComponent`. ~30 sites identified.
+- [packages/Angular/Explorer/dashboards/](../../packages/Angular/Explorer/dashboards/) — many dashboards still use `new Metadata()` directly.
+- [packages/Angular/Generic/](../../packages/Angular/Generic/) — generic components in mixed states (some correct, many not).
 
 ### 7.2 Design — already established
 
@@ -424,13 +424,13 @@ For each engine touched in Phases 2–5, audit `.Instance` usages and convert to
 
 ### 8.2 `ProviderBase.LocalMetadata` clone
 
-[providerBase.ts:2622](../packages/MJCore/src/generic/providerBase.ts#L2622): `this._localMetadata = this.CloneAllMetadata(Metadata.Provider.AllMetadata);`
+[providerBase.ts:2622](../../packages/MJCore/src/generic/providerBase.ts#L2622): `this._localMetadata = this.CloneAllMetadata(Metadata.Provider.AllMetadata);`
 
 This clone-from-default pattern is questionable in a multi-provider world. When a non-default provider initializes for the first time, it shouldn't seed itself from the default's metadata. Audit: when is this cloning desirable vs. harmful? Likely 🟡 — keep for backward compat, document the constraint, and add an opt-out flag.
 
 ### 8.3 Tests for the global rule
 
-The compliance ratchet test added in Phase 1 ([packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts](../packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts)) prevents regressions during the migration. It scans every `*.ts` file under `packages/` for `new Metadata()` and `Metadata.Provider` references and fails if any package's count exceeds its persisted baseline. Inline `// global-provider-ok: <reason>` allowlists individual lines.
+The compliance ratchet test added in Phase 1 ([packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts](../../packages/MJGlobal/src/__tests__/MultiProviderCompliance.test.ts)) prevents regressions during the migration. It scans every `*.ts` file under `packages/` for `new Metadata()` and `Metadata.Provider` references and fails if any package's count exceeds its persisted baseline. Inline `// global-provider-ok: <reason>` allowlists individual lines.
 
 **During Phases 2–5** (each phase's PR):
 1. Migrate the call sites in scope.
@@ -446,8 +446,8 @@ The compliance ratchet test added in Phase 1 ([packages/MJGlobal/src/__tests__/M
 
 ### 8.4 Documentation deltas
 
-- ✅ Root [CLAUDE.md](../CLAUDE.md): "Don't reach for the global Metadata provider in per-provider code paths" — added in Phase 1.
-- ✅ [packages/Angular/CLAUDE.md](../packages/Angular/CLAUDE.md): Multi-provider `@Input() Provider` pattern — added in Phase 1.
+- ✅ Root [CLAUDE.md](../../CLAUDE.md): "Don't reach for the global Metadata provider in per-provider code paths" — added in Phase 1.
+- ✅ [packages/Angular/CLAUDE.md](../../packages/Angular/CLAUDE.md): Multi-provider `@Input() Provider` pattern — added in Phase 1.
 - 🔲 Add `packages/MJServer/CLAUDE.md` section: "Always use `this.GetProvider(ctx, 'read'|'write')` in resolvers."
 - 🔲 Add `packages/AI/CLAUDE.md` section: "Agents and prompt runners must accept and thread a provider."
 - 🔲 Add `packages/Actions/CLAUDE.md` section: "`RunActionParams.Provider` is required for server-invoked actions."
@@ -495,9 +495,9 @@ Phases 2–6 are complete and the strict compliance test is green. Two structura
 ### 12.1 REST endpoint handlers (~13 sites)
 
 **Files:**
-- [packages/MJServer/src/rest/RESTEndpointHandler.ts](../packages/MJServer/src/rest/RESTEndpointHandler.ts)
-- [packages/MJServer/src/rest/EntityCRUDHandler.ts](../packages/MJServer/src/rest/EntityCRUDHandler.ts)
-- [packages/MJServer/src/rest/ViewOperationsHandler.ts](../packages/MJServer/src/rest/ViewOperationsHandler.ts)
+- [packages/MJServer/src/rest/RESTEndpointHandler.ts](../../packages/MJServer/src/rest/RESTEndpointHandler.ts)
+- [packages/MJServer/src/rest/EntityCRUDHandler.ts](../../packages/MJServer/src/rest/EntityCRUDHandler.ts)
+- [packages/MJServer/src/rest/ViewOperationsHandler.ts](../../packages/MJServer/src/rest/ViewOperationsHandler.ts)
 
 All currently allowlisted with `// global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet`.
 
@@ -507,7 +507,7 @@ All currently allowlisted with `// global-provider-ok: REST endpoint — no per-
 
 ### 12.2 A2A server request boundary (1 centralized site)
 
-**File:** [packages/AI/A2AServer/src/Server.ts:387](../packages/AI/A2AServer/src/Server.ts#L387)
+**File:** [packages/AI/A2AServer/src/Server.ts:387](../../packages/AI/A2AServer/src/Server.ts#L387)
 
 Already centralized into a single `resolveProviderForRequest()` boundary that returns `Metadata.Provider`. The constructors of `AgentOperations` and `EntityOperations` already accept an `IMetadataProvider`, so the rest of the A2A code is provider-correct — only this one entry point needs to materialize a per-request provider.
 

@@ -156,7 +156,7 @@ flowchart LR
 
 ### 4.1 Deterministic DAG Fingerprinting & Similarity (`@memberjunction/ai-core-plus`)
 
-Every completed runtime `TaskGraph` (`MJ: Tasks` + `MJ: Task Dependencies`, projected via [`ProjectTaskRowsToSpec`](../packages/AI/CorePlus/src/task-graph/task-rows-to-spec.ts)) and every saved Flow workflow (`MJ: AI Agents` Type = `'Flow'`, compiled via [`FlowGraphCompiler`](../packages/AI/CorePlus/src/task-graph/flow-graph-compiler.ts)) is represented as a `TaskGraphSpec`.
+Every completed runtime `TaskGraph` (`MJ: Tasks` + `MJ: Task Dependencies`, projected via [`ProjectTaskRowsToSpec`](../../../packages/AI/CorePlus/src/task-graph/task-rows-to-spec.ts)) and every saved Flow workflow (`MJ: AI Agents` Type = `'Flow'`, compiled via [`FlowGraphCompiler`](../../../packages/AI/CorePlus/src/task-graph/flow-graph-compiler.ts)) is represented as a `TaskGraphSpec`.
 
 We introduce a pure, zero-dependency **DAG Canonicalization & Similarity Engine** (`packages/AI/CorePlus/src/task-graph/dag-similarity.ts`):
 

@@ -28,7 +28,7 @@ boundary when text is genuinely the point.
 
 ### Value contract
 The pipe carries a **JSON value** — `PipeValue = null | boolean | number | string | array | object`,
-defined in [`pipeline.types.ts`](../packages/AI/Agents/src/pipeline/pipeline.types.ts). Nothing is
+defined in [`pipeline.types.ts`](../../packages/AI/Agents/src/pipeline/pipeline.types.ts). Nothing is
 stringified until (a) the final result returns to the LLM, or (b) an action param needs text. That
 single decision dissolves the byte-model friction.
 
@@ -39,7 +39,7 @@ flow between stages without materializing. Not built; v1 holds values in memory.
 A pipeline is a flat `steps[]`. **Every stage is an object with exactly one verb key** + its args —
 jq/PowerShell-regular, so the LLM picks one verb per stage and never learns a bespoke shape. The
 agent requests a pipeline as a `nextStep.type: "Pipeline"` with `nextStep.pipeline`
-([`AgentPipelineRequest`](../packages/AI/CorePlus/src/agent-types.ts)) — dispatched through the same
+([`AgentPipelineRequest`](../../packages/AI/CorePlus/src/agent-types.ts)) — dispatched through the same
 singular `nextStep.type` as `Actions`/`Sub-Agent`/`ForEach`/etc., so it's structurally mutually
 exclusive with them (the LLM cannot emit a pipeline *and* another step and have one silently dropped):
 
@@ -69,15 +69,15 @@ email bodies — none touch context.
 ### One field-path grammar everywhere (safe, no eval)
 A single path grammar — `Status`, `Customer.Email`, `Results[0].Name`, `Items[*].SKU` — is reused by
 **`where` predicates, `select`, `sort` keys, and `{{...}}` templating**
-([`path.ts`](../packages/AI/Agents/src/pipeline/path.ts) over the eval-free JSONPath subset in
-[`jsonpath-eval.ts`](../packages/AI/Agents/src/pipeline/jsonpath-eval.ts)). Paths are parsed, never
+([`path.ts`](../../packages/AI/Agents/src/pipeline/path.ts) over the eval-free JSONPath subset in
+[`jsonpath-eval.ts`](../../packages/AI/Agents/src/pipeline/jsonpath-eval.ts)). Paths are parsed, never
 `eval`'d. JSONPath filter/script expressions (`[?(...)]`) are explicitly rejected. This is the
 security spine: LLM-authored paths/predicates can never execute arbitrary code.
 
 ## Stage catalog
 
 ### Capabilities — `tool`
-Invoke any Action or artifact tool the agent has. ([`providers/`](../packages/AI/Agents/src/pipeline/providers/))
+Invoke any Action or artifact tool the agent has. ([`providers/`](../../packages/AI/Agents/src/pipeline/providers/))
 - `with`: the tool's input params (literals, or `{{path}}` templates resolved against upstream/bindings).
 - `pipeInto`: name of the param that receives the **whole upstream value** (stdin-style). Omit → the
   stage ignores upstream (a pure *source*, e.g. the first stage).
@@ -88,7 +88,7 @@ Invoke any Action or artifact tool the agent has. ([`providers/`](../packages/AI
   prose like `[Note: …]` or a bare scalar (`"42"`) is left as a string.
 
 ### Operators (pure, object-aware — PowerShell cmdlets)
-Code-defined verbs in [`operators.ts`](../packages/AI/Agents/src/pipeline/operators.ts) (not registry
+Code-defined verbs in [`operators.ts`](../../packages/AI/Agents/src/pipeline/operators.ts) (not registry
 tools — applied directly by the executor):
 
 | Verb | Meaning |
@@ -112,7 +112,7 @@ For genuinely textual values (web pages, documents, logs):
 | `head` / `tail` | first/last N **lines of a string** (text only — reject arrays; use `first`/`last` for array elements) |
 
 ### The `where` predicate language
-[`predicate.ts`](../packages/AI/Agents/src/pipeline/predicate.ts) — a hand-written recursive-descent
+[`predicate.ts`](../../packages/AI/Agents/src/pipeline/predicate.ts) — a hand-written recursive-descent
 parser (never `eval`). Operators: `== != < > <= >= contains startsWith endsWith matches in`, combined
 with `and` / `or` / `not` and parentheses. Values: strings, numbers, `true`/`false`/`null`, `[lists]`
 for `in`, and the literals `today` / `now`. `matches` compiles a user regex behind a **ReDoS guard**
@@ -139,13 +139,13 @@ Power without usability is useless. The deliberate choices for the model:
 1. **Regular schema** — one verb per stage, one path grammar everywhere.
 2. **Self-correction errors** — when a stage filters a non-empty array down to empty (usually a wrong
    field name or value casing), the executor attaches a diagnostic listing the *field values actually
-   present* (`describeEmptyMatch` in [`coerce.ts`](../packages/AI/Agents/src/pipeline/coerce.ts)) so the
+   present* (`describeEmptyMatch` in [`coerce.ts`](../../packages/AI/Agents/src/pipeline/coerce.ts)) so the
    agent can fix the next turn from the message alone — the data isn't in its context.
 3. **Automatic shape hint** — the final value is prefixed with a one-line shape tag
    (`[array: 50 item(s), fields: ID, Name, Status]`) so the agent knows what it got without the full
    payload. (A standalone `describe` stage was considered and dropped in favour of this.)
 4. **Worked examples** in the system prompt — `BuildPipelineToolDocs`
-   ([`pipeline-docs.ts`](../packages/AI/Agents/src/pipeline/pipeline-docs.ts)) injects the value model,
+   ([`pipeline-docs.ts`](../../packages/AI/Agents/src/pipeline/pipeline-docs.ts)) injects the value model,
    the verb catalog, the path grammar, the live source list, and two canonical pipelines
    (filter+select, map-batch) into `_PIPELINE_TOOLS`.
 5. **No silent truncation** — the final value is capped at 8000 chars for return; if truncated, the
@@ -153,7 +153,7 @@ Power without usability is useless. The deliberate choices for the model:
 
 ## Execution & safety
 
-[`pipeline-executor.ts`](../packages/AI/Agents/src/pipeline/pipeline-executor.ts):
+[`pipeline-executor.ts`](../../packages/AI/Agents/src/pipeline/pipeline-executor.ts):
 - **Fail-fast** with a clear, input-free error (never echoes the piped value): which stage, the
   upstream value size, and the underlying error.
 - **Caps**: `MAX_PIPELINE_STAGES = 20`, `MAX_MAP_ELEMENTS = 1000`, `MAP_CONCURRENCY = 8` (map runs in
@@ -176,7 +176,7 @@ Power without usability is useless. The deliberate choices for the model:
   on the element cap + per-step logging.
 
 ### Resolution & namespacing
-A per-execution [`PipelineToolRegistry`](../packages/AI/Agents/src/pipeline/pipeline-registry.ts) maps
+A per-execution [`PipelineToolRegistry`](../../packages/AI/Agents/src/pipeline/pipeline-registry.ts) maps
 tool names (case-insensitive) to a `PipelineInvocable`. Built fresh each run by `buildPipelineRegistry`
 in `base-agent.ts` from the agent's effective Actions + the run's artifact tools. Operators are
 code verbs, not registry entries, so their names are reserved; a capability whose name collides with

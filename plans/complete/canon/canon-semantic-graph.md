@@ -6,7 +6,7 @@
 - **Author**: Claude (Claude Code session), revised with Amith Nagarajan (`Canon-First: A Methodology for BCC`, 2026-11-02)
 - **Proposed owners**: Jordan (lead), Robert (review), Dray (`@dray-mc`)
 - **Branch**: `feat/canon-first-onboarding-and-health`
-- **Depends on**: [`plans/alternate-base-views.md`](alternate-base-views.md) Phase 1 for canon's alternate-view nodes, and Phase 5 for `Reads` edges to a specific alternate view. The graph substrate itself (G1) does not depend on it.
+- **Depends on**: [`plans/alternate-base-views.md`](../../alternate-base-views.md) Phase 1 for canon's alternate-view nodes, and Phase 5 for `Reads` edges to a specific alternate view. The graph substrate itself (G1) does not depend on it.
 - **Reviewed against**: `next` @ `48c974e76`
 
 ## Overview
@@ -61,9 +61,9 @@ agent action turns a question into a small relevant subgraph for prompt context.
 - **A graph database.** Storage stays relational and RunView-based. Path queries are bounded (depth ≤ 4, node cap) expansions, not arbitrary graph algorithms.
 
 ## Background & Context
-- **Polymorphic FK convention.** An `EntityID` + `RecordID` pair, with `EntityField.EntityIDFieldName` declared in `metadata/entities/.polymorphic-fk-entity-fields.json` (`metadata/CLAUDE.md` § Polymorphic Foreign Keys; [`plans/polymorphic-foreign-keys.md`](polymorphic-foreign-keys.md)). Forms, grids and pickers resolve and link targets from it. Record IDs are written with `CompositeKey.ToCompactURLSegment()` (a bare value for single-column keys) and read with `CompositeKey.FromURLSegment(entityInfo, …)`, so composite keys work.
+- **Polymorphic FK convention.** An `EntityID` + `RecordID` pair, with `EntityField.EntityIDFieldName` declared in `metadata/entities/.polymorphic-fk-entity-fields.json` (`metadata/CLAUDE.md` § Polymorphic Foreign Keys; [`plans/polymorphic-foreign-keys.md`](../../polymorphic-foreign-keys.md)). Forms, grids and pickers resolve and link targets from it. Record IDs are written with `CompositeKey.ToCompactURLSegment()` (a bare value for single-column keys) and read with `CompositeKey.FromURLSegment(entityInfo, …)`, so composite keys work.
 - **`MJ: Record Links` was considered and rejected** as the edge store. Weight, status and provenance would live in its `Metadata` JSON, out of reach of filters and indexes. Its free-text `LinkType` is not a governed vocabulary, and the table is general app data with its own consumers. It can become one more edge source instead: a `Record Links` provider (below).
-- **Provider precedent.** `MJ: Permission Domains` rows name a `ProviderClassName`; `PermissionEngine` discovers them through the ClassFactory with no engine change ([`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../guides/UNIFIED_PERMISSIONS_GUIDE.md) §4). Edge providers follow the same pattern.
+- **Provider precedent.** `MJ: Permission Domains` rows name a `ProviderClassName`; `PermissionEngine` discovers them through the ClassFactory with no engine change ([`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../../../guides/UNIFIED_PERMISSIONS_GUIDE.md) §4). Edge providers follow the same pattern.
 - **Viewer.** `@memberjunction/ng-graph-view` (`packages/Angular/Generic/graph-view`, `mjUILayer: widgets`): `GraphNode` {`ID`, `Label`, `Category`, `Badge`, …} and `GraphEdge` {`SourceID`, `TargetID`, `Label`, `Direction`, `Weight`, `Style`} map directly onto this model.
 
 ## Architecture / Design
@@ -168,7 +168,7 @@ erDiagram
 
 `GraphConcept` (`MJ: Graph Concepts` in `__mj.GraphConcept`) is a first-class concept hub entity scoped to a `GraphID`. It replaces the earlier Canon-only `CanonConcept` table so any graph (`Canon`, `Knowledge`, `Network`, or `Custom`) can organize higher-level `Domain`, `Term`, `Policy`, `Metric`, and `Process` concepts with optional `Specification`, `AuthorityTier`, and `ParentID` hierarchy, and so `MJ: Content Sources` can populate concepts and edges into a target `GraphID` via the Content Pipeline `Graph` stage.
 
-The migration's hand-written half (`migrations/v6/V202611022300__v6.2.x__Semantic_Graph_And_Graph_Concepts.sql`), following [`migrations/CLAUDE.md`](../migrations/CLAUDE.md)
+The migration's hand-written half (`migrations/v6/V202611022300__v6.2.x__Semantic_Graph_And_Graph_Concepts.sql`), following [`migrations/CLAUDE.md`](../../../migrations/CLAUDE.md)
 (`sp_addextendedproperty` on every column; CodeGen output appended; no `__mj_*` columns or FK
 indexes):
 
@@ -287,7 +287,7 @@ ALTER TABLE [${flyway:defaultSchema}].[ContentSource]
 ```
 
 **Rules the CHECKs cannot express** live in server subclasses (`ValidateAsync`, per
-[`guides/BASE_ENTITY_SERVER_PATTERNS.md`](../guides/BASE_ENTITY_SERVER_PATTERNS.md)).
+[`guides/BASE_ENTITY_SERVER_PATTERNS.md`](../../../guides/BASE_ENTITY_SERVER_PATTERNS.md)).
 
 `MJGraphEdgeEntityServer` checks that:
 - both endpoints resolve to real records
@@ -594,7 +594,7 @@ The dashboard above, plus the record-form embed and the proposed-edge review que
 | `packages/Angular/Explorer/dashboards/src/GraphExplorer/` (new) | G4 | viewer |
 
 ## References
-- [`plans/alternate-base-views.md`](alternate-base-views.md), canon layer 1, and its implementation handoff
-- [`plans/polymorphic-foreign-keys.md`](polymorphic-foreign-keys.md); `metadata/CLAUDE.md` § Polymorphic Foreign Keys
+- [`plans/alternate-base-views.md`](../../alternate-base-views.md), canon layer 1, and its implementation handoff
+- [`plans/polymorphic-foreign-keys.md`](../../polymorphic-foreign-keys.md); `metadata/CLAUDE.md` § Polymorphic Foreign Keys
 - `packages/Angular/Generic/graph-view/` (`src/lib/models/graph-models.ts`)
-- [`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../guides/UNIFIED_PERMISSIONS_GUIDE.md) (provider-registry precedent), [`guides/CACHING_AND_PUBSUB_GUIDE.md`](../guides/CACHING_AND_PUBSUB_GUIDE.md), [`guides/BASE_ENTITY_SERVER_PATTERNS.md`](../guides/BASE_ENTITY_SERVER_PATTERNS.md)
+- [`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../../../guides/UNIFIED_PERMISSIONS_GUIDE.md) (provider-registry precedent), [`guides/CACHING_AND_PUBSUB_GUIDE.md`](../../../guides/CACHING_AND_PUBSUB_GUIDE.md), [`guides/BASE_ENTITY_SERVER_PATTERNS.md`](../../../guides/BASE_ENTITY_SERVER_PATTERNS.md)

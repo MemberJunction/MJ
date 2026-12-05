@@ -200,7 +200,7 @@ The content pipeline is the training half of Canon, and it should hand its resul
 
 ### Rule 6. Promotion: one policy from proposal to Canon, and evidence that it helped
 
-Added 2026-11-28, on the sponsor's direction. Rules 1 to 5 say what Canon is and how it is read. This rule says how something becomes Canon without every decision waiting on a person, and how we know it was worth promoting. It brings together three things that were written separately: the evidence ladder and verification in [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213), graduated autonomy in [`living-canon-continuous-ingest.md`](living-canon-continuous-ingest.md) (workstream F), and the health scorecard below. The rulings are D26 to D40 of [`canon-factory-run.md`](canon-factory-run.md).
+Added 2026-11-28, on the sponsor's direction. Rules 1 to 5 say what Canon is and how it is read. This rule says how something becomes Canon without every decision waiting on a person, and how we know it was worth promoting. It brings together three things that were written separately: the evidence ladder and verification in [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213), graduated autonomy in [`living-canon-continuous-ingest.md`](../../living-canon-continuous-ingest.md) (workstream F), and the health scorecard below. The rulings are D26 to D40 of [`canon-factory-run.md`](canon-factory-run.md).
 
 **Every proposal carries two scores**, computed, stored on its ledger row with their inputs:
 
@@ -321,7 +321,7 @@ Indicative only; each issue names its own.
 - [MJ 6586](https://github.com/MemberJunction/MJ/pull/6586): DBAutoDoc roadmap
 - Anthropic's [knowledge graph cookbook](https://platform.claude.com/cookbook/capabilities-knowledge-graph-guide): the source of the 2026-11-28 additions
 - [`plans/canon-semantic-graph.md`](canon-semantic-graph.md), [`plans/canon-first-onboarding-and-ambient-health.md`](canon-first-onboarding-and-ambient-health.md)
-- [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md), [`guides/CONTENT_PIPELINE_GUIDE.md`](../guides/CONTENT_PIPELINE_GUIDE.md), [`guides/SEARCH_SCOPES_AND_RAG_GUIDE.md`](../guides/SEARCH_SCOPES_AND_RAG_GUIDE.md), [`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../guides/UNIFIED_PERMISSIONS_GUIDE.md)
+- [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md), [`guides/CONTENT_PIPELINE_GUIDE.md`](../../../guides/CONTENT_PIPELINE_GUIDE.md), [`guides/SEARCH_SCOPES_AND_RAG_GUIDE.md`](../../../guides/SEARCH_SCOPES_AND_RAG_GUIDE.md), [`guides/UNIFIED_PERMISSIONS_GUIDE.md`](../../../guides/UNIFIED_PERMISSIONS_GUIDE.md)
 
 ## Change log
 

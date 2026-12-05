@@ -55,8 +55,8 @@ All 9 Wave 0 slices were executed via the isolated Project 2 `bizapps-software-f
 Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage` `Structural` → `TagStage` `DeterministicMarkdownKeyword` → `GraphStage` `Deterministic`) over **10 real MJ repository guides** under `guides/*.md` across 5 domains (2 documents per domain). Gold `Describes`/`Measures`/`Implements` edges follow MJ's `Artifact -> Concept` direction, literal section headings/doc titles are stripped from gold `Synonyms`, and `GoldSetScorer` v1.3.0 uses strict one-to-one matching and **never merges distinct predicted concepts via candidate `Synonyms`** (`EquivalenceResolver.AddExtractedConcept`), counting all 195 predicted concepts and 150 predicted edges.
 
 - **Provenance**: `DraftedByModel: "claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)"`, `SponsorSpotCheckStatus: "Pending"`, `CorpusKind: "real-pipeline-corpus"`
-- **Committed 3-Document Spot-Check Sample (`#19`)**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/REAL_DOCS_GOLD_SPOT_CHECK.md`](../packages/ContentPipeline/engine/src/evaluation/gold-set/REAL_DOCS_GOLD_SPOT_CHECK.md) (`real-doc-01`, `real-doc-04`, `real-doc-07`)
-- **Machine-Readable Snapshot**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-real-pipeline-baseline.json`](../packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-real-pipeline-baseline.json) (includes full `PredictedConcepts`, `PredictedEdges`, `CollisionCount`, and `EquivalenceCollisions` per document)
+- **Committed 3-Document Spot-Check Sample (`#19`)**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/REAL_DOCS_GOLD_SPOT_CHECK.md`](../../../packages/ContentPipeline/engine/src/evaluation/gold-set/REAL_DOCS_GOLD_SPOT_CHECK.md) (`real-doc-01`, `real-doc-04`, `real-doc-07`)
+- **Machine-Readable Snapshot**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-real-pipeline-baseline.json`](../../../packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-real-pipeline-baseline.json) (includes full `PredictedConcepts`, `PredictedEdges`, `CollisionCount`, and `EquivalenceCollisions` per document)
 
 | Dimension | Averaging | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -74,7 +74,7 @@ Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage`
 
 > **Scope Notice**: Measures **the rule-based synthesizer on synthetic fixtures** (`CorpusKind: "synthetic-fixture-unit-test"`, `DraftedByModel: "claude-opus-4-6 (synthetic fixture authoring)"`, `SponsorSpotCheckStatus: "Pending"`, pre-chunked inputs bypassing `Segment` and `Tag`). Retained as a deterministic unit-test suite for `ClusterContentIntoConceptSeeds`, `DeterministicConceptSynthesizer`, and `GoldSetScorer`; **not** an end-to-end extraction baseline.
 
-- **Machine-Readable Snapshot**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-baseline.json`](../packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-baseline.json)
+- **Machine-Readable Snapshot**: [`packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-baseline.json`](../../../packages/ContentPipeline/engine/src/evaluation/gold-set/wave0-baseline.json)
 
 | Dimension (Synthetic Fixtures) | Averaging | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|---|
