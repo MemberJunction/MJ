@@ -122,24 +122,25 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         try {
             const action = new SuggestFieldChangeAction();
 
-            // 1. Own task + high confidence + allowed ChangeType -> Auto Applied under trusted scope
-            const autoRes = await action.Run(
-                makeRunParams(
-                    [
-                        { Name: 'EntityName', Value: 'MJ: Tasks' },
-                        { Name: 'RecordID', Value: TASK_ID },
-                        { Name: 'FieldName', Value: 'Status' },
-                        { Name: 'SuggestedValue', Value: 'In Progress' },
-                        { Name: 'Confidence', Value: 0.94 },
-                        { Name: 'ChangeType', Value: 'Status' },
-                        { Name: 'AgentID', Value: AGENT_ID },
-                        { Name: 'SuggestionGroupID', Value: GROUP_ID },
-                        { Name: 'EvidenceEntityName', Value: 'MJ: Transcript Segments' },
-                        { Name: 'EvidenceRecordID', Value: '99999999-9999-4999-8999-999999999999' },
-                        { Name: 'EvidencePassageRef', Value: 'seg:4' },
-                    ],
-                    provider,
-                    user
+            // 1. Own task + high confidence + allowed ChangeType inside executing agent context -> Auto Applied under trusted scope
+            const autoRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(AGENT_ID, () =>
+                action.Run(
+                    makeRunParams(
+                        [
+                            { Name: 'EntityName', Value: 'MJ: Tasks' },
+                            { Name: 'RecordID', Value: TASK_ID },
+                            { Name: 'FieldName', Value: 'Status' },
+                            { Name: 'SuggestedValue', Value: 'In Progress' },
+                            { Name: 'Confidence', Value: 0.94 },
+                            { Name: 'ChangeType', Value: 'Status' },
+                            { Name: 'SuggestionGroupID', Value: GROUP_ID },
+                            { Name: 'EvidenceEntityName', Value: 'MJ: Transcript Segments' },
+                            { Name: 'EvidenceRecordID', Value: '99999999-9999-4999-8999-999999999999' },
+                            { Name: 'EvidencePassageRef', Value: 'seg:4' },
+                        ],
+                        provider,
+                        user
+                    )
                 )
             );
             expect(autoRes.Success).toBe(true);
@@ -150,23 +151,67 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             expect(savedSuggestion?.EvidenceEntityID).toBe(SEGMENT_ENTITY_ID);
             expect(savedSuggestion?.EvidencePassageRef).toBe('seg:4');
 
-            // 2. Someone else's task (even if caller passes IsOwnTask=true!) -> stays Pending (fail-closed!)
-            ownerOfLoadedTask = OTHER_USER_ID;
+            // 1b. Mismatched AgentID param inside executing agent context is rejected (cannot shop for another agent's looser policy)
+            const mismatchRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(AGENT_ID, () =>
+                action.Run(
+                    makeRunParams(
+                        [
+                            { Name: 'EntityName', Value: 'MJ: Tasks' },
+                            { Name: 'RecordID', Value: TASK_ID },
+                            { Name: 'FieldName', Value: 'Status' },
+                            { Name: 'SuggestedValue', Value: 'Done' },
+                            { Name: 'Confidence', Value: 0.99 },
+                            { Name: 'ChangeType', Value: 'Status' },
+                            { Name: 'AgentID', Value: '99999999-9999-4999-8999-000000000001' },
+                        ],
+                        provider,
+                        user
+                    )
+                )
+            );
+            expect(mismatchRes.Success).toBe(false);
+            expect(mismatchRes.ResultCode).toBe('AGENT_CONTEXT_MISMATCH');
+
+            // 1c. Caller-supplied AgentID without an active executing agent context NEVER triggers auto-apply
             sawTrustedAutoApply = false;
-            const otherTaskRes = await action.Run(
+            const spoofedAgentRes = await action.Run(
                 makeRunParams(
                     [
                         { Name: 'EntityName', Value: 'MJ: Tasks' },
-                        { Name: 'RecordID', Value: OTHER_TASK_ID },
+                        { Name: 'RecordID', Value: TASK_ID },
                         { Name: 'FieldName', Value: 'Status' },
                         { Name: 'SuggestedValue', Value: 'Done' },
                         { Name: 'Confidence', Value: 0.99 },
                         { Name: 'ChangeType', Value: 'Status' },
-                        { Name: 'IsOwnTask', Value: true },
                         { Name: 'AgentID', Value: AGENT_ID },
                     ],
                     provider,
                     user
+                )
+            );
+            expect(spoofedAgentRes.Success).toBe(true);
+            expect(spoofedAgentRes.ResultCode).toBe('SUCCESS');
+            expect(sawTrustedAutoApply).toBe(false);
+            expect(savedSuggestion?.Outcome).toBeNull();
+
+            // 2. Someone else's task (even if caller passes IsOwnTask=true!) -> stays Pending (fail-closed!)
+            ownerOfLoadedTask = OTHER_USER_ID;
+            sawTrustedAutoApply = false;
+            const otherTaskRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(AGENT_ID, () =>
+                action.Run(
+                    makeRunParams(
+                        [
+                            { Name: 'EntityName', Value: 'MJ: Tasks' },
+                            { Name: 'RecordID', Value: OTHER_TASK_ID },
+                            { Name: 'FieldName', Value: 'Status' },
+                            { Name: 'SuggestedValue', Value: 'Done' },
+                            { Name: 'Confidence', Value: 0.99 },
+                            { Name: 'ChangeType', Value: 'Status' },
+                            { Name: 'IsOwnTask', Value: true },
+                        ],
+                        provider,
+                        user
+                    )
                 )
             );
             expect(otherTaskRes.Success).toBe(true);

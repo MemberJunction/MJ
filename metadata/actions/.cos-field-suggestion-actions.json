@@ -243,7 +243,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional AI Agent ID used to resolve the effective user policy when evaluating auto-apply.",
+            "Description": "Optional AI Agent ID for validation against the active executing agent context (cannot override the executing agent's policy).",
             "IsRequired": false
           },
           "primaryKey": {

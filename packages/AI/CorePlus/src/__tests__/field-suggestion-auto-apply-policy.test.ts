@@ -275,5 +275,96 @@ describe('FieldSuggestionAutoApplyPolicy & AgentUserPolicyEngine non-widening', 
             });
             expect(engine.DetectAgentPolicyWidening(baseline, narrowed)).toEqual([]);
         });
+
+        it('ADV-1: catches adding a low per-rule minConfidence to a rule that inherited policy-level (or null) threshold', () => {
+            // Case 1: Baseline rule has no minConfidence (inherits policy threshold 0.9)
+            const inheritedBaseline = engine.SnapshotPolicy(
+                makePolicy({
+                    AutoApplyOwnTaskSuggestions: true,
+                    AutoApplyConfidenceThreshold: 0.9,
+                    AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status' }],
+                })
+            );
+            const loweredViaRule = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.9,
+                AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status', minConfidence: 0.05 }],
+            });
+            const v1 = engine.DetectAgentPolicyWidening(inheritedBaseline, loweredViaRule);
+            expect(v1.some((v) => v.includes('effective minConfidence'))).toBe(true);
+
+            // Case 2: Fail-closed baseline (policy threshold null, rule has no minConfidence)
+            const nullThresholdBaseline = engine.SnapshotPolicy(
+                makePolicy({
+                    AutoApplyOwnTaskSuggestions: true,
+                    AutoApplyConfidenceThreshold: null,
+                    AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status' }],
+                })
+            );
+            const bypassedNullViaRule = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: null,
+                AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status', minConfidence: 0.0 }],
+            });
+            const v2 = engine.DetectAgentPolicyWidening(nullThresholdBaseline, bypassedNullViaRule);
+            expect(v2.some((v) => v.includes('effective minConfidence'))).toBe(true);
+
+            // Case 3: Wildcard entityNames narrowing ('MJ: *' -> 'MJ: Tasks') is allowed
+            const wildcardBaseline = engine.SnapshotPolicy(
+                makePolicy({
+                    AutoApplyOwnTaskSuggestions: true,
+                    AutoApplyConfidenceThreshold: 0.9,
+                    AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status', entityNames: ['MJ: *'] }],
+                })
+            );
+            const narrowedWildcard = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.9,
+                AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status', entityNames: ['MJ: Tasks'] }],
+            });
+            expect(engine.DetectAgentPolicyWidening(wildcardBaseline, narrowedWildcard)).toEqual([]);
+        });
+
+        it('ADV-2 & ADV-5: policy-chain intersection uses effective thresholds (never weaker than parent) and wildcard-aware entityNames', () => {
+            const parent = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.9,
+                AutoApplyAllowedChangeTypesObject: [
+                    { changeType: 'Status', entityNames: ['MJ: *'] }, // effective threshold 0.9
+                ],
+            });
+            const child = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.9,
+                AutoApplyAllowedChangeTypesObject: [
+                    { changeType: 'Status', minConfidence: 0.5, entityNames: ['MJ: Tasks'] },
+                ],
+            });
+
+            const combined = engine.IntersectPolicies([parent, child]);
+            expect(combined).not.toBeNull();
+            expect(combined!.AutoApplyAllowedChangeTypesObject).toEqual([
+                { changeType: 'Status', minConfidence: 0.9, entityNames: ['MJ: Tasks'] },
+            ]);
+            // Confidence 0.7 must NOT auto-apply against the intersected policy
+            expect(
+                EvaluateFieldSuggestionAutoApplyPolicy({
+                    policy: combined,
+                    isOwnTask: true,
+                    confidence: 0.7,
+                    changeType: 'Status',
+                    entityName: 'MJ: Tasks',
+                }).allowed
+            ).toBe(false);
+
+            // Parent with null threshold drops rule even if child sets minConfidence
+            const nullParent = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: null,
+                AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status' }],
+            });
+            const combinedFailClosed = engine.IntersectPolicies([nullParent, child]);
+            expect(combinedFailClosed!.AutoApplyAllowedChangeTypesObject).toEqual([]);
+        });
     });
 });

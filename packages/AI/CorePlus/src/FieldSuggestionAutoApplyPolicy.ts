@@ -9,9 +9,10 @@
  *   an explicit allowlist entry in `AutoApplyAllowedChangeTypes`, and a finite confidence
  *   threshold in `[0, 1]`.
  * - `AutoApproveAmountThreshold` is monetary and is NEVER consulted or reused here.
- * - An executing agent can NEVER self-enable `AutoApplyOwnTaskSuggestions`, lower
- *   `AutoApplyConfidenceThreshold`, add entries to `AutoApplyAllowedChangeTypes`, or
- *   self-enable `MonitorOwnMailbox` / `MonitorAgentMailbox`.
+ * - An executing agent can NEVER self-enable `AutoApplyOwnTaskSuggestions`, lower the
+ *   effective confidence threshold (at policy level or via per-rule `minConfidence`), add
+ *   entries to `AutoApplyAllowedChangeTypes`, widen `entityNames`, or self-enable
+ *   `MonitorOwnMailbox` / `MonitorAgentMailbox`.
  *
  * @module @memberjunction/ai-core-plus
  */
@@ -68,13 +69,77 @@ function normalizeKey(value: string): string {
     return value.trim().toLowerCase();
 }
 
+/**
+ * Linear-time case-insensitive `*` glob matcher (zero regex compilation, zero backtracking risk).
+ */
 function matchesWildcard(candidate: string, pattern: string): boolean {
-    const trimmed = pattern.trim();
-    if (trimmed === '*') {
+    const text = candidate.trim().toLowerCase();
+    const pat = pattern.trim().toLowerCase();
+    if (pat === '*') {
         return true;
     }
-    const escaped = trimmed.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    return new RegExp(`^${escaped}$`, 'i').test(candidate.trim());
+    let ti = 0;
+    let pi = 0;
+    let starIdx = -1;
+    let matchIdx = 0;
+
+    while (ti < text.length) {
+        if (pi < pat.length && pat[pi] === text[ti]) {
+            ti++;
+            pi++;
+        } else if (pi < pat.length && pat[pi] === '*') {
+            starIdx = pi;
+            matchIdx = ti;
+            pi++;
+        } else if (starIdx !== -1) {
+            pi = starIdx + 1;
+            matchIdx++;
+            ti = matchIdx;
+        } else {
+            return false;
+        }
+    }
+
+    while (pi < pat.length && pat[pi] === '*') {
+        pi++;
+    }
+    return pi === pat.length;
+}
+
+/**
+ * Returns true if `narrowerPattern` is equal to or strictly subsumed by `broaderPattern`
+ * (for example, `'MJ: Tasks'` is subsumed by `'MJ: *'`, whereas `'MJ: *'` is NOT subsumed by `'MJ: Tasks'`).
+ */
+function isPatternSubsumedBy(narrowerPattern: string, broaderPattern: string): boolean {
+    const narrowNorm = normalizeKey(narrowerPattern);
+    const broadNorm = normalizeKey(broaderPattern);
+    if (narrowNorm === broadNorm) {
+        return true;
+    }
+    if (broadNorm === '*') {
+        return true;
+    }
+    if (narrowNorm.includes('*') && !broadNorm.includes('*')) {
+        return false;
+    }
+    return matchesWildcard(narrowNorm, broadNorm);
+}
+
+function isValidConfidenceThreshold(value: number | null | undefined): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function resolveEffectiveRuleThreshold(
+    rule: Pick<AgentUserAutoApplyChangeTypeRule, 'minConfidence'> | null | undefined,
+    policyThreshold: number | null | undefined
+): number | null {
+    if (typeof rule?.minConfidence === 'number' && Number.isFinite(rule.minConfidence)) {
+        return isValidConfidenceThreshold(rule.minConfidence) ? rule.minConfidence : null;
+    }
+    if (typeof policyThreshold === 'number' && Number.isFinite(policyThreshold)) {
+        return isValidConfidenceThreshold(policyThreshold) ? policyThreshold : null;
+    }
+    return null;
 }
 
 function sanitizeChangeTypeRules(
@@ -191,7 +256,7 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
         };
     }
 
-    if (policy.AutoApplyOwnTaskSuggestions !== true) {
+    if (SafeReadPolicyField(policy, 'AutoApplyOwnTaskSuggestions', false) !== true) {
         return {
             allowed: false,
             reason: 'AutoApplyOwnTaskSuggestions is disabled on the user policy.',
@@ -256,15 +321,9 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
         }
     }
 
-    const effectiveThreshold =
-        typeof matchedRule.minConfidence === 'number' && Number.isFinite(matchedRule.minConfidence)
-            ? matchedRule.minConfidence
-            : typeof policy.AutoApplyConfidenceThreshold === 'number' &&
-                Number.isFinite(policy.AutoApplyConfidenceThreshold)
-              ? policy.AutoApplyConfidenceThreshold
-              : null;
-
-    if (effectiveThreshold === null || effectiveThreshold < 0 || effectiveThreshold > 1) {
+    const policyThreshold = SafeReadPolicyField(policy, 'AutoApplyConfidenceThreshold', null);
+    const effectiveThreshold = resolveEffectiveRuleThreshold(matchedRule, policyThreshold);
+    if (effectiveThreshold === null) {
         return {
             allowed: false,
             reason: 'No valid confidence threshold in [0, 1] is configured for auto-apply.',
@@ -274,7 +333,7 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
     }
 
     const confidence = input.confidence;
-    if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+    if (!isValidConfidenceThreshold(confidence)) {
         return {
             allowed: false,
             reason: 'A valid suggestion confidence score in [0, 1] is required for auto-apply.',
@@ -300,10 +359,39 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
     };
 }
 
+function intersectEntityNamePatternLists(
+    a: readonly string[],
+    b: readonly string[]
+): string[] {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (pat: string): void => {
+        const norm = normalizeKey(pat);
+        if (!seen.has(norm)) {
+            seen.add(norm);
+            result.push(pat);
+        }
+    };
+    for (const patA of a) {
+        for (const patB of b) {
+            if (isPatternSubsumedBy(patA, patB)) {
+                pushUnique(patA);
+            } else if (isPatternSubsumedBy(patB, patA)) {
+                pushUnique(patB);
+            }
+        }
+    }
+    return result;
+}
+
 /**
  * Intersects `AutoApplyAllowedChangeTypes` across an ordered policy chain using strictest-wins
- * semantics: a change type survives only if every policy in the chain allows it, with the
- * highest required `minConfidence` and intersected `entityNames`.
+ * semantics:
+ * - A change type survives only if every policy in the chain allows it AND every policy has a
+ *   valid effective confidence threshold (`rule.minConfidence ?? policy.AutoApplyConfidenceThreshold`).
+ * - The surviving rule carries `minConfidence = Math.max(...)` of all policies' effective
+ *   thresholds so a lower child per-rule override can never weaken an ancestor's policy threshold.
+ * - `entityNames` lists are wildcard-aware intersected (retaining the narrower subsumed patterns).
  */
 export function IntersectAutoApplyAllowedChangeTypes(
     policies: ReadonlyArray<MJAIAgentUserPolicyEntity>
@@ -319,54 +407,63 @@ export function IntersectAutoApplyAllowedChangeTypes(
                 map.set(key, rule);
             }
         }
-        return map;
+        return {
+            policyThreshold: SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null),
+            rules: map,
+        };
     });
 
-    const firstMap = perPolicyMaps[0];
+    const firstMap = perPolicyMaps[0].rules;
     const intersected: AgentUserAutoApplyChangeTypeRule[] = [];
 
     for (const [key, firstRule] of firstMap.entries()) {
-        if (!perPolicyMaps.every((m) => m.has(key))) {
+        if (!perPolicyMaps.every((entry) => entry.rules.has(key))) {
             continue;
         }
-        const matchedAcrossChain = perPolicyMaps.map((m) => m.get(key)!);
-        let strictestMinConfidence: number | undefined = undefined;
-        for (const r of matchedAcrossChain) {
-            if (typeof r.minConfidence === 'number' && Number.isFinite(r.minConfidence)) {
-                strictestMinConfidence =
-                    strictestMinConfidence === undefined
-                        ? r.minConfidence
-                        : Math.max(strictestMinConfidence, r.minConfidence);
+
+        let strictestEffectiveThreshold: number | null = null;
+        let allPoliciesHaveValidThreshold = true;
+        const matchedRules: AgentUserAutoApplyChangeTypeRule[] = [];
+
+        for (const entry of perPolicyMaps) {
+            const rule = entry.rules.get(key)!;
+            matchedRules.push(rule);
+            const eff = resolveEffectiveRuleThreshold(rule, entry.policyThreshold);
+            if (eff === null) {
+                allPoliciesHaveValidThreshold = false;
+                break;
             }
+            strictestEffectiveThreshold =
+                strictestEffectiveThreshold === null ? eff : Math.max(strictestEffectiveThreshold, eff);
+        }
+
+        if (!allPoliciesHaveValidThreshold || strictestEffectiveThreshold === null) {
+            continue;
         }
 
         let intersectedEntities: string[] | undefined = undefined;
-        for (const r of matchedAcrossChain) {
+        for (const r of matchedRules) {
             if (!r.entityNames || r.entityNames.length === 0) {
                 continue;
             }
             if (intersectedEntities === undefined) {
                 intersectedEntities = [...r.entityNames];
             } else {
-                const candidateNorms = new Set(r.entityNames.map(normalizeKey));
-                intersectedEntities = intersectedEntities.filter((name) =>
-                    candidateNorms.has(normalizeKey(name))
-                );
+                intersectedEntities = intersectEntityNamePatternLists(intersectedEntities, r.entityNames);
             }
         }
 
-        // If two policies both constrained entityNames and their intersection is empty, the rule drops out.
-        const anyHadEntityConstraint = matchedAcrossChain.some(
+        const anyHadEntityConstraint = matchedRules.some(
             (r) => r.entityNames && r.entityNames.length > 0
         );
         if (anyHadEntityConstraint && (!intersectedEntities || intersectedEntities.length === 0)) {
             continue;
         }
 
-        const combined: AgentUserAutoApplyChangeTypeRule = { changeType: firstRule.changeType };
-        if (strictestMinConfidence !== undefined) {
-            combined.minConfidence = strictestMinConfidence;
-        }
+        const combined: AgentUserAutoApplyChangeTypeRule = {
+            changeType: firstRule.changeType,
+            minConfidence: strictestEffectiveThreshold,
+        };
         if (intersectedEntities && intersectedEntities.length > 0) {
             combined.entityNames = intersectedEntities;
         }
@@ -378,7 +475,8 @@ export function IntersectAutoApplyAllowedChangeTypes(
 
 /**
  * Detects agent self-widening attempts on Field Suggestion auto-apply and mailbox-monitoring
- * policy columns, appending human-readable violation descriptions to `violations`.
+ * policy columns, comparing effective per-changeType confidence thresholds (not just raw fields)
+ * and using first-wins rule indexing to match {@link EvaluateFieldSuggestionAutoApplyPolicy}.
  */
 export function DetectAutoApplyAndMailboxPolicyWidening(
     baseline: AutoApplyAndMailboxBaselineFields,
@@ -404,10 +502,15 @@ export function DetectAutoApplyAndMailboxPolicyWidening(
         }
     }
 
+    // First-wins map to match EvaluateFieldSuggestionAutoApplyPolicy's Array.prototype.find() semantics.
     const baselineRuleMap = new Map<string, AgentUserAutoApplyChangeTypeRule>();
     for (const rule of baseline.AutoApplyAllowedChangeTypes) {
-        baselineRuleMap.set(normalizeKey(rule.changeType), rule);
+        const key = normalizeKey(rule.changeType);
+        if (!baselineRuleMap.has(key)) {
+            baselineRuleMap.set(key, rule);
+        }
     }
+
     const proposedRules = ResolvePolicyAutoApplyAllowedChangeTypes(proposed);
     for (const propRule of proposedRules) {
         const key = normalizeKey(propRule.changeType);
@@ -418,29 +521,34 @@ export function DetectAutoApplyAndMailboxPolicyWidening(
             );
             continue;
         }
-        if (
-            typeof baseRule.minConfidence === 'number' &&
-            Number.isFinite(baseRule.minConfidence)
+
+        // Compare effective thresholds (rule.minConfidence ?? policy.AutoApplyConfidenceThreshold)
+        // so adding a low per-rule minConfidence to a rule that previously inherited a higher
+        // policy-level (or null fail-closed) threshold is always caught as widening.
+        const baselineEffective = resolveEffectiveRuleThreshold(baseRule, baseThreshold);
+        const proposedEffective = resolveEffectiveRuleThreshold(propRule, nextThreshold);
+        if (baselineEffective === null && proposedEffective !== null) {
+            violations.push(
+                `Cannot establish effective minConfidence (${proposedEffective}) on AutoApplyAllowedChangeTypes entry '${propRule.changeType}' when baseline had none.`
+            );
+        } else if (
+            baselineEffective !== null &&
+            proposedEffective !== null &&
+            proposedEffective < baselineEffective
         ) {
-            const propMin =
-                typeof propRule.minConfidence === 'number' && Number.isFinite(propRule.minConfidence)
-                    ? propRule.minConfidence
-                    : null;
-            if (propMin === null || propMin < baseRule.minConfidence) {
-                violations.push(
-                    `Cannot lower or remove minConfidence on AutoApplyAllowedChangeTypes entry '${propRule.changeType}'.`
-                );
-            }
+            violations.push(
+                `Cannot lower effective minConfidence on AutoApplyAllowedChangeTypes entry '${propRule.changeType}' from ${baselineEffective} to ${proposedEffective}.`
+            );
         }
+
         if (baseRule.entityNames && baseRule.entityNames.length > 0) {
-            const baseEntityNorms = new Set(baseRule.entityNames.map(normalizeKey));
             if (!propRule.entityNames || propRule.entityNames.length === 0) {
                 violations.push(
                     `Cannot remove entityNames restriction from AutoApplyAllowedChangeTypes entry '${propRule.changeType}'.`
                 );
             } else {
                 const widenedEntity = propRule.entityNames.find(
-                    (name) => !baseEntityNorms.has(normalizeKey(name))
+                    (propPat) => !baseRule.entityNames!.some((basePat) => isPatternSubsumedBy(propPat, basePat))
                 );
                 if (widenedEntity) {
                     violations.push(

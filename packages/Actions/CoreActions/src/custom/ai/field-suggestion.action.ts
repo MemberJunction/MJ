@@ -433,35 +433,54 @@ export class SuggestFieldChangeAction extends BaseAction {
             const explicitIsOwnTask = readOptionalBooleanParam(params, 'IsOwnTask');
 
             // Evaluate optional own-task auto-apply policy (strictly fail-closed).
+            // Security: always bind policy evaluation to the server-trusted executing agent
+            // context (AsyncLocalStorage or run context) — never allow a caller-supplied AgentID
+            // parameter to override an executing agent's identity to shop for a looser policy.
             let shouldAutoApply = false;
             if (changeType && explicitIsOwnTask !== false && confidence !== null) {
-                const explicitAgentId =
-                    readStringParam(params, 'AgentID') ??
+                const activeContextAgentId =
+                    AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() ??
                     extractContextAgentId(params.Context as ActionRunContext | null | undefined);
-                const agentChain = AgentUserPolicyEngine.Instance.GetEffectivePolicyAgentChain(explicitAgentId);
-                if (agentChain.length > 0) {
-                    const effectivePolicy =
-                        await AgentUserPolicyEngine.Instance.GetEffectivePolicyForAgentChain(
-                            agentChain,
-                            contextUser.ID,
-                            contextUser,
-                            { provider }
-                        );
-                    if (effectivePolicy?.AutoApplyOwnTaskSuggestions === true) {
-                        const verifiedOwnTask = await verifyTargetRecordOwnedByUser(
-                            provider,
-                            targetEntityInfo,
-                            recordId,
-                            contextUser
-                        );
-                        const evaluation = EvaluateFieldSuggestionAutoApplyPolicy({
-                            policy: effectivePolicy,
-                            isOwnTask: verifiedOwnTask,
-                            confidence,
-                            changeType,
-                            entityName: targetEntityInfo.Name,
-                        });
-                        shouldAutoApply = evaluation.allowed;
+                const paramAgentId = readStringParam(params, 'AgentID');
+
+                if (activeContextAgentId && paramAgentId && !UUIDsEqual(paramAgentId, activeContextAgentId)) {
+                    return {
+                        Success: false,
+                        ResultCode: 'AGENT_CONTEXT_MISMATCH',
+                        Message:
+                            'AgentID parameter does not match the active executing agent context.',
+                        Params: params.Params,
+                    };
+                }
+
+                const authoritativeAgentId = activeContextAgentId ?? null;
+                if (authoritativeAgentId) {
+                    const agentChain =
+                        AgentUserPolicyEngine.Instance.GetEffectivePolicyAgentChain(authoritativeAgentId);
+                    if (agentChain.length > 0) {
+                        const effectivePolicy =
+                            await AgentUserPolicyEngine.Instance.GetEffectivePolicyForAgentChain(
+                                agentChain,
+                                contextUser.ID,
+                                contextUser,
+                                { provider }
+                            );
+                        if (effectivePolicy?.AutoApplyOwnTaskSuggestions === true) {
+                            const verifiedOwnTask = await verifyTargetRecordOwnedByUser(
+                                provider,
+                                targetEntityInfo,
+                                recordId,
+                                contextUser
+                            );
+                            const evaluation = EvaluateFieldSuggestionAutoApplyPolicy({
+                                policy: effectivePolicy,
+                                isOwnTask: verifiedOwnTask,
+                                confidence,
+                                changeType,
+                                entityName: targetEntityInfo.Name,
+                            });
+                            shouldAutoApply = evaluation.allowed;
+                        }
                     }
                 }
             }
