@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (588 classes)
+// @memberjunction/core-entities (591 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -640,6 +640,7 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -769,6 +770,8 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1319,7 +1322,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (128 classes)
+// @memberjunction/core-entities-server (131 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1442,6 +1445,9 @@ import {
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
+    MJTranscriptEntityServer,
+    MJUserConnectedAccountEntityServer,
+    MJUserConnectedAccountTokenEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -2259,6 +2265,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -2379,11 +2386,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestRunOutputTypeEntity,
     MJTestSuiteEntity,
     MJTestSuiteRunEntity,
-    MJTestSuiteTestEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTestSuiteTestEntity,
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
@@ -2392,6 +2399,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -2581,13 +2590,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TwitterGetTimelineAction,
     TwitterScheduleTweetAction,
     TwitterSearchTweetsAction,
-    YouTubeCreatePlaylistAction,
-    YouTubeGetChannelAnalyticsAction,
-    YouTubeGetChannelVideosAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    YouTubeCreatePlaylistAction,
+    YouTubeGetChannelAnalyticsAction,
+    YouTubeGetChannelVideosAction,
     YouTubeGetCommentsAction,
     YouTubeGetVideoAnalyticsAction,
     YouTubeScheduleVideoAction,
@@ -2785,13 +2794,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
-    EvaluateSampledAgentRunsDriver,
-    IntegrationDiscoveryScheduledJobDriver,
-    IntegrationSyncScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    EvaluateSampledAgentRunsDriver,
+    IntegrationDiscoveryScheduledJobDriver,
+    IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
@@ -2917,6 +2926,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
+    MJTranscriptEntityServer,
+    MJUserConnectedAccountEntityServer,
+    MJUserConnectedAccountTokenEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -2986,16 +2998,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FileCompressAction,
     FinalizeDocumentAction,
     FindBestActionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     FindBestAgentAction,
     FindBestSkillAction,
     FindCandidateActionsAction,
     FindCandidateAgentsAction,
     FindCandidateSkillsAction,
     FindColleagueAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     FindGraphPathAction,
     GammaGeneratePresentationAction,
     GenerateImageAction,
@@ -3190,16 +3202,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     VideoStudioArtDirectorAgent,
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
@@ -3230,7 +3242,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1412;
+export const CLASS_REGISTRATIONS_COUNT = 1418;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

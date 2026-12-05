@@ -4145,6 +4145,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- User Connected Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserConnectedAccounts"
+        SectionName="User Connected Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserConnectedAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Connected Accounts','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Connected Accounts','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserConnectedAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

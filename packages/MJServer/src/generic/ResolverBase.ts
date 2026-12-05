@@ -435,7 +435,8 @@ export class ResolverBase {
 
     if (
       entityName === 'MJ: Artifact Working States' ||
-      entityName === 'MJ: Artifact Guest Share Links'
+      entityName === 'MJ: Artifact Guest Share Links' ||
+      entityName === 'MJ: User Connected Account Tokens'
     ) {
       return false;
     }
@@ -731,7 +732,10 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
-    if (entityName === 'MJ: Artifact Working States') {
+    if (
+      entityName === 'MJ: Artifact Working States' ||
+      entityName === 'MJ: User Connected Account Tokens'
+    ) {
       return [];
     }
     if (GetImpersonationSession(contextUser)) {
@@ -1459,6 +1463,19 @@ export class ResolverBase {
         );
       }
 
+      if (entityInfo.Name === 'MJ: User Connected Account Tokens') {
+        const sysId = UserCache.Instance.GetSystemUser()?.ID;
+        const isStrictSystem = Boolean(
+          (sysId && UUIDsEqual(userInfo.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(userInfo)
+        );
+        if (!isStrictSystem) {
+          throw new AuthorizationError(
+            `Access to '${entityInfo.Name}' is restricted to System.`
+          );
+        }
+      }
+
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
         throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
@@ -2146,7 +2163,28 @@ export class ResolverBase {
       ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
     if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
 
-    return entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    const baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    if (
+      entityInfo.Name === 'MJ: User Connected Account Tokens' ||
+      entityInfo.Name === 'MJ: User Connected Accounts'
+    ) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isStrictSystem = Boolean(
+        (sysId && UUIDsEqual(user.ID, sysId)) ||
+          WellKnownUserSource.Instance.IsSystemUser(user)
+      );
+      if (!isStrictSystem) {
+        const guardClause =
+          entityInfo.Name === 'MJ: User Connected Account Tokens'
+            ? '(1 = 0)'
+            : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
+        if (!baseClause || baseClause.trim().length === 0) {
+          return `${returnPrefix} ${guardClause}`;
+        }
+        return `${baseClause} AND ${guardClause}`;
+      }
+    }
+    return baseClause;
   }
 
   protected async createAuditLogRecord(

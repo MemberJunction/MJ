@@ -1,0 +1,74 @@
+[
+  {
+    "_comments": [
+      "Server-only encrypted OAuth token vault: typed entity class remains generated for server System access (IncludeInAPI=true), while all public API mutations, caching, user search, and change-tracking snapshots are disabled.",
+      "EncryptedTokenJSON uses Base Encryption Key with AllowDecryptInAPI=false and SendEncryptedValue=false so tokens are never decrypted or exposed through any API."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Tokens",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Encrypt": true,
+            "EncryptionKeyID": "@lookup:MJ: Encryption Keys.Name=Base Encryption Key",
+            "AllowDecryptInAPI": false,
+            "SendEncryptedValue": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens&Name=EncryptedTokenJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T21:16:36.289Z",
+            "checksum": "a45fd51f3adf368ba113766c23e0bf6ead9199d90c89152fb0e2bc0fafa1bd06"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T21:16:36.238Z",
+      "checksum": "00f28103daec089300de4534343466cc19bdf73d9869f87839fa3590a3ca625a"
+    }
+  },
+  {
+    "_comments": [
+      "Hide the 1:1 User Connected Account Tokens relationship from User Connected Account forms and API bundles."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Accounts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Relationships": [
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Accounts&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens&RelatedEntityJoinField=UserConnectedAccountID"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T21:16:36.325Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts"
+    }
+  }
+]

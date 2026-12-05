@@ -70,6 +70,8 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
     'MJ: Notetaker Notes',
+    'MJ: User Connected Accounts',
+    'MJ: User Connected Account Tokens',
 ]);
 
 /**
