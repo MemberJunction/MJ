@@ -124,6 +124,25 @@ describe('A3 attack 1: PlanMetadataValidator.Validate resolves every name agains
       ['field', 'RenewalDate', 'UnitDraft.UnitRows.decisionDate.column'],
     ]);
   });
+
+  it('Task 14b: a column-is-set / column-equals label names its column, checked like a column label', () => {
+    const base = RealPlan();
+    for (const rule of [{ kind: 'column-is-set', column: 'NoSuchColumn' }, { kind: 'column-equals', column: 'NoSuchColumn', values: ['x'] }] as const) {
+      const plan: ModelingPlanSpec = {
+        ...base,
+        UnitDraft: {
+          Name: 'u', Description: null,
+          UnitRows: { kind: 'grain', grainEntity: 'PS Truth W1 Membership Years', decisionDate: { kind: 'fixed', date: '2026-01-01' }, filter: [] },
+          LabelRule: rule, LabelWindowDays: 1, LabelGapDays: 0,
+          TaskType: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 },
+          Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } },
+          ChangeHistoryPolicy: { onUncoveredRow: 'exclude-and-count', externalSourceRows: 'ineligible' },
+          GroupKey: null, TemporalSpec: null, DecisionSpec: { action: 'a', actorRole: 'r', capacityPerPeriod: null, period: 'year' }, IncumbentHeuristic: { kind: 'none' },
+        },
+      };
+      expect(PlanMetadataValidator.Validate(plan, ValidatorProvider()).map((r) => [r.kind, r.name, r.path])).toEqual([['field', 'NoSuchColumn', 'UnitDraft.LabelRule.column']]);
+    }
+  });
 });
 
 /** Facts of a complete, drafted, unpresented plan whose validation found `unresolved`, after `repairs` repairs. */

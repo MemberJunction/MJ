@@ -15,8 +15,9 @@ import { RegisterClass } from '@memberjunction/global';
 import { LogError, Metadata, type EntityFieldInfo, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
 import { BaseAction } from '@memberjunction/actions';
 import {
-  LegacyPipelines, PredictionUnit, ProtocolRows, UtcDay,
-  type CensoringRule, type DecisionDateRule, type DraftRefusal, type ModelingPlanSpec, type TaskType, type UnitDraft, type UnitProposal, type UnresolvedReference,
+  JsonParse, LegacyPipelines, PredictionUnit, ProtocolRows, TaskTypeRules, UtcDay,
+  type CensoringRule, type DecisionDateRule, type DraftRefusal, type JsonValue, type LabelRule, type ModelingPlanSpec, type TaskType, type UnitDraft, type UnitProposal,
+  type UnresolvedReference,
 } from '@memberjunction/predictive-studio-core';
 
 import { AgentReadScope, type AgentRowSet } from '../agent/agent-read-scope';
@@ -48,6 +49,9 @@ interface ResolvedUnitNames {
   readonly LabelColumn: string;
   readonly DecisionColumn: string | null;
 }
+
+/** The task a draft is drafted with, or why it has none (worded as the fix). */
+type TaskOutcome = { readonly Ok: true; readonly Task: TaskType } | { readonly Ok: false; readonly Problem: string };
 
 /** The defaults a proposal leaves to the Action. */
 const DEFAULT_LABEL_WINDOW_DAYS = 1; // the legacy mapping's window: the outcome is the row's stored value
@@ -86,11 +90,13 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if ('references' in names) return DraftPredictionUnitAction.refused({ kind: 'unresolved-reference', references: names.references });
     if (DraftPredictionUnitAction.NeedsCensoring(proposal)) return DraftPredictionUnitAction.refused({ kind: 'censoring-required' });
     if (DraftPredictionUnitAction.WindowWithoutDecisionDate(proposal)) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [WINDOW_NEEDS_DATE] });
+    const rule = DraftPredictionUnitAction.LabelRuleOf(proposal, names.LabelColumn);
+    if (typeof rule === 'string') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [rule] });
     const today = UtcDay.UtcDayIso(deps.Today || new Date());
-    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today);
+    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule);
     const problems = DraftPredictionUnitAction.ParseProblems(provisional);
     if (problems.length > 0) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems });
-    const task = proposal.TaskType ? { Ok: true as const, Task: proposal.TaskType } : await DraftPredictionUnitAction.TaskFromDevelopmentRows(target, provisional, deps);
+    const task = await DraftPredictionUnitAction.TaskOf(target, proposal, provisional, deps);
     if (task.Ok === false) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [task.Problem] });
     const draft: UnitDraft = { ...provisional, TaskType: task.Task };
     const finalProblems = DraftPredictionUnitAction.ParseProblems(draft);
@@ -137,14 +143,68 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     return { Grain: grain, LabelColumn: label.Name, DecisionColumn: date ? date.Name : null };
   }
 
-  /** The draft from the resolved names, the proposal's choices and the defaults, with `task` as its task. */
-  public static BuildDraft(target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string): UnitDraft {
+  /**
+   * The label rule of a proposal: the label column's own values, or a yes/no test on it (`LabelTest` is-set →
+   * `column-is-set`, equals → `column-equals` with the values as text); the problem, worded as the fix, otherwise.
+   */
+  public static LabelRuleOf(proposal: UnitProposal, column: string): LabelRule | string {
+    const test = proposal.LabelTest;
+    if (!test) return { kind: 'column', column };
+    if (test.Kind === 'is-set') return { kind: 'column-is-set', column };
+    if (test.Kind === 'equals') {
+      const values = (Array.isArray(test.Values) ? test.Values : []).map((v) => String(v).trim()).filter((v) => v.length > 0);
+      return values.length > 0 ? { kind: 'column-equals', column, values } : 'TargetDefinition.Unit.LabelTest {"Kind":"equals"} needs the values that count as the outcome in "Values" (e.g. ["Voided"]).';
+    }
+    return `TargetDefinition.Unit.LabelTest must be {"Kind":"is-set"} or {"Kind":"equals","Values":[...]}; got ${JSON.stringify(test)}.`;
+  }
+
+  /**
+   * The adverse class the proposal declares, as text: `AdverseClass`, else what a declared (even malformed) TaskType
+   * names — its `adverseClass` member or `classOrder[adverseIndex]`. Null when it declares none.
+   */
+  public static DeclaredAdverseClass(proposal: UnitProposal): string | null {
+    const text = (v: JsonValue | undefined): string | null => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') && String(v).trim().length > 0 ? String(v).trim() : null;
+    const own = proposal.AdverseClass;
+    if (own !== undefined && own !== null && String(own).trim().length > 0) return String(own).trim();
+    const raw = DraftPredictionUnitAction.declaredTaskJson(proposal);
+    if (raw === null || !JsonParse.IsJsonObject(raw)) return null;
+    const named = text(raw['adverseClass']);
+    if (named !== null) return named;
+    const order = raw['classOrder'];
+    const index = raw['adverseIndex'];
+    return Array.isArray(order) && (index === 0 || index === 1) ? text(order[index]) : null;
+  }
+
+  /**
+   * The draft's task: binary over "0"/"1" for a yes/no label test ("1" adverse unless the declared adverse class is
+   * "0"); the declared TaskType when it parses; otherwise the classes of the development rows (a malformed declared
+   * TaskType is derived again, keeping the adverse class it names).
+   */
+  public static async TaskOf(target: DraftUnitTarget, proposal: UnitProposal, provisional: UnitDraft, deps: DraftUnitDeps): Promise<TaskOutcome> {
+    const declared = DraftPredictionUnitAction.DeclaredAdverseClass(proposal);
+    const kind = provisional.LabelRule.kind;
+    if (kind === 'column-is-set' || kind === 'column-equals') return { Ok: true, Task: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: declared === '0' ? 0 : 1 } };
+    const raw = DraftPredictionUnitAction.declaredTaskJson(proposal);
+    const parsed = raw === null ? null : TaskTypeRules.ParseTaskType(raw);
+    if (parsed !== null && parsed.Ok) return { Ok: true, Task: parsed.Value };
+    return DraftPredictionUnitAction.TaskFromDevelopmentRows(target, provisional, deps, declared);
+  }
+
+  /** The proposal's declared TaskType as JSON, or null when it declares none. */
+  private static declaredTaskJson(proposal: UnitProposal): JsonValue | null {
+    if (proposal.TaskType === undefined || proposal.TaskType === null) return null;
+    const parsed = JsonParse.ParseJsonText(JSON.stringify(proposal.TaskType), 'TaskType');
+    return parsed.Ok ? parsed.Value : null;
+  }
+
+  /** The draft from the resolved names, the proposal's choices and the defaults, with `task` as its task and `rule` as its label. */
+  public static BuildDraft(target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string, rule: LabelRule = { kind: 'column', column: names.LabelColumn }): UnitDraft {
     const decisionDate = DraftPredictionUnitAction.decisionDate(names.DecisionColumn, proposal.DecisionDateOffsetDays || 0, today);
     return {
       Name: `${names.Grain.Name} — ${target.TargetVariable} unit`,
       Description: `Drafted by the Model Development Agent from the plan's target (${target.EntityName}.${target.TargetVariable}).`,
       UnitRows: { kind: 'grain', grainEntity: names.Grain.Name, decisionDate, filter: proposal.Filter || [] },
-      LabelRule: { kind: 'column', column: names.LabelColumn },
+      LabelRule: rule,
       LabelWindowDays: proposal.LabelWindowDays ?? DEFAULT_LABEL_WINDOW_DAYS, // ?? : 0 is a real window (an outcome known at the decision)
       LabelGapDays: proposal.LabelGapDays || 0,
       TaskType: task,
@@ -158,20 +218,25 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /**
-   * The task of a draft with no declared task: continuous for a regression; for a classification, the classes the
-   * development rows hold (two → binary with the adverse class the target's name declares, three or more → multiclass).
+   * The task of a draft with no (well-formed) declared task: continuous for a regression; for a classification, the
+   * classes the development rows hold — two → binary whose adverse class is `declaredAdverse` (when the rows hold it)
+   * or the one the target's name declares; three or more → multiclass, `declaredAdverse` its adverse class.
    */
-  public static async TaskFromDevelopmentRows(target: DraftUnitTarget, provisional: UnitDraft, deps: DraftUnitDeps): Promise<{ readonly Ok: true; readonly Task: TaskType } | { readonly Ok: false; readonly Problem: string }> {
+  public static async TaskFromDevelopmentRows(target: DraftUnitTarget, provisional: UnitDraft, deps: DraftUnitDeps, declaredAdverse: string | null = null): Promise<TaskOutcome> {
     if (target.ProblemType === 'regression') return { Ok: true, Task: { kind: 'continuous' } };
     const rows = await deps.ReadDevelopmentRows(provisional);
     if (rows.Status !== 'read') return { Ok: false, Problem: rows.Reason };
     const classes = [...new Set(rows.Rows.map((r) => String(r.Label).trim()).filter((l) => l.length > 0))].sort();
     const [first, second] = classes;
     if (classes.length < 2 || first === undefined || second === undefined) return { Ok: false, Problem: `the development rows hold ${classes.length} class of ${target.TargetVariable}; a classification needs two or more` };
-    if (classes.length > 2) return { Ok: true, Task: { kind: 'multiclass', classOrder: classes, adverseIndices: [] } };
+    const quoted = classes.map((c) => `"${c}"`);
+    const declaredIndex = declaredAdverse === null ? -1 : classes.indexOf(declaredAdverse);
+    if (declaredAdverse !== null && declaredIndex < 0) return { Ok: false, Problem: `TargetDefinition.Unit.AdverseClass "${declaredAdverse}" is not one of the classes the development rows hold: ${quoted.join(', ')}.` };
+    if (classes.length > 2) return { Ok: true, Task: { kind: 'multiclass', classOrder: classes, adverseIndices: declaredIndex < 0 ? [] : [declaredIndex] } };
+    if (declaredIndex === 0 || declaredIndex === 1) return { Ok: true, Task: { kind: 'binary', classOrder: [first, second], adverseIndex: declaredIndex } };
     const outcome = LegacyPipelines.LegacyOutcomeCandidates({ FeatureSteps: null, Hyperparameters: null, ModelLineage: null, TargetVariable: target.TargetVariable, ProblemType: target.ProblemType });
     const adverse = LegacyPipelines.LegacyAdverseClass([first, second], outcome);
-    if (adverse.Kind === 'undetermined') return { Ok: false, Problem: `${adverse.Reason} Declare TargetDefinition.Unit.TaskType with its adverse class.` };
+    if (adverse.Kind === 'undetermined') return { Ok: false, Problem: `${adverse.Reason} Set TargetDefinition.Unit.AdverseClass to the adverse (bad) outcome: ${quoted.join(' or ')}.` };
     return { Ok: true, Task: { kind: 'binary', classOrder: [first, second], adverseIndex: adverse.AdverseIndex } };
   }
 

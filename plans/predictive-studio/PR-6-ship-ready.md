@@ -46,6 +46,8 @@ packages/TestingFramework/integration-test-suite/src/checks/ps-*
 packages/TestingFramework/integration-test-suite/src/checks/ps-gates/**
 packages/TestingFramework/integration-test-suite/src/checks/fp-gates/**
 metadata/agents/.model-development-agent.json
+metadata/prompts/templates/model-development-agent/**
+metadata/prompts/output/model-development-agent/**
 metadata/rubrics/.predictive-studio-agent-eval-rubric.json
 metadata/queries/**predictive-studio*
 metadata/queries/**feature-pipeline*

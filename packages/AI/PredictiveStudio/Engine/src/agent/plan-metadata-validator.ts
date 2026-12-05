@@ -178,7 +178,7 @@ export class PlanMetadataValidator {
     check: (entity: EntityInfo | null, path: string, name: string | null) => void,
   ): void {
     const rule = unit.LabelRule;
-    if (rule.kind === 'column') return check(grain, 'UnitDraft.LabelRule.column', rule.column);
+    if (rule.kind === 'column' || rule.kind === 'column-is-set' || rule.kind === 'column-equals') return check(grain, 'UnitDraft.LabelRule.column', rule.column);
     if (rule.kind === 'next-period') return check(grain, 'UnitDraft.LabelRule.periodIndexField', rule.periodIndexField);
     const child = PredictiveStudioPipelineBuilder.ResolveEntity(rule.childEntity, provider) || null;
     if (!child) out.Add('UnitDraft.LabelRule.childEntity', rule.childEntity, 'entity');
