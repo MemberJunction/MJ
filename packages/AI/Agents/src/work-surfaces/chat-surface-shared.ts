@@ -182,7 +182,7 @@ export function ParseCompactDrainCursor(
     const drainParts = body.slice(drainSep + '|drain:'.length).split('|');
     const passEnd = drainParts[0]?.trim() ?? '';
     const encodedTargetKey = drainParts[1]?.trim() ?? '';
-    const before = drainParts[2]?.trim() || null;
+    const before = drainParts.slice(2).join('|').trim() || null;
     if (!passEnd || !encodedTargetKey) {
         return { Watermark: wm };
     }

@@ -6,6 +6,7 @@ import type {
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
 import {
+    AssertTrustedHttpsUrl,
     BuildExcludedChannelSet,
     ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
@@ -35,6 +36,29 @@ import {
 const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 /** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (well under NVARCHAR(1000)). */
 const TEAMS_CURSOR_PREFIX = 'teams-v3';
+/** Prefix encoding a validated Graph `@odata.nextLink` resume token inside `CompactDrainCursorState.Drain.Before`. */
+const TEAMS_NEXTLINK_TOKEN_PREFIX = 'next:';
+
+function encodeTeamsChannelNextLinkToken(baseEndpoint: string, nextLink: string): string {
+    const trusted = AssertTrustedHttpsUrl(nextLink, ['graph.microsoft.com']);
+    const prefixWithQuery = `${baseEndpoint}?`;
+    if (trusted.startsWith(prefixWithQuery)) {
+        return `${TEAMS_NEXTLINK_TOKEN_PREFIX}?${trusted.slice(prefixWithQuery.length)}`;
+    }
+    return `${TEAMS_NEXTLINK_TOKEN_PREFIX}${trusted}`;
+}
+
+function decodeTeamsChannelNextLinkToken(baseEndpoint: string, token: string): string | null {
+    if (!token.startsWith(TEAMS_NEXTLINK_TOKEN_PREFIX)) {
+        return null;
+    }
+    const payload = token.slice(TEAMS_NEXTLINK_TOKEN_PREFIX.length).trim();
+    if (!payload) {
+        return null;
+    }
+    const rawUrl = payload.startsWith('?') ? `${baseEndpoint}${payload}` : payload;
+    return AssertTrustedHttpsUrl(rawUrl, ['graph.microsoft.com']);
+}
 
 interface GraphTeamsMessage {
     id?: string;
@@ -337,12 +361,18 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 return true;
             }
             const hasBefore = Boolean(resumeKey && target.key === resumeKey && cursorState.Drain?.Before);
-            const upperIso = hasBefore ? (cursorState.Drain?.Before as string) : passEndIso;
+            const rawBefore = hasBefore ? (cursorState.Drain?.Before as string) : null;
+            const channelResumeUrl =
+                !target.isDirectMessage && rawBefore
+                    ? decodeTeamsChannelNextLinkToken(target.endpoint, rawBefore)
+                    : null;
+            const upperIso = target.isDirectMessage && rawBefore ? rawBefore : passEndIso;
+            const upperExclusive = target.isDirectMessage && Boolean(rawBefore);
             if (items.length >= maxItems) {
                 nextDrain = {
                     PassEnd: passEndIso,
                     TargetKey: target.key,
-                    Before: hasBefore ? upperIso : null,
+                    Before: rawBefore,
                 };
                 return false;
             }
@@ -358,17 +388,18 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     target.isDirectMessage,
                     windowStartIso,
                     upperIso,
-                    hasBefore,
+                    upperExclusive,
+                    channelResumeUrl,
                     maxItems - items.length,
                     ownerExternalId
                 );
                 succeededTargets++;
                 items.push(...fetched.Items);
-                if (fetched.HasMoreOlder && fetched.OldestRawIso) {
+                if (fetched.HasMoreOlder && fetched.ResumeBefore) {
                     nextDrain = {
                         PassEnd: passEndIso,
                         TargetKey: target.key,
-                        Before: fetched.OldestRawIso,
+                        Before: fetched.ResumeBefore,
                     };
                     return false;
                 }
@@ -385,7 +416,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 nextDrain = {
                     PassEnd: passEndIso,
                     TargetKey: target.key,
-                    Before: hasBefore ? upperIso : null,
+                    Before: rawBefore,
                 };
                 return false;
             }
@@ -583,17 +614,20 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         sinceIso: string,
         upperBoundIso: string,
         upperExclusive: boolean,
+        resumeNextLinkUrl: string | null,
         remainingLimit: number,
         ownerExternalId: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestRawIso: string | null; HasMoreOlder: boolean }> {
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; ResumeBefore: string | null; HasMoreOlder: boolean }> {
         const sinceMs = Date.parse(sinceIso);
         const upperBoundMs = Date.parse(upperBoundIso);
-        const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
+        const pageTop = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
         // Use strictly documented Microsoft Graph $filter operators:
         // - Chats (`/me/chats/{id}/messages`): `gt` and `lt` with `$orderby=lastModifiedDateTime desc`
         //   (never `le`; add +1ms when inclusive so passEnd messages are included).
         // - Channels (`/teams/{t}/channels/{c}/messages/delta`): documented single lower bound
-        //   `lastModifiedDateTime gt <since>` with upperBound enforced in-memory.
+        //   `lastModifiedDateTime gt <since>` with passEnd enforced in-memory and Graph `@odata.nextLink`
+        //   persisted as the multi-pass drain token so deep backlogs resume directly without re-scanning
+        //   or hitting any page-depth cap (ADV-19).
         let nextUrl: string | undefined;
         if (isDirectMessage) {
             const upperLtIso =
@@ -601,15 +635,18 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     ? new Date(upperBoundMs + 1).toISOString()
                     : upperBoundIso;
             const filterExpr = `lastModifiedDateTime gt ${sinceIso} and lastModifiedDateTime lt ${upperLtIso}`;
-            nextUrl = `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}&$orderby=lastModifiedDateTime%20desc`;
+            nextUrl = `${baseEndpoint}?$top=${pageTop}&$filter=${encodeURIComponent(filterExpr)}&$orderby=lastModifiedDateTime%20desc`;
+        } else if (resumeNextLinkUrl) {
+            nextUrl = resumeNextLinkUrl;
         } else {
             const filterExpr = `lastModifiedDateTime gt ${sinceIso}`;
-            nextUrl = `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}`;
+            nextUrl = `${baseEndpoint}?$top=${pageTop}&$filter=${encodeURIComponent(filterExpr)}`;
         }
 
         const collected: ObservedWorkSurfaceItem[] = [];
         let oldestRawMs: number | null = null;
         let hasMoreOlder = false;
+        let nextChannelResumeToken: string | null = null;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
             const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
@@ -644,14 +681,17 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     ownerExternalId
                 );
                 if (!mapped) {
-                    // Track oldest raw ts for skipped/unmappable messages so filtered pages advance
+                    // Track oldest raw ts for skipped/unmappable messages so filtered DM pages advance
                     if (Number.isFinite(tsMs) && (oldestRawMs === null || tsMs < oldestRawMs)) {
                         oldestRawMs = tsMs;
                     }
                     continue;
                 }
-                // Check budget BEFORE advancing oldestRawMs so the boundary message is never dropped (ADV-17)
-                if (collected.length >= remainingLimit) {
+                // For DMs (newest-first ordered), check budget BEFORE advancing oldestRawMs so the
+                // boundary message is never dropped (ADV-17). For channel delta pages, complete the
+                // current page (sized <= remainingLimit via $top) so resuming at @odata.nextLink
+                // never drops any message from the current page.
+                if (isDirectMessage && collected.length >= remainingLimit) {
                     stoppedEarlyInPage = true;
                     break;
                 }
@@ -661,26 +701,44 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 }
             }
 
-            if (sawOlderThanSince) {
+            if (isDirectMessage && sawOlderThanSince) {
                 break;
             }
             if (stoppedEarlyInPage) {
                 hasMoreOlder = true;
                 break;
             }
-            if (!data['@odata.nextLink']) {
+            const rawNextLink = data['@odata.nextLink']?.trim();
+            if (!rawNextLink) {
                 break;
             }
-            if (collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
+            if (!isDirectMessage) {
+                const remainingAfterPage = remainingLimit - collected.length;
+                if (
+                    collected.length >= remainingLimit ||
+                    remainingAfterPage < pageTop ||
+                    page === MAX_CHAT_SYNC_PAGES - 1
+                ) {
+                    nextChannelResumeToken = encodeTeamsChannelNextLinkToken(baseEndpoint, rawNextLink);
+                    hasMoreOlder = true;
+                    break;
+                }
+            } else if (collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
                 hasMoreOlder = true;
                 break;
             }
-            nextUrl = data['@odata.nextLink'];
+            nextUrl = rawNextLink;
         }
+
+        const resumeBefore = isDirectMessage
+            ? oldestRawMs !== null
+                ? new Date(oldestRawMs).toISOString()
+                : null
+            : nextChannelResumeToken;
 
         return {
             Items: collected,
-            OldestRawIso: oldestRawMs !== null ? new Date(oldestRawMs).toISOString() : null,
+            ResumeBefore: resumeBefore,
             HasMoreOlder: hasMoreOlder,
         };
     }

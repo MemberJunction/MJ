@@ -685,6 +685,63 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         expect(teamsPass2BbbUrl).toContain('lastModifiedDateTime lt 2026-12-05T11:50:00.000Z');
         expect(teamsDrainPref.SyncCursor).toMatch(/^teams-v3:\d{4}-\d{2}-\d{2}T/);
 
+        // ADV-19 (Teams 2-pass channel delta @odata.nextLink drain): Pass 1 persists compact `next:?$skiptoken=...`
+        // directly in SyncCursor (under NVARCHAR(1000)), and Pass 2 resumes directly at Graph's @odata.nextLink
+        // without re-scanning page 1 or hitting any page-depth cap.
+        const chanDrainPref = makePreference(teamsSurface.ID, ACCT_MS_ID, {
+            SelectedChannelsJSON: JSON.stringify([{ id: 'team-1::chan-busy', name: 'Busy' }]),
+            IncludeDirectMessages: false,
+            SyncCursor: 'teams-v3:2026-12-05T10:00:00.000Z',
+        });
+        const chanDrainStore = makeStore();
+        const chanNextLink =
+            'https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-busy/messages/delta?$skiptoken=page-2-token';
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    value: [
+                        { id: 'cm-1', messageType: 'message', createdDateTime: '2026-12-05T11:50:00.000Z', body: { contentType: 'text', content: 'page 1' } },
+                    ],
+                    '@odata.nextLink': chanNextLink,
+                }),
+                { status: 200 }
+            )
+        );
+        const chanPass1 = await teams.SyncForUserPreference(teamsSurface, chanDrainPref, user, {
+            OAuthResolver: oauthResolver,
+            ActivityStore: chanDrainStore,
+            MaxItems: 1,
+            Now: new Date('2026-12-05T12:00:00Z'),
+        });
+        expect(chanPass1.ItemsRecorded).toBe(1);
+        expect(chanDrainStore.Rows[0].Key).toBe('channel:team-1::chan-busy:cm-1');
+        expect(chanDrainPref.SyncCursor).toContain('|next:?$skiptoken=page-2-token');
+        expect((chanDrainPref.SyncCursor ?? '').length).toBeLessThan(200);
+
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    value: [
+                        { id: 'cm-2', messageType: 'message', createdDateTime: '2026-12-05T10:30:00.000Z', body: { contentType: 'text', content: 'page 2' } },
+                    ],
+                }),
+                { status: 200 }
+            )
+        );
+        const chanPass2 = await teams.SyncForUserPreference(teamsSurface, chanDrainPref, user, {
+            OAuthResolver: oauthResolver,
+            ActivityStore: chanDrainStore,
+            MaxItems: 1,
+            Now: new Date('2026-12-05T12:01:00Z'),
+        });
+        expect(chanPass2.ItemsRecorded).toBe(1);
+        expect(chanDrainStore.Rows.map((r) => r.Key)).toEqual([
+            'channel:team-1::chan-busy:cm-1',
+            'channel:team-1::chan-busy:cm-2',
+        ]);
+        expect(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])).toBe(chanNextLink);
+        expect(chanDrainPref.SyncCursor).toMatch(/^teams-v3:\d{4}-\d{2}-\d{2}T/);
+
         // ADV-15: Transient 429 on second Slack channel checkpoints AT that channel instead of advancing watermark past it
         const retryPref = makePreference(slackSurface.ID, ACCT_SLACK_ID, {
             SelectedChannelsJSON: JSON.stringify([
