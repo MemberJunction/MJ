@@ -342,6 +342,34 @@ describe('attack 7: a failed build consumes the approval; a plain message after 
     expect(s.message).not.toMatch(/when you ask/i);
   });
 
+  it('Task 17: a non-terminal Success returned after Pipeline Builder continues through decisionTurn so the terminal reply keeps the registry link', async () => {
+    const builtPayload: PredictiveStudioBuilderPayload = {
+      ...PLAN,
+      BuildClaimID: 'CL1',
+      BestModelID: 'M-42',
+      BuildResult: {
+        success: true, pipelineId: 'PIPE1', modelId: 'M-42',
+        trustTitle: 'Ships — a simple baseline',
+        published: false, readyToPublish: true,
+        heldReason: 'Evaluated to KeepBaseline through the lifecycle gate.', errorMessage: null,
+      },
+    };
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const dispatch = await o.Next(params(['Approved']), retry());
+    // AgentRelatedSubAgentAndTaskGraphHelper returns { step: 'Success', terminate: false } for a non-terminating sub-agent.
+    superNext.mockResolvedValueOnce({ step: 'Success', terminate: false, previousPayload: PLAN, newPayload: builtPayload } as BaseAgentNextStep);
+    const afterBuilder = await o.Next(params(['Approved']), dispatch);
+    // Real LoadControlFacts sets BuildDispatchedThisRun=true once dispatchClaimId is taken.
+    o.Facts = facts({ Approval: APPROVAL, BuildDispatchedThisRun: true });
+    // The post-builder prompt summarizes the run without an explicit href link.
+    superNext.mockResolvedValueOnce({ step: 'Success', terminate: true, message: 'Training is complete; open Models → Model Registry in Predictive Studio.', newPayload: builtPayload } as BaseAgentNextStep);
+    const finalStep = await o.Next(params(['Approved']), afterBuilder);
+    expect(finalStep.step).toBe('Success');
+    expect(finalStep.terminate).toBe(true);
+    expect(finalStep.message).toContain('/app/predictive-studio/Models?section=registry&modelId=M-42');
+    expect(finalStep.message).toContain('Models → Model Registry');
+  });
+
   it('the dispatch settles the claim built with the pipeline when the build ran', async () => {
     const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
     const dispatch = await o.Next(params(), retry());
