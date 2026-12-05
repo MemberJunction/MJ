@@ -106097,6 +106097,19 @@ export class MJMeetingProviderEntity extends BaseEntity<MJMeetingProviderEntityT
     }
 
     /**
+    * * Field Name: MeetingDriverClass
+    * * Display Name: Meeting Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory key registered under BaseMeetingProvider for creating, updating, and deleting platform meetings without a calendar event (for example ZoomMeetingProvider).
+    */
+    get MeetingDriverClass(): string | null {
+        return this.Get('MeetingDriverClass');
+    }
+    set MeetingDriverClass(value: string | null) {
+        this.Set('MeetingDriverClass', value);
+    }
+
+    /**
     * * Field Name: UserCredentialType
     * * Display Name: User Credential Type
     * * SQL Data Type: nvarchar(100)

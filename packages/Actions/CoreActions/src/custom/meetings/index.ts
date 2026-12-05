@@ -7,3 +7,6 @@ export * from './teams-transcript-source';
 export * from './google-meet-transcript-source';
 export * from './attached-file-transcript-source';
 export * from './get-meeting-transcript.action';
+export * from './base-meeting-provider';
+export * from './zoom-meeting-provider';
+export * from './create-platform-meeting.action';

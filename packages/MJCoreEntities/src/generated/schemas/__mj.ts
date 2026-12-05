@@ -36927,6 +36927,11 @@ export const MJMeetingProviderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MeetingDriverClass: z.string().nullable().describe(`
+        * * Field Name: MeetingDriverClass
+        * * Display Name: Meeting Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseMeetingProvider for creating, updating, and deleting platform meetings without a calendar event (for example ZoomMeetingProvider).`),
     UserCredentialType: z.string().nullable().describe(`
         * * Field Name: UserCredentialType
         * * Display Name: User Credential Type
