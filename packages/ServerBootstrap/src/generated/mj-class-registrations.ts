@@ -1890,9 +1890,11 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (222 classes)
+// @memberjunction/core-actions (228 classes)
 import {
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -2059,6 +2061,8 @@ import {
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
@@ -2089,6 +2093,7 @@ import {
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -2100,6 +2105,7 @@ import {
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
@@ -3597,6 +3603,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -3627,12 +3635,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
-    CreateInteractiveFormAction,
-    CreateListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateInteractiveFormAction,
+    CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
     CreateRecordAction,
@@ -3767,6 +3775,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
@@ -3797,6 +3807,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -3808,6 +3819,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
@@ -3827,16 +3839,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
     MJWorkQueueTransportEntityServer,
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
@@ -3901,7 +3913,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1645;
+export const CLASS_REGISTRATIONS_COUNT = 1651;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

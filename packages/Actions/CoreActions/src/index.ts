@@ -156,6 +156,7 @@ export * from './custom/ai/user-scoped-communication.action';
 export * from './custom/ai/communication-oauth-service';
 export * from './custom/ai/chief-of-staff-core-reads.action';
 export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
+export * from './custom/ai/field-suggestion.action';
 export * from './custom/ai/agent-channel.action';
 export * from './custom/ai/manage-my-agent-instance.action';
 export * from './custom/ai/reply-to-inbound-message.action';
