@@ -1,6 +1,6 @@
 # Plan: field-level security is not enforced on PostgreSQL
 
-**Status:** plan only. No code or migration in this pull request.
+**Status:** fixed on `next` via `migrations-pg/v6/V202612041030__v6.3.x__PG_Recreate_vwEntities_And_vwEntityFields_FLS.pg-only.sql`, the PG base-view column parity CI gate in `.github/workflows/pg-migrations.yml`, removal of the Finding 310 workaround in `canon-wave2-security.fixtures.ts`, and end-to-end cross-DB check `IT226` (`fls-cross-db-enforcement`). Backport / release-note rollout remains tracked with the owner.
 **Owner:** Jordan Fanapour (field-level security).
 **Found by:** the Canon run (finding 310, wave 2; seen again in CI on wave 4, [MJ 7123](https://github.com/MemberJunction/MJ/pull/7123)).
 

@@ -60,6 +60,7 @@ export * from './checks/fls-client.checks';
 export * from './checks/fls-closeout.checks';
 export * from './checks/fls-closeout-pending.checks';
 export * from './checks/fls-closeout-client.checks';
+export * from './checks/fls-cross-db-enforcement.checks';
 export * from './checks/self-avatar-client.checks';
 export * from './checks/view-properties-client.checks';
 export * from './checks/conversation-authorship-client.checks';
