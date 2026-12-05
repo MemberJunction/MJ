@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
+    MJConversationDetailEntityExtended,
     type MJConversationDetailEntity,
     type MJUserWorkSurfacePreferenceEntity,
     type MJWorkActivityEntity,
@@ -23,6 +24,7 @@ import {
     DefaultProactiveHomeThreadDelivery,
     DefaultProactiveSubAgentRunner,
     DefaultWorkActivityDelegationStore,
+    DefaultWorkActivityHomeThreadPoster,
     EvaluateProactiveOpportunity,
     ExecuteOrProposeDelegation,
     ExtractResearchOpportunities,
@@ -1353,6 +1355,257 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
             expect(autonomousPass.ProactiveDelegationsDispatched).toBe(1);
             expect(autonomousPass.StrategicDivergenceAlertsPosted).toBe(0); // M4 deduplicated!
             expect(homeThreadDelivery.PostStrategicDivergenceAlert).toHaveBeenCalledTimes(1);
+        });
+
+        it('passes the real MJConversationDetailEntityExtended reply & provenance gate on DefaultProactiveHomeThreadDelivery and DefaultWorkActivityHomeThreadPoster', async () => {
+            const ceoUser = makeUser(CEO_ID, 'ceo@example.com', 'Alex Mercer');
+            const detailEntityInfo = new EntityInfo({
+                ID: 'e0000000-0000-0000-0000-000000000001',
+                Name: 'MJ: Conversation Details',
+                BaseTable: 'ConversationDetail',
+                BaseView: 'vwConversationDetails',
+                SchemaName: '__mj',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', AllowUpdateAPI: false },
+                    { Name: 'ConversationID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+                    { Name: 'UserID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+                    { Name: 'AgentID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true },
+                    { Name: 'Role', Type: 'nvarchar', AllowUpdateAPI: true },
+                    { Name: 'Message', Type: 'nvarchar', AllowUpdateAPI: true },
+                    { Name: 'Status', Type: 'nvarchar', AllowUpdateAPI: true },
+                    { Name: 'SourceTypeID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true },
+                    { Name: 'SourceEntityID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true },
+                    { Name: 'SourceRecordID', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true },
+                ],
+            });
+            const entities = [
+                new EntityInfo({ ID: 'ent-conv', Name: 'MJ: Conversations', BaseTable: 'Conversation', BaseView: 'vwConversations', SchemaName: '__mj', Fields: [] }),
+                detailEntityInfo,
+                new EntityInfo({ ID: 'ent-policy', Name: 'MJ: AI Agent User Policies', BaseTable: 'AIAgentUserPolicy', BaseView: 'vwAIAgentUserPolicies', SchemaName: '__mj', Fields: [] }),
+            ];
+
+            const savedDetails: MJConversationDetailEntityExtended[] = [];
+            let detailSeq = 0;
+            const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockImplementation(async function (this: BaseEntity) {
+                if (this instanceof MJConversationDetailEntityExtended) {
+                    savedDetails.push(this);
+                }
+                return true;
+            });
+
+            const providerImpl: Partial<IMetadataProvider> & { RunView: ReturnType<typeof vi.fn> } = {
+                ProviderType: 'Database',
+                Entities: entities,
+                Roles: [],
+                EntityByName: (name: string) => entities.find((e) => e.Name === name),
+                GetEntityObject: vi.fn(async (entityName: string, contextUser?: UserInfo) => {
+                    if (entityName === 'MJ: Conversation Details') {
+                        detailSeq += 1;
+                        const detail = new MJConversationDetailEntityExtended(detailEntityInfo);
+                        Object.defineProperty(detail, 'ProviderToUse', {
+                            get: () => providerImpl,
+                            configurable: true,
+                        });
+                        detail.ContextCurrentUser = contextUser ?? ceoUser;
+                        const idField = detail.Fields.find((f) => f.Name === 'ID');
+                        if (idField) {
+                            idField.Value = `00000000-0000-4000-8000-00000000000${detailSeq}`;
+                        }
+                        return detail;
+                    }
+                    return {
+                        ID: HOME_CONV_ID,
+                        UserID: CEO_ID,
+                        IsArchived: false,
+                        Load: vi.fn(async () => true),
+                        Save: vi.fn(async () => true),
+                    };
+                }) as IMetadataProvider['GetEntityObject'],
+                RunView: vi.fn(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: AI Agent User Policies') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'pol-1',
+                                    AgentID: COS_AGENT_ID,
+                                    UserID: CEO_ID,
+                                    HomeConversationID: HOME_CONV_ID,
+                                },
+                            ],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Conversations') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: HOME_CONV_ID,
+                                    UserID: CEO_ID,
+                                    IsArchived: false,
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            };
+            const mockProvider = providerImpl as IMetadataProvider;
+
+            try {
+                // Negative control: an unmarked real MJConversationDetailEntityExtended with Role='AI' + server provenance MUST be refused
+                const unmarked = (await mockProvider.GetEntityObject<MJConversationDetailEntityExtended>(
+                    'MJ: Conversation Details',
+                    ceoUser
+                ));
+                unmarked.ConversationID = HOME_CONV_ID;
+                unmarked.UserID = CEO_ID;
+                unmarked.AgentID = COS_AGENT_ID;
+                unmarked.Role = 'AI';
+                unmarked.Message = 'Unmarked background write';
+                unmarked.SourceTypeID = OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID;
+                unmarked.Status = 'Complete';
+                const unmarkedSaved = await unmarked.Save();
+                expect(unmarkedSaved).toBe(false);
+                expect(savedDetails).toHaveLength(0);
+
+                // Positive paths: both DefaultProactiveHomeThreadDelivery and DefaultWorkActivityHomeThreadPoster pass the real gate
+                const delivery = new DefaultProactiveHomeThreadDelivery(mockProvider);
+                const report = AnalyzeStrategicDivergence({
+                    priorities: [{ id: 'p1', title: 'Enterprise Launch', rank: 1, keywords: ['enterprise'] }],
+                    signals: [],
+                    now: new Date('2026-12-05T16:00:00Z'),
+                });
+                const alertId = await delivery.PostStrategicDivergenceAlert({
+                    ownerUser: ceoUser,
+                    agentId: COS_AGENT_ID,
+                    report,
+                    message: 'Strategic Plan Divergence Alert',
+                });
+                expect(alertId).toBe('00000000-0000-4000-8000-000000000002');
+
+                const poster = new DefaultWorkActivityHomeThreadPoster(mockProvider);
+                const noteId = await poster.PostObservedAwarenessNote({
+                    OwnerUser: ceoUser,
+                    Activity: { ID: 'wa-1' } as MJWorkActivityEntity,
+                    Message: 'Observed activity summary',
+                    WorkActivityEntityID: 'ent-wa',
+                    AgentID: COS_AGENT_ID,
+                });
+                expect(noteId).toBe('00000000-0000-4000-8000-000000000003');
+
+                expect(savedDetails).toHaveLength(2);
+                for (const entry of savedDetails) {
+                    expect(entry.IsServerAuthoredReply).toBe(true);
+                    expect(entry.AgentID).toBe(COS_AGENT_ID);
+                    expect(entry.SourceTypeID).toBe(OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID);
+                    expect(entry.Role).toBe('AI');
+                }
+            } finally {
+                superSaveSpy.mockRestore();
+            }
+        });
+
+        it('respects UserIDs filter on RunWorkActivityAttentionPass so targeted runs never touch other users', async () => {
+            const ceoUser = makeUser(CEO_ID, 'ceo@example.com', 'Alex Mercer');
+            const otherUserId = '22222222-2222-4222-8222-222222222222';
+            const otherUser = makeUser(otherUserId, 'other@example.com', 'Other User');
+            const systemUser = makeUser(SYS_ID, 'system@example.com', 'System');
+
+            vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([ceoUser, otherUser, systemUser]);
+
+            const processedUserIds: string[] = [];
+            const makePref = (id: string, userId: string): Partial<MJUserWorkSurfacePreferenceEntity> => ({
+                ID: id,
+                UserID: userId,
+                WorkSurfaceTypeID: WORK_SURFACE_TYPE_IDS.MICROSOFT_MAIL,
+                IsEnabled: true,
+                DailyCostCapUSD: 5,
+                DailySpendUSD: 0,
+                DailySpendDate: '2026-12-05',
+                Save: vi.fn(async () => true),
+            });
+            const providerImpl: Partial<IMetadataProvider> & { RunView: ReturnType<typeof vi.fn> } = {
+                ProviderType: 'Database',
+                Entities: [
+                    new EntityInfo({
+                        ID: 'ent-wa',
+                        Name: WORK_ACTIVITY_ENTITY_NAME,
+                        BaseTable: 'WorkActivity',
+                        BaseView: 'vwWorkActivities',
+                        SchemaName: '__mj',
+                        Fields: [],
+                    }),
+                ],
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
+                        const surface: Partial<MJWorkSurfaceTypeEntity> = {
+                            ID: WORK_SURFACE_TYPE_IDS.MICROSOFT_MAIL,
+                            Code: 'MicrosoftMail',
+                            Name: 'Microsoft Mail',
+                            DriverClass: 'MicrosoftMailSurface',
+                            IsActive: true,
+                            IsEnabledForOrg: true,
+                        };
+                        return {
+                            Success: true,
+                            Results: [surface],
+                        };
+                    }
+                    if (params.EntityName === USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME) {
+                        // Return both users to confirm in-memory UserIDs filtering also holds even if provider returns extra rows
+                        expect(params.ExtraFilter).toContain(CEO_ID);
+                        return {
+                            Success: true,
+                            Results: [makePref('pref-ceo', CEO_ID), makePref('pref-other', otherUserId)],
+                        };
+                    }
+                    if (params.EntityName === WORK_ACTIVITY_ENTITY_NAME) {
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            };
+            const mockProvider = providerImpl as IMetadataProvider;
+
+            const result = await RunWorkActivityAttentionPass(systemUser, {
+                Now: new Date('2026-12-05T16:00:00Z'),
+                AgentID: COS_AGENT_ID,
+                Provider: mockProvider,
+                UserIDs: [CEO_ID],
+                SyncOptions: {
+                    OAuthResolver: { ResolveForPreference: vi.fn(async () => null) },
+                },
+                Evaluator: {
+                    EvaluateActivity: vi.fn(async (_act, _st, owner) => {
+                        processedUserIds.push(owner.ID);
+                        return { ShouldSurface: false, CostUSD: 0 };
+                    }),
+                },
+            });
+
+            expect(result.Failures).toEqual([]);
+            expect(result.UsersProcessed).toBe(1);
+            expect(processedUserIds.every((id) => id === CEO_ID)).toBe(true);
+
+            // Fail closed: explicit empty or whitespace-only UserIDs MUST process zero users (never widen to all users)
+            const emptyScope = await RunWorkActivityAttentionPass(systemUser, {
+                Now: new Date('2026-12-05T16:00:00Z'),
+                AgentID: COS_AGENT_ID,
+                Provider: mockProvider,
+                UserIDs: [],
+            });
+            expect(emptyScope.Failures).toEqual([]);
+            expect(emptyScope.UsersProcessed).toBe(0);
+
+            const blankScope = await RunWorkActivityAttentionPass(systemUser, {
+                Now: new Date('2026-12-05T16:00:00Z'),
+                AgentID: COS_AGENT_ID,
+                Provider: mockProvider,
+                UserIDs: ['', '   '],
+            });
+            expect(blankScope.Failures).toEqual([]);
+            expect(blankScope.UsersProcessed).toBe(0);
         });
     });
 });

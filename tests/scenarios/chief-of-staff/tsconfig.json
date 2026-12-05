@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "typeRoots": [
+      "../../../node_modules/@types",
+      "../../../packages/SQLServerDataProvider/node_modules/@types"
+    ],
+    "strict": true,
+    "noImplicitAny": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "mssql": ["../../../packages/SQLServerDataProvider/node_modules/@types/mssql/index.d.ts"],
+      "@memberjunction/core": ["../../../packages/MJCore/dist/index"],
+      "@memberjunction/core-entities": ["../../../packages/MJCoreEntities/dist/index"],
+      "@memberjunction/core-entities-server": ["../../../packages/MJCoreEntitiesServer/dist/index"],
+      "@memberjunction/global": ["../../../packages/MJGlobal/dist/index"],
+      "@memberjunction/generic-database-provider": ["../../../packages/GenericDatabaseProvider/dist/index"],
+      "@memberjunction/sqlserver-dataprovider": ["../../../packages/SQLServerDataProvider/dist/index"],
+      "@memberjunction/server-bootstrap": ["../../../packages/ServerBootstrap/dist/index"],
+      "@memberjunction/server-bootstrap/mj-class-registrations": ["../../../packages/ServerBootstrap/dist/mj-class-registrations"],
+      "@memberjunction/actions": ["../../../packages/Actions/Engine/dist/index"],
+      "@memberjunction/actions-base": ["../../../packages/Actions/Base/dist/index"],
+      "@memberjunction/core-actions": ["../../../packages/Actions/CoreActions/dist/index"],
+      "@memberjunction/ai-core-plus": ["../../../packages/AI/CorePlus/dist/index"],
+      "@memberjunction/aiengine": ["../../../packages/AI/Engine/dist/index"],
+      "@memberjunction/ai-agents": ["../../../packages/AI/Agents/dist/index"],
+      "@memberjunction/communication-engine": ["../../../packages/Communication/engine/dist/index"],
+      "@memberjunction/communication-types": ["../../../packages/Communication/base-types/dist/index"]
+    }
+  },
+  "include": ["src/**/*.ts", "fixtures/**/*.ts", "__tests__/**/*.ts"]
+}
