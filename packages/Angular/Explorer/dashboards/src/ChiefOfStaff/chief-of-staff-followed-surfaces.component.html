@@ -1,0 +1,184 @@
+<mj-page-layout>
+    <mj-page-header
+        Title="What Is Followed"
+        Subtitle="Connected accounts, opted-in work surfaces, and recent observed activity references"
+        Icon="fa-solid fa-binoculars">
+
+        <ng-container meta>
+            <mj-stat-badge
+                Icon="fa-solid fa-plug"
+                [Count]="ConnectedAccountCount"
+                Label="connected accounts"
+                [Variant]="ConnectedAccountCount > 0 ? 'success' : 'default'">
+            </mj-stat-badge>
+            <mj-stat-badge
+                Icon="fa-solid fa-binoculars"
+                [Count]="EnabledSurfaceCount"
+                [Total]="SurfaceRows.length"
+                Label="surfaces active"
+                [Variant]="EnabledSurfaceCount > 0 ? 'info' : 'default'">
+            </mj-stat-badge>
+        </ng-container>
+
+        <ng-container toolbar>
+            <mj-page-search
+                Placeholder="Filter recent observed activity..."
+                [Value]="SearchText"
+                (ValueChange)="OnSearchChange($event)">
+            </mj-page-search>
+            <mj-refresh-button
+                [Loading]="IsLoading"
+                (Clicked)="LoadData()">
+            </mj-refresh-button>
+        </ng-container>
+    </mj-page-header>
+
+    <mj-page-body>
+        @if (ErrorMessage) {
+            <div class="cos-alert cos-alert--error" role="alert">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <span>{{ ErrorMessage }}</span>
+            </div>
+        }
+
+        <section class="cos-section">
+            <h2 class="cos-section__title">
+                <i class="fa-solid fa-plug"></i> Connected Accounts
+            </h2>
+            @if (ConnectedAccounts.length === 0) {
+                <p class="cos-empty-text">
+                    No external accounts connected yet. Connecting an account does not start following until you switch a surface on below.
+                </p>
+            } @else {
+                <div class="cos-card-grid">
+                    @for (account of ConnectedAccounts; track account.ID) {
+                        <div class="cos-card">
+                            <div class="cos-card__header">
+                                <strong>{{ account.Provider }}</strong>
+                                <span class="cos-pill">{{ account.Status }}</span>
+                            </div>
+                            <div class="cos-card__meta">
+                                {{ account.ExternalEmail || account.DisplayName || 'Personal account' }}
+                            </div>
+                            @if (account.Status === 'Connected') {
+                                <div class="cos-card__actions">
+                                    <button
+                                        mjButton
+                                        variant="outline"
+                                        size="sm"
+                                        [disabled]="BusyKeys.has('acct:' + account.ID)"
+                                        (click)="DisconnectAccount(account)">
+                                        Disconnect &amp; Remove Data
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="cos-section">
+            <h2 class="cos-section__title">
+                <i class="fa-solid fa-sliders"></i> Work Surfaces
+            </h2>
+            <p class="cos-section__subtitle">
+                Everything starts off. Only you can switch a surface on. Disabling a surface removes its push subscriptions and recorded activity rows.
+            </p>
+            <div class="cos-card-grid">
+                @for (row of SurfaceRows; track row.SurfaceType.ID) {
+                    <div class="cos-card">
+                        <div class="cos-card__header">
+                            <span>
+                                <i [class]="row.SurfaceType.IconClass || 'fa-solid fa-layer-group'"></i>
+                                <strong>{{ row.SurfaceType.Name }}</strong>
+                            </span>
+                            <span class="cos-pill">
+                                @if (!row.SurfaceType.IsEnabledForOrg) {
+                                    Unavailable in org
+                                } @else if (row.IsEnabled) {
+                                    Following
+                                } @else {
+                                    Off
+                                }
+                            </span>
+                        </div>
+                        <p class="cos-card__body">{{ row.SurfaceType.Description }}</p>
+                        <div class="cos-card__meta">
+                            <span>Daily cap: ${{ row.DailySpendUSD.toFixed(2) }} / ${{ row.DailyCostCapUSD.toFixed(2) }}</span>
+                            @if (row.SurfaceType.SupportsChannelSelection) {
+                                <span> · {{ row.SelectedChannels.length }} channel(s)</span>
+                            }
+                            @if (row.SurfaceType.SupportsDirectMessages) {
+                                <span> · DMs {{ row.IncludeDirectMessages ? 'On' : 'Off' }}</span>
+                            }
+                            @if (FormatExclusionCount(row.Exclusions) > 0) {
+                                <span> · {{ FormatExclusionCount(row.Exclusions) }} exclusion(s)</span>
+                            }
+                        </div>
+                        @if (row.LastError) {
+                            <div class="cos-card__error">{{ row.LastError }}</div>
+                        }
+                        <div class="cos-card__actions">
+                            <button
+                                mjButton
+                                [variant]="row.IsEnabled ? 'outline' : 'primary'"
+                                size="sm"
+                                [disabled]="!row.SurfaceType.IsEnabledForOrg || BusyKeys.has('surface:' + row.SurfaceType.ID) || (!row.IsEnabled && row.SurfaceType.ConnectedAccountProvider && !row.ConnectedAccount)"
+                                (click)="ToggleSurface(row)">
+                                {{ row.IsEnabled ? 'Turn Off & Clear' : 'Turn On' }}
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </section>
+
+        <section class="cos-section">
+            <h2 class="cos-section__title">
+                <i class="fa-solid fa-clock-rotate-left"></i> Recent Observed Activity
+            </h2>
+            <p class="cos-section__subtitle">
+                Private to you (references and short summaries only — raw message bodies are never stored).
+            </p>
+            @if (FilteredActivities.length === 0) {
+                <p class="cos-empty-text">No observed activity items recorded.</p>
+            } @else {
+                <div class="cos-list">
+                    @for (act of FilteredActivities; track act.ID) {
+                        <div class="cos-list__item">
+                            <div class="cos-list__content">
+                                <div class="cos-list__title">
+                                    <strong>{{ act.SubjectOrTitle || '(No subject)' }}</strong>
+                                    <span class="cos-pill">{{ act.WorkSurfaceType || act.ActivityKind }}</span>
+                                    <span class="cos-pill">{{ act.AttentionStatus }}</span>
+                                </div>
+                                @if (act.Summary) {
+                                    <p class="cos-list__summary">{{ act.Summary }}</p>
+                                }
+                                <div class="cos-list__meta">
+                                    <span>{{ act.OccurredAt | date:'short' }}</span>
+                                    @if (act.DeepLinkURL) {
+                                        <span> · <a [href]="act.DeepLinkURL" target="_blank" rel="noopener noreferrer">Open source</a></span>
+                                    }
+                                </div>
+                            </div>
+                            <div class="cos-list__actions">
+                                @if (act.AttentionStatus !== 'Dismissed') {
+                                    <button
+                                        mjButton
+                                        variant="outline"
+                                        size="sm"
+                                        [disabled]="BusyKeys.has('act:' + act.ID)"
+                                        (click)="DismissActivity(act)">
+                                        Dismiss
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+    </mj-page-body>
+</mj-page-layout>

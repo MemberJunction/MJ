@@ -49875,6 +49875,115 @@ export const MJUserViewSchema = z.object({
 export type MJUserViewEntityType = z.infer<typeof MJUserViewSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User Work Surface Preferences
+ */
+export const MJUserWorkSurfacePreferenceSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MemberJunction user (immutable after creation).`),
+    WorkSurfaceTypeID: z.string().describe(`
+        * * Field Name: WorkSurfaceTypeID
+        * * Display Name: Work Surface Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+        * * Description: Work surface type configured by this preference row (immutable after creation).`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Optional UserConnectedAccount owned by UserID backing this surface.`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the user has opted in to background following on this surface (always starts 0 / off). Turning off deletes subscriptions and recorded activity rows.`),
+    IncludeDirectMessages: z.boolean().describe(`
+        * * Field Name: IncludeDirectMessages
+        * * Display Name: Include Direct Messages
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Separate opt-in toggle for direct messages on chat surfaces (always starts 0 / off).`),
+    SelectedChannelsJSON: z.string().nullable().describe(`
+        * * Field Name: SelectedChannelsJSON
+        * * Display Name: Selected Channels JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of user-selected channels ({id, name}) for chat surfaces.`),
+    ExclusionsJSON: z.string().nullable().describe(`
+        * * Field Name: ExclusionsJSON
+        * * Display Name: Exclusions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON exclusion rules (senders, domains, channels, folders, labels, sensitivityLabels, excludePrivateEvents) honored strictly before any WorkActivity row is written.`),
+    DailyCostCapUSD: z.number().describe(`
+        * * Field Name: DailyCostCapUSD
+        * * Display Name: Daily Cost Cap USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 1.0000
+        * * Description: Per-user daily USD spend ceiling for background summarization and attention passes on this surface.`),
+    DailySpendUSD: z.number().describe(`
+        * * Field Name: DailySpendUSD
+        * * Display Name: Daily Spend USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 0.0000
+        * * Description: Server-managed USD spend accumulated on DailySpendDate.`),
+    DailySpendDate: z.date().nullable().describe(`
+        * * Field Name: DailySpendDate
+        * * Display Name: Daily Spend Date
+        * * SQL Data Type: date
+        * * Description: Server-managed UTC calendar date corresponding to DailySpendUSD.`),
+    SyncCursor: z.string().nullable().describe(`
+        * * Field Name: SyncCursor
+        * * Display Name: Sync Cursor
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Server-managed delta token, history ID, or timestamp cursor for incremental change sync.`),
+    SubscriptionID: z.string().nullable().describe(`
+        * * Field Name: SubscriptionID
+        * * Display Name: Subscription ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Subscriptions (vwCommunicationSubscriptions.ID)
+        * * Description: Server-managed CommunicationSubscription record for push change notifications.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed timestamp of the most recent completed sync pass.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-managed non-secret error message from the most recent failed sync attempt.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    WorkSurfaceType: z.string().nullable().describe(`
+        * * Field Name: WorkSurfaceType
+        * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJUserWorkSurfacePreferenceEntityType = z.infer<typeof MJUserWorkSurfacePreferenceSchema>;
+
+/**
  * zod schema definition for the entity MJ: Users
  */
 export const MJUserSchema = z.object({
@@ -50765,6 +50874,163 @@ export const MJWebSearchProviderSchema = z.object({
 export type MJWebSearchProviderEntityType = z.infer<typeof MJWebSearchProviderSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Work Activities
+ */
+export const MJWorkActivitySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MemberJunction user (strictly owner-only read; immutable after creation).`),
+    WorkSurfaceTypeID: z.string().describe(`
+        * * Field Name: WorkSurfaceTypeID
+        * * Display Name: Work Surface Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+        * * Description: WorkSurfaceType that produced this activity row (immutable after creation).`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Optional UserConnectedAccount through which this item was observed (deleted on account disconnect).`),
+    ActivityKind: z.union([z.literal('Approval Request'), z.literal('Calendar Event'), z.literal('Chat Message'), z.literal('Direct Message'), z.literal('Email'), z.literal('Mention'), z.literal('Space Update')]).describe(`
+        * * Field Name: ActivityKind
+        * * Display Name: Activity Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approval Request
+    *   * Calendar Event
+    *   * Chat Message
+    *   * Direct Message
+    *   * Email
+    *   * Mention
+    *   * Space Update
+        * * Description: Category of observed activity (Email, Calendar Event, Chat Message, Direct Message, Mention, Space Update, or Approval Request).`),
+    ExternalItemKey: z.string().describe(`
+        * * Field Name: ExternalItemKey
+        * * Display Name: External Item Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Provider-unique item identifier used for idempotent deduplication (immutable after creation).`),
+    ExternalThreadKey: z.string().nullable().describe(`
+        * * Field Name: ExternalThreadKey
+        * * Display Name: External Thread Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional provider conversation or thread key grouping related activity items.`),
+    ChannelOrFolderKey: z.string().nullable().describe(`
+        * * Field Name: ChannelOrFolderKey
+        * * Display Name: Channel Or Folder Key
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional channel, folder, calendar, or label key where this item originated.`),
+    SubjectOrTitle: z.string().nullable().describe(`
+        * * Field Name: SubjectOrTitle
+        * * Display Name: Subject Or Title
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Subject line, calendar event title, or short headline of the observed item.`),
+    Summary: z.string().nullable().describe(`
+        * * Field Name: Summary
+        * * Display Name: Summary
+        * * SQL Data Type: nvarchar(2000)
+        * * Description: Short model-written summary of the observed item (raw message bodies are never stored).`),
+    ParticipantsJSON: z.string().nullable().describe(`
+        * * Field Name: ParticipantsJSON
+        * * Display Name: Participants JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of participant objects ({name, address, role}) associated with the observed item.`),
+    OccurredAt: z.date().describe(`
+        * * Field Name: OccurredAt
+        * * Display Name: Occurred At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the observed item occurred on the source surface.`),
+    DeepLinkURL: z.string().nullable().describe(`
+        * * Field Name: DeepLinkURL
+        * * Display Name: Deep Link URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: HTTPS deep link back to the source item on the external platform.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic source Entity ID when the activity references an internal MJ record.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional polymorphic source record primary key string paired with SourceEntityID.`),
+    SensitivityLabel: z.string().nullable().describe(`
+        * * Field Name: SensitivityLabel
+        * * Display Name: Sensitivity Label
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional sensitivity or confidentiality label reported by the source platform.`),
+    IsObservedContent: z.boolean().describe(`
+        * * Field Name: IsObservedContent
+        * * Display Name: Is Observed Content
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Always 1 (enforced by CHECK constraint): marks this row as observed untrusted content, never an instruction from the owner.`),
+    AttentionStatus: z.union([z.literal('Dismissed'), z.literal('Pending'), z.literal('Reviewed'), z.literal('Skipped Cap'), z.literal('Surfaced')]).describe(`
+        * * Field Name: AttentionStatus
+        * * Display Name: Attention Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Dismissed
+    *   * Pending
+    *   * Reviewed
+    *   * Skipped Cap
+    *   * Surfaced
+        * * Description: Attention-pass processing state (Pending, Reviewed, Surfaced, Dismissed, or Skipped Cap).`),
+    SurfacedAt: z.date().nullable().describe(`
+        * * Field Name: SurfacedAt
+        * * Display Name: Surfaced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the attention pass surfaced this item in the owner's home thread.`),
+    ConversationDetailID: z.string().nullable().describe(`
+        * * Field Name: ConversationDetailID
+        * * Display Name: Conversation Detail ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+        * * Description: Optional home-thread ConversationDetail row posted when this activity was surfaced.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    WorkSurfaceType: z.string().nullable().describe(`
+        * * Field Name: WorkSurfaceType
+        * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+    ConversationDetail: z.string().nullable().describe(`
+        * * Field Name: ConversationDetail
+        * * Display Name: Conversation Detail
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJWorkActivityEntityType = z.infer<typeof MJWorkActivitySchema>;
+
+/**
  * zod schema definition for the entity MJ: Work Queue Deduplications
  */
 export const MJWorkQueueDeduplicationSchema = z.object({
@@ -51319,6 +51585,112 @@ export const MJWorkQueueTransportSchema = z.object({
 });
 
 export type MJWorkQueueTransportEntityType = z.infer<typeof MJWorkQueueTransportSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Work Surface Types
+ */
+export const MJWorkSurfaceTypeSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Stable code identifying the work surface (for example MicrosoftMail, Gmail, MicrosoftCalendar, GoogleCalendar, Slack, TeamsChat).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the work surface.`),
+    Category: z.union([z.literal('Calendar'), z.literal('Chat'), z.literal('Mail'), z.literal('Space')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Chat
+    *   * Mail
+    *   * Space
+        * * Description: Broad category of the work surface (Mail, Calendar, Chat, or Space).`),
+    ConnectedAccountProvider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).nullable().describe(`
+        * * Field Name: ConnectedAccountProvider
+        * * Display Name: Connected Account Provider
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+        * * Description: Matching Provider value in UserConnectedAccount required for this surface (NULL for internal surfaces such as collaboration spaces).`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseWorkSurfaceSource implementing change listing, item fetch, and webhook verification.`),
+    SupportsChannelSelection: z.boolean().describe(`
+        * * Field Name: SupportsChannelSelection
+        * * Display Name: Supports Channel Selection
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether users choose specific channels to follow on this surface (true for Slack and Teams Chat).`),
+    SupportsDirectMessages: z.boolean().describe(`
+        * * Field Name: SupportsDirectMessages
+        * * Display Name: Supports Direct Messages
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this surface offers a separate opt-in toggle for direct messages.`),
+    SupportsPushNotifications: z.boolean().describe(`
+        * * Field Name: SupportsPushNotifications
+        * * Display Name: Supports Push Notifications
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this surface supports push change notifications through the inbound communication ingress route.`),
+    IsEnabledForOrg: z.boolean().describe(`
+        * * Field Name: IsEnabledForOrg
+        * * Display Name: Is Enabled For Org
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Administrator availability gate for the organization (default 0 / off). Turning this on makes the surface available for individual opt-in; administrators cannot switch following on for another user.`),
+    DefaultDailyCostCapUSD: z.number().describe(`
+        * * Field Name: DefaultDailyCostCapUSD
+        * * Display Name: Default Daily Cost Cap USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 1.0000
+        * * Description: Default per-user daily USD cost cap applied when a user opts in to this surface.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed in UI surfaces.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of what this work surface observes and its privacy guarantees.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this work surface definition is active in the registry.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJWorkSurfaceTypeEntityType = z.infer<typeof MJWorkSurfaceTypeSchema>;
 
 /**
  * zod schema definition for the entity MJ: Workspace Items

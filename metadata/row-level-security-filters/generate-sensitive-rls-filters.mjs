@@ -416,6 +416,20 @@ export function BuildSensitiveRLSFilterRecords() {
       `[UserID] = '{{UserID}}'`,
       `"UserID" = '{{UserID}}'`
     ),
+    makeRecord(
+      'a2e5f3d9-4b78-4f62-9c83-7f5d2b0a8142',
+      'UI: User Work Surface Preferences - Owner Rows',
+      'Restricts UserWorkSurfacePreference rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'b3f604ea-5c89-4073-ad94-806e3c1b9253',
+      'UI: Work Activities - Owner Rows',
+      'Restricts WorkActivity rows strictly to the owning user with zero administrator read path.',
+      `[OwnerUserID] = '{{UserID}}'`,
+      `"OwnerUserID" = '{{UserID}}'`
+    ),
   ];
 }
 
