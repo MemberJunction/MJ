@@ -78,6 +78,8 @@ export * from './ArtifactToolManager';
 export * from './ActionLifecycleResolver';
 export * from './ActionResultSpilloverManager';
 export * from './ConversationCompactionManager';
+export * from './HomeConversationService';
+export * from './turn-source-provenance';
 export * from './ConversationToolManager';
 export * from './MemoryToolManager';
 export * from './hooks/BaseAgentMiddlewareHook';

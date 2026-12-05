@@ -17,6 +17,7 @@ import {
     ResolveAgentInstantiationConfig,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { SetHomeConversation } from '@memberjunction/ai-agents';
 
 type ManageInstanceOperation = 'Create' | 'Update' | 'ListMine' | 'SetPrimary' | 'Archive';
 
@@ -854,7 +855,26 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             if (!currentName || currentName === 'new chat' || currentName === 'chief of staff') {
                 conv.Name = `Chat with ${newAgentName}`;
             }
-            return await conv.Save();
+            const saved = await conv.Save();
+            if (saved) {
+                // Master Plan §6.2: the onboarding conversation becomes the new personal agent's home thread.
+                try {
+                    await SetHomeConversation({
+                        userId: contextUser.ID,
+                        agentId: newAgentId,
+                        conversationId,
+                        contextUser,
+                        provider: md,
+                    });
+                } catch (homeErr) {
+                    LogError(
+                        `ManageMyAgentInstanceAction: re-pinned conversation "${conversationId}" but could not set HomeConversationID: ${
+                            homeErr instanceof Error ? homeErr.message : String(homeErr)
+                        }`
+                    );
+                }
+            }
+            return saved;
         } catch (error) {
             LogError(
                 `ManageMyAgentInstanceAction: unable to re-pin conversation "${conversationId}": ${
