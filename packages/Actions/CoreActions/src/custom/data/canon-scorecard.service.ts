@@ -510,7 +510,7 @@ export async function RunCanonScorecardForGraph(
             MaxRows: 1,
             ResultType: 'simple',
         },
-        contextUser,
+        evaluationUser,
     );
     const contradictsTypeId = edgeTypesRes.Success ? edgeTypesRes.Results?.[0]?.ID : undefined;
     if (contradictsTypeId) {
@@ -520,7 +520,7 @@ export async function RunCanonScorecardForGraph(
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [EdgeTypeID] = '${EscapeSQLString(contradictsTypeId)}' AND [Status] = 'Proposed'`,
                 ResultType: 'count_only',
             },
-            contextUser,
+            evaluationUser,
         );
         if (cRes.Success) {
             openContradictionCount = cRes.TotalRowCount ?? 0;
@@ -537,7 +537,7 @@ export async function RunCanonScorecardForGraph(
                 Fields: ['ID', 'Name'],
                 ResultType: 'simple',
             },
-            contextUser,
+            evaluationUser,
         );
         const gapTypeIds = (typesRes.Success && Array.isArray(typesRes.Results) ? typesRes.Results : []).map((r) => r.ID);
         if (gapTypeIds.length > 0) {
@@ -547,7 +547,7 @@ export async function RunCanonScorecardForGraph(
                     ExtraFilter: `[AuditLogTypeID] IN (${gapTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [RecordID] = '${EscapeSQLString(graph.ID)}' AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
                     ResultType: 'count_only',
                 },
-                contextUser,
+                evaluationUser,
             );
             if (gapRes.Success) {
                 gapAlertCount = gapRes.TotalRowCount ?? 0;
