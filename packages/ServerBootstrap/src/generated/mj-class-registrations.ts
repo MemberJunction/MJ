@@ -1637,7 +1637,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (133 classes)
+// @memberjunction/core-entities-server (137 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1719,8 +1719,12 @@ import {
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1879,7 +1883,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (216 classes)
+// @memberjunction/core-actions (219 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -2039,6 +2043,7 @@ import {
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
@@ -2055,6 +2060,8 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -2122,15 +2129,19 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (20 classes)
+// @memberjunction/server (24 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
@@ -3441,8 +3452,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -3603,14 +3618,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
-    CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
-    CreateSVGWordCloudAction,
-    CreateUserAction_core_actions,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateSVGNetworkAction,
+    CreateSVGSketchDiagramAction,
+    CreateSVGWordCloudAction,
+    CreateUserAction_core_actions,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -3725,6 +3740,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
@@ -3741,6 +3757,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -3802,19 +3820,23 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     RateLimitMiddleware,
@@ -3857,7 +3879,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1623;
+export const CLASS_REGISTRATIONS_COUNT = 1634;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

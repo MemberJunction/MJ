@@ -144,6 +144,8 @@ export * from './canon/CanonReplayVerifier';
 export * from './canon/CanonReplayTrialLoader';
 export * from './canon/CanonReplayVerifierRuntime';
 export * from './canon/CanonRandomHoldout';
+export * from './canon/CanonSynonymsComparison';
+export * from './canon/CanonRetrospectiveProposer';
 export * from './agent-audience';
 export * from './action-audience-support';
 export * from './memory-manager-agent';
