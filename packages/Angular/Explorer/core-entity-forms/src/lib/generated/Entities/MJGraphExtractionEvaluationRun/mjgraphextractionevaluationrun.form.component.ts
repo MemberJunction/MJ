@@ -16,12 +16,9 @@ export class MJGraphExtractionEvaluationRunFormComponent extends BaseFormCompone
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'runConfigurationAndProvenance', sectionName: 'Run Configuration and Provenance', isExpanded: true },
-            { sectionKey: 'executionStatusAndCosts', sectionName: 'Execution Status and Costs', isExpanded: true },
-            { sectionKey: 'evaluationMetrics', sectionName: 'Evaluation Metrics', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
-            { sectionKey: 'mJGraphScorecardRuns', sectionName: 'Graph Scorecard Runs', isExpanded: false },
-            { sectionKey: 'mJGraphExtractionEvaluationItems', sectionName: 'Graph Extraction Evaluation Items', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'mJGraphExtractionEvaluationItems', sectionName: 'Graph Extraction Evaluation Items', isExpanded: false },
+            { sectionKey: 'mJGraphScorecardRuns', sectionName: 'Graph Scorecard Runs', isExpanded: false }
         ]);
     }
 }

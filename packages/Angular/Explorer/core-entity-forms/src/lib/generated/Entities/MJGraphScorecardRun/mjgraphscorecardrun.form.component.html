@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Run Details Section -->
+    <!-- Details Section -->
     <mj-collapsible-panel
-        SectionKey="runDetails"
-        SectionName="Run Details"
-        Icon="fa-solid fa-tachometer-alt"
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -87,24 +87,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="ErrorMessage"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Governance Metrics Section -->
-    <mj-collapsible-panel
-        SectionKey="governanceMetrics"
-        SectionName="Governance Metrics"
-        Icon="fa-solid fa-shield-alt"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="StaleApprovalCount"
             Type="number"
             [EditMode]="EditMode"
@@ -158,16 +140,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Reports and Summaries Section -->
-    <mj-collapsible-panel
-        SectionKey="reportsAndSummaries"
-        SectionName="Reports and Summaries"
-        Icon="fa-solid fa-file-alt"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -184,16 +156,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- System Metadata Section -->
-    <mj-collapsible-panel
-        SectionKey="systemMetadata"
-        SectionName="System Metadata"
-        Icon="fa-solid fa-gear"
-        [Form]="this"
-        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ErrorMessage"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -223,7 +193,7 @@
     <mj-collapsible-panel
         SectionKey="mJGraphScorecardMeasures"
         SectionName="Graph Scorecard Measures"
-        Icon="fa-solid fa-chart-line"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

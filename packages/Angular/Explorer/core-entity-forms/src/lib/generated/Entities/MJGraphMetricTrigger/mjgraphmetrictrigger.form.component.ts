@@ -16,11 +16,7 @@ export class MJGraphMetricTriggerFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'relationships', sectionName: 'Relationships', isExpanded: true },
-            { sectionKey: 'triggerDetails', sectionName: 'Trigger Details', isExpanded: true },
-            { sectionKey: 'thresholdEvaluation', sectionName: 'Threshold & Evaluation', isExpanded: true },
-            { sectionKey: 'actionsNotifications', sectionName: 'Actions & Notifications', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false }
         ]);
     }

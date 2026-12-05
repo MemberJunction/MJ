@@ -15,10 +15,7 @@ export class MJGraphExtractionEvaluationItemFormComponent extends BaseFormCompon
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'contextAndTraceability', sectionName: 'Context and Traceability', isExpanded: true },
-            { sectionKey: 'evaluationItemDetails', sectionName: 'Evaluation Item Details', isExpanded: true },
-            { sectionKey: 'evaluationOutcomeAndAnalysis', sectionName: 'Evaluation Outcome and Analysis', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

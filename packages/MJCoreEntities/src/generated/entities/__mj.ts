@@ -88522,7 +88522,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationItem
  * * Base View: vwGraphExtractionEvaluationItems
- * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts.
+ * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -88572,105 +88572,11 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     }
 
     /**
-    * Validate() method override for MJ: Graph Extraction Evaluation Items entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * Table-Level: Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.
-    * * Table-Level: Concept items (Predicted Concept or Gold Concept) must not have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateOutcomeForItemKind(result);
-        this.ValidateTargetItemNameByItemKind(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateOutcomeForItemKind(result: ValidationResult) {
-    	const goldKinds = ["Gold Edge", "Gold Concept"];
-    	const goldOutcomes = ["Name Matched Type Differs", "Missed", "Found"];
-    	const predictedKinds = ["Predicted Edge", "Predicted Concept"];
-    	const predictedOutcomes = ["Judged Unsupported", "Judged Supported"];
-    
-    	const isGold = goldKinds.indexOf(this.ItemKind) !== -1;
-    	const isPredicted = predictedKinds.indexOf(this.ItemKind) !== -1;
-    
-    	if (isGold) {
-    		if (goldOutcomes.indexOf(this.Outcome) === -1) {
-    			result.Errors.push(new ValidationErrorInfo(
-    				"Outcome",
-    				"For Gold items, Outcome must be one of: " + goldOutcomes.join(", ") + ".",
-    				this.Outcome,
-    				ValidationErrorType.Failure
-    			));
-    		}
-    	} else if (isPredicted) {
-    		if (predictedOutcomes.indexOf(this.Outcome) === -1) {
-    			result.Errors.push(new ValidationErrorInfo(
-    				"Outcome",
-    				"For Predicted items, Outcome must be one of: " + predictedOutcomes.join(", ") + ".",
-    				this.Outcome,
-    				ValidationErrorType.Failure
-    			));
-    		}
-    	} else {
-    		const allKinds = goldKinds.concat(predictedKinds);
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ItemKind",
-    			"ItemKind must be one of: " + allKinds.join(", ") + ".",
-    			this.ItemKind,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * Concept items (Predicted Concept or Gold Concept) must not have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateTargetItemNameByItemKind(result: ValidationResult) {
-    	const isConcept = this.ItemKind === 'Predicted Concept' || this.ItemKind === 'Gold Concept';
-    	const isEdge = this.ItemKind === 'Predicted Edge' || this.ItemKind === 'Gold Edge';
-    	if (isConcept && this.TargetItemName != null) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"TargetItemName",
-    			"Target item name must be empty when item kind is Predicted Concept or Gold Concept.",
-    			this.TargetItemName,
-    			ValidationErrorType.Failure
-    		));
-    	} else if (isEdge && this.TargetItemName == null) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"TargetItemName",
-    			"Target item name is required when item kind is Predicted Edge or Gold Edge.",
-    			this.TargetItemName,
-    			ValidationErrorType.Failure
-    		));
-    	} else if (!isConcept && !isEdge) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ItemKind",
-    			"Item kind must be Predicted Concept, Gold Concept, Predicted Edge, or Gold Edge.",
-    			this.ItemKind,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the evaluation item outcome row.
+    * * Description: Primary key UUID of the evaluation item outcome row; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -88681,10 +88587,10 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
 
     /**
     * * Field Name: EvaluationRunID
-    * * Display Name: Evaluation Run
+    * * Display Name: Evaluation Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
-    * * Description: Parent GraphExtractionEvaluationRun record.
+    * * Description: Parent GraphExtractionEvaluationRun record; written by the system evaluation runner and cascades on run deletion.
     */
     get EvaluationRunID(): string {
         return this.Get('EvaluationRunID');
@@ -88697,7 +88603,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: DocumentKey
     * * Display Name: Document Key
     * * SQL Data Type: nvarchar(200)
-    * * Description: Path or corpus document key identifying the document containing this evaluated item.
+    * * Description: Path or corpus document key identifying the document containing this evaluated item; written by the system evaluation runner from the corpus manifest.
     */
     get DocumentKey(): string {
         return this.Get('DocumentKey');
@@ -88710,7 +88616,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: Domain
     * * Display Name: Domain
     * * SQL Data Type: nvarchar(100)
-    * * Description: Business domain label of the corpus document.
+    * * Description: Business domain label of the corpus document; written by the system evaluation runner from the corpus manifest.
     */
     get Domain(): string | null {
         return this.Get('Domain');
@@ -88729,7 +88635,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     *   * Gold Edge
     *   * Predicted Concept
     *   * Predicted Edge
-    * * Description: Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.
+    * * Description: Kind of item evaluated (Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge); written by the system evaluation runner.
     */
     get ItemKind(): 'Gold Concept' | 'Gold Edge' | 'Predicted Concept' | 'Predicted Edge' {
         return this.Get('ItemKind');
@@ -88742,7 +88648,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: ItemName
     * * Display Name: Item Name
     * * SQL Data Type: nvarchar(500)
-    * * Description: Canonical name of the concept or source endpoint of the edge being evaluated.
+    * * Description: Canonical name of the concept or source endpoint of the edge being evaluated; written by the system evaluation runner from the gold manifest or extractor output.
     */
     get ItemName(): string {
         return this.Get('ItemName');
@@ -88755,7 +88661,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: ItemType
     * * Display Name: Item Type
     * * SQL Data Type: nvarchar(100)
-    * * Description: ConceptType name (for Concept items) or EdgeType name (for Edge items).
+    * * Description: ConceptType name (for Concept items) or EdgeType name (for Edge items); written by the system evaluation runner from the gold manifest or extractor output.
     */
     get ItemType(): string {
         return this.Get('ItemType');
@@ -88768,7 +88674,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: TargetItemName
     * * Display Name: Target Item Name
     * * SQL Data Type: nvarchar(500)
-    * * Description: Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.
+    * * Description: Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge (NULL for Concept items); written by the system evaluation runner.
     */
     get TargetItemName(): string | null {
         return this.Get('TargetItemName');
@@ -88788,7 +88694,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     *   * Judged Unsupported
     *   * Missed
     *   * Name Matched Type Differs
-    * * Description: Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.
+    * * Description: Evaluation outcome computed by the system scorer or cross-vendor LLM judge: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.
     */
     get Outcome(): 'Found' | 'Judged Supported' | 'Judged Unsupported' | 'Missed' | 'Name Matched Type Differs' {
         return this.Get('Outcome');
@@ -88801,7 +88707,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: MatchedName
     * * Display Name: Matched Name
     * * SQL Data Type: nvarchar(500)
-    * * Description: Predicted surface name that matched this gold item when Found or Name Matched Type Differs.
+    * * Description: Predicted surface name that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.
     */
     get MatchedName(): string | null {
         return this.Get('MatchedName');
@@ -88814,7 +88720,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: MatchedType
     * * Display Name: Matched Type
     * * SQL Data Type: nvarchar(100)
-    * * Description: Predicted concept type or edge type when Found or Name Matched Type Differs.
+    * * Description: Predicted ConceptType or EdgeType that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.
     */
     get MatchedType(): string | null {
         return this.Get('MatchedType');
@@ -88832,7 +88738,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     *   * Supported
     *   * Uncertain
     *   * Unsupported
-    * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.
+    * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items; written by a human reviewer via the D69 audit settlement workflow (NULL until reviewed).
     */
     get HumanVerdict(): 'Supported' | 'Uncertain' | 'Unsupported' | null {
         return this.Get('HumanVerdict');
@@ -88843,10 +88749,10 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
 
     /**
     * * Field Name: PromptRunID
-    * * Display Name: Prompt Run
+    * * Display Name: Prompt Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
-    * * Description: Optional link to the MJ: AI Prompt Runs record that extracted this document section.
+    * * Description: Optional link to the MJ: AI Prompt Runs record that extracted or judged this item (sole prompt-run reference on items; all executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs under A68). Written by the system evaluation runner (NULL for Replay runs or unlinked gold items; ON DELETE SET NULL).
     */
     get PromptRunID(): string | null {
         return this.Get('PromptRunID');
@@ -88859,7 +88765,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     * * Field Name: Details
     * * Display Name: Details
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.
+    * * Description: Optional structured JSON diagnostic payload written by the system evaluation runner containing equivalence-resolution notes, judge rationale, and mismatch details.
     */
     get Details(): string | null {
         return this.Get('Details');
@@ -88889,17 +88795,8 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     }
 
     /**
-    * * Field Name: EvaluationRun
-    * * Display Name: Evaluation Run
-    * * SQL Data Type: nvarchar(255)
-    */
-    get EvaluationRun(): string | null {
-        return this.Get('EvaluationRun');
-    }
-
-    /**
     * * Field Name: PromptRun
-    * * Display Name: Prompt Run Text
+    * * Display Name: Prompt Run
     * * SQL Data Type: nvarchar(255)
     */
     get PromptRun(): string | null {
@@ -88913,7 +88810,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationRun
  * * Base View: vwGraphExtractionEvaluationRuns
- * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73): records the model, AI configuration, prompt hash, cost, D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics.
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -88963,258 +88860,11 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     }
 
     /**
-    * Validate() method override for MJ: Graph Extraction Evaluation Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * TotalCostUSD: Total cost in USD must be zero or greater when provided
-    * * Table-Level: Concept precision, recall, and F1 scores must each be between 0 and 1
-    * * Table-Level: All count and sample size metrics must be zero or greater to ensure valid evaluation results
-    * * Table-Level: Edge precision, edge recall, and edge F1 score must each be between 0 and 1 to ensure valid quality metric values
-    * * Table-Level: Judged precision, human-judged precision, and human judge agreement scores, when provided, must each be between 0 and 1 inclusive to represent valid probability or agreement rates
-    * * Table-Level: Runs in the Replay tier cannot count toward quality metrics
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateTotalCostUSDNonNegative(result);
-        this.ValidateConceptMetricsRange(result);
-        this.ValidateCountsNonNegative(result);
-        this.ValidateEdgeMetricsRange(result);
-        this.ValidateJudgedPrecisionMetricsRange(result);
-        this.ValidateReplayTierCountsTowardQuality(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * Total cost in USD must be zero or greater when provided
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateTotalCostUSDNonNegative(result: ValidationResult) {
-    	if (this.TotalCostUSD != null && this.TotalCostUSD < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"TotalCostUSD",
-    			"Total cost in USD must be zero or greater.",
-    			this.TotalCostUSD,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * Concept precision, recall, and F1 scores must each be between 0 and 1
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateConceptMetricsRange(result: ValidationResult) {
-    	if (this.ConceptPrecision < 0 || this.ConceptPrecision > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ConceptPrecision",
-    			"Concept precision must be between 0 and 1.",
-    			this.ConceptPrecision,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.ConceptRecall < 0 || this.ConceptRecall > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ConceptRecall",
-    			"Concept recall must be between 0 and 1.",
-    			this.ConceptRecall,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.ConceptF1 < 0 || this.ConceptF1 > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ConceptF1",
-    			"Concept F1 score must be between 0 and 1.",
-    			this.ConceptF1,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * All count and sample size metrics must be zero or greater to ensure valid evaluation results
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateCountsNonNegative(result: ValidationResult) {
-    	if (this.DocumentCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"DocumentCount",
-    			"Document count must be zero or greater.",
-    			this.DocumentCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.ModelCallCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"ModelCallCount",
-    			"Model call count must be zero or greater.",
-    			this.ModelCallCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.GoldConceptCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"GoldConceptCount",
-    			"Gold concept count must be zero or greater.",
-    			this.GoldConceptCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.PredictedConceptCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"PredictedConceptCount",
-    			"Predicted concept count must be zero or greater.",
-    			this.PredictedConceptCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.MatchedConceptCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"MatchedConceptCount",
-    			"Matched concept count must be zero or greater.",
-    			this.MatchedConceptCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.GoldEdgeCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"GoldEdgeCount",
-    			"Gold edge count must be zero or greater.",
-    			this.GoldEdgeCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.PredictedEdgeCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"PredictedEdgeCount",
-    			"Predicted edge count must be zero or greater.",
-    			this.PredictedEdgeCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.MatchedEdgeCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"MatchedEdgeCount",
-    			"Matched edge count must be zero or greater.",
-    			this.MatchedEdgeCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.NameMatchedTypeDiffersCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"NameMatchedTypeDiffersCount",
-    			"Name matched type differs count must be zero or greater.",
-    			this.NameMatchedTypeDiffersCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.JudgedSampleSize != null && this.JudgedSampleSize < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"JudgedSampleSize",
-    			"Judged sample size must be zero or greater.",
-    			this.JudgedSampleSize,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * Edge precision, edge recall, and edge F1 score must each be between 0 and 1 to ensure valid quality metric values
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateEdgeMetricsRange(result: ValidationResult) {
-    	if (this.EdgePrecision < 0 || this.EdgePrecision > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"EdgePrecision",
-    			"Edge precision must be between 0 and 1.",
-    			this.EdgePrecision,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.EdgeRecall < 0 || this.EdgeRecall > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"EdgeRecall",
-    			"Edge recall must be between 0 and 1.",
-    			this.EdgeRecall,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.EdgeF1 < 0 || this.EdgeF1 > 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"EdgeF1",
-    			"Edge F1 score must be between 0 and 1.",
-    			this.EdgeF1,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * Judged precision, human-judged precision, and human judge agreement scores, when provided, must each be between 0 and 1 inclusive to represent valid probability or agreement rates
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateJudgedPrecisionMetricsRange(result: ValidationResult) {
-    	if (this.JudgedPrecision != null && (this.JudgedPrecision < 0 || this.JudgedPrecision > 1)) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"JudgedPrecision",
-    			"Judged precision must be between 0 and 1.",
-    			this.JudgedPrecision,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.HumanJudgedPrecision != null && (this.HumanJudgedPrecision < 0 || this.HumanJudgedPrecision > 1)) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"HumanJudgedPrecision",
-    			"Human-judged precision must be between 0 and 1.",
-    			this.HumanJudgedPrecision,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.HumanJudgeAgreement != null && (this.HumanJudgeAgreement < 0 || this.HumanJudgeAgreement > 1)) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"HumanJudgeAgreement",
-    			"Human judge agreement must be between 0 and 1.",
-    			this.HumanJudgeAgreement,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * Runs in the Replay tier cannot count toward quality metrics
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateReplayTierCountsTowardQuality(result: ValidationResult) {
-    	if (this.Tier === 'Replay' && this.CountsTowardQuality) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"CountsTowardQuality",
-    			"Runs in the Replay tier cannot count toward quality metrics.",
-    			this.CountsTowardQuality,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the extraction evaluation run.
+    * * Description: Primary key UUID of the extraction evaluation run; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -89227,7 +88877,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: CorpusName
     * * Display Name: Corpus Name
     * * SQL Data Type: nvarchar(255)
-    * * Description: Name of the gold-set evaluation corpus scored in this run.
+    * * Description: Name of the gold-set evaluation corpus scored in this run; written by the system evaluation runner from the resolved corpus manifest.
     */
     get CorpusName(): string {
         return this.Get('CorpusName');
@@ -89240,7 +88890,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: CorpusVersion
     * * Display Name: Corpus Version
     * * SQL Data Type: nvarchar(50)
-    * * Description: Version identifier of the gold-set corpus.
+    * * Description: Version identifier of the gold-set evaluation corpus; written by the system evaluation runner from the resolved corpus manifest.
     */
     get CorpusVersion(): string {
         return this.Get('CorpusVersion');
@@ -89253,7 +88903,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: ScorerVersion
     * * Display Name: Scorer Version
     * * SQL Data Type: nvarchar(50)
-    * * Description: Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.
+    * * Description: Version identifier of the gold-set scorer (for example 1.4.1 under D73) used to compute scores; written by the system evaluation runner from the scorer version constant.
     */
     get ScorerVersion(): string {
         return this.Get('ScorerVersion');
@@ -89266,7 +88916,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: ExtractorName
     * * Display Name: Extractor Name
     * * SQL Data Type: nvarchar(255)
-    * * Description: Identifier of the extractor pipeline or configuration evaluated.
+    * * Description: Identifier of the extraction pipeline evaluated in this run; written by the system evaluation runner from the pipeline configuration.
     */
     get ExtractorName(): string {
         return this.Get('ExtractorName');
@@ -89285,7 +88935,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     *   * Draft
     *   * Replay
     *   * Strong
-    * * Description: Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.
+    * * Description: Extraction evaluation tier (Strong, Draft, or Replay under D57/D59); written by the system evaluation runner from the requested run mode.
     */
     get Tier(): 'Draft' | 'Replay' | 'Strong' {
         return this.Get('Tier');
@@ -89299,7 +88949,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Counts Toward Quality
     * * SQL Data Type: bit
     * * Default Value: 1
-    * * Description: Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).
+    * * Description: Whether this run counts toward Canon quality scorecards; written by the system evaluation runner and constrained to 0 (false) whenever Tier is Replay (D59).
     */
     get CountsTowardQuality(): boolean {
         return this.Get('CountsTowardQuality');
@@ -89310,10 +88960,10 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: GraphID
-    * * Display Name: Graph
+    * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-    * * Description: Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.
+    * * Description: Optional target MJ: Graphs record evaluated by this run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Written by the system evaluation runner from the authorized target graph and cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.
     */
     get GraphID(): string | null {
         return this.Get('GraphID');
@@ -89323,25 +88973,11 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     }
 
     /**
-    * * Field Name: AIModelID
-    * * Display Name: AI Model
-    * * SQL Data Type: uniqueidentifier
-    * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
-    * * Description: Primary AI model executed by the extractor during this run.
-    */
-    get AIModelID(): string | null {
-        return this.Get('AIModelID');
-    }
-    set AIModelID(value: string | null) {
-        this.Set('AIModelID', value);
-    }
-
-    /**
     * * Field Name: AIConfigurationID
-    * * Display Name: AI Configuration
+    * * Display Name: AI Configuration ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
-    * * Description: AI Configuration (strong/draft tier) resolved for this extraction run.
+    * * Description: Requested MJ: AI Configurations record (Strong or Draft tier) that this run was asked to use — requested configuration only, not what executed at runtime (executed model and vendor per call live on MJ: AI Prompt Runs). Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved configuration and never passed as a free caller value (A68).
     */
     get AIConfigurationID(): string | null {
         return this.Get('AIConfigurationID');
@@ -89352,10 +88988,10 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: PromptID
-    * * Display Name: Prompt
+    * * Display Name: Prompt ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
-    * * Description: AI Prompt executed for concept and edge extraction.
+    * * Description: Requested MJ: AI Prompts record for concept and edge extraction that this run was asked to use — requested configuration only, not what executed at runtime. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved managed prompt and never passed as a free caller value (A68).
     */
     get PromptID(): string | null {
         return this.Get('PromptID');
@@ -89368,7 +89004,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: PromptHash
     * * Display Name: Prompt Hash
     * * SQL Data Type: nvarchar(64)
-    * * Description: SHA-256 hex digest of the extraction prompt template text at run time.
+    * * Description: SHA-256 hex digest of the loaded extraction prompt template text representing the requested prompt revision — requested configuration only and retained for Replay runs that make no model calls. Computed exclusively by the evaluation runner code from the loaded template text when creating the run row and never passed as a free caller value (A68).
     */
     get PromptHash(): string {
         return this.Get('PromptHash');
@@ -89381,7 +89017,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: EffortLevel
     * * Display Name: Effort Level
     * * SQL Data Type: int
-    * * Description: Optional model reasoning effort level configured for this run.
+    * * Description: Optional requested reasoning effort level that this run was asked to pass to the extraction prompt — requested configuration only, not executed runtime state. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved prompt and configuration and never passed as a free caller value (A68).
     */
     get EffortLevel(): number | null {
         return this.Get('EffortLevel');
@@ -89392,10 +89028,10 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: ScheduledJobRunID
-    * * Display Name: Scheduled Job Run
+    * * Display Name: Scheduled Job Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
-    * * Description: Optional scheduled job run that triggered this evaluation.
+    * * Description: Optional MJ: Scheduled Job Runs record that triggered this evaluation; written by the system scheduled job runner (NULL for manual or CLI runs).
     */
     get ScheduledJobRunID(): string | null {
         return this.Get('ScheduledJobRunID');
@@ -89406,10 +89042,10 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: AuditRequestID
-    * * Display Name: Audit Request
+    * * Display Name: Audit Request ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
-    * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.
+    * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample; written by the system evaluation runner when opening the audit request.
     */
     get AuditRequestID(): string | null {
         return this.Get('AuditRequestID');
@@ -89430,7 +89066,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     *   * Failed
     *   * Running
     *   * Timeout
-    * * Description: Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.
+    * * Description: Execution lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system evaluation runner.
     */
     get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout' {
         return this.Get('Status');
@@ -89444,7 +89080,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Started At
     * * SQL Data Type: datetimeoffset
     * * Default Value: getutcdate()
-    * * Description: UTC timestamp when the evaluation run started.
+    * * Description: UTC timestamp when the evaluation run started; written by the system evaluation runner (or database UTC default) on row creation.
     */
     get StartedAt(): Date {
         return this.Get('StartedAt');
@@ -89457,7 +89093,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: CompletedAt
     * * Display Name: Completed At
     * * SQL Data Type: datetimeoffset
-    * * Description: UTC timestamp when the evaluation run completed; NULL while running.
+    * * Description: UTC timestamp when the evaluation run reached a terminal status (NULL while Running); written by the system evaluation runner on completion, failure, cancellation, or timeout.
     */
     get CompletedAt(): Date | null {
         return this.Get('CompletedAt');
@@ -89471,7 +89107,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Document Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Number of corpus documents evaluated.
+    * * Description: Number of corpus documents evaluated in this run; computed by the system evaluation runner as the count of processed corpus documents.
     */
     get DocumentCount(): number {
         return this.Get('DocumentCount');
@@ -89485,7 +89121,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Model Call Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Total LLM calls executed across all documents in this run.
+    * * Description: Total number of model calls executed during this run; computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).
     */
     get ModelCallCount(): number {
         return this.Get('ModelCallCount');
@@ -89496,9 +89132,9 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: TotalCostUSD
-    * * Display Name: Total Cost (USD)
+    * * Display Name: Total Cost USD
     * * SQL Data Type: decimal(19, 8)
-    * * Description: Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).
+    * * Description: Total recorded USD spend across all model calls in this run (DECIMAL(19,8) matching MJ cost precision); computed exclusively by the evaluation runner by summing Cost across the run's MJ: AI Prompt Runs records at completion and on failure (NULL if no calls ran or cost is unavailable) and never set by hand (A68).
     */
     get TotalCostUSD(): number | null {
         return this.Get('TotalCostUSD');
@@ -89512,7 +89148,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Cost Unknown
     * * SQL Data Type: bit
     * * Default Value: 0
-    * * Description: True when one or more model calls lacked finite USD cost reporting (A2).
+    * * Description: True when one or more model calls lacked finite USD cost reporting (A2); computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).
     */
     get CostUnknown(): boolean {
         return this.Get('CostUnknown');
@@ -89526,7 +89162,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Gold Concept Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Total gold-labeled concepts across the evaluated corpus.
+    * * Description: Total gold-labeled concepts across the evaluated corpus; computed by the system evaluation runner as the count of Gold Concept items scored in this run.
     */
     get GoldConceptCount(): number {
         return this.Get('GoldConceptCount');
@@ -89540,7 +89176,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Predicted Concept Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Total concepts predicted by the extractor across the corpus.
+    * * Description: Total concepts predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.
     */
     get PredictedConceptCount(): number {
         return this.Get('PredictedConceptCount');
@@ -89554,7 +89190,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Matched Concept Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Number of gold concepts strictly matched by both canonical name and concept type.
+    * * Description: Number of gold concepts strictly matched by both canonical name and concept type; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Found.
     */
     get MatchedConceptCount(): number {
         return this.Get('MatchedConceptCount');
@@ -89568,7 +89204,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Concept Precision
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict concept precision in [0, 1].
+    * * Description: Micro-averaged strict concept precision in [0, 1]; computed by the system evaluation runner as MatchedConceptCount / PredictedConceptCount (0 when PredictedConceptCount = 0).
     */
     get ConceptPrecision(): number {
         return this.Get('ConceptPrecision');
@@ -89582,7 +89218,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Concept Recall
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric).
+    * * Description: Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric); computed by the system evaluation runner as MatchedConceptCount / GoldConceptCount (0 when GoldConceptCount = 0).
     */
     get ConceptRecall(): number {
         return this.Get('ConceptRecall');
@@ -89596,7 +89232,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Concept F1
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict concept F1 score in [0, 1].
+    * * Description: Micro-averaged strict concept F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of ConceptPrecision and ConceptRecall (0 when both are 0).
     */
     get ConceptF1(): number {
         return this.Get('ConceptF1');
@@ -89610,7 +89246,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Gold Edge Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Total gold-labeled semantic edges across the evaluated corpus.
+    * * Description: Total gold-labeled semantic edges across the evaluated corpus; computed by the system evaluation runner as the count of Gold Edge items scored in this run.
     */
     get GoldEdgeCount(): number {
         return this.Get('GoldEdgeCount');
@@ -89624,7 +89260,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Predicted Edge Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Total semantic edges predicted by the extractor across the corpus.
+    * * Description: Total semantic edges predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.
     */
     get PredictedEdgeCount(): number {
         return this.Get('PredictedEdgeCount');
@@ -89638,7 +89274,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Matched Edge Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Number of gold edges strictly matched in source, edge type, and target.
+    * * Description: Number of gold edges strictly matched in source, edge type, and target; computed by the system evaluation runner as the count of Gold Edge rows with Outcome = Found.
     */
     get MatchedEdgeCount(): number {
         return this.Get('MatchedEdgeCount');
@@ -89652,7 +89288,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Edge Precision
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict edge precision in [0, 1].
+    * * Description: Micro-averaged strict edge precision in [0, 1]; computed by the system evaluation runner as MatchedEdgeCount / PredictedEdgeCount (0 when PredictedEdgeCount = 0).
     */
     get EdgePrecision(): number {
         return this.Get('EdgePrecision');
@@ -89666,7 +89302,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Edge Recall
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric).
+    * * Description: Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric); computed by the system evaluation runner as MatchedEdgeCount / GoldEdgeCount (0 when GoldEdgeCount = 0).
     */
     get EdgeRecall(): number {
         return this.Get('EdgeRecall');
@@ -89680,7 +89316,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Edge F1
     * * SQL Data Type: decimal(5, 4)
     * * Default Value: 0
-    * * Description: Micro-averaged strict edge F1 score in [0, 1].
+    * * Description: Micro-averaged strict edge F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of EdgePrecision and EdgeRecall (0 when both are 0).
     */
     get EdgeF1(): number {
         return this.Get('EdgeF1');
@@ -89694,7 +89330,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Name Matched Type Differs Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.
+    * * Description: Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Name Matched Type Differs.
     */
     get NameMatchedTypeDiffersCount(): number {
         return this.Get('NameMatchedTypeDiffersCount');
@@ -89707,7 +89343,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: JudgedSampleSize
     * * Display Name: Judged Sample Size
     * * SQL Data Type: int
-    * * Description: Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).
+    * * Description: Number of predicted concepts and edges sampled for cross-vendor judged precision (D49); computed by the system evaluation runner as the count of Predicted Concept and Predicted Edge rows judged in this run (NULL when judged precision did not run).
     */
     get JudgedSampleSize(): number | null {
         return this.Get('JudgedSampleSize');
@@ -89720,7 +89356,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: JudgedPrecision
     * * Display Name: Judged Precision
     * * SQL Data Type: decimal(5, 4)
-    * * Description: Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.
+    * * Description: Cross-vendor LLM judged precision score in [0, 1] (D49); computed by the system evaluation runner as the fraction of sampled predicted items with Outcome = Judged Supported (NULL when judged precision did not run).
     */
     get JudgedPrecision(): number | null {
         return this.Get('JudgedPrecision');
@@ -89733,7 +89369,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: HumanJudgedPrecision
     * * Display Name: Human Judged Precision
     * * SQL Data Type: decimal(5, 4)
-    * * Description: Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.
+    * * Description: Human-verified judged precision score in [0, 1] (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem.HumanVerdict as Supported / (Supported + Unsupported) excluding Uncertain (NULL until human review completes).
     */
     get HumanJudgedPrecision(): number | null {
         return this.Get('HumanJudgedPrecision');
@@ -89746,7 +89382,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: HumanJudgeAgreement
     * * Display Name: Human Judge Agreement
     * * SQL Data Type: decimal(5, 4)
-    * * Description: Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.
+    * * Description: Fraction in [0, 1] of sampled predicted items with decisive HumanVerdict (Supported or Unsupported) agreeing with the cross-vendor LLM judge Outcome (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem rows (NULL until human review completes).
     */
     get HumanJudgeAgreement(): number | null {
         return this.Get('HumanJudgeAgreement');
@@ -89760,7 +89396,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Display Name: Judged Human Verified
     * * SQL Data Type: bit
     * * Default Value: 0
-    * * Description: True once a human reviewer has answered the D69 audit request for the judged precision sample.
+    * * Description: True once a human reviewer has answered the D69 audit request for the judged precision sample; initialized to 0 (false) by the evaluation runner and set to 1 (true) by the system audit settlement handler upon human verdict submission.
     */
     get JudgedHumanVerified(): boolean {
         return this.Get('JudgedHumanVerified');
@@ -89773,7 +89409,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: Details
     * * Display Name: Details
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.
+    * * Description: Structured JSON run details written by the system evaluation runner; MUST record the ID of every MJ: AI Prompt Runs record made during the run (including calls that yielded zero items so no model call is lost under A68), along with per-domain breakdowns, macro metrics, scorer options, and run provenance.
     */
     get Details(): string | null {
         return this.Get('Details');
@@ -89786,7 +89422,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     * * Field Name: ErrorMessage
     * * Display Name: Error Message
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Error diagnostic message if Status is Failed, Cancelled, or Timeout.
+    * * Description: Error diagnostic message written by the system evaluation runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).
     */
     get ErrorMessage(): string | null {
         return this.Get('ErrorMessage');
@@ -89825,17 +89461,8 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     }
 
     /**
-    * * Field Name: AIModel
-    * * Display Name: AI Model Name
-    * * SQL Data Type: nvarchar(50)
-    */
-    get AIModel(): string | null {
-        return this.Get('AIModel');
-    }
-
-    /**
     * * Field Name: AIConfiguration
-    * * Display Name: AI Configuration Name
+    * * Display Name: AI Configuration
     * * SQL Data Type: nvarchar(100)
     */
     get AIConfiguration(): string | null {
@@ -89844,7 +89471,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: Prompt
-    * * Display Name: Prompt Text
+    * * Display Name: Prompt
     * * SQL Data Type: nvarchar(255)
     */
     get Prompt(): string | null {
@@ -89853,7 +89480,7 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
 
     /**
     * * Field Name: ScheduledJobRun
-    * * Display Name: Scheduled Job Run Name
+    * * Display Name: Scheduled Job Run
     * * SQL Data Type: nvarchar(200)
     */
     get ScheduledJobRun(): string | null {
@@ -90051,7 +89678,7 @@ export class MJGraphLinkEntity extends BaseEntity<MJGraphLinkEntityType> {
  * * Schema: __mj
  * * Base Table: GraphMetricTriggerEvent
  * * Base View: vwGraphMetricTriggerEvents
- * * @description Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Events stay closed to API update; acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60).
+ * * @description Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Rows are created exclusively by the system trigger sweep runner; events stay closed to API update and acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60).
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90101,43 +89728,11 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     }
 
     /**
-    * Validate() method override for MJ: Graph Metric Trigger Events entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * Table-Level: An event must either have an event type of Breached or a status of Resolved.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateEventTypeOrStatus(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * An event must either have an event type of Breached or a status of Resolved.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateEventTypeOrStatus(result: ValidationResult) {
-    	if (this.EventType !== "Breached" && this.Status !== "Resolved") {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"EventType",
-    			"Event Type must be Breached or Status must be Resolved.",
-    			this.EventType,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the metric trigger event.
+    * * Description: Primary key UUID of the metric trigger event; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -90148,10 +89743,10 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: MetricTriggerID
-    * * Display Name: Metric Trigger
+    * * Display Name: Metric Trigger ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Metric Triggers (vwGraphMetricTriggers.ID)
-    * * Description: Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.
+    * * Description: Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); written by the system trigger sweep runner and cascades on trigger deletion.
     */
     get MetricTriggerID(): string {
         return this.Get('MetricTriggerID');
@@ -90162,10 +89757,10 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: GraphID
-    * * Display Name: Graph
+    * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-    * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61).
+    * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56); derived exclusively by the Slice 8.2 server Save guard from MetricTriggerID and never accepted from the client (A61).
     */
     get GraphID(): string {
         return this.Get('GraphID');
@@ -90176,10 +89771,10 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: QueryID
-    * * Display Name: Query
+    * * Display Name: Query ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
-    * * Description: Approved measuring Query executed for this evaluation.
+    * * Description: Approved measuring MJ: Queries record executed for this evaluation (ON DELETE SET NULL); written by the system trigger sweep runner (NULL if no measuring query could be resolved).
     */
     get QueryID(): string | null {
         return this.Get('QueryID');
@@ -90190,10 +89785,10 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: ScheduledJobRunID
-    * * Display Name: Scheduled Job Run
+    * * Display Name: Scheduled Job Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
-    * * Description: Optional scheduled job run during which this event was raised.
+    * * Description: Optional MJ: Scheduled Job Runs record during which this event was raised; written by the system trigger sweep runner (NULL for manual invocations).
     */
     get ScheduledJobRunID(): string | null {
         return this.Get('ScheduledJobRunID');
@@ -90211,7 +89806,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     *   * Breached
     *   * Error
     *   * Recovered
-    * * Description: Kind of trigger transition recorded: Breached, Recovered, or Error.
+    * * Description: Kind of trigger transition recorded (Breached, Recovered, or Error); computed and written by the system trigger sweep runner by comparing MeasuredValue against the trigger bounds and prior open breach state.
     */
     get EventType(): 'Breached' | 'Error' | 'Recovered' {
         return this.Get('EventType');
@@ -90224,7 +89819,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Field Name: MeasuredValue
     * * Display Name: Measured Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.
+    * * Description: Numeric value (DECIMAL(28,6)) extracted from ValueFieldName in the measuring query result when this event occurred (NULL on Error); written by the system trigger sweep runner.
     */
     get MeasuredValue(): number | null {
         return this.Get('MeasuredValue');
@@ -90237,7 +89832,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Field Name: ThresholdValue
     * * Display Name: Threshold Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Snapshot of the trigger's primary (or lower) threshold (DECIMAL(28,6)) at event time.
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.ThresholdValue (DECIMAL(28,6)) at evaluation time; copied by the system trigger sweep runner from the parent trigger so later edits preserve historical auditability.
     */
     get ThresholdValue(): number {
         return this.Get('ThresholdValue');
@@ -90250,7 +89845,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Field Name: UpperThresholdValue
     * * Display Name: Upper Threshold Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Snapshot of the trigger's upper threshold (DECIMAL(28,6)) at event time for range operators.
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.UpperThresholdValue (DECIMAL(28,6)) at evaluation time for range operators (NULL otherwise); copied by the system trigger sweep runner from the parent trigger.
     */
     get UpperThresholdValue(): number | null {
         return this.Get('UpperThresholdValue');
@@ -90273,7 +89868,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     *   * Less Than Or Equal
     *   * Not Equal
     *   * Outside Range
-    * * Description: Snapshot of the comparison operator evaluated when this event fired.
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.ComparisonOperator evaluated when this event fired; copied by the system trigger sweep runner from the parent trigger.
     */
     get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
         return this.Get('ComparisonOperator');
@@ -90291,7 +89886,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     *   * Critical
     *   * Info
     *   * Warning
-    * * Description: Severity level of this event: Info, Warning, or Critical.
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.Severity (Info, Warning, or Critical) when this event fired; copied by the system trigger sweep runner from the parent trigger.
     */
     get Severity(): 'Critical' | 'Info' | 'Warning' {
         return this.Get('Severity');
@@ -90310,7 +89905,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     *   * Acknowledged
     *   * Open
     *   * Resolved
-    * * Description: Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13).
+    * * Description: Triage lifecycle status of this event (Open, Acknowledged, or Resolved); initialized by the system trigger sweep runner (non-Breached events must be Resolved under S13) and transitioned to Acknowledged or Resolved via the Slice 8.2 Remote Operation on behalf of a human reviewer or automatically on Recovery (A60).
     */
     get Status(): 'Acknowledged' | 'Open' | 'Resolved' {
         return this.Get('Status');
@@ -90324,7 +89919,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Display Name: Acknowledged By User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
-    * * Description: User who acknowledged or resolved this event.
+    * * Description: Optional MJ: Users record identifying the person who acknowledged or resolved this event; stamped server-side by the Slice 8.2 Remote Operation from the authenticated caller (NULL until human acknowledgement under A60).
     */
     get AcknowledgedByUserID(): string | null {
         return this.Get('AcknowledgedByUserID');
@@ -90337,7 +89932,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Field Name: AcknowledgedAt
     * * Display Name: Acknowledged At
     * * SQL Data Type: datetimeoffset
-    * * Description: UTC timestamp when this event was acknowledged.
+    * * Description: Optional UTC timestamp when this event was acknowledged; stamped server-side by the Slice 8.2 Remote Operation at acknowledgement time (NULL until acknowledged under A60).
     */
     get AcknowledgedAt(): Date | null {
         return this.Get('AcknowledgedAt');
@@ -90350,7 +89945,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Field Name: Details
     * * Display Name: Details
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Structured JSON details including query execution metadata, action invocation result, or error message.
+    * * Description: Structured JSON diagnostic payload written by the system trigger sweep runner containing query execution metadata, invoked action result, notification dispatch status, or evaluation error message.
     */
     get Details(): string | null {
         return this.Get('Details');
@@ -90364,7 +89959,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     * * Display Name: Triggered At
     * * SQL Data Type: datetimeoffset
     * * Default Value: getutcdate()
-    * * Description: UTC timestamp when the threshold crossing or error event was raised.
+    * * Description: UTC timestamp when the threshold crossing or error event was raised; written by the system trigger sweep runner (or database UTC default) at event creation.
     */
     get TriggeredAt(): Date {
         return this.Get('TriggeredAt');
@@ -90395,7 +89990,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: MetricTrigger
-    * * Display Name: Metric Trigger Name
+    * * Display Name: Metric Trigger
     * * SQL Data Type: nvarchar(255)
     */
     get MetricTrigger(): string | null {
@@ -90404,7 +89999,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: Graph
-    * * Display Name: Graph Name
+    * * Display Name: Graph
     * * SQL Data Type: nvarchar(255)
     */
     get Graph(): string | null {
@@ -90413,7 +90008,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: Query
-    * * Display Name: Query Name
+    * * Display Name: Query
     * * SQL Data Type: nvarchar(255)
     */
     get Query(): string | null {
@@ -90422,7 +90017,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
 
     /**
     * * Field Name: ScheduledJobRun
-    * * Display Name: Scheduled Job Run Details
+    * * Display Name: Scheduled Job Run
     * * SQL Data Type: nvarchar(200)
     */
     get ScheduledJobRun(): string | null {
@@ -90445,7 +90040,7 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
  * * Schema: __mj
  * * Base Table: GraphMetricTrigger
  * * Base View: vwGraphMetricTriggers
- * * @description Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): executes the measuring query under RunAsUserID on a schedule and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.
+ * * @description Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): configured by graph stewards or administrators; the scheduled sweep executes the measuring query under RunAsUserID and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90471,81 +90066,11 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     }
 
     /**
-    * Validate() method override for MJ: Graph Metric Triggers entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * CooldownMinutes: Cooldown minutes must be 0 or greater to prevent invalid negative cooldown periods.
-    * * Table-Level: When the comparison operator is Inside Range or Outside Range, an upper threshold value is required and must be greater than or equal to the threshold value. For all other comparison operators, the upper threshold value must not be set.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateCooldownMinutesNonNegative(result);
-        this.ValidateUpperThresholdValueComparedToComparisonOperator(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * Cooldown minutes must be 0 or greater to prevent invalid negative cooldown periods.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateCooldownMinutesNonNegative(result: ValidationResult) {
-    	if (this.CooldownMinutes < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"CooldownMinutes",
-    			"Cooldown minutes must be 0 or greater.",
-    			this.CooldownMinutes,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
-    * When the comparison operator is Inside Range or Outside Range, an upper threshold value is required and must be greater than or equal to the threshold value. For all other comparison operators, the upper threshold value must not be set.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateUpperThresholdValueComparedToComparisonOperator(result: ValidationResult) {
-    	const isRangeOperator = this.ComparisonOperator === "Inside Range" || this.ComparisonOperator === "Outside Range";
-    	if (isRangeOperator) {
-    		if (this.UpperThresholdValue == null) {
-    			result.Errors.push(new ValidationErrorInfo(
-    				"UpperThresholdValue",
-    				"Upper threshold value is required when comparison operator is Inside Range or Outside Range.",
-    				this.UpperThresholdValue,
-    				ValidationErrorType.Failure
-    			));
-    		} else if (this.UpperThresholdValue < this.ThresholdValue) {
-    			result.Errors.push(new ValidationErrorInfo(
-    				"UpperThresholdValue",
-    				"Upper threshold value must be greater than or equal to the threshold value.",
-    				this.UpperThresholdValue,
-    				ValidationErrorType.Failure
-    			));
-    		}
-    	} else {
-    		if (this.UpperThresholdValue != null) {
-    			result.Errors.push(new ValidationErrorInfo(
-    				"UpperThresholdValue",
-    				"Upper threshold value must be empty unless comparison operator is Inside Range or Outside Range.",
-    				this.UpperThresholdValue,
-    				ValidationErrorType.Failure
-    			));
-    		}
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the metric trigger definition.
+    * * Description: Primary key UUID of the metric trigger definition; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -90556,10 +90081,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: GraphID
-    * * Display Name: Graph
+    * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-    * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61).
+    * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Derived exclusively by the Slice 8.2 server Save guard from GraphConceptID (never accepted from the client, refusing cross-graph concept references under A61).
     */
     get GraphID(): string {
         return this.Get('GraphID');
@@ -90570,10 +90095,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: GraphConceptID
-    * * Display Name: Graph Concept
+    * * Display Name: Graph Concept ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
-    * * Description: Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.
+    * * Description: Metric MJ: Graph Concepts record monitored by this trigger; selected by the person configuring the trigger and validated by the server Save guard. Deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.
     */
     get GraphConceptID(): string {
         return this.Get('GraphConceptID');
@@ -90584,10 +90109,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: QueryID
-    * * Display Name: Query
+    * * Display Name: Query ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
-    * * Description: Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept's approved Measures edge query (or records an Error event if none exists).
+    * * Description: Optional explicit measuring MJ: Queries record selected by the person configuring the trigger; when NULL (including after a linked Query is deleted), the scheduled sweep resolves the concept's approved Measures edge query (or records an Error event if none exists).
     */
     get QueryID(): string | null {
         return this.Get('QueryID');
@@ -90598,10 +90123,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: RunAsUserID
-    * * Display Name: Run As User
+    * * Display Name: Run As User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
-    * * Description: Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).
+    * * Description: Required MJ: Users principal whose permissions govern executing the measuring query during scheduled sweeps (S10); configured by the steward or administrator creating the trigger and validated by server authorization.
     */
     get RunAsUserID(): string {
         return this.Get('RunAsUserID');
@@ -90614,7 +90139,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: Name
     * * Display Name: Name
     * * SQL Data Type: nvarchar(255)
-    * * Description: Unique display name of this trigger within the monitored metric concept.
+    * * Description: Unique display name of this trigger within the monitored metric concept; authored by the person configuring the trigger.
     */
     get Name(): string {
         return this.Get('Name');
@@ -90627,7 +90152,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: Description
     * * Display Name: Description
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Human-readable description of the business condition this trigger watches.
+    * * Description: Optional human-readable description of the business condition this trigger watches; authored by the person configuring the trigger.
     */
     get Description(): string | null {
         return this.Get('Description');
@@ -90640,7 +90165,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: ValueFieldName
     * * Display Name: Value Field Name
     * * SQL Data Type: nvarchar(255)
-    * * Description: Name of the numeric result column returned by the measuring query to compare against the threshold.
+    * * Description: Name of the numeric result column returned by the measuring query to compare against the threshold; configured by the person creating the trigger.
     */
     get ValueFieldName(): string {
         return this.Get('ValueFieldName');
@@ -90663,7 +90188,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     *   * Less Than Or Equal
     *   * Not Equal
     *   * Outside Range
-    * * Description: Comparison operator applied between the measured value and threshold bounds.
+    * * Description: Comparison operator applied between the measured value and threshold bounds (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, Equal, Not Equal, Outside Range, or Inside Range); configured by the person creating the trigger.
     */
     get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
         return this.Get('ComparisonOperator');
@@ -90676,7 +90201,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: ThresholdValue
     * * Display Name: Threshold Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).
+    * * Description: Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)); configured by the person creating the trigger.
     */
     get ThresholdValue(): number {
         return this.Get('ThresholdValue');
@@ -90689,7 +90214,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: UpperThresholdValue
     * * Display Name: Upper Threshold Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.
+    * * Description: Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators and NULL otherwise; configured by the person creating the trigger.
     */
     get UpperThresholdValue(): number | null {
         return this.Get('UpperThresholdValue');
@@ -90708,7 +90233,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     *   * Critical
     *   * Info
     *   * Warning
-    * * Description: Severity level stamped on raised events: Info, Warning, or Critical.
+    * * Description: Severity level stamped on raised events (Info, Warning, or Critical; default Warning); configured by the person creating the trigger.
     */
     get Severity(): 'Critical' | 'Info' | 'Warning' {
         return this.Get('Severity');
@@ -90722,7 +90247,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Display Name: Cooldown Minutes
     * * SQL Data Type: int
     * * Default Value: 60
-    * * Description: Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).
+    * * Description: Minimum minutes (>= 0, default 60; 0 disables throttling) between consecutive breach notifications for this trigger; configured by the person creating the trigger.
     */
     get CooldownMinutes(): number {
         return this.Get('CooldownMinutes');
@@ -90736,7 +90261,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Display Name: Is Active
     * * SQL Data Type: bit
     * * Default Value: 1
-    * * Description: Whether this trigger is evaluated on scheduled sweeps.
+    * * Description: Whether this trigger is evaluated on scheduled sweeps (default 1 / true); toggled by the steward or administrator managing the trigger.
     */
     get IsActive(): boolean {
         return this.Get('IsActive');
@@ -90747,10 +90272,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: ActionID
-    * * Display Name: Action
+    * * Display Name: Action ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Actions (vwActions.ID)
-    * * Description: Optional MJ Action invoked when a breach event fires.
+    * * Description: Optional MJ: Actions record invoked by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
     */
     get ActionID(): string | null {
         return this.Get('ActionID');
@@ -90761,10 +90286,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: NotifyUserID
-    * * Display Name: Notify User
+    * * Display Name: Notify User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
-    * * Description: Optional user notified when a breach event fires.
+    * * Description: Optional MJ: Users recipient notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
     */
     get NotifyUserID(): string | null {
         return this.Get('NotifyUserID');
@@ -90775,10 +90300,10 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
 
     /**
     * * Field Name: NotifyRoleID
-    * * Display Name: Notify Role
+    * * Display Name: Notify Role ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
-    * * Description: Optional role notified when a breach event fires.
+    * * Description: Optional MJ: Roles recipient group notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
     */
     get NotifyRoleID(): string | null {
         return this.Get('NotifyRoleID');
@@ -90791,7 +90316,7 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
     * * Field Name: QueryParameters
     * * Display Name: Query Parameters
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Optional JSON object of named parameters passed to the measuring query.
+    * * Description: Optional JSON object of named parameters passed to the measuring query during evaluation; configured by the person creating the trigger.
     */
     get QueryParameters(): string | null {
         return this.Get('QueryParameters');
@@ -91074,7 +90599,7 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
  * * Schema: __mj
  * * Base Table: GraphScorecardMeasure
  * * Base View: vwGraphScorecardMeasures
- * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
+ * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -91124,43 +90649,11 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     }
 
     /**
-    * Validate() method override for MJ: Graph Scorecard Measures entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * SampleSize: Sample size must be zero or greater when provided
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateSampleSizeNonNegative(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * Sample size must be zero or greater when provided
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateSampleSizeNonNegative(result: ValidationResult) {
-    	if (this.SampleSize != null && this.SampleSize < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"SampleSize",
-    			"Sample size must be zero or greater.",
-    			this.SampleSize,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the scorecard measure row.
+    * * Description: Primary key UUID of the scorecard measure row; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -91171,10 +90664,10 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
 
     /**
     * * Field Name: ScorecardRunID
-    * * Display Name: Scorecard Run
+    * * Display Name: Scorecard Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Scorecard Runs (vwGraphScorecardRuns.ID)
-    * * Description: Parent GraphScorecardRun record; cascades on run delete.
+    * * Description: Parent GraphScorecardRun record; written by the system scorecard runner and cascades on run deletion.
     */
     get ScorecardRunID(): string {
         return this.Get('ScorecardRunID');
@@ -91187,7 +90680,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: MeasureName
     * * Display Name: Measure Name
     * * SQL Data Type: nvarchar(150)
-    * * Description: Canonical name of the D50, D51, or D47 measure recorded in this row.
+    * * Description: Canonical name of the D50, D51, or D47 measure recorded in this row; written by the system scorecard runner from the measure definition catalog.
     */
     get MeasureName(): string {
         return this.Get('MeasureName');
@@ -91201,7 +90694,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Display Name: Measure Group
     * * SQL Data Type: nvarchar(100)
     * * Default Value: Overall
-    * * Description: Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).
+    * * Description: Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall); written by the system scorecard runner.
     */
     get MeasureGroup(): string {
         return this.Get('MeasureGroup');
@@ -91214,7 +90707,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: Unit
     * * Display Name: Unit
     * * SQL Data Type: nvarchar(50)
-    * * Description: Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).
+    * * Description: Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD); written by the system scorecard runner from the measure specification.
     */
     get Unit(): string | null {
         return this.Get('Unit');
@@ -91227,7 +90720,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: MeasuredValue
     * * Display Name: Measured Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Observed numeric value for this measure; NULL if not measurable on this run.
+    * * Description: Observed numeric value for this measure (DECIMAL(28,6); NULL if not measurable on this run); computed by the system scorecard runner from the underlying evaluation runs, proposal audit records, retrieval logs, or latency telemetry for MeasureName.
     */
     get MeasuredValue(): number | null {
         return this.Get('MeasuredValue');
@@ -91240,7 +90733,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: TargetValue
     * * Display Name: Target Value
     * * SQL Data Type: decimal(28, 6)
-    * * Description: Optional target threshold value defined for this measure (D50).
+    * * Description: Optional target threshold value defined for this measure under D50 (DECIMAL(28,6)); written by the system scorecard runner from the measure specification.
     */
     get TargetValue(): number | null {
         return this.Get('TargetValue');
@@ -91260,7 +90753,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     *   * Greater Than Or Equal
     *   * Less Than
     *   * Less Than Or Equal
-    * * Description: Comparison operator used to evaluate MeasuredValue against TargetValue.
+    * * Description: Comparison operator (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, or Equal) used to evaluate MeasuredValue against TargetValue; written by the system scorecard runner from the measure specification.
     */
     get TargetOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Less Than' | 'Less Than Or Equal' | null {
         return this.Get('TargetOperator');
@@ -91273,7 +90766,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: TargetMet
     * * Display Name: Target Met
     * * SQL Data Type: bit
-    * * Description: Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.
+    * * Description: Whether MeasuredValue satisfied TargetValue under TargetOperator (NULL when no target or measurement exists); computed by the system scorecard runner by comparing MeasuredValue against TargetValue using TargetOperator.
     */
     get TargetMet(): boolean | null {
         return this.Get('TargetMet');
@@ -91287,7 +90780,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Display Name: Holds Merge
     * * SQL Data Type: bit
     * * Default Value: 0
-    * * Description: True when failing this measure blocks the D50 merge gate.
+    * * Description: True when failing this measure blocks the D50 merge gate; written by the system scorecard runner from the D50 gate configuration.
     */
     get HoldsMerge(): boolean {
         return this.Get('HoldsMerge');
@@ -91300,7 +90793,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: SampleSize
     * * Display Name: Sample Size
     * * SQL Data Type: int
-    * * Description: Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).
+    * * Description: Optional sample count underlying MeasuredValue (for example number of questions, items, or decisions evaluated); computed by the system scorecard runner as the denominator size of the aggregation.
     */
     get SampleSize(): number | null {
         return this.Get('SampleSize');
@@ -91313,7 +90806,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     * * Field Name: Details
     * * Display Name: Details
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Optional JSON breakdown or diagnostic notes for this measure.
+    * * Description: Optional structured JSON breakdown or diagnostic notes written by the system scorecard runner explaining the inputs and sub-counts behind MeasuredValue.
     */
     get Details(): string | null {
         return this.Get('Details');
@@ -91349,7 +90842,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
  * * Schema: __mj
  * * Base Table: GraphScorecardRun
  * * Base View: vwGraphScorecardRuns
- * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
+ * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -91399,99 +90892,11 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     }
 
     /**
-    * Validate() method override for MJ: Graph Scorecard Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * Table-Level: The window duration must be at least 1 day, and all health check counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be zero or greater.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateWindowDaysAndCountsNonNegative(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * The window duration must be at least 1 day, and all health check counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be zero or greater.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateWindowDaysAndCountsNonNegative(result: ValidationResult) {
-    	if (this.WindowDays < 1) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"WindowDays",
-    			"Window days must be at least 1.",
-    			this.WindowDays,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.StaleApprovalCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"StaleApprovalCount",
-    			"Stale approval count cannot be negative.",
-    			this.StaleApprovalCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.UnusedMemberCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"UnusedMemberCount",
-    			"Unused member count cannot be negative.",
-    			this.UnusedMemberCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.RejectedProposalCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"RejectedProposalCount",
-    			"Rejected proposal count cannot be negative.",
-    			this.RejectedProposalCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.OpenContradictionCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"OpenContradictionCount",
-    			"Open contradiction count cannot be negative.",
-    			this.OpenContradictionCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.GapAlertCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"GapAlertCount",
-    			"Gap alert count cannot be negative.",
-    			this.GapAlertCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.NearDuplicateGroupCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"NearDuplicateGroupCount",
-    			"Near-duplicate group count cannot be negative.",
-    			this.NearDuplicateGroupCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    	if (this.PolicyReversalCount < 0) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"PolicyReversalCount",
-    			"Policy reversal count cannot be negative.",
-    			this.PolicyReversalCount,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
     * * Default Value: newsequentialid()
-    * * Description: Primary key of the Canon health scorecard run.
+    * * Description: Primary key UUID of the Canon health scorecard run; generated automatically by the database default.
     */
     get ID(): string {
         return this.Get('ID');
@@ -91502,10 +90907,10 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
 
     /**
     * * Field Name: GraphID
-    * * Display Name: Graph
+    * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-    * * Description: Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.
+    * * Description: Required target MJ: Graphs record evaluated by this scorecard run (A56); written by the system scorecard runner for the authorized target graph and cascades on graph deletion.
     */
     get GraphID(): string {
         return this.Get('GraphID');
@@ -91516,10 +90921,10 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
 
     /**
     * * Field Name: ScheduledJobRunID
-    * * Display Name: Scheduled Job Run
+    * * Display Name: Scheduled Job Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
-    * * Description: Optional scheduled job run that executed this scorecard.
+    * * Description: Optional MJ: Scheduled Job Runs record that executed this scorecard; written by the system scheduled job runner (NULL for on-demand runs).
     */
     get ScheduledJobRunID(): string | null {
         return this.Get('ScheduledJobRunID');
@@ -91530,10 +90935,10 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
 
     /**
     * * Field Name: ExtractionEvaluationRunID
-    * * Display Name: Extraction Evaluation Run
+    * * Display Name: Extraction Evaluation Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
-    * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path).
+    * * Description: Optional latest GraphExtractionEvaluationRun linked into this scorecard report for run-over-run extraction quality comparison (no-action FK under A59 so Graph deletion keeps a single cascade path); written by the system scorecard runner.
     */
     get ExtractionEvaluationRunID(): string | null {
         return this.Get('ExtractionEvaluationRunID');
@@ -91554,7 +90959,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     *   * Failed
     *   * Running
     *   * Timeout
-    * * Description: Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.
+    * * Description: Run lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system scorecard runner.
     */
     get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout' {
         return this.Get('Status');
@@ -91572,7 +90977,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     *   * Green
     *   * Red
     *   * Yellow
-    * * Description: Overall triage verdict for this scorecard: Green, Yellow, or Red.
+    * * Description: Overall triage verdict for this scorecard (Green, Yellow, or Red; NULL until completed); computed by the system scorecard runner from the run's operational counts and child GraphScorecardMeasure target results.
     */
     get OverallHealth(): 'Green' | 'Red' | 'Yellow' | null {
         return this.Get('OverallHealth');
@@ -91586,7 +90991,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Window Days
     * * SQL Data Type: int
     * * Default Value: 30
-    * * Description: Trailing window in days evaluated for usage, rejections, and gap alerts.
+    * * Description: Trailing window length in days (>= 1, default 30) evaluated for usage, rejections, and gap alerts; written by the system scorecard runner from the requested run window or Knowledge Hub setting.
     */
     get WindowDays(): number {
         return this.Get('WindowDays');
@@ -91600,7 +91005,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Started At
     * * SQL Data Type: datetimeoffset
     * * Default Value: getutcdate()
-    * * Description: UTC timestamp when scorecard generation started.
+    * * Description: UTC timestamp when scorecard generation started; written by the system scorecard runner (or database UTC default) on row creation.
     */
     get StartedAt(): Date {
         return this.Get('StartedAt');
@@ -91613,7 +91018,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Field Name: CompletedAt
     * * Display Name: Completed At
     * * SQL Data Type: datetimeoffset
-    * * Description: UTC timestamp when scorecard generation completed.
+    * * Description: UTC timestamp when scorecard generation reached a terminal status (NULL while Running); written by the system scorecard runner.
     */
     get CompletedAt(): Date | null {
         return this.Get('CompletedAt');
@@ -91627,7 +91032,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Stale Approval Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of Canon members whose approval fingerprint is currently Stale.
+    * * Description: Count of Canon concepts and edges in GraphID whose approval fingerprint is currently Stale; computed by the system scorecard runner by querying MJ: Graph Concepts and MJ: Graph Edges.
     */
     get StaleApprovalCount(): number {
         return this.Get('StaleApprovalCount');
@@ -91641,7 +91046,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Unused Member Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of approved Canon members with zero recorded usage in the trailing window.
+    * * Description: Count of Approved Canon concepts and edges in GraphID with zero recorded retrieval or citation usage during the trailing WindowDays; computed by the system scorecard runner from graph member and usage telemetry tables.
     */
     get UnusedMemberCount(): number {
         return this.Get('UnusedMemberCount');
@@ -91655,7 +91060,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Rejected Proposal Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of proposals rejected for contract or review failure in the trailing window.
+    * * Description: Count of Canon proposals scoped to GraphID rejected for contract or review failure during the trailing WindowDays; computed by the system scorecard runner from MJ: AI Agent Learning Cycle Proposals.
     */
     get RejectedProposalCount(): number {
         return this.Get('RejectedProposalCount');
@@ -91669,7 +91074,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Open Contradiction Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of open Contradicts edges awaiting human steward resolution.
+    * * Description: Count of open Proposed Contradicts edges in GraphID awaiting human steward resolution; computed by the system scorecard runner from MJ: Graph Edges.
     */
     get OpenContradictionCount(): number {
         return this.Get('OpenContradictionCount');
@@ -91683,7 +91088,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Gap Alert Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.
+    * * Description: Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded for GraphID during the trailing WindowDays; computed by the system scorecard runner from Canon gap alert telemetry.
     */
     get GapAlertCount(): number {
         return this.Get('GapAlertCount');
@@ -91697,7 +91102,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Near Duplicate Group Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).
+    * * Description: Count of candidate near-duplicate concept clusters surfaced for GraphID by MJ clustering (D67); computed by the system scorecard runner from the clustering analysis.
     */
     get NearDuplicateGroupCount(): number {
         return this.Get('NearDuplicateGroupCount');
@@ -91711,7 +91116,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Display Name: Policy Reversal Count
     * * SQL Data Type: int
     * * Default Value: 0
-    * * Description: Count of policy-approved proposals later reversed by human review (D50 target: 0).
+    * * Description: Count of policy-approved proposals in GraphID later reversed by human review during the trailing WindowDays (D50 target: 0); computed by the system scorecard runner from proposal settlement and blind-review reversal records.
     */
     get PolicyReversalCount(): number {
         return this.Get('PolicyReversalCount');
@@ -91724,7 +91129,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Field Name: ReportJSON
     * * Display Name: Report JSON
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.
+    * * Description: Narrative JSON findings written by the system scorecard runner (triage notes, near-duplicate cluster details, and per-proposer summaries); typed D50/D51/D47 numeric measures are stored in child GraphScorecardMeasure rows.
     */
     get ReportJSON(): string | null {
         return this.Get('ReportJSON');
@@ -91737,7 +91142,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Field Name: SummaryMarkdown
     * * Display Name: Summary Markdown
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Human-readable markdown summary of the Canon health scorecard report.
+    * * Description: Human-readable markdown executive summary of the scorecard report; generated by the system scorecard runner from the computed operational counts and GraphScorecardMeasure rows.
     */
     get SummaryMarkdown(): string | null {
         return this.Get('SummaryMarkdown');
@@ -91750,7 +91155,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     * * Field Name: ErrorMessage
     * * Display Name: Error Message
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: Error diagnostic message if Status is Failed, Cancelled, or Timeout.
+    * * Description: Error diagnostic message written by the system scorecard runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).
     */
     get ErrorMessage(): string | null {
         return this.Get('ErrorMessage');
@@ -91781,7 +91186,7 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
 
     /**
     * * Field Name: Graph
-    * * Display Name: Graph Name
+    * * Display Name: Graph
     * * SQL Data Type: nvarchar(255)
     */
     get Graph(): string | null {
@@ -91790,20 +91195,11 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
 
     /**
     * * Field Name: ScheduledJobRun
-    * * Display Name: Scheduled Job Run Name
+    * * Display Name: Scheduled Job Run
     * * SQL Data Type: nvarchar(200)
     */
     get ScheduledJobRun(): string | null {
         return this.Get('ScheduledJobRun');
-    }
-
-    /**
-    * * Field Name: ExtractionEvaluationRun
-    * * Display Name: Extraction Evaluation Run
-    * * SQL Data Type: nvarchar(255)
-    */
-    get ExtractionEvaluationRun(): string | null {
-        return this.Get('ExtractionEvaluationRun');
     }
 }
 
