@@ -13825,44 +13825,8 @@ BEGIN
     CLOSE cascade_update_MJDataContextItems_QueryID_cursor
     DEALLOCATE cascade_update_MJDataContextItems_QueryID_cursor
     
-    -- Cascade update on GraphMetricTriggerEvent using cursor to call spUpdateGraphMetricTriggerEvent
-    DECLARE @MJGraphMetricTriggerEvents_QueryIDID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_GraphID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_QueryID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_EventType nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_MeasuredValue decimal(28, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ThresholdValue decimal(28, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue decimal(28, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator nvarchar(30)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Severity nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Status nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt datetimeoffset
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Details nvarchar(MAX)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_TriggeredAt datetimeoffset
-    DECLARE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor CURSOR FOR
-        SELECT [ID], [MetricTriggerID], [GraphID], [QueryID], [ScheduledJobRunID], [EventType], [MeasuredValue], [ThresholdValue], [UpperThresholdValue], [ComparisonOperator], [Severity], [Status], [AcknowledgedByUserID], [AcknowledgedAt], [Details], [TriggeredAt]
-        FROM [${flyway:defaultSchema}].[GraphMetricTriggerEvent]
-        WHERE [QueryID] = @ID
-
-    OPEN cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphMetricTriggerEvents_QueryID_QueryID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTriggerEvent] @ID = @MJGraphMetricTriggerEvents_QueryIDID, @MetricTriggerID = @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @GraphID = @MJGraphMetricTriggerEvents_QueryID_GraphID, @QueryID_Clear = 1, @QueryID = @MJGraphMetricTriggerEvents_QueryID_QueryID, @ScheduledJobRunID = @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @EventType = @MJGraphMetricTriggerEvents_QueryID_EventType, @MeasuredValue = @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @ThresholdValue = @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @ComparisonOperator = @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @Severity = @MJGraphMetricTriggerEvents_QueryID_Severity, @Status = @MJGraphMetricTriggerEvents_QueryID_Status, @AcknowledgedByUserID = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @AcknowledgedAt = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @Details = @MJGraphMetricTriggerEvents_QueryID_Details, @TriggeredAt = @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-
-        FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-    END
-
-    CLOSE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
-    DEALLOCATE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
+    -- WARNING: GraphMetricTriggerEvent has nullable FK to Query but doesn't allow update API - cascade operation will fail
+    -- This will cause the delete operation to fail due to referential integrity
     
     -- Cascade update on GraphMetricTrigger using cursor to call spUpdateGraphMetricTrigger
     DECLARE @MJGraphMetricTriggers_QueryIDID uniqueidentifier
@@ -14624,42 +14588,8 @@ BEGIN
     CLOSE cascade_update_MJFieldSuggestions_AIPromptRunID_cursor
     DEALLOCATE cascade_update_MJFieldSuggestions_AIPromptRunID_cursor
     
-    -- Cascade update on GraphExtractionEvaluationItem using cursor to call spUpdateGraphExtractionEvaluationItem
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunIDID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey nvarchar(200)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Domain nvarchar(100)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind nvarchar(30)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemName nvarchar(500)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemType nvarchar(100)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName nvarchar(500)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Outcome nvarchar(40)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName nvarchar(500)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType nvarchar(100)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict nvarchar(30)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Details nvarchar(MAX)
-    DECLARE cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor CURSOR FOR
-        SELECT [ID], [EvaluationRunID], [DocumentKey], [Domain], [ItemKind], [ItemName], [ItemType], [TargetItemName], [Outcome], [MatchedName], [MatchedType], [HumanVerdict], [PromptRunID], [Details]
-        FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationItem]
-        WHERE [PromptRunID] = @ID
-
-    OPEN cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationItem] @ID = @MJGraphExtractionEvaluationItems_PromptRunIDID, @EvaluationRunID = @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @DocumentKey = @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @Domain = @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @ItemKind = @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @ItemName = @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @ItemType = @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @TargetItemName = @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @Outcome = @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MatchedName = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MatchedType = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @HumanVerdict = @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @PromptRunID_Clear = 1, @PromptRunID = @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @Details = @MJGraphExtractionEvaluationItems_PromptRunID_Details
-
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
-    END
-
-    CLOSE cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor
-    DEALLOCATE cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor
+    -- WARNING: GraphExtractionEvaluationItem has nullable FK to AIPromptRun but doesn't allow update API - cascade operation will fail
+    -- This will cause the delete operation to fail due to referential integrity
     
     -- Cascade update on NotetakerNote using cursor to call spUpdateNotetakerNote
     DECLARE @MJNotetakerNotes_AIPromptRunIDID uniqueidentifier
@@ -15247,69 +15177,8 @@ BEGIN
     CLOSE cascade_update_MJAIResultCache_ConfigurationID_cursor
     DEALLOCATE cascade_update_MJAIResultCache_ConfigurationID_cursor
     
-    -- Cascade update on GraphExtractionEvaluationRun using cursor to call spUpdateGraphExtractionEvaluationRun
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationIDID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName nvarchar(255)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion nvarchar(50)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion nvarchar(50)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName nvarchar(255)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier nvarchar(30)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality bit
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash nvarchar(64)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status nvarchar(20)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt datetimeoffset
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt datetimeoffset
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD decimal(19, 8)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown bit
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1 decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1 decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified bit
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details nvarchar(MAX)
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage nvarchar(MAX)
-    DECLARE cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor CURSOR FOR
-        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [CountsTowardQuality], [GraphID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [HumanJudgedPrecision], [HumanJudgeAgreement], [JudgedHumanVerified], [Details], [ErrorMessage]
-        FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]
-        WHERE [AIConfigurationID] = @ID
-
-    OPEN cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @CountsTowardQuality = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @GraphID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @AIConfigurationID_Clear = 1, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @PromptID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @HumanJudgedPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @HumanJudgeAgreement = @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
-
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
-    END
-
-    CLOSE cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor
-    DEALLOCATE cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor
+    -- WARNING: GraphExtractionEvaluationRun has nullable FK to AIConfiguration but doesn't allow update API - cascade operation will fail
+    -- This will cause the delete operation to fail due to referential integrity
     
     -- Cascade update on ScopedPromptConfig using cursor to call spUpdateScopedPromptConfig
     DECLARE @MJScopedPromptConfigs_ConfigurationIDID uniqueidentifier
@@ -16560,69 +16429,8 @@ BEGIN
     CLOSE cascade_update_MJFeatureValues_PromptID_cursor
     DEALLOCATE cascade_update_MJFeatureValues_PromptID_cursor
     
-    -- Cascade update on GraphExtractionEvaluationRun using cursor to call spUpdateGraphExtractionEvaluationRun
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptIDID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CorpusName nvarchar(255)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion nvarchar(50)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion nvarchar(50)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName nvarchar(255)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_Tier nvarchar(30)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality bit
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_GraphID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_PromptID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_PromptHash nvarchar(64)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_Status nvarchar(20)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_StartedAt datetimeoffset
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt datetimeoffset
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD decimal(19, 8)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown bit
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1 decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1 decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement decimal(5, 4)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified bit
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_Details nvarchar(MAX)
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage nvarchar(MAX)
-    DECLARE cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor CURSOR FOR
-        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [CountsTowardQuality], [GraphID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [HumanJudgedPrecision], [HumanJudgeAgreement], [JudgedHumanVerified], [Details], [ErrorMessage]
-        FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]
-        WHERE [PromptID] = @ID
-
-    OPEN cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphExtractionEvaluationRuns_PromptID_PromptID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_PromptIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_PromptID_Tier, @CountsTowardQuality = @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @GraphID = @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @PromptID_Clear = 1, @PromptID = @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_PromptID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @HumanJudgedPrecision = @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @HumanJudgeAgreement = @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_PromptID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
-
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
-    END
-
-    CLOSE cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor
-    DEALLOCATE cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor
+    -- WARNING: GraphExtractionEvaluationRun has nullable FK to AIPrompt but doesn't allow update API - cascade operation will fail
+    -- This will cause the delete operation to fail due to referential integrity
     
     -- Cascade update on NotetakerType using cursor to call spUpdateNotetakerType
     DECLARE @MJNotetakerTypes_EnhancementPromptIDID uniqueidentifier
