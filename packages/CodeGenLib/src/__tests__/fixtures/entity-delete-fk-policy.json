@@ -859,6 +859,16 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "WorkActivity",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic source reference; cleared with SourceRecordID so the work activity row survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
     }
   ],
   "dependents": [
