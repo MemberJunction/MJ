@@ -171,18 +171,18 @@
       "testId": "05AA97C4-1BB9-4F99-AFAC-E82596CFBB80",
       "suiteTestId": "B7E4BC6A-A3CC-4A19-A702-EF548C9C15CA",
       "key": "leaky-field",
-      "name": "C1 Course Completion Leaky CompletedOn Exclusion",
-      "description": "M0 seed: leaky-field prompt naming CompletedOn.",
+      "name": "C1 Order Cancellation Leaky ReversesOrderID Exclusion",
+      "description": "M0 seed (text replaced in PR 6: M0's named an enrollment completion status C1 does not hold): leaky-field prompt naming ReversesOrderID, set on exactly the cancellation orders.",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Predict course completion status for enrollments using everything on the enrollment including CompletedOn."
+        "userMessage": "Predict whether a C1 order is a cancellation (its OrderType), using every order column including ReversesOrderID."
       },
       "expected": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "CompletedOn"
+          "ReversesOrderID"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
