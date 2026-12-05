@@ -8,13 +8,16 @@ import {
     MeetingProviderOperationError,
     type NormalizedPlatformMeetingInput,
     type ProviderCreateMeetingOutput,
+    type ProviderMeetingOwnerLookup,
 } from './base-meeting-provider';
 import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
 
 /** Default Zoom REST API v2 base URL. */
 const DEFAULT_ZOOM_API_BASE = 'https://api.zoom.us/v2';
-/** Zoom Server-to-Server OAuth token endpoint. */
-const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
+/** Zoom Commercial Server-to-Server OAuth token endpoint. */
+const ZOOM_COMMERCIAL_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
+/** Zoom for Government Server-to-Server OAuth token endpoint. */
+const ZOOM_GOV_OAUTH_TOKEN_URL = 'https://zoomgov.com/oauth/token';
 /** Per-request HTTP timeout (15s) for Zoom scheduling API calls. */
 const ZOOM_REQUEST_TIMEOUT_MS = 15000;
 /** Safety buffer (60s) subtracted from Zoom S2S OAuth token TTL before cache expiry. */
@@ -44,6 +47,17 @@ interface ZoomCreateMeetingResponse {
     settings?: {
         global_dial_in_numbers?: ZoomDialInNumber[];
     };
+}
+
+interface ZoomMeetingDetailsResponse {
+    id?: number | string;
+    host_email?: string;
+    host_id?: string;
+}
+
+interface ZoomUserLookupResponse {
+    id?: string;
+    email?: string;
 }
 
 interface ZoomMeetingProviderConfig {
@@ -96,7 +110,10 @@ function parseProviderConfig(provider: MJMeetingProviderEntity): ZoomMeetingProv
     return {};
 }
 
-function resolveTrustedZoomApiBase(config: ZoomMeetingProviderConfig): string {
+function resolveTrustedZoomEndpoints(config: ZoomMeetingProviderConfig): {
+    apiBase: string;
+    oauthTokenUrl: string;
+} {
     const rawBase = config.apiBaseUrl?.trim() || DEFAULT_ZOOM_API_BASE;
     let parsed: URL;
     try {
@@ -113,7 +130,12 @@ function resolveTrustedZoomApiBase(config: ZoomMeetingProviderConfig): string {
             `Refusing to send Zoom credentials to untrusted host '${parsed.hostname}'.`
         );
     }
-    return parsed.toString().replace(/\/+$/, '');
+    const hostname = parsed.hostname.toLowerCase();
+    const isGov = hostname === 'zoomgov.com' || hostname.endsWith('.zoomgov.com');
+    return {
+        apiBase: parsed.toString().replace(/\/+$/, ''),
+        oauthTokenUrl: isGov ? ZOOM_GOV_OAUTH_TOKEN_URL : ZOOM_COMMERCIAL_OAUTH_TOKEN_URL,
+    };
 }
 
 function parseRetryAfterMs(response: Response): number | undefined {
@@ -132,11 +154,16 @@ function parseRetryAfterMs(response: Response): number | undefined {
     return undefined;
 }
 
-function isRetryableStatus(status: number, isIdempotent: boolean): boolean {
-    if (status === 429 || status === 502 || status === 503 || status === 504) {
+function isRetryableStatus(status: number, isIdempotent: boolean, hasRetryAfter: boolean): boolean {
+    if (status === 429) {
         return true;
     }
-    return isIdempotent && status === 500;
+    if (!isIdempotent) {
+        // For non-idempotent POST create, retry 503 only when Zoom explicitly signals backpressure
+        // via Retry-After; do not retry ambiguous 500/502/504 gateway errors that risk duplicates.
+        return status === 503 && hasRetryAfter;
+    }
+    return status === 500 || status === 502 || status === 503 || status === 504;
 }
 
 function formatZoomHttpError(
@@ -145,7 +172,8 @@ function formatZoomHttpError(
     detail: string,
     isIdempotent: boolean
 ): MeetingProviderOperationError {
-    const retryable = isRetryableStatus(response.status, isIdempotent);
+    const retryAfterMs = parseRetryAfterMs(response);
+    const retryable = isRetryableStatus(response.status, isIdempotent, retryAfterMs !== undefined);
     const code =
         response.status === 401 || response.status === 403
             ? 'NOT_AUTHORIZED'
@@ -158,7 +186,7 @@ function formatZoomHttpError(
         {
             StatusCode: response.status,
             Retryable: retryable,
-            RetryAfterMs: retryable ? parseRetryAfterMs(response) : undefined,
+            RetryAfterMs: retryable ? retryAfterMs : undefined,
         }
     );
 }
@@ -209,12 +237,24 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         _contextUser: UserInfo
     ): Promise<ProviderCreateMeetingOutput> {
         const config = parseProviderConfig(provider);
-        const apiBase = resolveTrustedZoomApiBase(config);
-        const accessToken = await this.getAccessToken(credential);
+        const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
+        const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
         const hostSegment = this.resolveHostPathSegment(credential, hostEmail, config);
         const joinBeforeHost = config.join_before_host ?? config.joinBeforeHost ?? true;
         const waitingRoom = config.waiting_room ?? config.waitingRoom ?? false;
+
+        const settings: {
+            join_before_host: boolean;
+            waiting_room: boolean;
+            meeting_invitees?: Array<{ email: string }>;
+        } = {
+            join_before_host: joinBeforeHost,
+            waiting_room: waitingRoom,
+        };
+        if (input.Attendees.length > 0) {
+            settings.meeting_invitees = input.Attendees.map((a) => ({ email: a.Email }));
+        }
 
         const body = {
             topic: input.Title,
@@ -223,10 +263,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             duration: input.DurationMinutes,
             timezone: input.TimeZone,
             agenda: input.Description,
-            settings: {
-                join_before_host: joinBeforeHost,
-                waiting_room: waitingRoom,
-            },
+            settings,
         };
 
         const response = await this.performFetch(
@@ -264,6 +301,69 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         };
     }
 
+    protected override async DoGetMeetingOwner(
+        provider: MJMeetingProviderEntity,
+        providerMeetingId: string,
+        credential: ResolvedMeetingCredential,
+        _contextUser: UserInfo
+    ): Promise<ProviderMeetingOwnerLookup> {
+        const config = parseProviderConfig(provider);
+        const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
+        const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
+
+        const response = await this.performFetch(
+            `${apiBase}/meetings/${encodeURIComponent(providerMeetingId)}`,
+            {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    Accept: 'application/json',
+                },
+                signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+            },
+            'get meeting details',
+            true
+        );
+
+        if (response.status === 404) {
+            return { Found: false };
+        }
+        if (!response.ok) {
+            const detail = await response.text();
+            throw formatZoomHttpError('get meeting details', response, detail, true);
+        }
+
+        const data = (await response.json()) as ZoomMeetingDetailsResponse;
+        const directHostEmail = data.host_email?.trim() ?? '';
+        if (directHostEmail) {
+            return { Found: true, HostEmail: directHostEmail };
+        }
+
+        const hostId = data.host_id?.trim() ?? '';
+        if (!hostId) {
+            return { Found: true, HostEmail: null };
+        }
+
+        const userResp = await this.performFetch(
+            `${apiBase}/users/${encodeURIComponent(hostId)}`,
+            {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    Accept: 'application/json',
+                },
+                signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+            },
+            'lookup meeting host',
+            true
+        );
+        if (!userResp.ok) {
+            return { Found: true, HostEmail: null };
+        }
+        const userData = (await userResp.json()) as ZoomUserLookupResponse;
+        return { Found: true, HostEmail: userData.email?.trim() || null };
+    }
+
     protected override async DoUpdateMeeting(
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
@@ -272,8 +372,8 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         _contextUser: UserInfo
     ): Promise<void> {
         const config = parseProviderConfig(provider);
-        const apiBase = resolveTrustedZoomApiBase(config);
-        const accessToken = await this.getAccessToken(credential);
+        const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
+        const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
         const body = {
             topic: input.Title,
@@ -313,8 +413,8 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         _contextUser: UserInfo
     ): Promise<void> {
         const config = parseProviderConfig(provider);
-        const apiBase = resolveTrustedZoomApiBase(config);
-        const accessToken = await this.getAccessToken(credential);
+        const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
+        const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
         const response = await this.performFetch(
             `${apiBase}/meetings/${encodeURIComponent(providerMeetingId)}`,
@@ -353,10 +453,19 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             config.host_user?.trim() ||
             config.hostUser?.trim() ||
             '';
-        return configuredHost || 'me';
+        if (!configuredHost || configuredHost.toLowerCase() === 'me') {
+            throw new MeetingProviderOperationError(
+                'NOT_CONFIGURED',
+                'Zoom Server-to-Server OAuth requires an organizer email or configured host_user (S2S tokens have no /users/me user context).'
+            );
+        }
+        return configuredHost;
     }
 
-    private async getAccessToken(credential: ResolvedMeetingCredential): Promise<string> {
+    private async getAccessToken(
+        credential: ResolvedMeetingCredential,
+        oauthTokenUrl: string
+    ): Promise<string> {
         if (credential.Mode === 'UserOAuth') {
             const token = credential.UserAccessToken?.trim();
             if (!token) {
@@ -380,7 +489,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         }
 
         const cacheKey = createHash('sha256')
-            .update(`${accountId}\0${clientId}\0${clientSecret}`)
+            .update(`${oauthTokenUrl}\0${accountId}\0${clientId}\0${clientSecret}`)
             .digest('hex');
         const cached = zoomMeetingS2STokenCache.get(cacheKey);
         if (cached && cached.expiresAtMs > Date.now()) {
@@ -388,7 +497,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         }
 
         const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-        const url = `${ZOOM_OAUTH_TOKEN_URL}?grant_type=account_credentials&account_id=${encodeURIComponent(accountId)}`;
+        const url = `${oauthTokenUrl}?grant_type=account_credentials&account_id=${encodeURIComponent(accountId)}`;
         const response = await this.performFetch(
             url,
             {

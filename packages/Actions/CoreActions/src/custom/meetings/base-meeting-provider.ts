@@ -101,6 +101,11 @@ export interface NormalizedPlatformMeetingInput {
     Attendees: readonly PlatformMeetingAttendee[];
 }
 
+/** Narrow provider-specific ownership lookup result returned by {@link BaseMeetingProvider.DoGetMeetingOwner}. */
+export type ProviderMeetingOwnerLookup =
+    | { Found: false }
+    | { Found: true; HostEmail: string | null };
+
 /** Narrow provider-specific output returned by {@link BaseMeetingProvider.DoCreateMeeting}. */
 export interface ProviderCreateMeetingOutput {
     JoinURL: string;
@@ -211,6 +216,17 @@ export abstract class BaseMeetingProvider {
         contextUser: UserInfo
     ): Promise<ProviderCreateMeetingOutput>;
 
+    /**
+     * Platform-specific lookup returning the meeting's authoritative host email for base-class
+     * ownership verification before `DoUpdateMeeting` / `DoDeleteMeeting` under `OrgCredential`.
+     */
+    protected abstract DoGetMeetingOwner(
+        provider: MJMeetingProviderEntity,
+        providerMeetingId: string,
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo
+    ): Promise<ProviderMeetingOwnerLookup>;
+
     /** Platform-specific update call. */
     protected abstract DoUpdateMeeting(
         provider: MJMeetingProviderEntity,
@@ -240,7 +256,7 @@ export abstract class BaseMeetingProvider {
         if (!contextUser || !contextUser.ID?.trim() || !provider.IsActive) {
             return false;
         }
-        const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver();
+        const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
         const credential = await resolver.ResolveForProvider(provider, contextUser);
         if (!credential) {
             return false;
@@ -304,6 +320,14 @@ export abstract class BaseMeetingProvider {
         const cleanId = this.normalizeProviderMeetingId(providerMeetingId);
         const normalized = this.normalizeMeetingInput(input);
         const credential = await this.resolveRequiredCredential(provider, contextUser, options);
+        await this.assertCallerCanMutateMeeting(
+            provider,
+            cleanId,
+            credential,
+            contextUser,
+            'update',
+            options?.Retry
+        );
 
         await this.executeWithRetry(
             () => this.DoUpdateMeeting(provider, cleanId, normalized, credential, contextUser),
@@ -324,6 +348,17 @@ export abstract class BaseMeetingProvider {
         this.assertActiveProvider(provider);
         const cleanId = this.normalizeProviderMeetingId(providerMeetingId);
         const credential = await this.resolveRequiredCredential(provider, contextUser, options);
+        const stillExists = await this.assertCallerCanMutateMeeting(
+            provider,
+            cleanId,
+            credential,
+            contextUser,
+            'delete',
+            options?.Retry
+        );
+        if (!stillExists) {
+            return;
+        }
 
         await this.executeWithRetry(
             () => this.DoDeleteMeeting(provider, cleanId, credential, contextUser),
@@ -388,6 +423,7 @@ export abstract class BaseMeetingProvider {
 
         const durationMinutes = Math.max(1, Math.round(durationMs / 60000));
         const timeZone = (input.TimeZone ?? '').trim() || DEFAULT_MEETING_TIMEZONE;
+        this.assertValidTimeZone(timeZone);
         const description = (input.Description ?? '').trim();
         const attendees = (input.Attendees ?? [])
             .filter((a) => Boolean(a && typeof a.Email === 'string' && a.Email.trim().length > 0))
@@ -412,7 +448,7 @@ export abstract class BaseMeetingProvider {
         contextUser: UserInfo,
         options?: PlatformMeetingOperationOptions
     ): Promise<ResolvedMeetingCredential> {
-        const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver();
+        const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
         const credential = await resolver.ResolveForProvider(provider, contextUser);
         if (!credential || !this.ValidateCredential(provider, credential)) {
             throw new MeetingProviderOperationError(
@@ -423,9 +459,71 @@ export abstract class BaseMeetingProvider {
         return credential;
     }
 
+    private assertValidTimeZone(timeZone: string): void {
+        try {
+            new Intl.DateTimeFormat(undefined, { timeZone });
+        } catch {
+            throw new MeetingProviderOperationError(
+                'INVALID_INPUT',
+                `Invalid IANA TimeZone '${timeZone}'.`
+            );
+        }
+    }
+
     /**
-     * Resolves the organizer host email. Under `OrgCredential`, non-Owner callers cannot impersonate
-     * a different host email than their own authenticated email address.
+     * Enforces host ownership fail-closed before update or delete under `OrgCredential` so a
+     * non-Owner caller cannot modify or cancel another user's meeting across the org account.
+     * Returns `false` only when `operation === 'delete'` and the meeting is already absent (404).
+     */
+    private async assertCallerCanMutateMeeting(
+        provider: MJMeetingProviderEntity,
+        providerMeetingId: string,
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo,
+        operation: 'update' | 'delete',
+        retryOptions?: PlatformMeetingRetryOptions
+    ): Promise<boolean> {
+        if (credential.Mode !== 'OrgCredential' || contextUser.Type === 'Owner') {
+            return true;
+        }
+
+        const callerEmail = normalizeEmail(contextUser.Email);
+        if (!callerEmail) {
+            throw new MeetingProviderOperationError(
+                'NOT_AUTHORIZED',
+                `Non-Owner callers must have an authenticated email address to ${operation} a meeting under organization-wide credentials.`
+            );
+        }
+
+        const ownerLookup = await this.executeWithRetry(
+            () => this.DoGetMeetingOwner(provider, providerMeetingId, credential, contextUser),
+            retryOptions
+        );
+
+        if (!ownerLookup.Found) {
+            if (operation === 'delete') {
+                return false;
+            }
+            throw new MeetingProviderOperationError(
+                'NOT_AUTHORIZED',
+                `Cannot ${operation} platform meeting '${providerMeetingId}' because host ownership could not be verified.`
+            );
+        }
+
+        const hostEmail = normalizeEmail(ownerLookup.HostEmail);
+        if (!hostEmail || hostEmail !== callerEmail) {
+            throw new MeetingProviderOperationError(
+                'NOT_AUTHORIZED',
+                `Caller is not the host of platform meeting '${providerMeetingId}' and cannot ${operation} it under organization-wide credentials.`
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolves the organizer host email. Under `OrgCredential`, non-Owner callers MUST have a
+     * non-empty authenticated email and cannot schedule on behalf of a different host email.
      */
     private resolveAuthorizedHostEmail(
         input: PlatformMeetingInput,
@@ -439,18 +537,25 @@ export abstract class BaseMeetingProvider {
             return callerEmail ?? requestedHost;
         }
 
-        if (requestedHost && callerEmail && requestedHost !== callerEmail) {
-            const isSystemOrOwner = contextUser.Type === 'Owner';
-            if (!isSystemOrOwner) {
-                throw new MeetingProviderOperationError(
-                    'NOT_AUTHORIZED',
-                    'Non-Owner callers cannot create an organization-credential meeting on behalf of another host email.'
-                );
-            }
-            return requestedHost;
+        if (contextUser.Type === 'Owner') {
+            return requestedHost ?? callerEmail;
         }
 
-        return requestedHost ?? callerEmail;
+        if (!callerEmail) {
+            throw new MeetingProviderOperationError(
+                'NOT_AUTHORIZED',
+                'Non-Owner callers must have an authenticated email address to create a meeting under organization-wide credentials.'
+            );
+        }
+
+        if (requestedHost && requestedHost !== callerEmail) {
+            throw new MeetingProviderOperationError(
+                'NOT_AUTHORIZED',
+                'Non-Owner callers cannot create an organization-credential meeting on behalf of another host email.'
+            );
+        }
+
+        return callerEmail;
     }
 
     private async executeWithRetry<T>(
