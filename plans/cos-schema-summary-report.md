@@ -3,7 +3,7 @@
 **Date:** 2026-12-05  
 **Sponsor:** Amith Nagarajan (`AN-BC`)  
 **Master Plan:** [`plans/complete/chief-of-staff-home-thread/README.md`](complete/chief-of-staff-home-thread/README.md) (`MemberJunction/MJ#7139`, `MemberJunction/bizapps-tasks#263`)  
-**Status:** Complete across Waves 1–11 (all `MJ` Waves 1–9 merged onto `next`, Wave 10 `#7245` open in CI, `bizapps-tasks` Wave 6 `#264`/`#265` merged, and downstream Open App PRs `bizapps-tasks#266`, `bizapps-tasks#267`, and `bizapps-collaboration#76` Local Fable 5.2 CLEAN and open awaiting `6.3.0-edge.4` publish).
+**Status:** Complete across Waves 1–11 (all `MJ` Waves 1–10 merged onto `next` with 100% green dual-DB CI, `bizapps-tasks` Wave 6 `#264`/`#265` and Final Docs `#268` merged, and downstream Open App PRs `bizapps-tasks#266`, `bizapps-tasks#267`, and `bizapps-collaboration#76` Local Fable 5.2 CLEAN and open awaiting `6.3.0-edge.4` publish).
 
 ---
 
@@ -42,7 +42,7 @@
 | **Wave 7A** — Diarized STT (`LocalWhisperSpeechToText`), `BaseNotetaker`, `StandardNotetaker`, `NotetakerAudioRetentionService` | [#7240](https://github.com/MemberJunction/MJ/pull/7240) | Merged (2026-12-05) | `339a4a2455` | *(covered by `#7206`)* |
 | **Wave 8A** — `MeetingProvider.MeetingDriverClass`, `BaseMeetingProvider`, `ZoomMeetingProvider`, `Create Platform Meeting` | [#7241](https://github.com/MemberJunction/MJ/pull/7241) | Merged (2026-12-05) | `d89ee59ea5` | `V202612050600__v6.3.x__MeetingProvider_MeetingDriverClass.{sql,pg.sql}` |
 | **Wave 9** — `WorkSurfaceType`, `UserWorkSurfacePreference`, `WorkActivity`, mail/calendar drivers, attention pass | [#7242](https://github.com/MemberJunction/MJ/pull/7242) | Merged (2026-12-05) | `bd7cc07022` | `V202612050900__v6.3.x__WorkSurfaces_And_WorkActivity.{sql,pg.sql}` |
-| **Wave 10** — `SlackSurface` & `TeamsChatSurface` chat work-surface drivers | [#7245](https://github.com/MemberJunction/MJ/pull/7245) | Open (CI running; Fable R6 CLEAN) | — | *(none — uses Wave 9 schema)* |
+| **Wave 10** — `SlackSurface` & `TeamsChatSurface` chat work-surface drivers | [#7245](https://github.com/MemberJunction/MJ/pull/7245) | Merged (2026-12-05) | `f8c2577371` | *(none — uses Wave 9 schema)* |
 
 ### 1.2 `MemberJunction/bizapps-tasks`
 
@@ -52,6 +52,7 @@
 | **Wave 6 T1–T3** — Meeting visibility/RLS, transcript polling, task update suggestions | [#265](https://github.com/MemberJunction/bizapps-tasks/pull/265) | Merged (2026-12-05) | `e793ba3f7f` | *(covered by `#264`)* |
 | **Wave 7B** — `TaskMeetingNotetaker`, `MJNotetakerTranscriptSource`, `TaskMeeting` metadata | [#266](https://github.com/MemberJunction/bizapps-tasks/pull/266) | Open (Fable R3 CLEAN; awaits `6.3.0-edge.4`) | — | *(none)* |
 | **Wave 8B** — Replace local `VideoProvider` with core `MeetingProvider` & `BaseMeetingProvider` | [#267](https://github.com/MemberJunction/bizapps-tasks/pull/267) | Open (Fable R3 CLEAN; awaits `6.3.0-edge.4`) | — | `V202612051000__v1.18.x__Replace_VideoProvider_With_Core_MeetingProvider.{sql,pg.sql}` |
+| **Final Docs & Plan Archive** — Evergreen `guides/MEETINGS_NOTETAKER_AND_PROVIDERS_GUIDE.md` & `plans/completed/chief-of-staff-home-thread.md` | [#268](https://github.com/MemberJunction/bizapps-tasks/pull/268) | Merged (2026-12-05) | `292357044e` | *(none — documentation only)* |
 
 ### 1.3 `MemberJunction/bizapps-collaboration`
 
