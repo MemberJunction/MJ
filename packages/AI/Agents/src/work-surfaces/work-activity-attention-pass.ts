@@ -392,6 +392,12 @@ export async function RunWorkActivityAttentionPass(
             effectiveAgentId = agentRes.Results[0].ID;
         }
     }
+    const missingDefaultAgentId = !effectiveAgentId && !options?.HomeThreadPoster;
+    if (missingDefaultAgentId) {
+        result.Failures.push(
+            'WorkActivityAttentionPass: no AgentID configured and default Chief of Staff agent was not found; skipping home-thread posting (leaving pending activities untouched).'
+        );
+    }
 
     const usersById = new UUIDMap<UserInfo>();
     for (const u of UserCache.Instance.Users) {
@@ -435,11 +441,18 @@ export async function RunWorkActivityAttentionPass(
             }
         }
 
-        // 3b. Evaluate pending WorkActivity rows strictly under ownerUser's identity
+        // 3b. Evaluate pending WorkActivity rows strictly under ownerUser's identity.
+        // Exclude future Calendar Event rows beyond the 2-hour prep window at query time so
+        // deferred upcoming meetings (synced up to 48h ahead) never occupy the top-N pending
+        // window or starve emails, mentions, approvals, and imminent meetings.
+        if (missingDefaultAgentId) {
+            continue;
+        }
+        const prepCutoffIso = new Date(now.getTime() + MEETING_PREP_LOOKAHEAD_MS).toISOString();
         const pendingRes = await rv.RunView<MJWorkActivityEntity>(
             {
                 EntityName: WORK_ACTIVITY_ENTITY_NAME,
-                ExtraFilter: `OwnerUserID='${EscapeSQLString(ownerUser.ID)}' AND AttentionStatus='Pending'`,
+                ExtraFilter: `OwnerUserID='${EscapeSQLString(ownerUser.ID)}' AND AttentionStatus='Pending' AND (ActivityKind <> 'Calendar Event' OR OccurredAt <= '${EscapeSQLString(prepCutoffIso)}')`,
                 OrderBy: 'OccurredAt DESC',
                 MaxRows: maxPending,
                 ResultType: 'entity_object',

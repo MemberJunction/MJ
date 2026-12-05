@@ -530,9 +530,10 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
             Load: vi.fn(async () => true),
         } as unknown as MJWorkActivityEntity;
 
+        const seenWorkActivityFilters: string[] = [];
         const mockProvider = {
             Entities: [{ ID: 'ent-wa-1', Name: WORK_ACTIVITY_ENTITY_NAME }],
-            RunView: vi.fn(async (params: { EntityName: string }) => {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
                 if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
                     return { Success: true, Results: [surface] };
                 }
@@ -540,6 +541,7 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
                     return { Success: true, Results: [pref] };
                 }
                 if (params.EntityName === WORK_ACTIVITY_ENTITY_NAME) {
+                    seenWorkActivityFilters.push(params.ExtraFilter ?? '');
                     return { Success: true, Results: [pendingActivity] };
                 }
                 if (params.EntityName === 'MJ: AI Agents') {
@@ -567,7 +569,7 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
         });
         expect(noAgentDetail).toBeNull();
 
-        // 1. ADV-3: Missing AgentID + no seeded Chief of Staff agent -> poster returns null, activity stays Pending & Failure recorded
+        // 1. ADV-3 & ADV-12: Missing AgentID + no seeded Chief of Staff agent -> single run-level failure, pending rows untouched
         const noAgentPass = await RunWorkActivityAttentionPass(sysUser, {
             Provider: mockProvider,
             Now: new Date('2026-12-05T11:00:00Z'),
@@ -576,10 +578,11 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
             },
         });
         expect(noAgentPass.ActivitiesSurfaced).toBe(0);
-        expect(noAgentPass.Failures.some((f) => f.includes('leaving Pending'))).toBe(true);
+        expect(noAgentPass.Failures).toHaveLength(1);
+        expect(noAgentPass.Failures[0]).toContain('no AgentID configured');
         expect(pendingActivity.AttentionStatus).toBe('Pending');
 
-        // 2. ADV-1: With a real poster & injection subject -> persisted message is wrapped in untrusted_external_data and strips markdown image/closing tag
+        // 2. ADV-1 & ADV-10: With a real poster & injection subject -> pending query filters out >2h Calendar Events so they never starve emails/imminent meetings, and persisted message is wrapped in untrusted_external_data
         const capturedMessages: string[] = [];
         const withPosterPass = await RunWorkActivityAttentionPass(sysUser, {
             Provider: mockProvider,
@@ -596,6 +599,10 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
             },
         });
         expect(withPosterPass.ActivitiesSurfaced).toBe(1);
+        expect(seenWorkActivityFilters).toHaveLength(1);
+        expect(seenWorkActivityFilters[0]).toContain(
+            `(ActivityKind <> 'Calendar Event' OR OccurredAt <= '2026-12-05T13:00:00.000Z')`
+        );
         expect(capturedMessages).toHaveLength(1);
         expect(capturedMessages[0]).toMatch(/^<untrusted_external_data source="Observed Work Activity" trust="Untrusted"/);
         expect(capturedMessages[0]).toContain('<observed_work_activity ');
