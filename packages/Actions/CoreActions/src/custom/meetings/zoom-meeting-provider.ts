@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import type { UserInfo } from '@memberjunction/core';
 import { ClassifyJoinUrl } from '@memberjunction/ai-bridge-server';
 import type { MJMeetingProviderEntity } from '@memberjunction/core-entities';
@@ -73,6 +73,14 @@ interface ZoomMeetingProviderConfig {
 interface ZoomCachedToken {
     accessToken: string;
     expiresAtMs: number;
+    secretBytes: Buffer;
+}
+
+function buffersEqualConstantTime(a: Buffer, b: Buffer): boolean {
+    if (a.length !== b.length) {
+        return false;
+    }
+    return timingSafeEqual(a, b);
 }
 
 const zoomMeetingS2STokenCache = new Map<string, ZoomCachedToken>();
@@ -488,11 +496,10 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             );
         }
 
-        const cacheKey = createHash('sha256')
-            .update(`${oauthTokenUrl}\0${accountId}\0${clientId}\0${clientSecret}`)
-            .digest('hex');
+        const cacheKey = `${oauthTokenUrl}:${accountId}:${clientId}`;
+        const secretBytes = Buffer.from(clientSecret, 'utf8');
         const cached = zoomMeetingS2STokenCache.get(cacheKey);
-        if (cached && cached.expiresAtMs > Date.now()) {
+        if (cached && cached.expiresAtMs > Date.now() && buffersEqualConstantTime(cached.secretBytes, secretBytes)) {
             return cached.accessToken;
         }
 
@@ -529,7 +536,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
 
         const ttlSeconds = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 3600;
         const expiresAtMs = Date.now() + Math.max(0, ttlSeconds * 1000 - ZOOM_TOKEN_SAFETY_MARGIN_MS);
-        zoomMeetingS2STokenCache.set(cacheKey, { accessToken, expiresAtMs });
+        zoomMeetingS2STokenCache.set(cacheKey, { accessToken, expiresAtMs, secretBytes });
         return accessToken;
     }
 
