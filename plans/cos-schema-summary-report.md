@@ -13,7 +13,7 @@
 |---|---|---|
 | **Dual-DB Migrations Shipped** | **11** | **8** in `MJ` (`migrations/v6/` + `migrations-pg/v6/*.pg.sql`), **2** in `bizapps-tasks` (`migrations/` + `migrations-pg/*.pg.sql`), **1** in `bizapps-collaboration` (`migrations/` + `migrations-pg/*.pg.sql`). **100% SQL Server + PostgreSQL 16 parity.** |
 | **New Tables Added** | **20** | **18** new core tables in `__mj` + **2** new tables in `bizapps-tasks` (`MeetingDecision`, `MeetingTranscript`). All registered as MJ Entities with generated TypeScript classes, Zod schemas, CRUD routines, and GraphQL resolvers. |
-| **Existing Tables Altered** | **12** | **7** additive in `MJ` (`RowLevelSecurityFilter`, `AIAgentUserPolicy`, `ConversationDetail`, `FieldSuggestion`, `CommunicationLog`, `CommunicationEndpointPrincipal`, `Transcript`, `MeetingProvider`), **4** in `bizapps-tasks` (`Meeting`, `MeetingNote`, `MeetingSeries`, `MeetingType`), **1** in `bizapps-collaboration` (`SpaceItem`). |
+| **Existing Tables Altered** | **13** | **8** additive in `MJ` (`RowLevelSecurityFilter`, `AIAgentUserPolicy`, `ConversationDetail`, `FieldSuggestion`, `CommunicationLog`, `CommunicationEndpointPrincipal`, `Transcript`, `MeetingProvider`), **4** in `bizapps-tasks` (`Meeting`, `MeetingNote`, `MeetingSeries`, `MeetingType`), **1** in `bizapps-collaboration` (`SpaceItem`). |
 | **Legacy App Table Retired** | **1** | `bizapps-tasks`: `VideoProvider` (plus `Meeting.TranscriptFileID` and `VideoProviderID` FKs) replaced by MJ Core `MeetingProvider` & `Transcript` (`v1.18.x` clean consolidation prior to publish). **0 drops in `MJ` core** (100% additive). |
 | **Immutable Ownership Triggers** | **22** | SQL Server + PostgreSQL update triggers blocking mutation of ownership/parent columns on sensitive user-scoped tables outside `mj_rls_bypass`. |
 | **Explicit RLS / Performance / Uniqueness Indexes** | **39** | Covering RLS indexes across conversation/AI/permission/notetaker/work-activity tables, filtered uniqueness indexes, and `SpaceItem` lookup index. |
@@ -145,11 +145,11 @@
 | Repo | Table | Migration | Changes |
 |---|---|---|---|
 | `MJ` | `RowLevelSecurityFilter` | `V202612022136` | Added `EnforcementAnalysis`, `EnforcementLayer` (`CHECK ('Native', 'View', 'Application')`), `EnforcementAnalyzedAt`. |
-| `MJ` | `AIAgentUserPolicy` | `V202612031500` | Added `HomeConversationID` (FK `Conversation`), `AutoApplyOwnTaskSuggestions` (`DEFAULT 0`). |
+| `MJ` | `AIAgentUserPolicy` | `V202612031500` | Added `HomeConversationID` (FK `Conversation`), `AutoApplyOwnTaskSuggestions` (`DEFAULT 0`), `AutoApplyConfidenceThreshold` (`CK_AIAgentUserPolicy_AutoApplyConfidenceThreshold`), `AutoApplyAllowedChangeTypes`, `MonitorOwnMailbox` (`DEFAULT 0`), `MonitorAgentMailbox` (`DEFAULT 0`). |
 | `MJ` | `ConversationDetail` | `V202612031500` | Added `SourceTypeID` (FK `ConversationDetailSourceType`), `SourceEntityID`, `SourceRecordID` (`CK_ConversationDetail_SourcePair`). |
-| `MJ` | `FieldSuggestion` | `V202612031500` | Added `SuggestionGroupID`, `EvidenceEntityID`, `EvidenceRecordID`, `EvidencePassageRef` (`CK_FieldSuggestion_EvidencePair`), `PriorValue`, `IDX_FieldSuggestion_SuggestionGroupID`; widened `CK_FieldSuggestion_Source` & `CK_FieldSuggestion_Outcome`. |
+| `MJ` | `FieldSuggestion` | `V202612031500` | Added `SuggestionGroupID`, `EvidenceEntityID`, `EvidenceRecordID`, `EvidencePassageRef` (`CK_FieldSuggestion_EvidencePair`), `PreviousValue`, `AppliedAt`, `AppliedByUserID`, `UndoneAt`, `UndoneByUserID`, `IDX_FieldSuggestion_SuggestionGroupID`; widened `CK_FieldSuggestion_Source` & `CK_FieldSuggestion_Outcome`. |
 | `MJ` | `CommunicationLog` | `V202612031500` | Added `SenderAddress`, `ExternalThreadKey`. |
-| `MJ` | `CommunicationEndpointPrincipal` | `V202612031500` | Added `IsVerified` (`DEFAULT 0`), `VerifiedAt`, `VerificationCodeHash`, `VerificationMethod` (`CHECK`). |
+| `MJ` | `CommunicationEndpointPrincipal` | `V202612031500` | Added `IsVerified` (`DEFAULT 0`), `VerifiedAt`, `VerificationCodeHash`, `VerificationCodeExpiresAt`, `VerificationMethod` (`CHECK`). |
 | `MJ` | `Transcript` | `V202612041000` | Added `MeetingProviderID` (FK `MeetingProvider`), `ExternalTranscriptKey`, filtered unique index `UX_Transcript_MeetingProvider_ExternalKey`. |
 | `MJ` | `MeetingProvider` | `V202612050600` | Added `MeetingDriverClass` (`NVARCHAR(255) NULL`). |
 | `bizapps-tasks` | `Meeting` | `V202612031600`, `V202612051000` | Dropped legacy `TranscriptFileID`; added `TranscriptFetchStatus`, `TranscriptFetchAttempts`, `TranscriptNextRetryAt`, `NotetakerSessionID` (`IDX_Meeting_TranscriptRetry`); replaced `VideoProviderID` with `MeetingProviderID` (FK `__mj.MeetingProvider`). |
