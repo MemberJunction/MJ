@@ -1484,7 +1484,7 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (228 classes)
+// @memberjunction/core-actions (230 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1523,6 +1523,7 @@ import {
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -1713,6 +1714,7 @@ import {
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
@@ -3041,12 +3043,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
-    CreateRuntimeActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
@@ -3235,6 +3238,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
@@ -3245,12 +3249,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
-    RubricCalibrationTestDriver,
-    DecisionFeaturePipelineDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RubricCalibrationTestDriver,
+    DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
@@ -3328,7 +3332,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1459;
+export const CLASS_REGISTRATIONS_COUNT = 1461;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

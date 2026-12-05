@@ -1890,7 +1890,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (228 classes)
+// @memberjunction/core-actions (230 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1929,6 +1929,7 @@ import {
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -2119,6 +2120,7 @@ import {
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
@@ -3643,6 +3645,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -3833,16 +3836,17 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
     SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
-    MJWorkQueueDeduplicationEntityServer,
-    MJWorkQueueDeliveryEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJWorkQueueDeduplicationEntityServer,
+    MJWorkQueueDeliveryEntityServer,
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
@@ -3913,7 +3917,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1651;
+export const CLASS_REGISTRATIONS_COUNT = 1653;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

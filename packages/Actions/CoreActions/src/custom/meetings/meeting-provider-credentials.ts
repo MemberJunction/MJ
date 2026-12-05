@@ -102,6 +102,12 @@ function isTokenExpired(
  *    under `System` authority.
  */
 export class DefaultMeetingCredentialResolver implements IMeetingCredentialResolver {
+    private readonly subsystem: string;
+
+    constructor(subsystem: string = 'MeetingTranscriptSource') {
+        this.subsystem = subsystem;
+    }
+
     public async ResolveForProvider(
         provider: MJMeetingProviderEntity,
         contextUser: UserInfo
@@ -206,7 +212,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>('', {
             credentialId: orgCredentialId,
             contextUser: systemUser,
-            subsystem: 'MeetingTranscriptSource',
+            subsystem: this.subsystem,
         });
 
         const values = resolved?.values;

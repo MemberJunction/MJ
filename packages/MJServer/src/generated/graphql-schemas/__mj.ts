@@ -90243,6 +90243,10 @@ export class MJMeetingProvider_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "ClassFactory key registered under BaseMeetingProvider for creating, updating, and deleting platform meetings without a calendar event (for example ZoomMeetingProvider)."}) 
+    @MaxLength(255)
+    MeetingDriverClass?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     UserCredentialType?: string;
@@ -90307,6 +90311,9 @@ export class CreateMJMeetingProviderInput {
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
 
+    @Field({ nullable: true })
+    MeetingDriverClass: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -90358,6 +90365,9 @@ export class UpdateMJMeetingProviderInput {
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
+
+    @Field({ nullable: true })
+    MeetingDriverClass?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
