@@ -227,12 +227,16 @@ function normalizeEndpointClaimIdentity(ref: CanonImportEndpointRef): string {
 }
 
 function sanitizeProblemSegment(value: string): string {
-    return value
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 64); // Keep ProblemKey well under AIAgentLearningCycleProposal.ProblemKey NVARCHAR(200)
+    const normalized = value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+    let start = 0;
+    let end = normalized.length;
+    while (start < end && normalized[start] === '-') {
+        start++;
+    }
+    while (end > start && normalized[end - 1] === '-') {
+        end--;
+    }
+    return normalized.slice(start, end).slice(0, 64); // Keep ProblemKey well under AIAgentLearningCycleProposal.ProblemKey NVARCHAR(200)
 }
 
 /**
