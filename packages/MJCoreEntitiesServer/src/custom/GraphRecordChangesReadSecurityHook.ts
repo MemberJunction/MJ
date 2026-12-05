@@ -30,7 +30,18 @@ export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
     'MJ: Graph Concepts',
     'MJ: Graph Edges',
     'MJ: Graph Links',
+    'MJ: Graph Scorecard Runs',
+    'MJ: Graph Scorecard Measures',
+    'MJ: Graph Extraction Evaluation Runs',
+    'MJ: Graph Extraction Evaluation Items',
+    'MJ: Graph Metric Triggers',
+    'MJ: Graph Metric Trigger Events',
 ] as const;
+
+const CHILD_TO_PARENT_GRAPH_TABLE: Readonly<Record<string, { readonly ForeignKeyField: string; readonly ParentEntityName: string }>> = {
+    'MJ: Graph Scorecard Measures': { ForeignKeyField: 'ScorecardRunID', ParentEntityName: 'MJ: Graph Scorecard Runs' },
+    'MJ: Graph Extraction Evaluation Items': { ForeignKeyField: 'EvaluationRunID', ParentEntityName: 'MJ: Graph Extraction Evaluation Runs' },
+};
 
 const REQUIRED_SECURITY_FIELDS = RECORD_CHANGE_SECURITY_FIELDS;
 
@@ -197,6 +208,63 @@ async function lookupLiveGraphIdsByRecordIds(
         return out;
     }
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
+    const childParentSpec = CHILD_TO_PARENT_GRAPH_TABLE[entity.Name];
+    if (childParentSpec) {
+        // Resolve child evidence rows (e.g. Scorecard Measures, Extraction Evaluation Items) via parent run's GraphID (A55).
+        const childParams: RunViewParams = {
+            EntityName: entity.Name,
+            ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            Fields: [pkName, childParentSpec.ForeignKeyField],
+            ResultType: 'simple',
+        };
+        getInternalParamsSet().add(childParams);
+        try {
+            const childRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(childParams, systemUser);
+            if (!childRes.Success || !Array.isArray(childRes.Results)) {
+                return out;
+            }
+            const parentIds: string[] = [];
+            const parentIdByChild = new UUIDMap<string>();
+            for (const row of childRes.Results) {
+                const cid = row[pkName];
+                const pid = row[childParentSpec.ForeignKeyField];
+                if (typeof cid === 'string' && typeof pid === 'string' && pid.trim().length > 0) {
+                    parentIdByChild.Set(cid, pid.trim());
+                    parentIds.push(pid.trim());
+                }
+            }
+            const uniqueParents = Array.from(new Set(parentIds));
+            if (uniqueParents.length === 0) {
+                return out;
+            }
+            const parentParams: RunViewParams = {
+                EntityName: childParentSpec.ParentEntityName,
+                ExtraFilter: `${QuoteSqlColumnForProvider(provider, 'ID')} IN (${uniqueParents.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                Fields: ['ID', 'GraphID'],
+                ResultType: 'simple',
+            };
+            getInternalParamsSet().add(parentParams);
+            const parentRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(parentParams, systemUser);
+            if (parentRes.Success && Array.isArray(parentRes.Results)) {
+                const graphByParent = new UUIDMap<string>();
+                for (const row of parentRes.Results) {
+                    if (typeof row['ID'] === 'string' && typeof row['GraphID'] === 'string' && row['GraphID'].trim().length > 0) {
+                        graphByParent.Set(row['ID'], row['GraphID'].trim());
+                    }
+                }
+                for (const [cid, pid] of parentIdByChild) {
+                    const gid = graphByParent.Get(pid);
+                    if (gid) {
+                        out.Set(cid, gid);
+                    }
+                }
+            }
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphRecordChangesReadSecurityHook: live parent GraphID lookup failed for '${entity.Name}': ${msg}`);
+        }
+        return out;
+    }
     const params: RunViewParams = {
         EntityName: entity.Name,
         ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,

@@ -152,9 +152,10 @@ import {
     InceptionLLM,
 } from '@memberjunction/ai-inception';
 
-// @memberjunction/ai-llamacpp (1 classes)
+// @memberjunction/ai-llamacpp (2 classes)
 import {
     LlamaCppLLM,
+    LocalWhisperSpeechToText,
 } from '@memberjunction/ai-llamacpp';
 
 // @memberjunction/ai-minimax (1 classes)
@@ -248,7 +249,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (591 classes)
+// @memberjunction/core-entities (602 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -603,8 +604,14 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -811,6 +818,7 @@ import {
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -820,16 +828,20 @@ import {
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -1431,7 +1443,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (60 classes)
+// @memberjunction/ai-agents (67 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1465,6 +1477,8 @@ import {
     FlowAgentType,
     ForEachStepHandler,
     GenericBinaryToolLibrary,
+    GmailSurface,
+    GoogleCalendarSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -1477,6 +1491,8 @@ import {
     MediaChannelServer,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
+    MicrosoftCalendarSurface,
+    MicrosoftMailSurface,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -1484,11 +1500,14 @@ import {
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -1614,7 +1633,7 @@ import {
     TeamsMessagingExtension,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (11 classes)
+// @memberjunction/scheduling-engine (13 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1624,16 +1643,19 @@ import {
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
+    WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (131 classes)
+// @memberjunction/core-entities-server (143 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -1655,6 +1677,7 @@ import {
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -1680,6 +1703,7 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1709,8 +1733,14 @@ import {
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1760,7 +1790,10 @@ import {
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
+    MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
+    MJWorkActivityEntityServer,
+    NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
@@ -1869,9 +1902,11 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (210 classes)
+// @memberjunction/core-actions (230 classes)
 import {
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -1881,6 +1916,7 @@ import {
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -1905,6 +1941,7 @@ import {
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -1923,12 +1960,14 @@ import {
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -1958,6 +1997,7 @@ import {
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
+    GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
@@ -1987,9 +2027,11 @@ import {
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GoogleMeetTranscriptSource,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -2026,14 +2068,18 @@ import {
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -2041,6 +2087,8 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -2058,9 +2106,11 @@ import {
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
+    TeamsTranscriptSource,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -2068,6 +2118,7 @@ import {
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
@@ -2081,11 +2132,14 @@ import {
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
+    ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (1 classes)
+// @memberjunction/actions-content-autotag (2 classes)
 import {
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
 // @memberjunction/work-queue-engine (14 classes)
@@ -2106,18 +2160,23 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (19 classes)
+// @memberjunction/server (24 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
@@ -2212,6 +2271,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     InceptionDecision,
     InceptionLLM,
     LlamaCppLLM,
+    LocalWhisperSpeechToText,
     MiniMaxLLM,
     OpenRouterDecision,
     OpenRouterLLM,
@@ -2365,11 +2425,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillEntity,
     MJAISkillPermissionEntity,
     MJAISkillSearchScopeEntity,
-    MJAISkillSubAgentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
@@ -2569,11 +2629,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
-    MJErrorLogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
@@ -2604,8 +2664,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -2767,6 +2833,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagScopeEntity,
     MJTagSuggestionEntity,
     MJTagSynonymEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJTaggedItemEntity,
     MJTaskDependencyEntity,
     MJTaskEntity,
@@ -2774,10 +2844,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJTemplateEntity,
     MJTemplateEntityExtended,
     MJTemplateParamEntity,
@@ -2816,6 +2882,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -2825,16 +2892,20 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2966,6 +3037,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTrendingHashtagsAction,
     GetUserVideosAction,
     GetVideoAnalyticsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     HootSuiteBulkSchedulePostsAction,
     HootSuiteCreateScheduledPostAction,
     HootSuiteDeleteScheduledPostAction,
@@ -2978,10 +3053,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     InstagramGetCommentsAction,
     InstagramGetPostInsightsAction,
     InstagramSchedulePostAction,
@@ -3170,6 +3241,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GraphSearchProvider,
     NoopReRanker,
     OpenAIReRanker,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     OpenSearchSearchProvider,
     ScopeDimensionResolver,
     SearchScopePermissionResolver,
@@ -3182,10 +3257,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AISkillImportMarkdownServerOperation,
     ActionsStepHandler,
     AgentActionPolicyHelper,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AgentActionsHelper,
     AgentCompactionHelper,
     AgentIterationHelper,
@@ -3214,6 +3285,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FlowAgentType,
     ForEachStepHandler,
     GenericBinaryToolLibrary,
+    GmailSurface,
+    GoogleCalendarSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -3226,6 +3299,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MediaChannelServer,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
+    MicrosoftCalendarSurface,
+    MicrosoftMailSurface,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -3233,11 +3308,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -3329,12 +3407,15 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
+    WorkActivityAttentionPassDriver,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -3356,6 +3437,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -3363,6 +3445,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
@@ -3381,15 +3467,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
     MJContentSourceTypeEntityServer,
     MJConversationArtifactEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJConversationBranchEntityServer,
     MJConversationDetailArtifactEntityServer,
     MJConversationDetailAttachmentEntityServer,
@@ -3414,8 +3497,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
+    MJGraphExtractionEvaluationItemEntityServer,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
+    MJGraphScorecardMeasureEntityServer,
+    MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -3465,7 +3554,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
+    MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
+    MJWorkActivityEntityServer,
+    NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
@@ -3537,6 +3629,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
     APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
+    AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
@@ -3546,6 +3640,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3554,6 +3649,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CancelAgentWakeAction,
     CensusDataLookupAction,
     CheckUserPermissionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     CloneRecordAction,
     CloneRecordsAction,
     ColorConverterAction,
@@ -3570,6 +3669,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
+    CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -3588,16 +3688,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -3627,6 +3725,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
+    GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
@@ -3656,9 +3755,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GoogleMeetTranscriptSource,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -3695,14 +3796,18 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -3710,6 +3815,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -3727,9 +3834,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
+    TeamsTranscriptSource,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -3737,12 +3846,17 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     VectorizeEntityAction,
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
@@ -3750,7 +3864,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
+    ZoomMeetingProvider,
+    ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -3769,12 +3886,17 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
@@ -3794,10 +3916,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DiagnosticsRevokeSenderServerOperation,
     DiagnosticsSendBundleServerOperation,
     DiagnosticsServerMiddleware,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
     DiagnosticsUploadClientCaptureServerOperation,
@@ -3823,7 +3941,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1606;
+export const CLASS_REGISTRATIONS_COUNT = 1665;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

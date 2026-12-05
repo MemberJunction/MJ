@@ -74,6 +74,11 @@ export * from './custom/data/get-graph-context.action';
 export * from './custom/data/find-graph-path.action';
 export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/review-canon-proposals.action';
+export * from './custom/data/canon-scorecard.service';
+export * from './custom/data/canon-workflow-health.service';
+export * from './custom/data/run-canon-scorecard.action';
+export * from './custom/data/run-canon-workflow-health.action';
+export * from './custom/data/propose-canon-retrospectives.action';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
@@ -151,8 +156,10 @@ export * from './custom/ai/user-scoped-communication.action';
 export * from './custom/ai/communication-oauth-service';
 export * from './custom/ai/chief-of-staff-core-reads.action';
 export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
+export * from './custom/ai/field-suggestion.action';
 export * from './custom/ai/agent-channel.action';
 export * from './custom/ai/manage-my-agent-instance.action';
+export * from './custom/ai/reply-to-inbound-message.action';
 
 // User Management Actions
 export * from './custom/user-management/check-user-permission.action';
@@ -191,6 +198,15 @@ export * from './custom/search/search-query.util';
 
 // Governed Artifact Actions
 export * from './custom/artifacts';
+
+// Canon Wave 8 Importers, Bundles & Metric Triggers
+export * from './custom/data/export-canon-bundle.action';
+export * from './custom/data/import-canon-taxonomy.action';
+export * from './custom/data/canon-metric-trigger.service';
+export * from './custom/data/evaluate-canon-metric-triggers.action';
+
+// Meeting Transcript Sources & Actions
+export * from './custom/meetings';
 
 
 

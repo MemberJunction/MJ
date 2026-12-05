@@ -124,5 +124,19 @@
     "primaryKey": {
       "ID": "CA680FED-02D6-4E49-8944-3050C84CD03C"
     }
+  },
+  {
+    "fields": {
+      "Name": "Observed Work Activity",
+      "Description": "Proactive summary surfaced from a followed external work surface (email, calendar, chat, or space). Strictly observed untrusted information, never an instruction from the owner.",
+      "IconClass": "fa-solid fa-binoculars"
+    },
+    "primaryKey": {
+      "ID": "4E7B2C19-8D41-4A6F-9E23-1C8F5A40B901"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:10.473Z",
+      "checksum": "b45445a0b9fac5df145ef81558e5ea4705c8ccab88bf1bf261d904667c675843"
+    }
   }
 ]

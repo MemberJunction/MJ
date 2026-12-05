@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, inject } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, Optional, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, UserInfo, RunView, RunQuery, CompositeKey, LogStatusEx, TransformSimpleObjectToEntityObject, DataSnapshot } from '@memberjunction/core';
 import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
@@ -38,6 +38,12 @@ import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, filter, map, takeUntil } from 'rxjs/operators';
 import { ConversationStreamingService } from '../../services/conversation-streaming.service';
 import { ConversationBridgeService } from '../../services/conversation-bridge.service';
+import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
+import {
+  FilterMessagesBySourceMode,
+  HasProactiveMessages,
+  type ThreadSourceFilterMode,
+} from '../../utils/home-thread-filters';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ConversationsRuntime, type MentionPerson } from '@memberjunction/conversations-runtime';
 import type { SessionEndReason } from '@memberjunction/realtime-runtime';
@@ -3382,11 +3388,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   } | null = null;
   /** Increments each time {@link UserAvatarMap} is filled, so the chip map is built again with the new avatars. */
   private userAvatarMapVersion = 0;
+  /** Active thread-source filter for home threads (`'all' | 'chats' | 'proactive'`). */
+  public SourceFilterMode: ThreadSourceFilterMode = 'all';
+
   /** The loaded rows split for the window view, and the rows shown from that split. */
   private displayCache: {
     Messages: MJConversationDetailEntity[];
     View: ConversationOpenView;
     CollapseThreads: boolean;
+    SourceFilter: ThreadSourceFilterMode;
     ThreadReplyRoots: UUIDMap<string>;
     MainFlow: MJConversationDetailEntity[];
     Split: ForkRows<MJConversationDetailEntity>;
@@ -3543,7 +3553,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     private analyzeArtifactService: AnalyzeArtifactService,
     private uiCommandHandler: UICommandHandlerService,
     private interactiveFormApplyService: InteractiveFormApplyService,
-    private agentClientService: AgentClientService
+    private agentClientService: AgentClientService,
+    @Optional() private homeConversationService?: HomeConversationService
   ) {
   super();}
 
@@ -3578,6 +3589,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.artifactPermissionService.Provider = p;
     this.attachmentService.Provider = p;
     this.analyzeArtifactService.Provider = p;
+
+    if (this.homeConversationService) {
+      if (this.currentUser) {
+        void this.homeConversationService.LoadUserHomeConversations(this.currentUser);
+      }
+      this.homeConversationService.HomeByAgentId$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe(() => {
+        this.cdr.markForCheck();
+      });
+    }
 
     // Live-refresh AIEngineBase, @mention autocomplete, and active conversation's DefaultAgentID
     // when personal agent instances are created/updated (e.g., conversational onboarding morphing
@@ -6432,6 +6454,85 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return this.displayState().Rows;
   }
 
+  /** Returns the agent for which the active conversation is the user's home thread, or null. */
+  public get HomeThreadAgent(): HomeConversationAgentInfo | null {
+    if (!this.conversation?.ID || !this.homeConversationService) {
+      return null;
+    }
+    return this.homeConversationService.GetHomeAgentForConversation(this.conversation.ID);
+  }
+
+  /**
+   * Returns the target agent if the user can promote the current conversation to be their
+   * home conversation with that agent (owned, non-archived, editable, and not already home).
+   */
+  public get CanMakeHomeConversationTarget(): HomeConversationAgentInfo | null {
+    if (
+      !this.conversation?.ID ||
+      !this.homeConversationService ||
+      !this.currentUser ||
+      this.EffectiveReadOnly ||
+      this.conversation.IsArchived
+    ) {
+      return null;
+    }
+    if (this.conversation.UserID && !UUIDsEqual(this.conversation.UserID, this.currentUser.ID)) {
+      return null;
+    }
+    const targetAgentId = this.conversation.DefaultAgentID ?? null;
+    if (!targetAgentId) {
+      return null;
+    }
+    if (this.homeConversationService.IsHomeConversationForAgent(this.conversation.ID, targetAgentId)) {
+      return null;
+    }
+    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    return {
+      AgentID: agent?.ID ?? targetAgentId,
+      AgentName: agent?.Name?.trim() || 'Agent',
+    };
+  }
+
+  /** True when the thread source filter bar (`All` / `Only my chats` / `Only proactive items`) should render. */
+  public get ShowThreadSourceFilterBar(): boolean {
+    if (!this.conversation?.ID) {
+      return false;
+    }
+    return this.HomeThreadAgent != null || HasProactiveMessages(this.messages ?? []);
+  }
+
+  /** Updates the active thread source filter (`'all' | 'chats' | 'proactive'`). */
+  public SetSourceFilterMode(mode: ThreadSourceFilterMode): void {
+    if (this.SourceFilterMode === mode) {
+      return;
+    }
+    this.SourceFilterMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Promotes the active conversation to be the user's home thread for its pinned agent. */
+  public async OnMakeHomeConversation(): Promise<void> {
+    const target = this.CanMakeHomeConversationTarget;
+    if (!target || !this.conversation?.ID || !this.homeConversationService) {
+      return;
+    }
+    const res = await this.homeConversationService.SetHomeConversation(target.AgentID, this.conversation.ID);
+    if (res.Success) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Updated your home conversation with ${target.AgentName}. Future activity will appear here.`,
+        'success',
+        3500
+      );
+      this.cdr.markForCheck();
+    } else {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        res.Message || `Could not update your home conversation with ${target.AgentName}.`,
+        'error',
+        4000
+      );
+    }
+  }
+
   /** The loaded rows split for the window view, and the rows shown; rebuilt only when one of their inputs changes. */
   private displayState(): {
     ThreadReplyRoots: UUIDMap<string>;
@@ -6442,18 +6543,27 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const messages = this.messages ?? [];
     const view = this.WindowView;
     const collapseThreads = Boolean(this.CollapseThreadReplies);
+    const sourceFilter: ThreadSourceFilterMode = this.SourceFilterMode ?? 'all';
     const cache = this.displayCache;
-    if (cache && cache.Messages === messages && cache.View === view && cache.CollapseThreads === collapseThreads) {
+    if (
+      cache &&
+      cache.Messages === messages &&
+      cache.View === view &&
+      cache.CollapseThreads === collapseThreads &&
+      cache.SourceFilter === sourceFilter
+    ) {
       return cache;
     }
     const threadReplyRoots = collapseThreads ? GetThreadReplyRoots(messages) : EMPTY_THREAD_REPLY_ROOTS;
     const mainFlow = collapseThreads ? messages.filter((m) => !threadReplyRoots.Has(m.ID)) : messages;
     const split = SplitForkRows(mainFlow, view);
-    const rows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const baseRows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const rows = sourceFilter === 'all' ? baseRows : FilterMessagesBySourceMode(baseRows, sourceFilter);
     const next = {
       Messages: messages,
       View: view,
       CollapseThreads: collapseThreads,
+      SourceFilter: sourceFilter,
       ThreadReplyRoots: threadReplyRoots,
       MainFlow: mainFlow,
       Split: split,

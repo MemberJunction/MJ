@@ -91,6 +91,7 @@ import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
+import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 
 // Knowledge Hub components
 import {
@@ -212,7 +213,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
-    ChiefOfStaffGovernanceComponent
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent
   ],
   imports: [
     ConversationsModule,
@@ -323,6 +325,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
     SharedDashboardWidgetsModule
   ]
 })
@@ -357,6 +360,7 @@ export class AIDashboardsModule {
         LoadChiefOfStaffApprovals();
         LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
+        LoadChiefOfStaffFollowedSurfaces();
         LoadAIAgentActivityWidget();
     }
 }

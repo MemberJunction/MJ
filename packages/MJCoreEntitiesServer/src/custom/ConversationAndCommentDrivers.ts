@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     BaseEntity,
     CompositeKey,
@@ -38,6 +39,25 @@ const IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS = new Map<string, number>();
  * permissions can resolve the parent conversation without opening arbitrary anchored edits.
  */
 const IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS = new Map<string, number>();
+
+/**
+ * Suggestion IDs currently mid-`OnUndo` target-record `Save()`, used by
+ * `MJConversationEntityServer` and `FieldSuggestionPostSaveHook`.
+ */
+const IN_FLIGHT_UNDO_SUGGESTION_COUNTS = new Map<string, number>();
+
+/**
+ * Async-local scope binding server-trusted auto-apply authorization to the exact
+ * `MJFieldSuggestionEntity` instance whose policy evaluation succeeded (preventing any
+ * nested/re-entrant save of another suggestion from inheriting `'Auto Applied'`).
+ */
+const TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE = new AsyncLocalStorage<MJFieldSuggestionEntity>();
+
+/**
+ * Async-local scope allowing trusted server pipelines (e.g. integrations or LLM pipelines)
+ * to stamp `Source` authoritatively on newly created field suggestions.
+ */
+const TRUSTED_SUGGESTION_SOURCE_STORAGE = new AsyncLocalStorage<MJFieldSuggestionEntity['Source']>();
 
 /**
  * Suggestion IDs currently being marked `'Superseded'` to prevent re-entrant loops.
@@ -103,6 +123,80 @@ export function IsSuggestionSupersedeInFlight(suggestionId: string | null | unde
     return IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS.has(NormalizeUUID(suggestionId));
 }
 
+export function IsSuggestionUndoInFlight(suggestionId: string | null | undefined): boolean {
+    if (!suggestionId) {
+        return false;
+    }
+    return (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(NormalizeUUID(suggestionId)) ?? 0) > 0;
+}
+
+export function BeginSuggestionUndoInFlight(suggestionId: string | null | undefined): void {
+    if (suggestionId) {
+        const key = NormalizeUUID(suggestionId);
+        IN_FLIGHT_UNDO_SUGGESTION_COUNTS.set(key, (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(key) ?? 0) + 1);
+    }
+}
+
+export function EndSuggestionUndoInFlight(suggestionId: string | null | undefined): void {
+    if (suggestionId) {
+        const key = NormalizeUUID(suggestionId);
+        const next = (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(key) ?? 0) - 1;
+        if (next <= 0) {
+            IN_FLIGHT_UNDO_SUGGESTION_COUNTS.delete(key);
+        } else {
+            IN_FLIGHT_UNDO_SUGGESTION_COUNTS.set(key, next);
+        }
+    }
+}
+
+export function IsTrustedSuggestionAutoApplyActive(
+    targetSuggestion?: MJFieldSuggestionEntity | null
+): boolean {
+    const authorized = TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.getStore();
+    if (!authorized) {
+        return false;
+    }
+    if (!targetSuggestion) {
+        return true;
+    }
+    return authorized === targetSuggestion;
+}
+
+export function RunWithTrustedSuggestionAutoApply<T>(
+    suggestion: MJFieldSuggestionEntity,
+    fn: () => Promise<T>
+): Promise<T> {
+    return TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE.run(suggestion, fn);
+}
+
+export function GetTrustedSuggestionSource(): MJFieldSuggestionEntity['Source'] | null {
+    return TRUSTED_SUGGESTION_SOURCE_STORAGE.getStore() ?? null;
+}
+
+export function RunWithTrustedSuggestionSource<T>(
+    source: MJFieldSuggestionEntity['Source'],
+    fn: () => Promise<T>
+): Promise<T> {
+    return TRUSTED_SUGGESTION_SOURCE_STORAGE.run(source, fn);
+}
+
+/**
+ * Serializes a target field's pre-apply value into a deterministic string snapshot stored
+ * in `FieldSuggestion.PreviousValue` so `OnUndo` can restore it cleanly.
+ */
+export function SerializeFieldValueForSuggestionSnapshot(value: unknown): string | null {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value.toISOString();
+    }
+    if (typeof value === 'object') {
+        return JSON.stringify(value);
+    }
+    return String(value);
+}
+
 /**
  * Context passed to {@link CommentTypeDriver.OnAccept} and {@link CommentTypeDriver.OnReject}.
  */
@@ -150,6 +244,10 @@ export abstract class CommentTypeDriver extends EntitySubtypeDriverBase {
     }
 
     public async OnSupersede(_context: CommentDispositionContext): Promise<void> {
+        // Default no-op
+    }
+
+    public async OnUndo(_context: CommentDispositionContext): Promise<void> {
         // Default no-op
     }
 
@@ -278,8 +376,9 @@ function extractFieldSuggestionFromEntity(entity: BaseEntity): MJFieldSuggestion
  * 2. Enforces full entity `Update`, RLS, and FLS write permissions on `OnAccept` and `OnReject`.
  * 3. Applies `SuggestedValue` to the target record via a normal `targetRecord.Save()` as the
  *    accepting user on `OnAccept`, producing a standard `Record Changes` audit entry.
- * 4. Supersedes older pending suggestions when a newer pending suggestion is created for the same
- *    `(LinkedEntityID, LinkedRecordID, AnchorKey)` or when any save modifies the target field.
+ * 4. Allows multiple pending suggestions to coexist on the same field (coalesced by the UI),
+ *    while marking pending suggestions `'Superseded'` via `OnRecordChanged` when the target field
+ *    is edited directly or via accepting another suggestion.
  */
 @RegisterClass(CommentTypeDriver, 'FieldSuggestionCommentDriver')
 export class FieldSuggestionCommentDriver extends CommentTypeDriver {
@@ -451,6 +550,7 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
                 `Field '${targetField.Name}' was not found on loaded instance of '${targetEntityInfo.Name}'.`
             );
         }
+        const previousValueSnapshot = SerializeFieldValueForSuggestionSnapshot(recordField.Value);
         recordField.Value = coercedValue;
 
         BeginSuggestionAcceptInFlight(suggestion.ID);
@@ -467,9 +567,130 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
             EndSuggestionAcceptInFlight(suggestion.ID);
         }
 
+        const appliedAt = new Date();
+        suggestion.PreviousValue = previousValueSnapshot;
+        suggestion.AppliedAt = appliedAt;
+        suggestion.AppliedByUserID = user.ID;
         suggestion.IsResolved = true;
         suggestion.ResolvedByUserID = user.ID;
-        suggestion.ResolvedAt = new Date();
+        suggestion.ResolvedAt = appliedAt;
+    }
+
+    public override async OnUndo(context: CommentDispositionContext): Promise<void> {
+        const suggestion = context.ExtensionEntity as MJFieldSuggestionEntity;
+        const provider = context.Provider;
+        const user = context.ContextUser;
+        if (!user) {
+            throw new Error('Undoing a field suggestion requires an authenticated user context.');
+        }
+
+        const linkedEntityId = suggestion.LinkedEntityID;
+        const linkedRecordId = suggestion.LinkedRecordID;
+        const rawAnchorKey = suggestion.AnchorKey?.trim() ?? '';
+        if (!linkedEntityId || !linkedRecordId || !rawAnchorKey) {
+            throw new Error('Field suggestion is missing LinkedEntityID, LinkedRecordID, or AnchorKey.');
+        }
+
+        const targetEntityInfo = resolveEntityInfoById(provider, linkedEntityId);
+        if (!targetEntityInfo) {
+            throw new Error(`Target entity '${linkedEntityId}' was not found.`);
+        }
+
+        const isSystem = WellKnownUserSource.Instance.IsSystemUser(user);
+        if (!targetEntityInfo.AllowUpdateAPI && !isSystem) {
+            throw new Error(`Updates are disabled on entity '${targetEntityInfo.DisplayNameOrName}'.`);
+        }
+        if (!isSystem && !targetEntityInfo.CheckPermissions(user, EntityPermissionType.Update, false)) {
+            throw new Error(
+                `You do not have Update permission on '${targetEntityInfo.DisplayNameOrName}'.`
+            );
+        }
+
+        const targetField = targetEntityInfo.Fields.find(
+            (f) => f.Name.toLowerCase() === rawAnchorKey.toLowerCase()
+        );
+        if (!targetField) {
+            throw new Error(
+                `Target field '${rawAnchorKey}' does not exist on '${targetEntityInfo.DisplayNameOrName}'.`
+            );
+        }
+        if (targetField.ReadOnly || !targetField.AllowUpdateAPI) {
+            throw new Error(
+                `Field '${targetField.DisplayNameOrName}' on '${targetEntityInfo.DisplayNameOrName}' is read-only and cannot be restored via undo.`
+            );
+        }
+        if (!isSystem && !targetEntityInfo.IsFieldUpdatableByUser(targetField.Name, user)) {
+            throw new Error(
+                `You do not have permission to update field '${targetField.DisplayNameOrName}'.`
+            );
+        }
+
+        if (!isSystem && provider.ProviderType === 'Database') {
+            const readAccess = await UserCanReadLinkedRecord(provider, user, linkedEntityId, linkedRecordId);
+            if (!readAccess.Allowed) {
+                throw new Error(readAccess.Reason ?? 'You do not have access to the target record.');
+            }
+        }
+
+        if (suggestion.PreviousValue === null && !targetField.AllowsNull) {
+            throw new Error(
+                `Cannot undo field suggestion: PreviousValue is null for non-nullable field '${targetField.DisplayNameOrName}'.`
+            );
+        }
+
+        const compositeKey = buildCompositeKeyForLinkedRecord(targetEntityInfo, linkedRecordId);
+        if (!compositeKey) {
+            throw new Error(
+                `Unable to construct primary key from LinkedRecordID '${linkedRecordId}' for '${targetEntityInfo.Name}'.`
+            );
+        }
+
+        const targetRecord = await provider.GetEntityObject<BaseEntity>(targetEntityInfo.Name, user);
+        const loaded = await targetRecord.InnerLoad(compositeKey);
+        if (!loaded) {
+            throw new Error(
+                `Target record '${linkedRecordId}' on '${targetEntityInfo.DisplayNameOrName}' could not be loaded or is not accessible.`
+            );
+        }
+
+        const coercedPrevious = coerceSuggestedValueForField(suggestion.PreviousValue, targetField);
+        const recordField = targetRecord.GetFieldByName(targetField.Name);
+        if (!recordField) {
+            throw new Error(
+                `Field '${targetField.Name}' was not found on loaded instance of '${targetEntityInfo.Name}'.`
+            );
+        }
+
+        // Staleness guard: verify the target field still holds the exact value this suggestion
+        // applied before restoring PreviousValue so later edits or out-of-order accepted
+        // suggestions are never silently overwritten.
+        const currentSerialized = SerializeFieldValueForSuggestionSnapshot(recordField.Value);
+        const expectedApplied = coerceSuggestedValueForField(suggestion.SuggestedValue, targetField);
+        const expectedAppliedSerialized = SerializeFieldValueForSuggestionSnapshot(expectedApplied);
+        if (currentSerialized !== expectedAppliedSerialized) {
+            throw new Error(
+                `Cannot undo field suggestion: field '${targetField.DisplayNameOrName}' has changed since this suggestion was applied.`
+            );
+        }
+
+        recordField.Value = coercedPrevious;
+
+        BeginSuggestionUndoInFlight(suggestion.ID);
+        try {
+            const savedTarget = await targetRecord.Save();
+            if (!savedTarget) {
+                const detail =
+                    targetRecord.LatestResult?.CompleteMessage ||
+                    targetRecord.LatestResult?.Message ||
+                    `Failed to save '${targetEntityInfo.DisplayNameOrName}' record while undoing field suggestion.`;
+                throw new Error(detail);
+            }
+        } finally {
+            EndSuggestionUndoInFlight(suggestion.ID);
+        }
+
+        suggestion.UndoneAt = new Date();
+        suggestion.UndoneByUserID = user.ID;
     }
 
     public override async OnReject(context: CommentDispositionContext): Promise<void> {
@@ -686,7 +907,9 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         const recordIdVariants = BuildLinkedRecordIdCandidates(targetEntityInfo, linkedRecordId);
 
         const entityInList = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const recordInList = recordIdVariants.map((rid) => `'${EscapeSQLString(rid)}'`).join(',');
+        const recordInList = recordIdVariants
+            .map((rid) => `'${EscapeSQLString(rid.toLowerCase())}'`)
+            .join(',');
 
         const rv = RunView.FromMetadataProvider(provider);
         const pendingRes = await rv.RunView<MJFieldSuggestionEntity>(
@@ -694,9 +917,9 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
                 EntityName: 'MJ: Field Suggestions',
                 ExtraFilter:
                     `LinkedEntityID IN (${entityInList})` +
-                    ` AND LinkedRecordID IN (${recordInList})` +
+                    ` AND LOWER(LinkedRecordID) IN (${recordInList})` +
                     ` AND AnchorType='Field'` +
-                    ` AND AnchorKey='${EscapeSQLString(anchorKey)}'` +
+                    ` AND LOWER(AnchorKey)='${EscapeSQLString(anchorKey.toLowerCase())}'` +
                     ` AND Outcome IS NULL` +
                     ` AND ID<>'${EscapeSQLString(newSuggestion.ID)}'`,
                 ResultType: 'entity_object',

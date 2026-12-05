@@ -302,8 +302,14 @@ import type {
   MJGraphEdgeTypeEndpointEntityType,
   MJGraphEdgeTypeEntityType,
   MJGraphEdgeEntityType,
+  MJGraphExtractionEvaluationItemEntityType,
+  MJGraphExtractionEvaluationRunEntityType,
   MJGraphLinkEntityType,
+  MJGraphMetricTriggerEventEntityType,
+  MJGraphMetricTriggerEntityType,
   MJGraphPermissionEntityType,
+  MJGraphScorecardMeasureEntityType,
+  MJGraphScorecardRunEntityType,
   MJGraphTypeEntityType,
   MJGraphEntityType,
   MJIdentityClaimTypeEntityType,
@@ -503,6 +509,7 @@ import type {
   MJUserViewRunDetailEntityType,
   MJUserViewRunEntityType,
   MJUserViewEntityType,
+  MJUserWorkSurfacePreferenceEntityType,
   MJUserEntityType,
   MJVectorDatabaseEntityType,
   MJVectorIndexEntityType,
@@ -513,12 +520,14 @@ import type {
   MJVideoArchetypeEntityType,
   MJViewTypeEntityType,
   MJWebSearchProviderEntityType,
+  MJWorkActivityEntityType,
   MJWorkQueueDeduplicationEntityType,
   MJWorkQueueDeliveryEntityType,
   MJWorkQueueMessageEntityType,
   MJWorkQueueSubscriptionEntityType,
   MJWorkQueueTopicEntityType,
   MJWorkQueueTransportEntityType,
+  MJWorkSurfaceTypeEntityType,
   MJWorkspaceItemEntityType,
   MJWorkspaceEntityType
 } from '../schemas/__mj.js';
@@ -88512,6 +88521,978 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
 
 
 /**
+ * MJ: Graph Extraction Evaluation Items - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphExtractionEvaluationItem
+ * * Base View: vwGraphExtractionEvaluationItems
+ * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Extraction Evaluation Items')
+export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExtractionEvaluationItemEntityType> {
+    /**
+    * Loads the MJ: Graph Extraction Evaluation Items record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Extraction Evaluation Items record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphExtractionEvaluationItemEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Graph Extraction Evaluation Items - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphExtractionEvaluationItemEntity
+    * @throws {Error} - Save is not allowed for MJ: Graph Extraction Evaluation Items, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Graph Extraction Evaluation Items, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Graph Extraction Evaluation Items - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphExtractionEvaluationItemEntity
+    * @throws {Error} - Delete is not allowed for MJ: Graph Extraction Evaluation Items, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Graph Extraction Evaluation Items, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the evaluation item outcome row; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EvaluationRunID
+    * * Display Name: Evaluation Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+    * * Description: Parent GraphExtractionEvaluationRun record; written by the system evaluation runner and cascades on run deletion.
+    */
+    get EvaluationRunID(): string {
+        return this.Get('EvaluationRunID');
+    }
+    set EvaluationRunID(value: string) {
+        this.Set('EvaluationRunID', value);
+    }
+
+    /**
+    * * Field Name: DocumentKey
+    * * Display Name: Document Key
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Path or corpus document key identifying the document containing this evaluated item; written by the system evaluation runner from the corpus manifest.
+    */
+    get DocumentKey(): string {
+        return this.Get('DocumentKey');
+    }
+    set DocumentKey(value: string) {
+        this.Set('DocumentKey', value);
+    }
+
+    /**
+    * * Field Name: Domain
+    * * Display Name: Domain
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Business domain label of the corpus document; written by the system evaluation runner from the corpus manifest.
+    */
+    get Domain(): string | null {
+        return this.Get('Domain');
+    }
+    set Domain(value: string | null) {
+        this.Set('Domain', value);
+    }
+
+    /**
+    * * Field Name: ItemKind
+    * * Display Name: Item Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Gold Concept
+    *   * Gold Edge
+    *   * Predicted Concept
+    *   * Predicted Edge
+    * * Description: Kind of item evaluated (Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge); written by the system evaluation runner.
+    */
+    get ItemKind(): 'Gold Concept' | 'Gold Edge' | 'Predicted Concept' | 'Predicted Edge' {
+        return this.Get('ItemKind');
+    }
+    set ItemKind(value: 'Gold Concept' | 'Gold Edge' | 'Predicted Concept' | 'Predicted Edge') {
+        this.Set('ItemKind', value);
+    }
+
+    /**
+    * * Field Name: ItemName
+    * * Display Name: Item Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Canonical name of the concept or source endpoint of the edge being evaluated; written by the system evaluation runner from the gold manifest or extractor output.
+    */
+    get ItemName(): string {
+        return this.Get('ItemName');
+    }
+    set ItemName(value: string) {
+        this.Set('ItemName', value);
+    }
+
+    /**
+    * * Field Name: ItemType
+    * * Display Name: Item Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: ConceptType name (for Concept items) or EdgeType name (for Edge items); written by the system evaluation runner from the gold manifest or extractor output.
+    */
+    get ItemType(): string {
+        return this.Get('ItemType');
+    }
+    set ItemType(value: string) {
+        this.Set('ItemType', value);
+    }
+
+    /**
+    * * Field Name: TargetItemName
+    * * Display Name: Target Item Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge (NULL for Concept items); written by the system evaluation runner.
+    */
+    get TargetItemName(): string | null {
+        return this.Get('TargetItemName');
+    }
+    set TargetItemName(value: string | null) {
+        this.Set('TargetItemName', value);
+    }
+
+    /**
+    * * Field Name: Outcome
+    * * Display Name: Outcome
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Found
+    *   * Judged Supported
+    *   * Judged Unsupported
+    *   * Missed
+    *   * Name Matched Type Differs
+    * * Description: Evaluation outcome computed by the system scorer or cross-vendor LLM judge: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.
+    */
+    get Outcome(): 'Found' | 'Judged Supported' | 'Judged Unsupported' | 'Missed' | 'Name Matched Type Differs' {
+        return this.Get('Outcome');
+    }
+    set Outcome(value: 'Found' | 'Judged Supported' | 'Judged Unsupported' | 'Missed' | 'Name Matched Type Differs') {
+        this.Set('Outcome', value);
+    }
+
+    /**
+    * * Field Name: MatchedName
+    * * Display Name: Matched Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Predicted surface name that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.
+    */
+    get MatchedName(): string | null {
+        return this.Get('MatchedName');
+    }
+    set MatchedName(value: string | null) {
+        this.Set('MatchedName', value);
+    }
+
+    /**
+    * * Field Name: MatchedType
+    * * Display Name: Matched Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Predicted ConceptType or EdgeType that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.
+    */
+    get MatchedType(): string | null {
+        return this.Get('MatchedType');
+    }
+    set MatchedType(value: string | null) {
+        this.Set('MatchedType', value);
+    }
+
+    /**
+    * * Field Name: HumanVerdict
+    * * Display Name: Human Verdict
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Supported
+    *   * Uncertain
+    *   * Unsupported
+    * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items; written by a human reviewer via the D69 audit settlement workflow (NULL until reviewed).
+    */
+    get HumanVerdict(): 'Supported' | 'Uncertain' | 'Unsupported' | null {
+        return this.Get('HumanVerdict');
+    }
+    set HumanVerdict(value: 'Supported' | 'Uncertain' | 'Unsupported' | null) {
+        this.Set('HumanVerdict', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    * * Description: Optional link to the MJ: AI Prompt Runs record that extracted or judged this item (sole prompt-run reference on items; all executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs under A68). Written by the system evaluation runner (NULL for Replay runs or unlinked gold items; ON DELETE SET NULL).
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional structured JSON diagnostic payload written by the system evaluation runner containing equivalence-resolution notes, judge rationale, and mismatch details.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
+    }
+}
+
+
+/**
+ * MJ: Graph Extraction Evaluation Runs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphExtractionEvaluationRun
+ * * Base View: vwGraphExtractionEvaluationRuns
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Extraction Evaluation Runs')
+export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtractionEvaluationRunEntityType> {
+    /**
+    * Loads the MJ: Graph Extraction Evaluation Runs record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Extraction Evaluation Runs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphExtractionEvaluationRunEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Graph Extraction Evaluation Runs - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphExtractionEvaluationRunEntity
+    * @throws {Error} - Save is not allowed for MJ: Graph Extraction Evaluation Runs, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Graph Extraction Evaluation Runs, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Graph Extraction Evaluation Runs - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphExtractionEvaluationRunEntity
+    * @throws {Error} - Delete is not allowed for MJ: Graph Extraction Evaluation Runs, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Graph Extraction Evaluation Runs, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the extraction evaluation run; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: CorpusName
+    * * Display Name: Corpus Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Name of the gold-set evaluation corpus scored in this run; written by the system evaluation runner from the resolved corpus manifest.
+    */
+    get CorpusName(): string {
+        return this.Get('CorpusName');
+    }
+    set CorpusName(value: string) {
+        this.Set('CorpusName', value);
+    }
+
+    /**
+    * * Field Name: CorpusVersion
+    * * Display Name: Corpus Version
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Version identifier of the gold-set evaluation corpus; written by the system evaluation runner from the resolved corpus manifest.
+    */
+    get CorpusVersion(): string {
+        return this.Get('CorpusVersion');
+    }
+    set CorpusVersion(value: string) {
+        this.Set('CorpusVersion', value);
+    }
+
+    /**
+    * * Field Name: ScorerVersion
+    * * Display Name: Scorer Version
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Version identifier of the gold-set scorer (for example 1.4.1 under D73) used to compute scores; written by the system evaluation runner from the scorer version constant.
+    */
+    get ScorerVersion(): string {
+        return this.Get('ScorerVersion');
+    }
+    set ScorerVersion(value: string) {
+        this.Set('ScorerVersion', value);
+    }
+
+    /**
+    * * Field Name: ExtractorName
+    * * Display Name: Extractor Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Identifier of the extraction pipeline evaluated in this run; written by the system evaluation runner from the pipeline configuration.
+    */
+    get ExtractorName(): string {
+        return this.Get('ExtractorName');
+    }
+    set ExtractorName(value: string) {
+        this.Set('ExtractorName', value);
+    }
+
+    /**
+    * * Field Name: Tier
+    * * Display Name: Tier
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Strong
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Draft
+    *   * Replay
+    *   * Strong
+    * * Description: Extraction evaluation tier (Strong, Draft, or Replay under D57/D59); written by the system evaluation runner from the requested run mode.
+    */
+    get Tier(): 'Draft' | 'Replay' | 'Strong' {
+        return this.Get('Tier');
+    }
+    set Tier(value: 'Draft' | 'Replay' | 'Strong') {
+        this.Set('Tier', value);
+    }
+
+    /**
+    * * Field Name: CountsTowardQuality
+    * * Display Name: Counts Toward Quality
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this run counts toward Canon quality scorecards; written by the system evaluation runner and constrained to 0 (false) whenever Tier is Replay (D59).
+    */
+    get CountsTowardQuality(): boolean {
+        return this.Get('CountsTowardQuality');
+    }
+    set CountsTowardQuality(value: boolean) {
+        this.Set('CountsTowardQuality', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Optional target MJ: Graphs record evaluated by this run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Written by the system evaluation runner from the authorized target graph and cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.
+    */
+    get GraphID(): string | null {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string | null) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: AIConfigurationID
+    * * Display Name: AI Configuration ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+    * * Description: Requested MJ: AI Configurations record (Strong or Draft tier) that this run was asked to use — requested configuration only, not what executed at runtime (executed model and vendor per call live on MJ: AI Prompt Runs). Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved configuration and never passed as a free caller value (A68).
+    */
+    get AIConfigurationID(): string | null {
+        return this.Get('AIConfigurationID');
+    }
+    set AIConfigurationID(value: string | null) {
+        this.Set('AIConfigurationID', value);
+    }
+
+    /**
+    * * Field Name: PromptID
+    * * Display Name: Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    * * Description: Requested MJ: AI Prompts record for concept and edge extraction that this run was asked to use — requested configuration only, not what executed at runtime. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved managed prompt and never passed as a free caller value (A68).
+    */
+    get PromptID(): string | null {
+        return this.Get('PromptID');
+    }
+    set PromptID(value: string | null) {
+        this.Set('PromptID', value);
+    }
+
+    /**
+    * * Field Name: PromptHash
+    * * Display Name: Prompt Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of the loaded extraction prompt template text representing the requested prompt revision — requested configuration only and retained for Replay runs that make no model calls. Computed exclusively by the evaluation runner code from the loaded template text when creating the run row and never passed as a free caller value (A68).
+    */
+    get PromptHash(): string {
+        return this.Get('PromptHash');
+    }
+    set PromptHash(value: string) {
+        this.Set('PromptHash', value);
+    }
+
+    /**
+    * * Field Name: EffortLevel
+    * * Display Name: Effort Level
+    * * SQL Data Type: int
+    * * Description: Optional requested reasoning effort level that this run was asked to pass to the extraction prompt — requested configuration only, not executed runtime state. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved prompt and configuration and never passed as a free caller value (A68).
+    */
+    get EffortLevel(): number | null {
+        return this.Get('EffortLevel');
+    }
+    set EffortLevel(value: number | null) {
+        this.Set('EffortLevel', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional MJ: Scheduled Job Runs record that triggered this evaluation; written by the system scheduled job runner (NULL for manual or CLI runs).
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: AuditRequestID
+    * * Display Name: Audit Request ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+    * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample; written by the system evaluation runner when opening the audit request.
+    */
+    get AuditRequestID(): string | null {
+        return this.Get('AuditRequestID');
+    }
+    set AuditRequestID(value: string | null) {
+        this.Set('AuditRequestID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Timeout
+    * * Description: Execution lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system evaluation runner.
+    */
+    get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the evaluation run started; written by the system evaluation runner (or database UTC default) on row creation.
+    */
+    get StartedAt(): Date {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the evaluation run reached a terminal status (NULL while Running); written by the system evaluation runner on completion, failure, cancellation, or timeout.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: DocumentCount
+    * * Display Name: Document Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of corpus documents evaluated in this run; computed by the system evaluation runner as the count of processed corpus documents.
+    */
+    get DocumentCount(): number {
+        return this.Get('DocumentCount');
+    }
+    set DocumentCount(value: number) {
+        this.Set('DocumentCount', value);
+    }
+
+    /**
+    * * Field Name: ModelCallCount
+    * * Display Name: Model Call Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total number of model calls executed during this run; computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).
+    */
+    get ModelCallCount(): number {
+        return this.Get('ModelCallCount');
+    }
+    set ModelCallCount(value: number) {
+        this.Set('ModelCallCount', value);
+    }
+
+    /**
+    * * Field Name: TotalCostUSD
+    * * Display Name: Total Cost USD
+    * * SQL Data Type: decimal(19, 8)
+    * * Description: Total recorded USD spend across all model calls in this run (DECIMAL(19,8) matching MJ cost precision); computed exclusively by the evaluation runner by summing Cost across the run's MJ: AI Prompt Runs records at completion and on failure (NULL if no calls ran or cost is unavailable) and never set by hand (A68).
+    */
+    get TotalCostUSD(): number | null {
+        return this.Get('TotalCostUSD');
+    }
+    set TotalCostUSD(value: number | null) {
+        this.Set('TotalCostUSD', value);
+    }
+
+    /**
+    * * Field Name: CostUnknown
+    * * Display Name: Cost Unknown
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when one or more model calls lacked finite USD cost reporting (A2); computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).
+    */
+    get CostUnknown(): boolean {
+        return this.Get('CostUnknown');
+    }
+    set CostUnknown(value: boolean) {
+        this.Set('CostUnknown', value);
+    }
+
+    /**
+    * * Field Name: GoldConceptCount
+    * * Display Name: Gold Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total gold-labeled concepts across the evaluated corpus; computed by the system evaluation runner as the count of Gold Concept items scored in this run.
+    */
+    get GoldConceptCount(): number {
+        return this.Get('GoldConceptCount');
+    }
+    set GoldConceptCount(value: number) {
+        this.Set('GoldConceptCount', value);
+    }
+
+    /**
+    * * Field Name: PredictedConceptCount
+    * * Display Name: Predicted Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total concepts predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.
+    */
+    get PredictedConceptCount(): number {
+        return this.Get('PredictedConceptCount');
+    }
+    set PredictedConceptCount(value: number) {
+        this.Set('PredictedConceptCount', value);
+    }
+
+    /**
+    * * Field Name: MatchedConceptCount
+    * * Display Name: Matched Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of gold concepts strictly matched by both canonical name and concept type; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Found.
+    */
+    get MatchedConceptCount(): number {
+        return this.Get('MatchedConceptCount');
+    }
+    set MatchedConceptCount(value: number) {
+        this.Set('MatchedConceptCount', value);
+    }
+
+    /**
+    * * Field Name: ConceptPrecision
+    * * Display Name: Concept Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept precision in [0, 1]; computed by the system evaluation runner as MatchedConceptCount / PredictedConceptCount (0 when PredictedConceptCount = 0).
+    */
+    get ConceptPrecision(): number {
+        return this.Get('ConceptPrecision');
+    }
+    set ConceptPrecision(value: number) {
+        this.Set('ConceptPrecision', value);
+    }
+
+    /**
+    * * Field Name: ConceptRecall
+    * * Display Name: Concept Recall
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric); computed by the system evaluation runner as MatchedConceptCount / GoldConceptCount (0 when GoldConceptCount = 0).
+    */
+    get ConceptRecall(): number {
+        return this.Get('ConceptRecall');
+    }
+    set ConceptRecall(value: number) {
+        this.Set('ConceptRecall', value);
+    }
+
+    /**
+    * * Field Name: ConceptF1
+    * * Display Name: Concept F1
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of ConceptPrecision and ConceptRecall (0 when both are 0).
+    */
+    get ConceptF1(): number {
+        return this.Get('ConceptF1');
+    }
+    set ConceptF1(value: number) {
+        this.Set('ConceptF1', value);
+    }
+
+    /**
+    * * Field Name: GoldEdgeCount
+    * * Display Name: Gold Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total gold-labeled semantic edges across the evaluated corpus; computed by the system evaluation runner as the count of Gold Edge items scored in this run.
+    */
+    get GoldEdgeCount(): number {
+        return this.Get('GoldEdgeCount');
+    }
+    set GoldEdgeCount(value: number) {
+        this.Set('GoldEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: PredictedEdgeCount
+    * * Display Name: Predicted Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total semantic edges predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.
+    */
+    get PredictedEdgeCount(): number {
+        return this.Get('PredictedEdgeCount');
+    }
+    set PredictedEdgeCount(value: number) {
+        this.Set('PredictedEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: MatchedEdgeCount
+    * * Display Name: Matched Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of gold edges strictly matched in source, edge type, and target; computed by the system evaluation runner as the count of Gold Edge rows with Outcome = Found.
+    */
+    get MatchedEdgeCount(): number {
+        return this.Get('MatchedEdgeCount');
+    }
+    set MatchedEdgeCount(value: number) {
+        this.Set('MatchedEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: EdgePrecision
+    * * Display Name: Edge Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge precision in [0, 1]; computed by the system evaluation runner as MatchedEdgeCount / PredictedEdgeCount (0 when PredictedEdgeCount = 0).
+    */
+    get EdgePrecision(): number {
+        return this.Get('EdgePrecision');
+    }
+    set EdgePrecision(value: number) {
+        this.Set('EdgePrecision', value);
+    }
+
+    /**
+    * * Field Name: EdgeRecall
+    * * Display Name: Edge Recall
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric); computed by the system evaluation runner as MatchedEdgeCount / GoldEdgeCount (0 when GoldEdgeCount = 0).
+    */
+    get EdgeRecall(): number {
+        return this.Get('EdgeRecall');
+    }
+    set EdgeRecall(value: number) {
+        this.Set('EdgeRecall', value);
+    }
+
+    /**
+    * * Field Name: EdgeF1
+    * * Display Name: Edge F1
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of EdgePrecision and EdgeRecall (0 when both are 0).
+    */
+    get EdgeF1(): number {
+        return this.Get('EdgeF1');
+    }
+    set EdgeF1(value: number) {
+        this.Set('EdgeF1', value);
+    }
+
+    /**
+    * * Field Name: NameMatchedTypeDiffersCount
+    * * Display Name: Name Matched Type Differs Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Name Matched Type Differs.
+    */
+    get NameMatchedTypeDiffersCount(): number {
+        return this.Get('NameMatchedTypeDiffersCount');
+    }
+    set NameMatchedTypeDiffersCount(value: number) {
+        this.Set('NameMatchedTypeDiffersCount', value);
+    }
+
+    /**
+    * * Field Name: JudgedSampleSize
+    * * Display Name: Judged Sample Size
+    * * SQL Data Type: int
+    * * Description: Number of predicted concepts and edges sampled for cross-vendor judged precision (D49); computed by the system evaluation runner as the count of Predicted Concept and Predicted Edge rows judged in this run (NULL when judged precision did not run).
+    */
+    get JudgedSampleSize(): number | null {
+        return this.Get('JudgedSampleSize');
+    }
+    set JudgedSampleSize(value: number | null) {
+        this.Set('JudgedSampleSize', value);
+    }
+
+    /**
+    * * Field Name: JudgedPrecision
+    * * Display Name: Judged Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Cross-vendor LLM judged precision score in [0, 1] (D49); computed by the system evaluation runner as the fraction of sampled predicted items with Outcome = Judged Supported (NULL when judged precision did not run).
+    */
+    get JudgedPrecision(): number | null {
+        return this.Get('JudgedPrecision');
+    }
+    set JudgedPrecision(value: number | null) {
+        this.Set('JudgedPrecision', value);
+    }
+
+    /**
+    * * Field Name: HumanJudgedPrecision
+    * * Display Name: Human Judged Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Human-verified judged precision score in [0, 1] (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem.HumanVerdict as Supported / (Supported + Unsupported) excluding Uncertain (NULL until human review completes).
+    */
+    get HumanJudgedPrecision(): number | null {
+        return this.Get('HumanJudgedPrecision');
+    }
+    set HumanJudgedPrecision(value: number | null) {
+        this.Set('HumanJudgedPrecision', value);
+    }
+
+    /**
+    * * Field Name: HumanJudgeAgreement
+    * * Display Name: Human Judge Agreement
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Fraction in [0, 1] of sampled predicted items with decisive HumanVerdict (Supported or Unsupported) agreeing with the cross-vendor LLM judge Outcome (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem rows (NULL until human review completes).
+    */
+    get HumanJudgeAgreement(): number | null {
+        return this.Get('HumanJudgeAgreement');
+    }
+    set HumanJudgeAgreement(value: number | null) {
+        this.Set('HumanJudgeAgreement', value);
+    }
+
+    /**
+    * * Field Name: JudgedHumanVerified
+    * * Display Name: Judged Human Verified
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True once a human reviewer has answered the D69 audit request for the judged precision sample; initialized to 0 (false) by the evaluation runner and set to 1 (true) by the system audit settlement handler upon human verdict submission.
+    */
+    get JudgedHumanVerified(): boolean {
+        return this.Get('JudgedHumanVerified');
+    }
+    set JudgedHumanVerified(value: boolean) {
+        this.Set('JudgedHumanVerified', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON run details written by the system evaluation runner; MUST record the ID of every MJ: AI Prompt Runs record made during the run (including calls that yielded zero items so no model call is lost under A68), along with per-domain breakdowns, macro metrics, scorer options, and run provenance.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Error diagnostic message written by the system evaluation runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: AIConfiguration
+    * * Display Name: AI Configuration
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AIConfiguration(): string | null {
+        return this.Get('AIConfiguration');
+    }
+
+    /**
+    * * Field Name: Prompt
+    * * Display Name: Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Prompt(): string | null {
+        return this.Get('Prompt');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
+    }
+}
+
+
+/**
  * MJ: Graph Links - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: GraphLink
@@ -88696,6 +89677,743 @@ export class MJGraphLinkEntity extends BaseEntity<MJGraphLinkEntityType> {
 
 
 /**
+ * MJ: Graph Metric Trigger Events - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphMetricTriggerEvent
+ * * Base View: vwGraphMetricTriggerEvents
+ * * @description Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Rows are created exclusively by the system trigger sweep runner; events stay closed to API update and acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Metric Trigger Events')
+export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTriggerEventEntityType> {
+    /**
+    * Loads the MJ: Graph Metric Trigger Events record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Metric Trigger Events record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphMetricTriggerEventEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Graph Metric Trigger Events - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphMetricTriggerEventEntity
+    * @throws {Error} - Save is not allowed for MJ: Graph Metric Trigger Events, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Graph Metric Trigger Events, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Graph Metric Trigger Events - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphMetricTriggerEventEntity
+    * @throws {Error} - Delete is not allowed for MJ: Graph Metric Trigger Events, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Graph Metric Trigger Events, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the metric trigger event; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MetricTriggerID
+    * * Display Name: Metric Trigger ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Metric Triggers (vwGraphMetricTriggers.ID)
+    * * Description: Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); written by the system trigger sweep runner and cascades on trigger deletion.
+    */
+    get MetricTriggerID(): string {
+        return this.Get('MetricTriggerID');
+    }
+    set MetricTriggerID(value: string) {
+        this.Set('MetricTriggerID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56); derived exclusively by the Slice 8.2 server Save guard from MetricTriggerID and never accepted from the client (A61).
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: QueryID
+    * * Display Name: Query ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+    * * Description: Approved measuring MJ: Queries record executed for this evaluation (ON DELETE SET NULL); written by the system trigger sweep runner (NULL if no measuring query could be resolved).
+    */
+    get QueryID(): string | null {
+        return this.Get('QueryID');
+    }
+    set QueryID(value: string | null) {
+        this.Set('QueryID', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional MJ: Scheduled Job Runs record during which this event was raised; written by the system trigger sweep runner (NULL for manual invocations).
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: EventType
+    * * Display Name: Event Type
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Breached
+    *   * Error
+    *   * Recovered
+    * * Description: Kind of trigger transition recorded (Breached, Recovered, or Error); computed and written by the system trigger sweep runner by comparing MeasuredValue against the trigger bounds and prior open breach state.
+    */
+    get EventType(): 'Breached' | 'Error' | 'Recovered' {
+        return this.Get('EventType');
+    }
+    set EventType(value: 'Breached' | 'Error' | 'Recovered') {
+        this.Set('EventType', value);
+    }
+
+    /**
+    * * Field Name: MeasuredValue
+    * * Display Name: Measured Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Numeric value (DECIMAL(28,6)) extracted from ValueFieldName in the measuring query result when this event occurred (NULL on Error); written by the system trigger sweep runner.
+    */
+    get MeasuredValue(): number | null {
+        return this.Get('MeasuredValue');
+    }
+    set MeasuredValue(value: number | null) {
+        this.Set('MeasuredValue', value);
+    }
+
+    /**
+    * * Field Name: ThresholdValue
+    * * Display Name: Threshold Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.ThresholdValue (DECIMAL(28,6)) at evaluation time; copied by the system trigger sweep runner from the parent trigger so later edits preserve historical auditability.
+    */
+    get ThresholdValue(): number {
+        return this.Get('ThresholdValue');
+    }
+    set ThresholdValue(value: number) {
+        this.Set('ThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: UpperThresholdValue
+    * * Display Name: Upper Threshold Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.UpperThresholdValue (DECIMAL(28,6)) at evaluation time for range operators (NULL otherwise); copied by the system trigger sweep runner from the parent trigger.
+    */
+    get UpperThresholdValue(): number | null {
+        return this.Get('UpperThresholdValue');
+    }
+    set UpperThresholdValue(value: number | null) {
+        this.Set('UpperThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: ComparisonOperator
+    * * Display Name: Comparison Operator
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.ComparisonOperator evaluated when this event fired; copied by the system trigger sweep runner from the parent trigger.
+    */
+    get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
+        return this.Get('ComparisonOperator');
+    }
+    set ComparisonOperator(value: 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range') {
+        this.Set('ComparisonOperator', value);
+    }
+
+    /**
+    * * Field Name: Severity
+    * * Display Name: Severity
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+    * * Description: Point-in-time snapshot of GraphMetricTrigger.Severity (Info, Warning, or Critical) when this event fired; copied by the system trigger sweep runner from the parent trigger.
+    */
+    get Severity(): 'Critical' | 'Info' | 'Warning' {
+        return this.Get('Severity');
+    }
+    set Severity(value: 'Critical' | 'Info' | 'Warning') {
+        this.Set('Severity', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Open
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Acknowledged
+    *   * Open
+    *   * Resolved
+    * * Description: Triage lifecycle status of this event (Open, Acknowledged, or Resolved); initialized by the system trigger sweep runner (non-Breached events must be Resolved under S13) and transitioned to Acknowledged or Resolved via the Slice 8.2 Remote Operation on behalf of a human reviewer or automatically on Recovery (A60).
+    */
+    get Status(): 'Acknowledged' | 'Open' | 'Resolved' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Acknowledged' | 'Open' | 'Resolved') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AcknowledgedByUserID
+    * * Display Name: Acknowledged By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Optional MJ: Users record identifying the person who acknowledged or resolved this event; stamped server-side by the Slice 8.2 Remote Operation from the authenticated caller (NULL until human acknowledgement under A60).
+    */
+    get AcknowledgedByUserID(): string | null {
+        return this.Get('AcknowledgedByUserID');
+    }
+    set AcknowledgedByUserID(value: string | null) {
+        this.Set('AcknowledgedByUserID', value);
+    }
+
+    /**
+    * * Field Name: AcknowledgedAt
+    * * Display Name: Acknowledged At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Optional UTC timestamp when this event was acknowledged; stamped server-side by the Slice 8.2 Remote Operation at acknowledgement time (NULL until acknowledged under A60).
+    */
+    get AcknowledgedAt(): Date | null {
+        return this.Get('AcknowledgedAt');
+    }
+    set AcknowledgedAt(value: Date | null) {
+        this.Set('AcknowledgedAt', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON diagnostic payload written by the system trigger sweep runner containing query execution metadata, invoked action result, notification dispatch status, or evaluation error message.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: TriggeredAt
+    * * Display Name: Triggered At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the threshold crossing or error event was raised; written by the system trigger sweep runner (or database UTC default) at event creation.
+    */
+    get TriggeredAt(): Date {
+        return this.Get('TriggeredAt');
+    }
+    set TriggeredAt(value: Date) {
+        this.Set('TriggeredAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MetricTrigger
+    * * Display Name: Metric Trigger
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MetricTrigger(): string | null {
+        return this.Get('MetricTrigger');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: Query
+    * * Display Name: Query
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Query(): string | null {
+        return this.Get('Query');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
+    }
+
+    /**
+    * * Field Name: AcknowledgedByUser
+    * * Display Name: Acknowledged By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AcknowledgedByUser(): string | null {
+        return this.Get('AcknowledgedByUser');
+    }
+}
+
+
+/**
+ * MJ: Graph Metric Triggers - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphMetricTrigger
+ * * Base View: vwGraphMetricTriggers
+ * * @description Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): configured by graph stewards or administrators; the scheduled sweep executes the measuring query under RunAsUserID and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Metric Triggers')
+export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerEntityType> {
+    /**
+    * Loads the MJ: Graph Metric Triggers record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Metric Triggers record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphMetricTriggerEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the metric trigger definition; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Derived exclusively by the Slice 8.2 server Save guard from GraphConceptID (never accepted from the client, refusing cross-graph concept references under A61).
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: GraphConceptID
+    * * Display Name: Graph Concept ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Metric MJ: Graph Concepts record monitored by this trigger; selected by the person configuring the trigger and validated by the server Save guard. Deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.
+    */
+    get GraphConceptID(): string {
+        return this.Get('GraphConceptID');
+    }
+    set GraphConceptID(value: string) {
+        this.Set('GraphConceptID', value);
+    }
+
+    /**
+    * * Field Name: QueryID
+    * * Display Name: Query ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+    * * Description: Optional explicit measuring MJ: Queries record selected by the person configuring the trigger; when NULL (including after a linked Query is deleted), the scheduled sweep resolves the concept's approved Measures edge query (or records an Error event if none exists).
+    */
+    get QueryID(): string | null {
+        return this.Get('QueryID');
+    }
+    set QueryID(value: string | null) {
+        this.Set('QueryID', value);
+    }
+
+    /**
+    * * Field Name: RunAsUserID
+    * * Display Name: Run As User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Required MJ: Users principal whose permissions govern executing the measuring query during scheduled sweeps (S10); configured by the steward or administrator creating the trigger and validated by server authorization.
+    */
+    get RunAsUserID(): string {
+        return this.Get('RunAsUserID');
+    }
+    set RunAsUserID(value: string) {
+        this.Set('RunAsUserID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Unique display name of this trigger within the monitored metric concept; authored by the person configuring the trigger.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional human-readable description of the business condition this trigger watches; authored by the person configuring the trigger.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: ValueFieldName
+    * * Display Name: Value Field Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Name of the numeric result column returned by the measuring query to compare against the threshold; configured by the person creating the trigger.
+    */
+    get ValueFieldName(): string {
+        return this.Get('ValueFieldName');
+    }
+    set ValueFieldName(value: string) {
+        this.Set('ValueFieldName', value);
+    }
+
+    /**
+    * * Field Name: ComparisonOperator
+    * * Display Name: Comparison Operator
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+    * * Description: Comparison operator applied between the measured value and threshold bounds (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, Equal, Not Equal, Outside Range, or Inside Range); configured by the person creating the trigger.
+    */
+    get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
+        return this.Get('ComparisonOperator');
+    }
+    set ComparisonOperator(value: 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range') {
+        this.Set('ComparisonOperator', value);
+    }
+
+    /**
+    * * Field Name: ThresholdValue
+    * * Display Name: Threshold Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)); configured by the person creating the trigger.
+    */
+    get ThresholdValue(): number {
+        return this.Get('ThresholdValue');
+    }
+    set ThresholdValue(value: number) {
+        this.Set('ThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: UpperThresholdValue
+    * * Display Name: Upper Threshold Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators and NULL otherwise; configured by the person creating the trigger.
+    */
+    get UpperThresholdValue(): number | null {
+        return this.Get('UpperThresholdValue');
+    }
+    set UpperThresholdValue(value: number | null) {
+        this.Set('UpperThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: Severity
+    * * Display Name: Severity
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Warning
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+    * * Description: Severity level stamped on raised events (Info, Warning, or Critical; default Warning); configured by the person creating the trigger.
+    */
+    get Severity(): 'Critical' | 'Info' | 'Warning' {
+        return this.Get('Severity');
+    }
+    set Severity(value: 'Critical' | 'Info' | 'Warning') {
+        this.Set('Severity', value);
+    }
+
+    /**
+    * * Field Name: CooldownMinutes
+    * * Display Name: Cooldown Minutes
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Minimum minutes (>= 0, default 60; 0 disables throttling) between consecutive breach notifications for this trigger; configured by the person creating the trigger.
+    */
+    get CooldownMinutes(): number {
+        return this.Get('CooldownMinutes');
+    }
+    set CooldownMinutes(value: number) {
+        this.Set('CooldownMinutes', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this trigger is evaluated on scheduled sweeps (default 1 / true); toggled by the steward or administrator managing the trigger.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: ActionID
+    * * Display Name: Action ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Actions (vwActions.ID)
+    * * Description: Optional MJ: Actions record invoked by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
+    */
+    get ActionID(): string | null {
+        return this.Get('ActionID');
+    }
+    set ActionID(value: string | null) {
+        this.Set('ActionID', value);
+    }
+
+    /**
+    * * Field Name: NotifyUserID
+    * * Display Name: Notify User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Optional MJ: Users recipient notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
+    */
+    get NotifyUserID(): string | null {
+        return this.Get('NotifyUserID');
+    }
+    set NotifyUserID(value: string | null) {
+        this.Set('NotifyUserID', value);
+    }
+
+    /**
+    * * Field Name: NotifyRoleID
+    * * Display Name: Notify Role ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+    * * Description: Optional MJ: Roles recipient group notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.
+    */
+    get NotifyRoleID(): string | null {
+        return this.Get('NotifyRoleID');
+    }
+    set NotifyRoleID(value: string | null) {
+        this.Set('NotifyRoleID', value);
+    }
+
+    /**
+    * * Field Name: QueryParameters
+    * * Display Name: Query Parameters
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object of named parameters passed to the measuring query during evaluation; configured by the person creating the trigger.
+    */
+    get QueryParameters(): string | null {
+        return this.Get('QueryParameters');
+    }
+    set QueryParameters(value: string | null) {
+        this.Set('QueryParameters', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: GraphConcept
+    * * Display Name: Graph Concept
+    * * SQL Data Type: nvarchar(255)
+    */
+    get GraphConcept(): string | null {
+        return this.Get('GraphConcept');
+    }
+
+    /**
+    * * Field Name: Query
+    * * Display Name: Query
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Query(): string | null {
+        return this.Get('Query');
+    }
+
+    /**
+    * * Field Name: RunAsUser
+    * * Display Name: Run As User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RunAsUser(): string | null {
+        return this.Get('RunAsUser');
+    }
+
+    /**
+    * * Field Name: Action
+    * * Display Name: Action
+    * * SQL Data Type: nvarchar(425)
+    */
+    get Action(): string | null {
+        return this.Get('Action');
+    }
+
+    /**
+    * * Field Name: NotifyUser
+    * * Display Name: Notify User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get NotifyUser(): string | null {
+        return this.Get('NotifyUser');
+    }
+
+    /**
+    * * Field Name: NotifyRole
+    * * Display Name: Notify Role
+    * * SQL Data Type: nvarchar(50)
+    */
+    get NotifyRole(): string | null {
+        return this.Get('NotifyRole');
+    }
+}
+
+
+/**
  * MJ: Graph Permissions - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: GraphPermission
@@ -88875,6 +90593,616 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+}
+
+
+/**
+ * MJ: Graph Scorecard Measures - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphScorecardMeasure
+ * * Base View: vwGraphScorecardMeasures
+ * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Scorecard Measures')
+export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMeasureEntityType> {
+    /**
+    * Loads the MJ: Graph Scorecard Measures record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Scorecard Measures record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphScorecardMeasureEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Graph Scorecard Measures - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphScorecardMeasureEntity
+    * @throws {Error} - Save is not allowed for MJ: Graph Scorecard Measures, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Graph Scorecard Measures, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Graph Scorecard Measures - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphScorecardMeasureEntity
+    * @throws {Error} - Delete is not allowed for MJ: Graph Scorecard Measures, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Graph Scorecard Measures, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the scorecard measure row; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ScorecardRunID
+    * * Display Name: Scorecard Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Scorecard Runs (vwGraphScorecardRuns.ID)
+    * * Description: Parent GraphScorecardRun record; written by the system scorecard runner and cascades on run deletion.
+    */
+    get ScorecardRunID(): string {
+        return this.Get('ScorecardRunID');
+    }
+    set ScorecardRunID(value: string) {
+        this.Set('ScorecardRunID', value);
+    }
+
+    /**
+    * * Field Name: MeasureName
+    * * Display Name: Measure Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Canonical name of the D50, D51, or D47 measure recorded in this row; written by the system scorecard runner from the measure definition catalog.
+    */
+    get MeasureName(): string {
+        return this.Get('MeasureName');
+    }
+    set MeasureName(value: string) {
+        this.Set('MeasureName', value);
+    }
+
+    /**
+    * * Field Name: MeasureGroup
+    * * Display Name: Measure Group
+    * * SQL Data Type: nvarchar(100)
+    * * Default Value: Overall
+    * * Description: Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall); written by the system scorecard runner.
+    */
+    get MeasureGroup(): string {
+        return this.Get('MeasureGroup');
+    }
+    set MeasureGroup(value: string) {
+        this.Set('MeasureGroup', value);
+    }
+
+    /**
+    * * Field Name: Unit
+    * * Display Name: Unit
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD); written by the system scorecard runner from the measure specification.
+    */
+    get Unit(): string | null {
+        return this.Get('Unit');
+    }
+    set Unit(value: string | null) {
+        this.Set('Unit', value);
+    }
+
+    /**
+    * * Field Name: MeasuredValue
+    * * Display Name: Measured Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Observed numeric value for this measure (DECIMAL(28,6); NULL if not measurable on this run); computed by the system scorecard runner from the underlying evaluation runs, proposal audit records, retrieval logs, or latency telemetry for MeasureName.
+    */
+    get MeasuredValue(): number | null {
+        return this.Get('MeasuredValue');
+    }
+    set MeasuredValue(value: number | null) {
+        this.Set('MeasuredValue', value);
+    }
+
+    /**
+    * * Field Name: TargetValue
+    * * Display Name: Target Value
+    * * SQL Data Type: decimal(28, 6)
+    * * Description: Optional target threshold value defined for this measure under D50 (DECIMAL(28,6)); written by the system scorecard runner from the measure specification.
+    */
+    get TargetValue(): number | null {
+        return this.Get('TargetValue');
+    }
+    set TargetValue(value: number | null) {
+        this.Set('TargetValue', value);
+    }
+
+    /**
+    * * Field Name: TargetOperator
+    * * Display Name: Target Operator
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Less Than
+    *   * Less Than Or Equal
+    * * Description: Comparison operator (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, or Equal) used to evaluate MeasuredValue against TargetValue; written by the system scorecard runner from the measure specification.
+    */
+    get TargetOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Less Than' | 'Less Than Or Equal' | null {
+        return this.Get('TargetOperator');
+    }
+    set TargetOperator(value: 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Less Than' | 'Less Than Or Equal' | null) {
+        this.Set('TargetOperator', value);
+    }
+
+    /**
+    * * Field Name: TargetMet
+    * * Display Name: Target Met
+    * * SQL Data Type: bit
+    * * Description: Whether MeasuredValue satisfied TargetValue under TargetOperator (NULL when no target or measurement exists); computed by the system scorecard runner by comparing MeasuredValue against TargetValue using TargetOperator.
+    */
+    get TargetMet(): boolean | null {
+        return this.Get('TargetMet');
+    }
+    set TargetMet(value: boolean | null) {
+        this.Set('TargetMet', value);
+    }
+
+    /**
+    * * Field Name: HoldsMerge
+    * * Display Name: Holds Merge
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when failing this measure blocks the D50 merge gate; written by the system scorecard runner from the D50 gate configuration.
+    */
+    get HoldsMerge(): boolean {
+        return this.Get('HoldsMerge');
+    }
+    set HoldsMerge(value: boolean) {
+        this.Set('HoldsMerge', value);
+    }
+
+    /**
+    * * Field Name: SampleSize
+    * * Display Name: Sample Size
+    * * SQL Data Type: int
+    * * Description: Optional sample count underlying MeasuredValue (for example number of questions, items, or decisions evaluated); computed by the system scorecard runner as the denominator size of the aggregation.
+    */
+    get SampleSize(): number | null {
+        return this.Get('SampleSize');
+    }
+    set SampleSize(value: number | null) {
+        this.Set('SampleSize', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional structured JSON breakdown or diagnostic notes written by the system scorecard runner explaining the inputs and sub-counts behind MeasuredValue.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Graph Scorecard Runs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphScorecardRun
+ * * Base View: vwGraphScorecardRuns
+ * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Scorecard Runs')
+export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEntityType> {
+    /**
+    * Loads the MJ: Graph Scorecard Runs record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Scorecard Runs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphScorecardRunEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Graph Scorecard Runs - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphScorecardRunEntity
+    * @throws {Error} - Save is not allowed for MJ: Graph Scorecard Runs, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Graph Scorecard Runs, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Graph Scorecard Runs - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJGraphScorecardRunEntity
+    * @throws {Error} - Delete is not allowed for MJ: Graph Scorecard Runs, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Graph Scorecard Runs, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the Canon health scorecard run; generated automatically by the database default.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Required target MJ: Graphs record evaluated by this scorecard run (A56); written by the system scorecard runner for the authorized target graph and cascades on graph deletion.
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional MJ: Scheduled Job Runs record that executed this scorecard; written by the system scheduled job runner (NULL for on-demand runs).
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: ExtractionEvaluationRunID
+    * * Display Name: Extraction Evaluation Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+    * * Description: Optional latest GraphExtractionEvaluationRun linked into this scorecard report for run-over-run extraction quality comparison (no-action FK under A59 so Graph deletion keeps a single cascade path); written by the system scorecard runner.
+    */
+    get ExtractionEvaluationRunID(): string | null {
+        return this.Get('ExtractionEvaluationRunID');
+    }
+    set ExtractionEvaluationRunID(value: string | null) {
+        this.Set('ExtractionEvaluationRunID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Timeout
+    * * Description: Run lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system scorecard runner.
+    */
+    get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Completed' | 'Failed' | 'Running' | 'Timeout') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: OverallHealth
+    * * Display Name: Overall Health
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Green
+    *   * Red
+    *   * Yellow
+    * * Description: Overall triage verdict for this scorecard (Green, Yellow, or Red; NULL until completed); computed by the system scorecard runner from the run's operational counts and child GraphScorecardMeasure target results.
+    */
+    get OverallHealth(): 'Green' | 'Red' | 'Yellow' | null {
+        return this.Get('OverallHealth');
+    }
+    set OverallHealth(value: 'Green' | 'Red' | 'Yellow' | null) {
+        this.Set('OverallHealth', value);
+    }
+
+    /**
+    * * Field Name: WindowDays
+    * * Display Name: Window Days
+    * * SQL Data Type: int
+    * * Default Value: 30
+    * * Description: Trailing window length in days (>= 1, default 30) evaluated for usage, rejections, and gap alerts; written by the system scorecard runner from the requested run window or Knowledge Hub setting.
+    */
+    get WindowDays(): number {
+        return this.Get('WindowDays');
+    }
+    set WindowDays(value: number) {
+        this.Set('WindowDays', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when scorecard generation started; written by the system scorecard runner (or database UTC default) on row creation.
+    */
+    get StartedAt(): Date {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when scorecard generation reached a terminal status (NULL while Running); written by the system scorecard runner.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: StaleApprovalCount
+    * * Display Name: Stale Approval Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of Canon concepts and edges in GraphID whose approval fingerprint is currently Stale; computed by the system scorecard runner by querying MJ: Graph Concepts and MJ: Graph Edges.
+    */
+    get StaleApprovalCount(): number {
+        return this.Get('StaleApprovalCount');
+    }
+    set StaleApprovalCount(value: number) {
+        this.Set('StaleApprovalCount', value);
+    }
+
+    /**
+    * * Field Name: UnusedMemberCount
+    * * Display Name: Unused Member Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of Approved Canon concepts and edges in GraphID with zero recorded retrieval or citation usage during the trailing WindowDays; computed by the system scorecard runner from graph member and usage telemetry tables.
+    */
+    get UnusedMemberCount(): number {
+        return this.Get('UnusedMemberCount');
+    }
+    set UnusedMemberCount(value: number) {
+        this.Set('UnusedMemberCount', value);
+    }
+
+    /**
+    * * Field Name: RejectedProposalCount
+    * * Display Name: Rejected Proposal Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of Canon proposals scoped to GraphID rejected for contract or review failure during the trailing WindowDays; computed by the system scorecard runner from MJ: AI Agent Learning Cycle Proposals.
+    */
+    get RejectedProposalCount(): number {
+        return this.Get('RejectedProposalCount');
+    }
+    set RejectedProposalCount(value: number) {
+        this.Set('RejectedProposalCount', value);
+    }
+
+    /**
+    * * Field Name: OpenContradictionCount
+    * * Display Name: Open Contradiction Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of open Proposed Contradicts edges in GraphID awaiting human steward resolution; computed by the system scorecard runner from MJ: Graph Edges.
+    */
+    get OpenContradictionCount(): number {
+        return this.Get('OpenContradictionCount');
+    }
+    set OpenContradictionCount(value: number) {
+        this.Set('OpenContradictionCount', value);
+    }
+
+    /**
+    * * Field Name: GapAlertCount
+    * * Display Name: Gap Alert Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded for GraphID during the trailing WindowDays; computed by the system scorecard runner from Canon gap alert telemetry.
+    */
+    get GapAlertCount(): number {
+        return this.Get('GapAlertCount');
+    }
+    set GapAlertCount(value: number) {
+        this.Set('GapAlertCount', value);
+    }
+
+    /**
+    * * Field Name: NearDuplicateGroupCount
+    * * Display Name: Near Duplicate Group Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of candidate near-duplicate concept clusters surfaced for GraphID by MJ clustering (D67); computed by the system scorecard runner from the clustering analysis.
+    */
+    get NearDuplicateGroupCount(): number {
+        return this.Get('NearDuplicateGroupCount');
+    }
+    set NearDuplicateGroupCount(value: number) {
+        this.Set('NearDuplicateGroupCount', value);
+    }
+
+    /**
+    * * Field Name: PolicyReversalCount
+    * * Display Name: Policy Reversal Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of policy-approved proposals in GraphID later reversed by human review during the trailing WindowDays (D50 target: 0); computed by the system scorecard runner from proposal settlement and blind-review reversal records.
+    */
+    get PolicyReversalCount(): number {
+        return this.Get('PolicyReversalCount');
+    }
+    set PolicyReversalCount(value: number) {
+        this.Set('PolicyReversalCount', value);
+    }
+
+    /**
+    * * Field Name: ReportJSON
+    * * Display Name: Report JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Narrative JSON findings written by the system scorecard runner (triage notes, near-duplicate cluster details, and per-proposer summaries); typed D50/D51/D47 numeric measures are stored in child GraphScorecardMeasure rows.
+    */
+    get ReportJSON(): string | null {
+        return this.Get('ReportJSON');
+    }
+    set ReportJSON(value: string | null) {
+        this.Set('ReportJSON', value);
+    }
+
+    /**
+    * * Field Name: SummaryMarkdown
+    * * Display Name: Summary Markdown
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Human-readable markdown executive summary of the scorecard report; generated by the system scorecard runner from the computed operational counts and GraphScorecardMeasure rows.
+    */
+    get SummaryMarkdown(): string | null {
+        return this.Get('SummaryMarkdown');
+    }
+    set SummaryMarkdown(value: string | null) {
+        this.Set('SummaryMarkdown', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Error diagnostic message written by the system scorecard runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
     }
 }
 
@@ -103769,6 +106097,19 @@ export class MJMeetingProviderEntity extends BaseEntity<MJMeetingProviderEntityT
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MeetingDriverClass
+    * * Display Name: Meeting Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory key registered under BaseMeetingProvider for creating, updating, and deleting platform meetings without a calendar event (for example ZoomMeetingProvider).
+    */
+    get MeetingDriverClass(): string | null {
+        return this.Get('MeetingDriverClass');
+    }
+    set MeetingDriverClass(value: string | null) {
+        this.Set('MeetingDriverClass', value);
     }
 
     /**
@@ -140114,6 +142455,279 @@ export class MJUserViewEntity extends BaseEntity<MJUserViewEntityType> {
 
 
 /**
+ * MJ: User Work Surface Preferences - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserWorkSurfacePreference
+ * * Base View: vwUserWorkSurfacePreferences
+ * * @description Per-user opt-in preferences, channel selection, exclusions, sync cursor, subscription pointer, and daily cost cap for each work surface. Protected by owner-only Native DB RLS; administrators cannot enable following for another user.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Work Surface Preferences')
+export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurfacePreferenceEntityType> {
+    /**
+    * Loads the MJ: User Work Surface Preferences record from the database
+    * @param ID: string - primary key value to load the MJ: User Work Surface Preferences record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserWorkSurfacePreferenceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Owning MemberJunction user (immutable after creation).
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: WorkSurfaceTypeID
+    * * Display Name: Work Surface Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+    * * Description: Work surface type configured by this preference row (immutable after creation).
+    */
+    get WorkSurfaceTypeID(): string {
+        return this.Get('WorkSurfaceTypeID');
+    }
+    set WorkSurfaceTypeID(value: string) {
+        this.Set('WorkSurfaceTypeID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Optional UserConnectedAccount owned by UserID backing this surface.
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the user has opted in to background following on this surface (always starts 0 / off). Turning off deletes subscriptions and recorded activity rows.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: IncludeDirectMessages
+    * * Display Name: Include Direct Messages
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Separate opt-in toggle for direct messages on chat surfaces (always starts 0 / off).
+    */
+    get IncludeDirectMessages(): boolean {
+        return this.Get('IncludeDirectMessages');
+    }
+    set IncludeDirectMessages(value: boolean) {
+        this.Set('IncludeDirectMessages', value);
+    }
+
+    /**
+    * * Field Name: SelectedChannelsJSON
+    * * Display Name: Selected Channels JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of user-selected channels ({id, name}) for chat surfaces.
+    */
+    get SelectedChannelsJSON(): string | null {
+        return this.Get('SelectedChannelsJSON');
+    }
+    set SelectedChannelsJSON(value: string | null) {
+        this.Set('SelectedChannelsJSON', value);
+    }
+
+    /**
+    * * Field Name: ExclusionsJSON
+    * * Display Name: Exclusions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON exclusion rules (senders, domains, channels, folders, labels, sensitivityLabels, excludePrivateEvents) honored strictly before any WorkActivity row is written.
+    */
+    get ExclusionsJSON(): string | null {
+        return this.Get('ExclusionsJSON');
+    }
+    set ExclusionsJSON(value: string | null) {
+        this.Set('ExclusionsJSON', value);
+    }
+
+    /**
+    * * Field Name: DailyCostCapUSD
+    * * Display Name: Daily Cost Cap USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 1.0000
+    * * Description: Per-user daily USD spend ceiling for background summarization and attention passes on this surface.
+    */
+    get DailyCostCapUSD(): number {
+        return this.Get('DailyCostCapUSD');
+    }
+    set DailyCostCapUSD(value: number) {
+        this.Set('DailyCostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: DailySpendUSD
+    * * Display Name: Daily Spend USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 0.0000
+    * * Description: Server-managed USD spend accumulated on DailySpendDate.
+    */
+    get DailySpendUSD(): number {
+        return this.Get('DailySpendUSD');
+    }
+    set DailySpendUSD(value: number) {
+        this.Set('DailySpendUSD', value);
+    }
+
+    /**
+    * * Field Name: DailySpendDate
+    * * Display Name: Daily Spend Date
+    * * SQL Data Type: date
+    * * Description: Server-managed UTC calendar date corresponding to DailySpendUSD.
+    */
+    get DailySpendDate(): Date | null {
+        return this.Get('DailySpendDate');
+    }
+    set DailySpendDate(value: Date | null) {
+        this.Set('DailySpendDate', value);
+    }
+
+    /**
+    * * Field Name: SyncCursor
+    * * Display Name: Sync Cursor
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Server-managed delta token, history ID, or timestamp cursor for incremental change sync.
+    */
+    get SyncCursor(): string | null {
+        return this.Get('SyncCursor');
+    }
+    set SyncCursor(value: string | null) {
+        this.Set('SyncCursor', value);
+    }
+
+    /**
+    * * Field Name: SubscriptionID
+    * * Display Name: Subscription ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Subscriptions (vwCommunicationSubscriptions.ID)
+    * * Description: Server-managed CommunicationSubscription record for push change notifications.
+    */
+    get SubscriptionID(): string | null {
+        return this.Get('SubscriptionID');
+    }
+    set SubscriptionID(value: string | null) {
+        this.Set('SubscriptionID', value);
+    }
+
+    /**
+    * * Field Name: LastSyncedAt
+    * * Display Name: Last Synced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed timestamp of the most recent completed sync pass.
+    */
+    get LastSyncedAt(): Date | null {
+        return this.Get('LastSyncedAt');
+    }
+    set LastSyncedAt(value: Date | null) {
+        this.Set('LastSyncedAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Server-managed non-secret error message from the most recent failed sync attempt.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: WorkSurfaceType
+    * * Display Name: Work Surface Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get WorkSurfaceType(): string | null {
+        return this.Get('WorkSurfaceType');
+    }
+}
+
+
+/**
  * MJ: Users - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: User
@@ -142440,6 +145054,377 @@ export class MJWebSearchProviderEntity extends BaseEntity<MJWebSearchProviderEnt
 
 
 /**
+ * MJ: Work Activities - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: WorkActivity
+ * * Base View: vwWorkActivities
+ * * @description Observed work-surface activity references and short model summaries only (never stores raw message bodies). Protected by owner-only Native DB RLS with zero administrator read path and zero unfiltered role grants.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Work Activities')
+export class MJWorkActivityEntity extends BaseEntity<MJWorkActivityEntityType> {
+    /**
+    * Loads the MJ: Work Activities record from the database
+    * @param ID: string - primary key value to load the MJ: Work Activities record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJWorkActivityEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Owning MemberJunction user (strictly owner-only read; immutable after creation).
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: WorkSurfaceTypeID
+    * * Display Name: Work Surface Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+    * * Description: WorkSurfaceType that produced this activity row (immutable after creation).
+    */
+    get WorkSurfaceTypeID(): string {
+        return this.Get('WorkSurfaceTypeID');
+    }
+    set WorkSurfaceTypeID(value: string) {
+        this.Set('WorkSurfaceTypeID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Optional UserConnectedAccount through which this item was observed (deleted on account disconnect).
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: ActivityKind
+    * * Display Name: Activity Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approval Request
+    *   * Calendar Event
+    *   * Chat Message
+    *   * Direct Message
+    *   * Email
+    *   * Mention
+    *   * Space Update
+    * * Description: Category of observed activity (Email, Calendar Event, Chat Message, Direct Message, Mention, Space Update, or Approval Request).
+    */
+    get ActivityKind(): 'Approval Request' | 'Calendar Event' | 'Chat Message' | 'Direct Message' | 'Email' | 'Mention' | 'Space Update' {
+        return this.Get('ActivityKind');
+    }
+    set ActivityKind(value: 'Approval Request' | 'Calendar Event' | 'Chat Message' | 'Direct Message' | 'Email' | 'Mention' | 'Space Update') {
+        this.Set('ActivityKind', value);
+    }
+
+    /**
+    * * Field Name: ExternalItemKey
+    * * Display Name: External Item Key
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Provider-unique item identifier used for idempotent deduplication (immutable after creation).
+    */
+    get ExternalItemKey(): string {
+        return this.Get('ExternalItemKey');
+    }
+    set ExternalItemKey(value: string) {
+        this.Set('ExternalItemKey', value);
+    }
+
+    /**
+    * * Field Name: ExternalThreadKey
+    * * Display Name: External Thread Key
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional provider conversation or thread key grouping related activity items.
+    */
+    get ExternalThreadKey(): string | null {
+        return this.Get('ExternalThreadKey');
+    }
+    set ExternalThreadKey(value: string | null) {
+        this.Set('ExternalThreadKey', value);
+    }
+
+    /**
+    * * Field Name: ChannelOrFolderKey
+    * * Display Name: Channel Or Folder Key
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional channel, folder, calendar, or label key where this item originated.
+    */
+    get ChannelOrFolderKey(): string | null {
+        return this.Get('ChannelOrFolderKey');
+    }
+    set ChannelOrFolderKey(value: string | null) {
+        this.Set('ChannelOrFolderKey', value);
+    }
+
+    /**
+    * * Field Name: SubjectOrTitle
+    * * Display Name: Subject Or Title
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Subject line, calendar event title, or short headline of the observed item.
+    */
+    get SubjectOrTitle(): string | null {
+        return this.Get('SubjectOrTitle');
+    }
+    set SubjectOrTitle(value: string | null) {
+        this.Set('SubjectOrTitle', value);
+    }
+
+    /**
+    * * Field Name: Summary
+    * * Display Name: Summary
+    * * SQL Data Type: nvarchar(2000)
+    * * Description: Short model-written summary of the observed item (raw message bodies are never stored).
+    */
+    get Summary(): string | null {
+        return this.Get('Summary');
+    }
+    set Summary(value: string | null) {
+        this.Set('Summary', value);
+    }
+
+    /**
+    * * Field Name: ParticipantsJSON
+    * * Display Name: Participants JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of participant objects ({name, address, role}) associated with the observed item.
+    */
+    get ParticipantsJSON(): string | null {
+        return this.Get('ParticipantsJSON');
+    }
+    set ParticipantsJSON(value: string | null) {
+        this.Set('ParticipantsJSON', value);
+    }
+
+    /**
+    * * Field Name: OccurredAt
+    * * Display Name: Occurred At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the observed item occurred on the source surface.
+    */
+    get OccurredAt(): Date {
+        return this.Get('OccurredAt');
+    }
+    set OccurredAt(value: Date) {
+        this.Set('OccurredAt', value);
+    }
+
+    /**
+    * * Field Name: DeepLinkURL
+    * * Display Name: Deep Link URL
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: HTTPS deep link back to the source item on the external platform.
+    */
+    get DeepLinkURL(): string | null {
+        return this.Get('DeepLinkURL');
+    }
+    set DeepLinkURL(value: string | null) {
+        this.Set('DeepLinkURL', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Optional polymorphic source Entity ID when the activity references an internal MJ record.
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordID
+    * * Display Name: Source Record ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional polymorphic source record primary key string paired with SourceEntityID.
+    */
+    get SourceRecordID(): string | null {
+        return this.Get('SourceRecordID');
+    }
+    set SourceRecordID(value: string | null) {
+        this.Set('SourceRecordID', value);
+    }
+
+    /**
+    * * Field Name: SensitivityLabel
+    * * Display Name: Sensitivity Label
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional sensitivity or confidentiality label reported by the source platform.
+    */
+    get SensitivityLabel(): string | null {
+        return this.Get('SensitivityLabel');
+    }
+    set SensitivityLabel(value: string | null) {
+        this.Set('SensitivityLabel', value);
+    }
+
+    /**
+    * * Field Name: IsObservedContent
+    * * Display Name: Is Observed Content
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Always 1 (enforced by CHECK constraint): marks this row as observed untrusted content, never an instruction from the owner.
+    */
+    get IsObservedContent(): boolean {
+        return this.Get('IsObservedContent');
+    }
+    set IsObservedContent(value: boolean) {
+        this.Set('IsObservedContent', value);
+    }
+
+    /**
+    * * Field Name: AttentionStatus
+    * * Display Name: Attention Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Dismissed
+    *   * Pending
+    *   * Reviewed
+    *   * Skipped Cap
+    *   * Surfaced
+    * * Description: Attention-pass processing state (Pending, Reviewed, Surfaced, Dismissed, or Skipped Cap).
+    */
+    get AttentionStatus(): 'Dismissed' | 'Pending' | 'Reviewed' | 'Skipped Cap' | 'Surfaced' {
+        return this.Get('AttentionStatus');
+    }
+    set AttentionStatus(value: 'Dismissed' | 'Pending' | 'Reviewed' | 'Skipped Cap' | 'Surfaced') {
+        this.Set('AttentionStatus', value);
+    }
+
+    /**
+    * * Field Name: SurfacedAt
+    * * Display Name: Surfaced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the attention pass surfaced this item in the owner's home thread.
+    */
+    get SurfacedAt(): Date | null {
+        return this.Get('SurfacedAt');
+    }
+    set SurfacedAt(value: Date | null) {
+        this.Set('SurfacedAt', value);
+    }
+
+    /**
+    * * Field Name: ConversationDetailID
+    * * Display Name: Conversation Detail ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+    * * Description: Optional home-thread ConversationDetail row posted when this activity was surfaced.
+    */
+    get ConversationDetailID(): string | null {
+        return this.Get('ConversationDetailID');
+    }
+    set ConversationDetailID(value: string | null) {
+        this.Set('ConversationDetailID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: WorkSurfaceType
+    * * Display Name: Work Surface Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get WorkSurfaceType(): string | null {
+        return this.Get('WorkSurfaceType');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
+    }
+
+    /**
+    * * Field Name: ConversationDetail
+    * * Display Name: Conversation Detail
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ConversationDetail(): string | null {
+        return this.Get('ConversationDetail');
+    }
+}
+
+
+/**
  * MJ: Work Queue Deduplications - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: WorkQueueDeduplication
@@ -144074,6 +147059,258 @@ export class MJWorkQueueTransportEntity extends BaseEntity<MJWorkQueueTransportE
     */
     get Credential(): string | null {
         return this.Get('Credential');
+    }
+}
+
+
+/**
+ * MJ: Work Surface Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: WorkSurfaceType
+ * * Base View: vwWorkSurfaceTypes
+ * * @description Registry of work surfaces that a user may opt in to follow for Chief of Staff background awareness (Microsoft Mail, Gmail, Microsoft Calendar, Google Calendar, Slack, Teams Chat, and extensible spaces). Ships with IsEnabledForOrg = 0.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Work Surface Types')
+export class MJWorkSurfaceTypeEntity extends BaseEntity<MJWorkSurfaceTypeEntityType> {
+    /**
+    * Loads the MJ: Work Surface Types record from the database
+    * @param ID: string - primary key value to load the MJ: Work Surface Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJWorkSurfaceTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Stable code identifying the work surface (for example MicrosoftMail, Gmail, MicrosoftCalendar, GoogleCalendar, Slack, TeamsChat).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Human-readable display name of the work surface.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Chat
+    *   * Mail
+    *   * Space
+    * * Description: Broad category of the work surface (Mail, Calendar, Chat, or Space).
+    */
+    get Category(): 'Calendar' | 'Chat' | 'Mail' | 'Space' {
+        return this.Get('Category');
+    }
+    set Category(value: 'Calendar' | 'Chat' | 'Mail' | 'Space') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: ConnectedAccountProvider
+    * * Display Name: Connected Account Provider
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+    * * Description: Matching Provider value in UserConnectedAccount required for this surface (NULL for internal surfaces such as collaboration spaces).
+    */
+    get ConnectedAccountProvider(): 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' | null {
+        return this.Get('ConnectedAccountProvider');
+    }
+    set ConnectedAccountProvider(value: 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' | null) {
+        this.Set('ConnectedAccountProvider', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory key registered under BaseWorkSurfaceSource implementing change listing, item fetch, and webhook verification.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: SupportsChannelSelection
+    * * Display Name: Supports Channel Selection
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether users choose specific channels to follow on this surface (true for Slack and Teams Chat).
+    */
+    get SupportsChannelSelection(): boolean {
+        return this.Get('SupportsChannelSelection');
+    }
+    set SupportsChannelSelection(value: boolean) {
+        this.Set('SupportsChannelSelection', value);
+    }
+
+    /**
+    * * Field Name: SupportsDirectMessages
+    * * Display Name: Supports Direct Messages
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this surface offers a separate opt-in toggle for direct messages.
+    */
+    get SupportsDirectMessages(): boolean {
+        return this.Get('SupportsDirectMessages');
+    }
+    set SupportsDirectMessages(value: boolean) {
+        this.Set('SupportsDirectMessages', value);
+    }
+
+    /**
+    * * Field Name: SupportsPushNotifications
+    * * Display Name: Supports Push Notifications
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this surface supports push change notifications through the inbound communication ingress route.
+    */
+    get SupportsPushNotifications(): boolean {
+        return this.Get('SupportsPushNotifications');
+    }
+    set SupportsPushNotifications(value: boolean) {
+        this.Set('SupportsPushNotifications', value);
+    }
+
+    /**
+    * * Field Name: IsEnabledForOrg
+    * * Display Name: Is Enabled For Org
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Administrator availability gate for the organization (default 0 / off). Turning this on makes the surface available for individual opt-in; administrators cannot switch following on for another user.
+    */
+    get IsEnabledForOrg(): boolean {
+        return this.Get('IsEnabledForOrg');
+    }
+    set IsEnabledForOrg(value: boolean) {
+        this.Set('IsEnabledForOrg', value);
+    }
+
+    /**
+    * * Field Name: DefaultDailyCostCapUSD
+    * * Display Name: Default Daily Cost Cap USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 1.0000
+    * * Description: Default per-user daily USD cost cap applied when a user opts in to this surface.
+    */
+    get DefaultDailyCostCapUSD(): number {
+        return this.Get('DefaultDailyCostCapUSD');
+    }
+    set DefaultDailyCostCapUSD(value: number) {
+        this.Set('DefaultDailyCostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Font Awesome icon class displayed in UI surfaces.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of what this work surface observes and its privacy guarantees.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this work surface definition is active in the registry.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
     }
 }
 

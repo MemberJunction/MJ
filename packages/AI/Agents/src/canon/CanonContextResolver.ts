@@ -178,7 +178,7 @@ export class CanonContextResolver {
             MaxExamples: params.Budget?.MaxExamples ?? config.MaxExamples, MaxSearchResults: params.Budget?.MaxSearchResults,
         });
         const capsHit = new Set<string>();
-        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt !== false;
+        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt ?? config.IncludeSynonymsInPrompt;
         const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
         const audienceReaders = params.AudienceReaders ? [...params.AudienceReaders] : undefined;
         const sharedOnly = Boolean(audienceReaders && audienceReaders.length > 0);
@@ -583,6 +583,11 @@ export class CanonContextResolver {
         const withheldHits: Array<{ readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }> = [];
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
         const usableGraphNames = usableGraphs.map((g) => g.Name);
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            usableGraphs.map((g) => g.ID),
+            params.ContextUser,
+            provider,
+        );
         const semanticResults = await Promise.all(
             terms.map((term) => {
                 const termKey = term.trim().toLowerCase();

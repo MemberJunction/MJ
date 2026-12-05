@@ -2166,7 +2166,9 @@ export class ResolverBase {
     const baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
     if (
       entityInfo.Name === 'MJ: User Connected Account Tokens' ||
-      entityInfo.Name === 'MJ: User Connected Accounts'
+      entityInfo.Name === 'MJ: User Connected Accounts' ||
+      entityInfo.Name === 'MJ: User Work Surface Preferences' ||
+      entityInfo.Name === 'MJ: Work Activities'
     ) {
       const sysId = UserCache.Instance.GetSystemUser()?.ID;
       const isStrictSystem = Boolean(
@@ -2177,7 +2179,9 @@ export class ResolverBase {
         const guardClause =
           entityInfo.Name === 'MJ: User Connected Account Tokens'
             ? '(1 = 0)'
-            : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
+            : entityInfo.Name === 'MJ: Work Activities'
+              ? `(${provider.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
+              : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
         if (!baseClause || baseClause.trim().length === 0) {
           return `${returnPrefix} ${guardClause}`;
         }

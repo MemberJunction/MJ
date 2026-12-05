@@ -30,7 +30,7 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -51,6 +51,7 @@ import {
     LockAndReadProposalRowInTx,
     type LockedCanonProposalRow,
     PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
     type ProposalJsonObject,
     type ProposalJsonValue,
     ResolveAuthoritativeProposalTargetGraphIDs,
@@ -150,9 +151,11 @@ interface ParsedEdgePayload {
     readonly graphId?: string;
     readonly edgeTypeId?: string;
     readonly sourceEntityId?: string;
-    readonly sourceRecordId?: string;
+    readonly sourceRecordId?: string | null;
+    readonly sourceConceptName?: string | null;
     readonly targetEntityId?: string;
-    readonly targetRecordId?: string;
+    readonly targetRecordId?: string | null;
+    readonly targetConceptName?: string | null;
     readonly weight?: number;
     readonly confidence?: number | null;
     readonly description?: string | null;
@@ -280,6 +283,7 @@ async function authorizeProposalSettlement(
             SourceKind: facts.SourceKind,
             HasDocumentSource: facts.HasDocumentSource,
             DistinctUserCount: facts.DerivedDistinctUserCount,
+            SamplerStrategy: storedProposal.SamplerStrategy,
         });
         if (d61.DefaultPromotionRoute === 'Named Owner' || storedProposal.PromotionRoute === 'Named Owner') {
             if (!facts.SourceApproverUserID && !facts.SourceApproverRoleID) {
@@ -326,7 +330,12 @@ async function authorizeProposalSettlement(
 
     if (resolved.RequiresGlobalApproverIfNoGraph) {
         if (!isOwnerOrGlobalGraphApprover(contextUser, provider)) {
-            const label = resolved.ScopeKind === 'skill' ? 'skill proposal' : 'non-graph-scoped note proposal';
+            const label =
+                resolved.ScopeKind === 'skill'
+                    ? 'skill proposal'
+                    : resolved.ScopeKind === 'agent'
+                      ? 'agent-scoped proposal'
+                      : 'non-graph-scoped note proposal';
             throw new Error(
                 `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle ${label} '${proposal.ID}'.`,
             );
@@ -1136,6 +1145,90 @@ async function dispatchProposalTargetSettlement(
             }
             return { TargetEntityName: SKILL_ENTITY, TargetRecordID: skill.ID, TargetStatus: skill.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
         }
+        case 'Supersede Notes': {
+            const supersededIds = Array.isArray(rawPayload['supersededNoteIds'])
+                ? (rawPayload['supersededNoteIds'] as ProposalJsonValue[]).filter(
+                      (id): id is string => typeof id === 'string' && id.trim().length > 0,
+                  )
+                : [];
+            if (supersededIds.length === 0 && !proposal.AppliedNoteID) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' (Supersede Notes) has neither AppliedNoteID nor supersededNoteIds.`,
+                );
+            }
+            if (decision === 'Approved' && supersededIds.length > 0) {
+                // Verify every note targeted for archival is backed by a persisted Proposal Source row.
+                const rv = RunView.FromMetadataProvider(provider);
+                const srcRes = await rv.RunView<{ SourceNoteID: string | null }>(
+                    {
+                        EntityName: PROPOSAL_SOURCE_ENTITY,
+                        Fields: ['SourceNoteID'],
+                        ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposal.ID)}' AND [SourceNoteID] IS NOT NULL`,
+                        ResultType: 'simple',
+                        IgnoreMaxRows: true,
+                    },
+                    contextUser,
+                );
+                const backedNoteIds = new UUIDSet(
+                    (srcRes.Results ?? [])
+                        .map((r) => r.SourceNoteID)
+                        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+                );
+                for (const oldNoteId of supersededIds) {
+                    if (!backedNoteIds.Has(oldNoteId)) {
+                        throw new Error(
+                            `Proposal '${proposal.ID}' (Supersede Notes) refused: note '${oldNoteId}' is not linked in MJ: AI Agent Learning Cycle Proposal Sources.`,
+                        );
+                    }
+                    const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+                    if (!(await oldNote.InnerLoad(CompositeKey.FromID(oldNoteId)))) { // first-pk-ok: single PK ID
+                        throw new Error(`Superseded note '${oldNoteId}' for proposal '${proposal.ID}' not found.`);
+                    }
+                    oldNote.Status = 'Archived';
+                    if (!(await oldNote.Save())) {
+                        throw new Error(`Failed archiving superseded note '${oldNote.ID}': ${oldNote.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                }
+            }
+            if (proposal.AppliedNoteID) {
+                const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+                if (await replacement.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID))) { // first-pk-ok: single PK ID
+                    replacement.OriginProposalID = proposal.ID;
+                    replacement.Status = decision === 'Approved' ? 'Active' : 'Provisional';
+                    if (!(await replacement.Save())) {
+                        throw new Error(`Failed updating replacement note '${replacement.ID}': ${replacement.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                    return { TargetEntityName: NOTE_ENTITY, TargetRecordID: replacement.ID, TargetStatus: replacement.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
+                }
+            }
+            return {
+                TargetEntityName: NOTE_ENTITY,
+                TargetRecordID: supersededIds[0] ?? null,
+                TargetStatus: decision === 'Approved' ? 'Archived' : 'Provisional',
+                AppliedConceptID: appliedConceptID,
+                AppliedEdgeID: appliedEdgeID,
+            };
+        }
+        case 'Prompt Revision': {
+            if (!proposal.TargetAgentID?.trim()) {
+                throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
+            }
+            const targetAgent = await provider.GetEntityObject('MJ: AI Agents', contextUser);
+            if (!(await targetAgent.InnerLoad(CompositeKey.FromID(proposal.TargetAgentID)))) { // first-pk-ok: MJ: AI Agents single PK ID
+                throw new Error(
+                    `Target agent '${proposal.TargetAgentID}' for Prompt Revision proposal '${proposal.ID}' not found.`,
+                );
+            }
+            // Prompt Revision records human approval of the revision candidate against the verified agent;
+            // actual prompt template/configuration deployment is tracked separately by the host workflow.
+            return {
+                TargetEntityName: 'MJ: AI Agents',
+                TargetRecordID: proposal.TargetAgentID,
+                TargetStatus: decision,
+                AppliedConceptID: appliedConceptID,
+                AppliedEdgeID: appliedEdgeID,
+            };
+        }
         default: {
             throw new Error(
                 `Unsupported ProposalType '${String(proposal.ProposalType)}' on proposal '${proposal.ID}': refusing settlement rather than silently marking Applied.`,
@@ -1156,6 +1249,26 @@ async function settleApprovedOrProvisional(
 ): Promise<ProposalSettlementResult> {
     const responseData = options?.ResponseData ?? null;
     const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+
+    // ADV-6: Enforce monotonic SourceTrustCeiling at settlement time. Any learning/memory/skill
+    // proposal whose server-derived stored SourceTrustCeiling is 'Untrusted External' may NEVER
+    // settle as 'Approved' (only 'Provisional' or 'Rejected').
+    const UNTRUSTED_CEILING_ENFORCED_TYPES: ReadonlySet<MJAIAgentLearningCycleProposalEntity['ProposalType']> = new Set([
+        'Supersede Notes',
+        'Draft Skill',
+        'Promote To Canon',
+        'Create Note',
+        'Prompt Revision',
+    ]);
+    if (
+        decision === 'Approved' &&
+        lockedStoredProposal.SourceTrustCeiling === 'Untrusted External' &&
+        UNTRUSTED_CEILING_ENFORCED_TYPES.has(lockedStoredProposal.ProposalType)
+    ) {
+        throw new Error(
+            `Proposal '${proposal.ID}' (${lockedStoredProposal.ProposalType}) has server-derived SourceTrustCeiling 'Untrusted External' and cannot settle as 'Approved' (maximum allowed status is 'Provisional').`,
+        );
+    }
 
     // Findings 764, 785 & 841: extending a Provisional ratification window requires a dedicated non-empty
     // `extensionReason`, stored inside `ReviewBrief.ProvisionalExtensions`, and is capped at
@@ -1481,12 +1594,77 @@ async function applyCreateEdgeProposal(
         }
     } else {
         const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'edge');
+        const conceptsEntityId = provider.EntityByName(CONCEPT_ENTITY)?.ID ?? '';
+        let resolvedSourceRecordId = payload.sourceRecordId?.trim() || null;
+        let resolvedTargetRecordId = payload.targetRecordId?.trim() || null;
+
+        // Wave 8 ADV-1 & ADV-14: Imported edge proposals between newly imported concepts carry sourceConceptName/targetConceptName
+        // because the concepts do not have UUIDs until approved. Resolve both endpoints in ONE targeted SQL query
+        // with deterministic status precedence (Approved > Provisional > Proposed > Draft > Deprecated).
+        const needSourceLookup = Boolean(
+            !resolvedSourceRecordId &&
+                payload.sourceConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.sourceEntityId &&
+                UUIDsEqual(payload.sourceEntityId, conceptsEntityId),
+        );
+        const needTargetLookup = Boolean(
+            !resolvedTargetRecordId &&
+                payload.targetConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.targetEntityId &&
+                UUIDsEqual(payload.targetEntityId, conceptsEntityId),
+        );
+        if (needSourceLookup || needTargetLookup) {
+            const wantedNamesLower = Array.from(
+                new Set(
+                    [
+                        needSourceLookup ? payload.sourceConceptName!.trim().toLowerCase() : null,
+                        needTargetLookup ? payload.targetConceptName!.trim().toLowerCase() : null,
+                    ].filter((n): n is string => Boolean(n)),
+                ),
+            );
+            const inList = wantedNamesLower.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>(
+                {
+                    EntityName: CONCEPT_ENTITY,
+                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected' AND LOWER([Name]) IN (${inList})`,
+                    Fields: ['ID', 'Name', 'Status'],
+                    OrderBy: '[Status] ASC, __mj_CreatedAt DESC', // Alphabetical puts Approved ahead of Deprecated/Draft/Proposed/Provisional
+                    MaxRows: 100, // Generous cap for at most 2 endpoint concept names while avoiding full-graph scans
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                contextUser,
+            );
+            const statusRank: Record<string, number> = {
+                Approved: 0,
+                Provisional: 1,
+                Proposed: 2,
+                Draft: 3,
+                Deprecated: 4,
+            };
+            const pickBestMatch = (wantedLower: string): string | null => {
+                const matches = (res.Results ?? [])
+                    .filter((r) => r.Name.trim().toLowerCase() === wantedLower)
+                    .sort((a, b) => (statusRank[a.Status] ?? 99) - (statusRank[b.Status] ?? 99));
+                return matches[0]?.ID ?? null;
+            };
+            if (needSourceLookup) {
+                resolvedSourceRecordId = pickBestMatch(payload.sourceConceptName!.trim().toLowerCase());
+            }
+            if (needTargetLookup) {
+                resolvedTargetRecordId = pickBestMatch(payload.targetConceptName!.trim().toLowerCase());
+            }
+        }
+
         if (
             !payload.edgeTypeId ||
             !payload.sourceEntityId ||
-            !payload.sourceRecordId ||
+            !resolvedSourceRecordId ||
             !payload.targetEntityId ||
-            !payload.targetRecordId
+            !resolvedTargetRecordId
         ) {
             throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphEdgeID and complete edge creation payload.`);
         }
@@ -1495,9 +1673,9 @@ async function applyCreateEdgeProposal(
         edge.GraphID = targetGraphId;
         edge.EdgeTypeID = payload.edgeTypeId;
         edge.SourceEntityID = payload.sourceEntityId;
-        edge.SourceRecordID = payload.sourceRecordId;
+        edge.SourceRecordID = resolvedSourceRecordId;
         edge.TargetEntityID = payload.targetEntityId;
-        edge.TargetRecordID = payload.targetRecordId;
+        edge.TargetRecordID = resolvedTargetRecordId;
         edge.Weight = payload.weight ?? 1.0;
         edge.Confidence = payload.confidence ?? null;
         edge.Description = payload.description ?? proposal.Claim;

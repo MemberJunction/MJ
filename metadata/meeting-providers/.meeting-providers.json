@@ -3,14 +3,15 @@
     "fields": {
       "Code": "Zoom",
       "Name": "Zoom",
-      "Description": "Zoom cloud recording transcript retrieval (requires Cloud Recording with Audio Transcript enabled on the host account or tenant default). Supports per-user OAuth and organization-wide Server-to-Server OAuth.",
+      "Description": "Zoom meeting scheduling and cloud recording transcript retrieval (requires Cloud Recording with Audio Transcript enabled on the host account or tenant default). Supports per-user OAuth and organization-wide Server-to-Server OAuth.",
       "IconClass": "fa-solid fa-video",
       "ConnectedAccountProvider": "Zoom",
       "UserCredentialTypeID": "@lookup:MJ: Credential Types.Name=Zoom User OAuth",
       "OrgCredentialTypeID": "@lookup:MJ: Credential Types.Name=Zoom Server-to-Server OAuth",
-      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"apiBaseUrl\":{\"type\":\"string\",\"default\":\"https://api.zoom.us/v2\"},\"maxRetryAttempts\":{\"type\":\"integer\",\"default\":6}}}",
-      "DefaultConfiguration": "{\"apiBaseUrl\":\"https://api.zoom.us/v2\",\"maxRetryAttempts\":6}",
+      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"apiBaseUrl\":{\"type\":\"string\",\"default\":\"https://api.zoom.us/v2\"},\"maxRetryAttempts\":{\"type\":\"integer\",\"default\":6},\"joinBeforeHost\":{\"type\":\"boolean\",\"default\":true},\"waitingRoom\":{\"type\":\"boolean\",\"default\":false}}}",
+      "DefaultConfiguration": "{\"apiBaseUrl\":\"https://api.zoom.us/v2\",\"maxRetryAttempts\":6,\"joinBeforeHost\":true,\"waitingRoom\":false}",
       "TranscriptDriverClass": "ZoomTranscriptSource",
+      "MeetingDriverClass": "ZoomMeetingProvider",
       "SupportsTranscriptReadyNotification": true,
       "IsActive": true
     },
@@ -18,8 +19,8 @@
       "ID": "4F9E3C12-7A4D-4B8E-91C5-2E8A6D104F01"
     },
     "sync": {
-      "lastModified": "2026-12-04T21:12:12.818Z",
-      "checksum": "270d13af48360a49841f9d8e5191d5cc962131696d58a15d404aed2d118ee510"
+      "lastModified": "2026-12-05T10:51:01.945Z",
+      "checksum": "9fd6bc86a1a1648f6f46ba07d871e2f9510f88ff61826c09f672b1935c5fc22c"
     }
   },
   {

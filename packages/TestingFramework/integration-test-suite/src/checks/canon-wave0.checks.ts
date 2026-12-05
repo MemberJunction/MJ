@@ -1968,8 +1968,8 @@ export const CanonWave0Checks: NamedCheck[] = [
             const guidePath = join(repoRoot, 'guides', 'CANON_AND_SEMANTIC_GRAPHS_GUIDE.md');
             Assert(existsSync(guidePath), 'guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md must exist');
             const guide = readFileSync(guidePath, 'utf8');
-            Assert(guide.includes('seeded, not yet read'), 'Guide must accurately state Graph Permissions are seeded, not yet read');
-            Assert(guide.includes('Wave 3'), 'Guide must state Wave 3 RLS enablement timing');
+            Assert(guide.includes('GraphPermissionProvider'), 'Guide must document GraphPermissionProvider');
+            Assert(guide.includes('ResolveVisibility'), 'Guide must document ResolveVisibility');
             Assert(guide.includes('integration-test-suite'), 'Guide must point to packages/TestingFramework/integration-test-suite');
 
             const rv = RunView.FromMetadataProvider(ctx.Provider);
