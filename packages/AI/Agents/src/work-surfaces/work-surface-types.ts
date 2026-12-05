@@ -232,3 +232,114 @@ export function EvaluateWorkSurfaceExclusion(
 export function FormatUtcDateKey(date: Date = new Date()): string {
     return date.toISOString().slice(0, 10);
 }
+
+/**
+ * Linear-time `O(n)` scanner stripping markdown `[label](url)` and `![alt](url)` constructs
+ * down to their plain label text without any backtracking regular expressions.
+ */
+function stripMarkdownLinksLinear(input: string): string {
+    let out = '';
+    let i = 0;
+    const len = input.length;
+    while (i < len) {
+        const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
+        const openBracket = isImage ? i + 1 : input[i] === '[' ? i : -1;
+        if (openBracket !== -1) {
+            const closeBracket = input.indexOf(']', openBracket + 1);
+            if (closeBracket !== -1 && closeBracket + 1 < len && input[closeBracket + 1] === '(') {
+                const closeParen = input.indexOf(')', closeBracket + 2);
+                if (closeParen !== -1) {
+                    out += input.slice(openBracket + 1, closeBracket);
+                    i = closeParen + 1;
+                    continue;
+                }
+            }
+        }
+        out += input[i];
+        i++;
+    }
+    return out;
+}
+
+/**
+ * Validates and normalizes an external reference URL, allowing only `https:` or `http:` schemes,
+ * percent-encoding markdown/HTML metacharacters so URLs cannot break out of markdown links or
+ * inject images, and returning `null` for `javascript:`, `data:`, or malformed strings.
+ */
+export function SanitizeHttpOrHttpsUrl(raw: string | null | undefined): string | null {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return null;
+        }
+        return parsed
+            .toString()
+            .replace(/[()[\]<>!"'`]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Linear-time `O(n)` word-boundary substring check (no backtracking regular expressions).
+ * Returns `true` only when `phrase` appears in `text` bounded on both sides by start/end of
+ * string or a non-alphanumeric character, preventing false positives such as `"same"` matching
+ * `"sam"` or `"teams"` matching `"ams"`. When `caseSensitive` is `true`, preserves exact casing
+ * so uppercase acronyms like `SAM`/`TAM` never match personal names like `"Sam"` or `"Tam"`.
+ */
+export function ContainsWordBoundaryPhrase(
+    text: string,
+    phrase: string,
+    caseSensitive = false
+): boolean {
+    const haystack = caseSensitive ? text : text.toLowerCase();
+    const needle = caseSensitive ? phrase.trim() : phrase.trim().toLowerCase();
+    if (!needle) {
+        return false;
+    }
+    let searchFrom = 0;
+    while (searchFrom <= haystack.length - needle.length) {
+        const idx = haystack.indexOf(needle, searchFrom);
+        if (idx === -1) {
+            return false;
+        }
+        const beforeOk = idx === 0 || !isAsciiAlphaNum(haystack.charCodeAt(idx - 1));
+        const afterIdx = idx + needle.length;
+        const afterOk = afterIdx >= haystack.length || !isAsciiAlphaNum(haystack.charCodeAt(afterIdx));
+        if (beforeOk && afterOk) {
+            return true;
+        }
+        searchFrom = idx + 1;
+    }
+    return false;
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+    return (
+        (code >= 48 && code <= 57) || // 0-9
+        (code >= 65 && code <= 90) || // A-Z
+        (code >= 97 && code <= 122) // a-z
+    );
+}
+
+/**
+ * Neutralizes markdown syntax, XML/HTML tags, and control characters in untrusted third-party
+ * text before placing it inside a home-thread observed-activity envelope so external senders
+ * cannot forge markdown links, images, headings, code fences, or assistant voice.
+ */
+export function SanitizeObservedTextForHomeThread(raw: string | null | undefined): string {
+    if (!raw) {
+        return '';
+    }
+    const withoutLinks = stripMarkdownLinksLinear(raw);
+    return withoutLinks
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/[<>]/g, '')
+        .replace(/[`*_~#[\]]/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}

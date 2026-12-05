@@ -6,7 +6,7 @@
   - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Entity classes for `MJ: Conversations` (`AnchorType`), `MJ: Conversation Detail Source Types`, `MJ: AI Agent User Policy Communication Channels`, `MJ: Communication Subscriptions`, `MJ: Field Suggestions`, `MJ: Work Surface Types`, `MJ: User Work Surface Preferences`, and `MJ: Work Activities`
   - [`@memberjunction/core-entities-server`](../packages/MJCoreEntitiesServer/package.json) — Server entity gates and hooks (`MJFieldSuggestionEntityServer`, `FieldSuggestionPostSaveHook`, `EnsureFieldSuggestionPostSaveHookRegistered`, `MJWorkActivityEntityServer`, `MJConversationEntityServer`, `MJConversationDetailEntityServer`, `ConversationPreRunViewHook`, `ConversationPostRunViewHook`, `UserCanReadConversation`, `UserCanWriteConversation`)
   - [`@memberjunction/ai-core-plus`](../packages/AI/CorePlus/package.json) — Deterministic auto-apply guardrails (`EvaluateFieldSuggestionAutoApplyPolicy`, `DetectAutoApplyAndMailboxPolicyWidening`, `IntersectAutoApplyAllowedChangeTypes`)
-  - [`@memberjunction/ai-agents`](../packages/AI/Agents/package.json) — Inbound channel routing (`EmailInboundSenderResolver`, `SmsInboundSenderResolver`, `InboundSenderResolverRegistry`, `RouteInboundCommsMessageWakeImpl`), work-surface framework (`BaseWorkSurfaceSource`, `ResolveWorkSurfaceDriver`, `DefaultWorkSurfaceSummarizer`, `DefaultWorkSurfaceOAuthResolver`, `DefaultWorkActivityStore`), built-in surface drivers (`MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, `GoogleCalendarSurface`, `SlackSurface`, `TeamsChatSurface`), and the attention pass (`RunWorkActivityAttentionPass`, `DefaultWorkActivityAttentionEvaluator`, `DefaultWorkActivityHomeThreadPoster`, `BuildObservedActivityPromptEnvelope`, `SanitizeObservedTextForHomeThread`)
+  - [`@memberjunction/ai-agents`](../packages/AI/Agents/package.json) — Inbound channel routing (`EmailInboundSenderResolver`, `SmsInboundSenderResolver`, `InboundSenderResolverRegistry`, `RouteInboundCommsMessageWakeImpl`), work-surface framework (`BaseWorkSurfaceSource`, `ResolveWorkSurfaceDriver`, `DefaultWorkSurfaceSummarizer`, `DefaultWorkSurfaceOAuthResolver`, `DefaultWorkActivityStore`), built-in surface drivers (`MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, `GoogleCalendarSurface`, `SlackSurface`, `TeamsChatSurface`), the attention pass (`RunWorkActivityAttentionPass`, `DefaultWorkActivityAttentionEvaluator`, `DefaultWorkActivityHomeThreadPoster`, `BuildObservedActivityPromptEnvelope`, `SanitizeObservedTextForHomeThread`), and proactive research delegation & strategic alignment monitoring (`DEFAULT_PROACTIVE_DELEGATION_POLICY`, `NormalizeProactiveDelegationPolicy`, `ResolveEffectiveProactiveDelegationPolicy`, `ExtractResearchOpportunities`, `EvaluateProactiveOpportunity`, `ExecuteOrProposeDelegation`, `AnalyzeStrategicDivergence`, `DefaultProactiveSubAgentRunner`, `DefaultWorkActivityDelegationStore`, `DefaultProactiveHomeThreadDelivery`)
   - [`@memberjunction/core-actions`](../packages/Actions/CoreActions/package.json) — `Suggest Field Change`, `Accept Field Suggestion`, `Reject Field Suggestion`, `Undo Field Suggestion`, `Accept Suggestion Group`, `Reject Suggestion Group`, and `Reply To Inbound Message`
 - **Companion Guides**:
   - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — Database-level RLS, session stamping, and immutable ownership triggers
@@ -143,10 +143,66 @@ Observed external text (email subjects, chat snippets, calendar descriptions) is
 
 ---
 
-## 5. Safe-by-Default Configuration
+## 5. Proactive Opportunities, Bounded Sub-Agent Delegation & Strategic Alignment Monitoring
+
+Beyond passive awareness notes, Chief of Staff can surface unanswered executive research questions overheard in meetings, notes, emails, chats, or observed work activities — and compare stated Strategic Plan priorities against multi-week execution signals — while staying strictly inside per-user policy and budget boundaries.
+
+### 5.1 Linked `Research Agent` Sub-Agent
+
+Chief of Staff links **`Research Agent`** as a read-only specialist sub-agent via `MJ: AI Agent Relationships` (alongside **`Query Builder`**, with narrowed `SubAgentContextPaths` rather than wildcard context forwarding):
+
+- **Quick factual lookups** stay on Chief of Staff directly using `Web Search` or `Scoped Search`.
+- **Comprehensive, multi-source executive research** (market sizing, competitive intelligence, workforce and industry statistics, regulatory reviews) delegates to **`Research Agent`**, which executes strictly under the owning user's `UserInfo`, inherits Chief of Staff's active policy ceiling (`policyCeilingAgentIDs`), runs with bounded tree cost (`maxTreeCost` / `workflowMaxCostUsd`), and carries `ParentRunTainted: true` whenever triggered from observed third-party content.
+- On tainted background proactive runs, `DefaultProactiveSubAgentRunner` verifies both the read-only allowlist and an active parent-agent relationship (`MJ: AI Agent Relationships`), loads `ActionEngineServer` fail-closed, and uses strict allowlist inversion via `subAgentChanges` and `actionChanges` so only web research and synthesis capabilities remain available (removing code execution, image generation, SQL, file storage, GitHub, and internal search actions).
+
+### 5.2 Policy-Bounded Proactive Delegation (`ProactiveDelegationPolicy`)
+
+Proactive delegation is governed by `ProactiveDelegationPolicy` and normalized through `NormalizeProactiveDelegationPolicy` / `ResolveEffectiveProactiveDelegationPolicy`:
+
+| Setting | Default | Behavior |
+|---|---|---|
+| `mode` | `'Propose'` | `'Off'` disables proactive research; `'Propose'` (safe default) posts concise 1-click proposals into the user's home thread without spending sub-agent compute; `'AutoWithinBounds'` is an explicit opt-in mode that auto-dispatches allowlisted read-only sub-agents within caps and degrades safely to `'ProposeToUser'` when any cap would be exceeded. Note: opting into `'AutoWithinBounds'` sends the extracted, sanitized research question (never raw message bodies) to `MJ: AI Agent Runs` and external web search, which intentionally leaves the owner-only `MJ: Work Activities` read boundary; users who prefer manual review before any question leaves their private workspace stay in `'Propose'`. |
+| `allowedReadOnlySubAgents` | `['Research Agent']` | Case-insensitive allowlist of read-only sub-agents. Wildcard entries (`*`) are rejected fail-closed; non-allowlisted targets are always skipped (`sub_agent_not_in_read_only_allowlist`). |
+| `maxCostPerRunUSD` | `0.50` | Hard per-run USD ceiling for any single auto-dispatched sub-agent run. |
+| `maxDailyCostUSD` | `2.50` | Hard rolling UTC-day USD ceiling across all auto-dispatched proactive runs for one user. |
+| `maxAutoRunsPerDay` | `3` | Hard rolling UTC-day count ceiling across all auto-dispatched proactive runs for one user. |
+| `strategicDivergenceEnabled` | `true` | Enables Strategic Plan Divergence evaluation during periodic reviews and attention passes. |
+| `dedupWindowHours` | `72` | Lookback window for SHA-256 question fingerprint deduplication (`ComputeOpportunityFingerprint`) so the same open question is never proposed or dispatched twice. |
+
+Intersection with `MJ: AI Agent User Policies` (`ResolveEffectiveProactiveDelegationPolicy`):
+- If no user policy row exists yet, `'AutoWithinBounds'` is narrowed fail-closed to `'Propose'`.
+- If the user's policy is `Paused` or `Disabled`, proactive delegation is forced to `'Off'` fail-closed.
+- If `CoordinationMode` is anything other than `'Autonomous'` (such as `'Observer'` or `'Coordinator'`), `'AutoWithinBounds'` is narrowed to `'Propose'`.
+
+### 5.3 Opportunity Extraction, Dispatch & Home-Thread Delivery
+
+1. **Extraction (`ExtractResearchOpportunities`):** Scans meeting transcripts, meeting notes, emails, chats, and `MJ: Work Activities` summaries using linear-time segmentation and word-boundary keyword matching, filters out logistical chatter and prompt-injection imperatives, classifies research categories (`MarketSizing`, `WorkforceAndIndustryStats`, `CompetitiveIntelligence`, `Benchmarking`, `RegulatoryOrPolicy`, `GeneralResearch`), and computes deterministic SHA-256 deduplication fingerprints.
+2. **Triage (`EvaluateProactiveOpportunity`):** Defensively normalizes the policy and returns `'AutoDispatch'`, `'ProposeToUser'`, or `'Skip'` with a machine-readable reason (`policy_mode_off`, `duplicate_opportunity`, `sub_agent_not_in_read_only_allowlist`, `policy_mode_propose`, `estimated_cost_exceeds_per_run_cap`, `daily_run_count_cap_reached`, `daily_cost_budget_exhausted`, or `within_auto_dispatch_bounds`).
+3. **Bounded Execution & Provenance (`ExecuteOrProposeDelegation`):**
+   - Serializes per user in-process (`WithUserProactiveDelegationLock`) so concurrent passes cannot race daily caps or double-dispatch.
+   - On `'ProposeToUser'`, posts a sanitized, `<untrusted_external_data>`-wrapped 1-click proposal into the user's home thread (`FormatResearchProposalMessage`) stamped with `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
+   - On `'AutoDispatch'`, writes a pre-dispatch budget reservation (`RecordDelegation` with `effectiveRunCap`) BEFORE invoking `IProactiveSubAgentRunner`, reconciles actual spend (`ReconcileDelegation`) after completion (releasing the reservation on zero-cost pre-flight refusals and retaining the reserved cap on mid-run exceptions so spend is never lost), and posts a sanitized, `<untrusted_external_data>`-wrapped executive brief back into the user's durable home thread (`FormatResearchBriefMessage`). `DefaultWorkActivityDelegationStore` reads under `ownerUser` (honoring owner-only RLS), writes summary-only provenance under `System`, and fails closed on missing `workSurfaceTypeId`, failed queries, or row-cap truncation.
+4. **Attention Pass Integration:** `RunWorkActivityAttentionPass` accepts an optional `ProactiveDelegation` hook bundle (`WorkActivityProactiveDelegationOptions`) that enforces the user's `MJ: AI Agent User Policies` ceiling, evaluates extracted opportunities, and deduplicates daily Strategic Plan Divergence alerts via `ComputeStrategicDivergenceFingerprint`.
+
+### 5.4 Strategic Plan Divergence Analysis (`AnalyzeStrategicDivergence`)
+
+`AnalyzeStrategicDivergence` compares a user's or organization's stated Strategic Plan priorities (`StrategicPriority`) against multi-day/multi-week work activities, tasks, and meeting decisions (`StrategicWorkSignal`) and produces a structured `StrategicDivergenceReport` with severity (`Info`, `Warning`, `High`), per-priority effort breakdown, concrete sanitized evidence (tasks, owners, target dates, meeting excerpts, HTTPS deep links), and suggested executive actions:
+
+- **`zero_recent_activity`:** Top-ranked strategic priorities with zero recorded activity across the lookback window.
+- **`priority_under_invested`:** Actual effort share lagging target plan allocation beyond configurable warning/high thresholds.
+- **`unaligned_effort_drift`:** High share of total recent effort going to work unlinked to any stated Strategic Plan priority.
+- **`repeated_milestone_slips`:** Repeatedly slipped or overdue deliverables impacting a strategic priority.
+- **`unaddressed_blockers`:** Active blockers stalling execution on a priority, grouped with owners and escalation actions.
+
+`FormatStrategicDivergenceMessage` renders the report into an executive-ready home-thread alert delivered via `IProactiveHomeThreadDelivery.PostStrategicDivergenceAlert`.
+
+---
+
+## 6. Safe-by-Default Configuration
 
 - **Org opt-in:** Every `MJ: Work Surface Types` row ships with `IsEnabledForOrg = 0`.
 - **User opt-in:** Every `MJ: User Work Surface Preferences` row ships with `IsEnabled = 0` and `IncludeDirectMessages = 0`.
 - **Explicit channel selection:** Chat surfaces (`SlackSurface`, `TeamsChatSurface`) read zero channels when `SelectedChannelsJSON` is empty and zero DMs when `IncludeDirectMessages` is false.
 - **Zero admin read path:** `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: User Connected Account Tokens` enforce owner-only native DB RLS with no unfiltered `cdp_Developer` / `cdp_Integration` grants.
 - **Human-in-the-loop mutations:** `MJ: Field Suggestions` default to `Status = 'Pending'` and require explicit acceptance unless a user/entity policy opts into bounded auto-apply.
+- **Proactive research defaults to propose:** `DEFAULT_PROACTIVE_DELEGATION_POLICY` ships with `mode: 'Propose'` and a strict read-only sub-agent allowlist (`['Research Agent']`), requiring explicit opt-in to `'AutoWithinBounds'` before any background sub-agent budget is spent.
