@@ -127,6 +127,12 @@ export const GRAPH_PROPOSAL_DETACH_TARGET_OPERATION = 'Canon.LearningCyclePropos
 export const GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION = 'Canon.LearningCycleProposal.ProvisionalExpiryCreate';
 
 /**
+ * Server-only operation key authorizing creation of `'Taxonomy Import'` proposals by
+ * `RunCanonTaxonomyImport` (Wave 8 ADV-13 / D48 / MJ#6811). Client callers cannot forge this strategy.
+ */
+export const GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION = 'Canon.LearningCycleProposal.TaxonomyImportCreate';
+
+/**
  * Server-only operation key authorizing server-engine reads/writes against the D41 blind-sample
  * holdout entity `MJ: AI Agent Proposal Blind Reviews` (Decision A50 / Finding 752).
  */
@@ -754,6 +760,7 @@ export async function RecordCanonProposal(
         SourceKind: facts.SourceKind,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d61: InitialProposalOfferingDecision = {
         effectiveStatus: d61Policy.EligibleForApprovalOffering ? validated.initialStatus : 'Draft',
@@ -761,17 +768,36 @@ export async function RecordCanonProposal(
         promotionRoute: d61Policy.DefaultPromotionRoute,
     };
 
+    const derivedMaxAllowedStatus =
+        facts.DerivedSourceTrustCeiling === 'Untrusted External' ? 'Provisional' : 'Approved';
+    const payloadWithDerivedCeiling: ProposalJsonObject = {
+        ...payloadWithProposer,
+        sourceTrustCeiling: facts.DerivedSourceTrustCeiling,
+        maxAllowedStatus: derivedMaxAllowedStatus,
+    };
+    const effectiveReviewRequestWithCeiling = d61.effectiveReviewRequest
+        ? {
+              ...d61.effectiveReviewRequest,
+              RequestText: d61.effectiveReviewRequest.RequestText.includes('SourceTrustCeiling:')
+                  ? d61.effectiveReviewRequest.RequestText
+                  : `${d61.effectiveReviewRequest.RequestText} [SourceTrustCeiling: ${facts.DerivedSourceTrustCeiling}; maxStatus: ${derivedMaxAllowedStatus}]`,
+          }
+        : undefined;
+
     return persistProposalAndSourcesInTx({
         input,
         validated,
         claimHash,
         trustCeiling: facts.DerivedSourceTrustCeiling,
         derivedTrustTierBySourceIndex: facts.DerivedTrustTierByPendingIndex,
-        payloadWithProposer,
+        payloadWithProposer: payloadWithDerivedCeiling,
         scope,
         effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
         scoringInput,
-        d61,
+        d61: {
+            ...d61,
+            effectiveReviewRequest: effectiveReviewRequestWithCeiling,
+        },
         sources,
         contextUser,
         provider,
@@ -1649,7 +1675,7 @@ const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
 export interface ResolvedProposalTargetGraphs {
     readonly GraphIDs: readonly string[];
     readonly RequiresGlobalApproverIfNoGraph: boolean;
-    readonly ScopeKind: 'graph' | 'note' | 'skill';
+    readonly ScopeKind: 'graph' | 'note' | 'skill' | 'agent';
 }
 
 /**
@@ -1733,6 +1759,23 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
             throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
         }
         return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'skill' };
+    }
+
+    if (proposal.ProposalType === 'Supersede Notes') {
+        if (proposal.AppliedNoteID) {
+            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, readUser);
+            if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: single PK ID
+                throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
+            }
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'note' };
+    }
+
+    if (proposal.ProposalType === 'Prompt Revision') {
+        if (!proposal.TargetAgentID?.trim()) {
+            throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'agent' };
     }
 
     if (!SUPPORTED_GRAPH_PROPOSAL_TYPES.has(proposal.ProposalType)) {

@@ -170,7 +170,7 @@ export type {
     SourceObjectSelectionInput
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
-export type { ConversationRunEvent, ConversationTailResult } from './graphQLConversationClient';
+export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';
 export { GraphQLRealtimeSessionClient, IsKnownRealtimeSessionVerificationErrorCode } from './graphQLRealtimeSessionClient';
 export type {
     RealtimeSessionVerificationState,

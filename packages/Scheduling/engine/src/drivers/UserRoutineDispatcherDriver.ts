@@ -15,8 +15,10 @@
 import { RegisterClass, SafeJSONParse, UUIDsEqual, NormalizeUUID, EscapeSQLString } from '@memberjunction/global';
 import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATION_TYPE_CODES,
+    ConversationContextMessage,
     ConversationEngine,
     MJConversationEntity,
     MJEnvironmentEntityExtended,
@@ -47,6 +49,7 @@ import {
     EventWakeCoalescer,
     NormalizeApplicationKey,
     PolicyPairLookupKey,
+    ResolveOrCreateHomeConversation,
     ResolveWakeAgentConfigurationID,
     WakeStartupGuard,
 } from '@memberjunction/ai-agents';
@@ -163,6 +166,12 @@ const ROUTINES_APPLICATION_NAME = 'Routines';
 
 /** Cap on the persisted ResultSummary length — keeps run rows compact; full detail lives on the linked run/log records. */
 const RESULT_SUMMARY_MAX_LENGTH = 4000;
+
+/**
+ * Number of recent raw messages appended after the compaction summary when assembling context
+ * for a proactive routine or wake turn inside a long-running home thread (Master Plan §6.4).
+ */
+const DEFAULT_PROACTIVE_CONTEXT_TAIL_MESSAGES = 10;
 
 /** Normalized outcome of executing a routine's target, independent of target type. */
 interface RoutineTargetOutcome {
@@ -1334,26 +1343,73 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             metadataProvider: Metadata.Provider, // global-provider-ok: server-global scheduled task
         });
 
+        const conversationId = await this.EnsureRoutineConversation(routine, contextUser);
+
+        // Master Plan §6.4: wake and routine runs receive the compaction summary plus a short tail
+        // (via AssembleContextWindow with a tail limit), never just the isolated wake prompt.
+        let conversationMessages: ConversationContextMessage[] = [
+            { role: 'user', content: userMessage },
+        ];
+        if (conversationId) {
+            try {
+                const windowRows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh(
+                    conversationId,
+                    contextUser,
+                    Metadata.Provider // global-provider-ok: server-global scheduled task
+                );
+                if (windowRows.length > 0) {
+                    const assembled = ConversationEngine.AssembleContextWindow(windowRows, {
+                        maxTailMessages: DEFAULT_PROACTIVE_CONTEXT_TAIL_MESSAGES,
+                        capTailAfterBoundary: true,
+                    });
+                    if (assembled.length > 0) {
+                        conversationMessages = [...assembled, { role: 'user', content: userMessage }];
+                    }
+                }
+            } catch (windowErr) {
+                this.logError(
+                    `Unable to load prior context window for conversation ${conversationId} on routine "${routine.Name}": ${
+                        windowErr instanceof Error ? windowErr.message : String(windowErr)
+                    } — proceeding with single prompt`
+                );
+            }
+        }
+
+        const sourceTypeId = this.resolveRoutineSourceTypeID(routine, wakeConfig);
+        let sourceEntityId: string | null = null;
+        try {
+            sourceEntityId = typeof md.EntityByName === 'function'
+                ? (md.EntityByName('MJ: User Routines')?.ID ?? null)
+                : null;
+        } catch {
+            // Optional linkage: uninitialized/mocked Metadata provider must never fail a routine run.
+        }
+        const sourceRecordId = routine.ID ?? null;
+
         const runner = new AgentRunner();
         const baseParams = {
             agent,
-            conversationMessages: [{ role: 'user' as const, content: userMessage }],
+            conversationMessages,
             payload,
             requestedSkillIDs: this.parseRequestedSkillIDs(routine),
             contextUser,
-            compactAfterRun: routine.RoutineType === 'AgentWake' ? true : undefined,
+            compactAfterRun: conversationId || routine.RoutineType === 'AgentWake' ? true : undefined,
             ...(configurationId ? { configurationId } : {}),
             // Keep the dispatcher job's lease alive while a long agent run makes progress.
             onProgress: () => { void heartbeat?.(); },
         };
 
-        const conversationId = await this.EnsureRoutineConversation(routine, contextUser);
         // A wake's payload is the wake state it was handed (workstream, reason, resume state), not
         // something the user asked for, so it is not turned into a "<Agent> Payload" artifact.
         // Files and media the run generates are still saved.
-        const conversationOptions = routine.RoutineType === 'AgentWake'
-            ? { conversationId, userMessage, createArtifacts: false }
-            : { conversationId, userMessage };
+        const conversationOptions = {
+            conversationId: conversationId ?? undefined,
+            userMessage,
+            sourceTypeId,
+            sourceEntityId,
+            sourceRecordId,
+            ...(routine.RoutineType === 'AgentWake' ? { createArtifacts: false } : {}),
+        };
         const result = conversationId
             ? (await runner.RunAgentInConversation(baseParams, conversationOptions)).agentResult
             : await runner.RunAgent(baseParams);
@@ -1370,22 +1426,82 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /**
-     * Resolves (or lazily creates) the routine's dedicated conversation. Public so the
+     * Resolves the `MJ: Conversation Detail Source Types.ID` for a routine or wake turn
+     * so every proactive entry in the home thread carries accurate provenance.
+     */
+    private resolveRoutineSourceTypeID(
+        routine: MJUserRoutineEntity,
+        wakeConfig: MJUserRoutineEntity_IRoutineWakeConfiguration | null
+    ): string {
+        if (routine.RoutineType !== 'AgentWake') {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.ROUTINE;
+        }
+        const workstreamKey = (wakeConfig?.workstreamKey ?? '').trim().toLowerCase();
+        const resumeState = (wakeConfig?.resumeState ?? {}) as Record<string, unknown>;
+        const sourceChannel = typeof resumeState['sourceChannel'] === 'string'
+            ? resumeState['sourceChannel'].trim().toLowerCase()
+            : '';
+
+        if (sourceChannel === 'email' || workstreamKey.startsWith('inbound-utility-mailbox') || resumeState['inboundEmail']) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL;
+        }
+        if (sourceChannel === 'sms' || workstreamKey.startsWith('inbound-sms')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.SMS;
+        }
+        if (sourceChannel === 'phone' || workstreamKey.startsWith('inbound-phone')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.PHONE;
+        }
+        if (workstreamKey.startsWith('inter-agent') || resumeState['interAgentCoordination']) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.INTER_AGENT;
+        }
+        if (workstreamKey.startsWith('agent-channel') || resumeState['agentChannelID']) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.AGENT_CHANNEL;
+        }
+        if (workstreamKey.startsWith('webhook') || resumeState['webhookEvent']) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WEBHOOK;
+        }
+        return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE;
+    }
+
+    /**
+     * Resolves (or lazily creates) the conversation for a routine execution. Public so the
      * integration suite can exercise the creation/reuse contract without an LLM call.
      *
-     * The conversation is owned by the routine's owner and created with
-     * `ApplicationScope='Application'` + the "${ROUTINES_APPLICATION_NAME}" Application's ID,
-     * which keeps it OUT of the default chat list (the same hide mechanism meeting-room and
-     * Form Builder cockpit conversations use) while remaining fully reachable from the
-     * routine's UI. It is also Linked to the routine record (LinkedEntityID/LinkedRecordID)
-     * and pins the routine's agent as DefaultAgentID.
-     *
-     * Best-effort by design: any resolution/creation failure logs and returns null so the
-     * run proceeds standalone — a missing Routines app must never break a scheduled run.
+     * Routing rules (Master Plan §6.2):
+     * - If `routine.ConversationID` is already set, the routine explicitly opted into its own
+     *   dedicated thread and that ID is returned verbatim.
+     * - Otherwise, for `TargetType === 'Agent'`, routes into the owner's durable home thread
+     *   via `ResolveOrCreateHomeConversation(owner.ID, effectiveAgentId)` WITHOUT freezing the
+     *   home ID onto `routine.ConversationID` — so changing the user's home conversation
+     *   immediately redirects the next routine/wake run.
+     * - If home-thread resolution fails or for non-Agent targets, falls back to creating a
+     *   dedicated routine-scoped conversation (best-effort; never blocks a scheduled run).
      */
     public async EnsureRoutineConversation(routine: MJUserRoutineEntity, owner: UserInfo): Promise<string | null> {
         if (routine.ConversationID) {
             return routine.ConversationID;
+        }
+        if (routine.TargetType === 'Agent' && routine.TargetID) {
+            try {
+                const effectiveAgentId = await this.resolveRoutineTargetAgentId(
+                    routine.TargetID,
+                    routine.UserID ?? owner.ID,
+                    owner
+                );
+                const resolved = await ResolveOrCreateHomeConversation({
+                    userId: routine.UserID ?? owner.ID,
+                    agentId: effectiveAgentId,
+                    contextUser: owner,
+                    environmentId: routine.EnvironmentID ?? undefined,
+                });
+                return resolved.conversationId;
+            } catch (homeErr) {
+                this.logError(
+                    `EnsureRoutineConversation: home-thread resolution failed for "${routine.Name}": ${
+                        homeErr instanceof Error ? homeErr.message : String(homeErr)
+                    } — falling back to dedicated routine conversation`
+                );
+            }
         }
         try {
             const md = getEntityMetadataAccessor();

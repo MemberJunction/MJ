@@ -541,6 +541,39 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT225 - Canon Wave 6: Concept Profiles, Learning and D46 Hooks, and Usage Measures Proposer (Slices 6.2-6.4)",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8F4C2D81-0696-46A3-878C-F3EAB901748E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT227 - Canon Wave 7: Scorecards, Retrospectives, Scale and Demo Metadata (Slices 7.1-7.4)",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7F5D3E92-17A7-47B4-989D-04FBC012859F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT228 - Canon Wave 8: Importers, Metric Threshold Triggers, and Skip Bridge (Slices 8.1-8.4)",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F8228000-8C28-4F28-9D28-000000000229"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -1586,6 +1619,17 @@
           "sync": {
             "lastModified": "2026-12-03T23:24:32.689Z",
             "checksum": "18820ea685ae68ac4d4f61e171ce8df3638338ab43c8fb5a1b7e7e13702b3dd5"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT226 - Cross-DB Field-Level Security Persistence and Enforcement",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F1500226-1000-4000-B000-000000000226"
           }
         },
         {

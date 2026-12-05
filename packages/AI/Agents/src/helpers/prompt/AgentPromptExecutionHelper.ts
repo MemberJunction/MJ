@@ -31,6 +31,7 @@ import {
     SCRATCHPAD_TASKS_PLACEHOLDER,
 } from '../../constants';
 import type { ConversationToolCall } from '../../ConversationToolManager';
+import { GetMaxMemoryToolCallsPerTurn, type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -162,6 +163,9 @@ export class AgentPromptExecutionHelper {
                 if (ctx.Hooks.GetNativeControlConfig(params).NativeOnly) {
                     promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = ctx.ConversationToolManager.GetToolDocumentation(true);
                 }
+            }
+            if (ctx.MemoryToolManager?.IsAvailable) {
+                promptParams.data['_MEMORY_TOOLS'] = ctx.MemoryToolManager.GetToolDocumentation();
             }
 
             const memoryWritesDocsEnabled = agentTypePromptParams?.includeMemoryWritesDocs !== false;
@@ -711,6 +715,55 @@ export class AgentPromptExecutionHelper {
                 } else {
                     ctx.Hooks.LogStatus(
                         `[ConversationTools] LLM requested conversation tools but the run has no conversationId — ignored`,
+                        true,
+                        params
+                    );
+                }
+            }
+
+            const memoryToolCalls = initialNextStep.memoryToolCalls as MemoryToolCall[] | undefined;
+            if (memoryToolCalls?.length) {
+                if (ctx.MemoryToolManager?.IsAvailable) {
+                    const maxCalls = GetMaxMemoryToolCallsPerTurn();
+                    const cappedCalls = memoryToolCalls.slice(0, maxCalls);
+                    ctx.Hooks.LogStatus(
+                        `[MemoryTools] LLM requested ${memoryToolCalls.length} tool call(s) (executing ${cappedCalls.length}): ${cappedCalls.map((c) => c.tool).join(', ')}`,
+                        true,
+                        params
+                    );
+                    const memoryToolResults = await Promise.all(
+                        cappedCalls.map(async (call) => {
+                            const toolStep = await ctx.Hooks.CreateStepEntity({
+                                stepType: 'Tool',
+                                stepName: `Memory Tool: ${call.tool}`,
+                                contextUser: params.contextUser,
+                                inputData: { tool: call.tool, input: call.input },
+                            });
+                            const executed = await ctx.MemoryToolManager!.ExecuteSingleToolCall(call);
+                            await ctx.Hooks.FinalizeStepEntity(
+                                toolStep,
+                                executed.result.success,
+                                executed.result.success ? undefined : executed.result.errorMessage,
+                                {
+                                    tool: executed.tool,
+                                    input: executed.input,
+                                    result: executed.result,
+                                    durationMs: executed.durationMs,
+                                }
+                            );
+                            return executed;
+                        })
+                    );
+                    const formatted = ctx.MemoryToolManager.FormatResultsForPrompt(memoryToolResults);
+                    if (formatted && Array.isArray(params.conversationMessages)) {
+                        params.conversationMessages.push({
+                            role: 'user',
+                            content: formatted,
+                        });
+                    }
+                } else {
+                    ctx.Hooks.LogStatus(
+                        `[MemoryTools] LLM requested memory tools but AllowInFlightMemorySearch is disabled — ignored`,
                         true,
                         params
                     );

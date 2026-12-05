@@ -29,6 +29,7 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { AttachCanonContextBudgetStatsToRunData, IsCanonContextResolverEnabled } from '../../canon/CanonContextConfig';
@@ -476,6 +477,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const inputText = lastUserMessage?.metadata?.rawContent ?? (lastUserMessage?.content || '');
 
             const runScope = ctx.Hooks.RunScopeForContext(params);
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: ctx.Hooks.RunAudienceAddsReader(params), PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
             const continuationMessage =
                 wrappedParams.conversationMessages[wrappedParams.conversationMessages.length - 1];
 
@@ -766,6 +768,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.AudienceReaders = undefined;
         ctx.AudienceSource = undefined;
         ctx.ConversationToolManager.Clear();
+        ctx.MemoryToolManager?.Clear();
         ctx.ConversationBranches = [];
         ctx.ActionSpilloverManager.Clear();
     }

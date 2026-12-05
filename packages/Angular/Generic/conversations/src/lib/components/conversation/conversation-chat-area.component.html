@@ -65,6 +65,14 @@
               <span>with <b>{{ CurrentOwnerAgentName }}</b></span>
             </span>
           }
+          @if (HomeThreadAgent; as homeAgent) {
+            <span class="home-thread-header-badge"
+                  data-testid="home-thread-header-badge"
+                  [title]="'Routines, wakes, and inbound messages for ' + homeAgent.AgentName + ' land here'">
+              <i class="fa-solid fa-house" aria-hidden="true"></i>
+              <span>Your home conversation with <b>{{ homeAgent.AgentName }}</b></span>
+            </span>
+          }
         }
         @if (IsSideThread) {
           <span
@@ -96,6 +104,16 @@
         }
       </div>
       <div class="chat-actions chat-actions-buttons">
+        @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
+          <button mjButton variant="flat" size="sm"
+            class="make-home-conversation-btn"
+            data-testid="make-home-conversation-btn"
+            (click)="OnMakeHomeConversation()"
+            [title]="'Make this your home conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
+            <i class="fa-solid fa-house" aria-hidden="true"></i>
+            <span class="btn-label">Make home</span>
+          </button>
+        }
         @if (ForkSummaries.length > 0) {
           <button mjButton #forksButton Variant="flat" Size="sm" class="forks-button" [class.active]="ShowForksPopover"
             aria-haspopup="dialog" [attr.aria-expanded]="ShowForksPopover" [attr.aria-controls]="ShowForksPopover ? ForksPopoverID : null"
@@ -405,6 +423,37 @@
           @if (isUploadingAttachments) {
             <div class="upload-indicator-overlay">
               <mj-loading [text]="uploadingMessage" size="medium"></mj-loading>
+            </div>
+          }
+          @if (ShowThreadSourceFilterBar) {
+            <div class="thread-source-filter-bar" role="tablist" aria-label="Filter thread turns by source" data-testid="thread-source-filter-bar">
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'all'"
+                [attr.aria-selected]="SourceFilterMode === 'all'"
+                (click)="SetSourceFilterMode('all')">
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'chats'"
+                [attr.aria-selected]="SourceFilterMode === 'chats'"
+                (click)="SetSourceFilterMode('chats')">
+                Only my chats
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'proactive'"
+                [attr.aria-selected]="SourceFilterMode === 'proactive'"
+                (click)="SetSourceFilterMode('proactive')">
+                Only proactive items
+              </button>
             </div>
           }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">

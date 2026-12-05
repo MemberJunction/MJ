@@ -91,6 +91,7 @@ import type { BudgetEnforcementGuard } from '../BudgetEnforcementGuard';
 import type { CatalogNarrowingKind, CatalogNarrowingOutcome } from '../catalog-narrowing';
 import type { CompactionOutcome, EffectiveContextBudget } from '../ConversationCompactionManager';
 import type { ConversationToolCall, ConversationToolExecutionResult, ConversationToolManager } from '../ConversationToolManager';
+import type { MemoryToolManager } from '../MemoryToolManager';
 import type { DeterministicProgressDetector } from '../DeterministicProgressDetector';
 import type { FastConvergenceJudge } from '../FastConvergenceJudge';
 import type { MemoryWriteManager, MemoryWriteRequest, MemoryWriteResult } from '../MemoryWriteManager';
@@ -370,6 +371,8 @@ export interface AgentRunContext {
     readonly PayloadHelper: BaseAgentPayloadHelper;
     /** Conversation-history tool manager collaborator. */
     readonly ConversationToolManager: ConversationToolManager;
+    /** Opt-in in-flight memory search & graph expansion tool manager (Wave 6 / Slice 6.3). */
+    readonly MemoryToolManager?: MemoryToolManager;
     /** In-flight memory write manager collaborator. */
     readonly MemoryWriteManager: MemoryWriteManager;
     /** Notes and examples injected during Phase 2 context memory injection. */
