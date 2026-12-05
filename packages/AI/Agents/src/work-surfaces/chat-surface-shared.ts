@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'crypto';
 import type { MJUserWorkSurfacePreferenceEntity } from '@memberjunction/core-entities';
-import { SafeJSONParse } from '@memberjunction/global';
 import { ParseWorkSurfaceExclusionRules } from './work-surface-types';
 
 /** Per-request HTTP timeout (15s) for external chat work-surface API calls. */
@@ -9,8 +8,12 @@ export const CHAT_HTTP_TIMEOUT_MS = 15000;
 export const INITIAL_CHAT_LOOKBACK_HOURS = 24;
 /** Maximum pagination hops followed per channel/chat in one sync pass. */
 export const MAX_CHAT_SYNC_PAGES = 5;
+/** Maximum pagination hops for full channel-membership verification before failing closed. */
+export const MAX_CHANNEL_MEMBER_PAGES = 20;
 /** Maximum DM/IM channels polled per pass to bound latency and API rate limits. */
-export const MAX_DM_CONVERSATIONS_PER_SYNC = 10;
+export const MAX_DM_CONVERSATIONS_PER_SYNC = 25;
+/** Microsoft Graph Teams messages endpoint maximum `$top` page size. */
+export const MAX_GRAPH_TEAMS_TOP = 50;
 /** Maximum characters retained from an upstream API error response. */
 export const CHAT_ERROR_DETAIL_MAX_CHARS = 300;
 /** Maximum characters retained for a derived subject/title preview line. */
@@ -24,11 +27,6 @@ export interface ChatChannelMemberIdentity {
     IsBot: boolean;
 }
 
-export interface ChatSurfaceCursorState {
-    channels: Record<string, string>;
-    dms: Record<string, string>;
-}
-
 export class ChatSurfaceHttpError extends Error {
     public readonly StatusCode: number;
 
@@ -36,6 +34,20 @@ export class ChatSurfaceHttpError extends Error {
         super(`${label} failed (${statusCode}): ${detail.slice(0, CHAT_ERROR_DETAIL_MAX_CHARS)}`);
         this.name = 'ChatSurfaceHttpError';
         this.StatusCode = statusCode;
+    }
+}
+
+/**
+ * Thrown fail-closed by `ListChannelMemberIdentities` when a channel's membership roster
+ * exceeds the bounded pagination ceiling, so Collaboration D6/U3 suspends the binding rather
+ * than verifying only a truncated slice of members.
+ */
+export class ChannelMembershipTruncatedError extends Error {
+    constructor(surface: string, channelRef: string, fetchedCount: number) {
+        super(
+            `${surface} channel '${channelRef}' membership exceeded pagination cap (${fetchedCount} members fetched with more pages remaining); refusing partial roster.`
+        );
+        this.name = 'ChannelMembershipTruncatedError';
     }
 }
 
@@ -83,18 +95,29 @@ export async function FetchChatJson<T>(
     return (await resp.json()) as T;
 }
 
-export function ParseChatCursorState(raw: string | null | undefined): ChatSurfaceCursorState {
-    if (!raw || !raw.trim()) {
-        return { channels: {}, dms: {} };
+/**
+ * Parses a compact single-watermark cursor (`"<prefix>:<value>"`), guaranteed to stay well
+ * below `UserWorkSurfacePreference.SyncCursor`'s `NVARCHAR(1000)` column limit regardless of
+ * how many channels or DMs are followed.
+ */
+export function ParseCompactWatermarkCursor(
+    raw: string | null | undefined,
+    prefix: string
+): string | null {
+    if (!raw) {
+        return null;
     }
-    const parsed = SafeJSONParse<Partial<ChatSurfaceCursorState>>(raw);
-    if (!parsed || typeof parsed !== 'object') {
-        return { channels: {}, dms: {} };
+    const trimmed = raw.trim();
+    const token = `${prefix}:`;
+    if (!trimmed.startsWith(token)) {
+        return null;
     }
-    return {
-        channels: parsed.channels && typeof parsed.channels === 'object' ? { ...parsed.channels } : {},
-        dms: parsed.dms && typeof parsed.dms === 'object' ? { ...parsed.dms } : {},
-    };
+    const value = trimmed.slice(token.length).trim();
+    return value.length > 0 ? value : null;
+}
+
+export function FormatCompactWatermarkCursor(prefix: string, value: string): string {
+    return `${prefix}:${value.trim()}`;
 }
 
 /**

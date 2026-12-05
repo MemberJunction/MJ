@@ -1,4 +1,4 @@
-import type { UserInfo } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import type {
     MJUserWorkSurfacePreferenceEntity,
     WorkActivityParticipant,
@@ -7,15 +7,18 @@ import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
 import {
     BuildExcludedChannelSet,
+    ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
-    ChatSurfaceHttpError,
     ConstantTimeEqual,
     FetchChatJson,
+    FormatCompactWatermarkCursor,
     INITIAL_CHAT_LOOKBACK_HOURS,
+    MAX_CHANNEL_MEMBER_PAGES,
     MAX_CHAT_SYNC_PAGES,
     MAX_CHAT_TITLE_CHARS,
     MAX_DM_CONVERSATIONS_PER_SYNC,
-    ParseChatCursorState,
+    MAX_GRAPH_TEAMS_TOP,
+    ParseCompactWatermarkCursor,
     StripHtmlTagsLinear,
 } from './chat-surface-shared';
 import {
@@ -28,6 +31,8 @@ import {
 
 /** Microsoft Graph REST API v1.0 base URL. */
 const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
+/** Compact watermark prefix for `UserWorkSurfacePreference.SyncCursor` (always < 40 chars). */
+const TEAMS_CURSOR_PREFIX = 'teams-v1';
 
 interface GraphTeamsMessage {
     id?: string;
@@ -64,16 +69,19 @@ interface GraphTeamsChat {
 }
 
 interface GraphTeamsChannelMember {
+    '@odata.type'?: string;
     id?: string;
     userId?: string;
     displayName?: string;
     email?: string;
+    roles?: string[];
 }
 
 interface GraphTeamsNotificationPayload {
     value?: Array<{
         subscriptionId?: string;
         clientState?: string;
+        resource?: string;
         resourceData?: { id?: string };
     }>;
 }
@@ -106,13 +114,62 @@ export function ParseTeamsChannelRef(
     return null;
 }
 
+/**
+ * Extracts a `FetchItem`-resolvable key from a Microsoft Graph Teams notification `resource` path
+ * such as `teams('t1')/channels('c1')/messages('m1')`, `teams/t1/channels/c1/messages/m1`,
+ * `chats('19:abc@thread.v2')/messages('m1')`, or `chats/19:abc@thread.v2/messages/m1`.
+ */
+function parseTeamsNotificationResourceKey(
+    resource: string | undefined,
+    fallbackId: string | undefined
+): string | null {
+    if (!resource) {
+        return null;
+    }
+    const clean = resource.replace(/^\/+/, '');
+    const extractSegment = (source: string, name: string): string | null => {
+        const parenPrefix = `${name}('`;
+        const pIdx = source.indexOf(parenPrefix);
+        if (pIdx >= 0) {
+            const start = pIdx + parenPrefix.length;
+            const end = source.indexOf("')", start);
+            if (end > start) {
+                return source.slice(start, end);
+            }
+        }
+        const slashPrefix = `${name}/`;
+        const sIdx = source.indexOf(slashPrefix);
+        if (sIdx >= 0) {
+            const start = sIdx + slashPrefix.length;
+            const end = source.indexOf('/', start);
+            const val = end > start ? source.slice(start, end) : source.slice(start);
+            return val.trim() || null;
+        }
+        return null;
+    };
+
+    const teamId = extractSegment(clean, 'teams');
+    const channelId = extractSegment(clean, 'channels');
+    const msgId = extractSegment(clean, 'messages') ?? fallbackId?.trim() ?? null;
+    if (teamId && channelId && msgId) {
+        return `channel:${teamId}::${channelId}:${msgId}`;
+    }
+
+    const chatId = extractSegment(clean, 'chats');
+    if (chatId && msgId) {
+        return `chat:${chatId}:${msgId}`;
+    }
+
+    return null;
+}
+
 function mapGraphTeamsMessage(
     msg: GraphTeamsMessage,
-    scopeKey: string,
+    canonicalScopeKey: string,
+    selectedChannelKey: string,
     channelName: string | undefined,
     isDirectMessage: boolean,
-    ownerExternalId: string | null,
-    ownerDisplayName: string | null
+    ownerExternalId: string | null
 ): ObservedWorkSurfaceItem | null {
     const id = msg.id?.trim();
     if (!id || msg.deletedDateTime) {
@@ -145,17 +202,11 @@ function mapGraphTeamsMessage(
         });
     }
 
-    const ownerLower = ownerDisplayName?.trim().toLowerCase() ?? '';
+    // Match mentions strictly by immutable user ID (never spoofable displayName).
     const isMention =
         !isDirectMessage &&
-        (msg.mentions ?? []).some((m) => {
-            const mentionedId = m.mentioned?.user?.id?.trim();
-            const mentionedName = m.mentioned?.user?.displayName?.trim().toLowerCase();
-            return (
-                (Boolean(ownerExternalId) && mentionedId === ownerExternalId) ||
-                (Boolean(ownerLower) && mentionedName === ownerLower)
-            );
-        });
+        Boolean(ownerExternalId) &&
+        (msg.mentions ?? []).some((m) => m.mentioned?.user?.id?.trim() === ownerExternalId);
 
     const subject =
         msg.subject?.trim() ||
@@ -166,13 +217,15 @@ function mapGraphTeamsMessage(
     const occurredAt = occurredRaw ? new Date(occurredRaw) : new Date();
 
     const externalItemKey = isDirectMessage
-        ? `chat:${scopeKey}:${id}`
-        : `channel:${scopeKey}:${id}`;
+        ? `chat:${canonicalScopeKey}:${id}`
+        : `channel:${canonicalScopeKey}:${id}`;
 
     return {
         ExternalItemKey: externalItemKey,
-        ExternalThreadKey: msg.replyToId?.trim() ? `${scopeKey}:${msg.replyToId.trim()}` : null,
-        ChannelOrFolderKey: scopeKey,
+        ExternalThreadKey: msg.replyToId?.trim() ? `${canonicalScopeKey}:${msg.replyToId.trim()}` : null,
+        // Preserve the user's raw selected channel key so BaseWorkSurfaceSource's selection check
+        // matches regardless of whether the user stored `teamId::channelId` or `teamId/channelId`.
+        ChannelOrFolderKey: selectedChannelKey,
         ActivityKind: isDirectMessage ? 'Direct Message' : isMention ? 'Mention' : 'Chat Message',
         SubjectOrTitle: subject.slice(0, MAX_CHAT_TITLE_CHARS),
         Participants: participants,
@@ -182,7 +235,11 @@ function mapGraphTeamsMessage(
         IsPrivate: false,
         IsDirectMessage: isDirectMessage,
         SenderAddress: senderId ?? senderName,
-        FolderOrLabelKeys: [scopeKey, ...(channelName ? [channelName] : [])],
+        FolderOrLabelKeys: [
+            selectedChannelKey,
+            ...(canonicalScopeKey !== selectedChannelKey ? [canonicalScopeKey] : []),
+            ...(channelName ? [channelName] : []),
+        ],
         SnippetForSummary: plainText || null,
     };
 }
@@ -191,9 +248,11 @@ function mapGraphTeamsMessage(
  * Microsoft Teams chat & channels work surface driver (`TeamsChatSurface`, Wave 10 / §8A).
  *
  * Uses strictly the owning user's own Microsoft 365 Graph OAuth token, enforces per-channel
- * selection (`SelectedChannelsJSON` with `"teamId::channelId"`) fail-closed, gates 1:1/group
- * chats behind the separate `IncludeDirectMessages` switch, recovers from 404/410 expired delta
- * cursors, and fails closed on webhook notifications missing `expectedSecret`.
+ * selection (`SelectedChannelsJSON` supporting `"teamId::channelId"` and `"teamId/channelId"`)
+ * fail-closed, gates 1:1/group chats behind the separate `IncludeDirectMessages` switch,
+ * persists a compact single-ISO watermark cursor (`teams-v1:<iso>`, always < 40 chars — never
+ * overflowing `SyncCursor NVARCHAR(1000)`), holds the cursor if any channel/chat is truncated
+ * or fails, clamps Graph `$top <= 50`, and fails closed on notifications missing `expectedSecret`.
  */
 @RegisterClass(BaseWorkSurfaceSource, 'TeamsChatSurface')
 export class TeamsChatSurface extends BaseWorkSurfaceSource {
@@ -206,7 +265,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        ownerUser: UserInfo
+        _ownerUser: UserInfo
     ): Promise<WorkSurfaceChangeBatch> {
         const selectedChannels = ParseWorkSurfaceSelectedChannels(preference.SelectedChannelsJSON);
         const includeDMs = Boolean(preference.IncludeDirectMessages);
@@ -216,15 +275,24 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         }
 
         const excludedChannels = BuildExcludedChannelSet(preference);
-        const cursorState = ParseChatCursorState(cursor);
+        const priorIso = ParseCompactWatermarkCursor(cursor, TEAMS_CURSOR_PREFIX);
+        const sinceIso =
+            priorIso ?? new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
+        const sinceMs = Date.parse(sinceIso);
+
         const items: ObservedWorkSurfaceItem[] = [];
         const ownerExternalId = oauth.ConnectedAccount.ExternalAccountID?.trim() || null;
-        const ownerDisplayName = ownerUser.Name?.trim() || null;
-        const sinceIso = new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
+        let maxObservedMs = Number.isFinite(sinceMs) ? sinceMs : 0;
+        let maxObservedIso: string | null = priorIso;
+        let incomplete = false;
+        let attemptedTargets = 0;
+        let succeededTargets = 0;
+        let firstError: Error | null = null;
 
         // 1. Sync explicitly selected Teams channels
         for (const ch of selectedChannels) {
             if (items.length >= maxItems) {
+                incomplete = true;
                 break;
             }
             const ref = ParseTeamsChannelRef(ch.id);
@@ -232,7 +300,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 continue;
             }
             const canonicalKey = `${ref.TeamID}::${ref.ChannelID}`;
+            const rawSelectionKey = ch.id.trim();
             if (
+                excludedChannels.has(rawSelectionKey.toLowerCase()) ||
                 excludedChannels.has(canonicalKey.toLowerCase()) ||
                 excludedChannels.has(ref.ChannelID.toLowerCase()) ||
                 (ch.name && excludedChannels.has(ch.name.trim().toLowerCase()))
@@ -240,80 +310,122 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 continue;
             }
 
-            const existingCursor = cursorState.channels[canonicalKey] ?? null;
-            const fetched = await this.fetchTeamsChannelDelta(
-                oauth.AccessToken,
-                ref.TeamID,
-                ref.ChannelID,
-                ch.name,
-                existingCursor,
-                sinceIso,
-                maxItems - items.length,
-                ownerExternalId,
-                ownerDisplayName
-            );
-            items.push(...fetched.Items);
-            if (fetched.NextCursor) {
-                cursorState.channels[canonicalKey] = fetched.NextCursor;
+            attemptedTargets++;
+            try {
+                const fetched = await this.fetchTeamsChannelMessages(
+                    oauth.AccessToken,
+                    ref.TeamID,
+                    ref.ChannelID,
+                    rawSelectionKey,
+                    ch.name,
+                    sinceMs,
+                    maxItems - items.length,
+                    ownerExternalId
+                );
+                succeededTargets++;
+                items.push(...fetched.Items);
+                if (fetched.Truncated) {
+                    incomplete = true;
+                }
+                if (fetched.LatestMs > maxObservedMs) {
+                    maxObservedMs = fetched.LatestMs;
+                    maxObservedIso = new Date(fetched.LatestMs).toISOString();
+                }
+            } catch (err) {
+                incomplete = true;
+                const errorObj = err instanceof Error ? err : new Error(String(err));
+                if (!firstError) {
+                    firstError = errorObj;
+                }
+                LogError(`TeamsChatSurface: channel '${canonicalKey}' sync failed (holding cursor): ${errorObj.message}`);
             }
         }
 
         // 2. Sync 1:1 / group chats ONLY when IncludeDirectMessages is ON
         if (includeDMs && items.length < maxItems) {
-            const chats = await this.listUserChats(oauth.AccessToken);
-            for (const chat of chats.slice(0, MAX_DM_CONVERSATIONS_PER_SYNC)) {
+            const chatList = await this.listUserChats(oauth.AccessToken);
+            if (chatList.HasMore) {
+                incomplete = true;
+            }
+            for (const chat of chatList.Chats) {
                 if (items.length >= maxItems) {
+                    incomplete = true;
                     break;
                 }
                 if (excludedChannels.has(chat.id.toLowerCase())) {
                     continue;
                 }
-                const since = cursorState.dms[chat.id] ?? sinceIso;
-                const fetched = await this.fetchChatMessages(
-                    oauth.AccessToken,
-                    chat.id,
-                    chat.topic ?? undefined,
-                    since,
-                    maxItems - items.length,
-                    ownerExternalId,
-                    ownerDisplayName
-                );
-                items.push(...fetched.Items);
-                if (fetched.LatestIso) {
-                    cursorState.dms[chat.id] = fetched.LatestIso;
+                attemptedTargets++;
+                try {
+                    const fetched = await this.fetchChatMessages(
+                        oauth.AccessToken,
+                        chat.id,
+                        chat.topic ?? undefined,
+                        sinceMs,
+                        maxItems - items.length,
+                        ownerExternalId
+                    );
+                    succeededTargets++;
+                    items.push(...fetched.Items);
+                    if (fetched.Truncated) {
+                        incomplete = true;
+                    }
+                    if (fetched.LatestMs > maxObservedMs) {
+                        maxObservedMs = fetched.LatestMs;
+                        maxObservedIso = new Date(fetched.LatestMs).toISOString();
+                    }
+                } catch (err) {
+                    incomplete = true;
+                    const errorObj = err instanceof Error ? err : new Error(String(err));
+                    if (!firstError) {
+                        firstError = errorObj;
+                    }
+                    LogError(`TeamsChatSurface: chat '${chat.id}' sync failed (holding cursor): ${errorObj.message}`);
                 }
             }
+        } else if (includeDMs && items.length >= maxItems) {
+            incomplete = true;
         }
+
+        if (attemptedTargets > 0 && succeededTargets === 0 && firstError) {
+            throw firstError;
+        }
+
+        const nextCursor =
+            !incomplete && maxObservedIso
+                ? FormatCompactWatermarkCursor(TEAMS_CURSOR_PREFIX, maxObservedIso)
+                : cursor;
 
         return {
             Items: items,
-            NextCursor: JSON.stringify(cursorState),
+            NextCursor: nextCursor,
         };
     }
 
     protected override async FetchItem(
         oauth: WorkSurfaceOAuthContext,
         externalItemKey: string,
-        ownerUser: UserInfo
+        _ownerUser: UserInfo
     ): Promise<ObservedWorkSurfaceItem | null> {
         const ownerExternalId = oauth.ConnectedAccount.ExternalAccountID?.trim() || null;
-        const ownerDisplayName = ownerUser.Name?.trim() || null;
 
         if (externalItemKey.startsWith('chat:')) {
             const rest = externalItemKey.slice('chat:'.length);
-            const sep = rest.indexOf(':');
-            if (sep <= 0 || sep === rest.length - 1) {
+            // Teams chat IDs themselves contain ':' (e.g. `19:...@thread.v2`), while the trailing
+            // message ID is separated by the final ':'.
+            const lastSep = rest.lastIndexOf(':');
+            if (lastSep <= 0 || lastSep === rest.length - 1) {
                 return null;
             }
-            const chatId = rest.slice(0, sep);
-            const msgId = rest.slice(sep + 1);
+            const chatId = rest.slice(0, lastSep);
+            const msgId = rest.slice(lastSep + 1);
             const msg = await FetchChatJson<GraphTeamsMessage>(
                 `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgId)}`,
                 oauth.AccessToken,
                 ['graph.microsoft.com'],
                 'Microsoft Graph Teams chat message fetch'
             );
-            return mapGraphTeamsMessage(msg, chatId, undefined, true, ownerExternalId, ownerDisplayName);
+            return mapGraphTeamsMessage(msg, chatId, chatId, undefined, true, ownerExternalId);
         }
 
         if (externalItemKey.startsWith('channel:')) {
@@ -334,7 +446,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 ['graph.microsoft.com'],
                 'Microsoft Graph Teams channel message fetch'
             );
-            return mapGraphTeamsMessage(msg, scopeKey, undefined, false, ownerExternalId, ownerDisplayName);
+            return mapGraphTeamsMessage(msg, scopeKey, scopeKey, undefined, false, ownerExternalId);
         }
 
         return null;
@@ -363,7 +475,10 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             if (notif.subscriptionId && !subId) {
                 subId = notif.subscriptionId;
             }
-            if (notif.resourceData?.id) {
+            const resolvedKey = parseTeamsNotificationResourceKey(notif.resource, notif.resourceData?.id);
+            if (resolvedKey) {
+                itemKeys.push(resolvedKey);
+            } else if (notif.resourceData?.id) {
                 itemKeys.push(notif.resourceData.id);
             }
         }
@@ -371,9 +486,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
     }
 
     /**
-     * Lists members of a Microsoft Teams channel with emails so `bizapps-collaboration` channel
-     * bindings can verify every member maps to an MJ user (suspending fail-closed when any member
-     * is unmatched, per Collaboration D6/U3).
+     * Lists ALL members of a Microsoft Teams channel with emails so `bizapps-collaboration`
+     * channel bindings can verify every member maps to an MJ user (Collaboration D6/U3).
+     * Fails closed by throwing on blank IDs or if pagination exceeds the cap.
      */
     public async ListChannelMemberIdentities(
         oauth: WorkSurfaceOAuthContext,
@@ -383,12 +498,12 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         const cleanTeam = teamId.trim();
         const cleanChannel = channelId.trim();
         if (!cleanTeam || !cleanChannel) {
-            return [];
+            throw new Error('Teams ListChannelMemberIdentities requires non-empty teamId and channelId.');
         }
         const identities: ChatChannelMemberIdentity[] = [];
         let nextUrl: string | undefined =
             `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(cleanTeam)}/channels/${encodeURIComponent(cleanChannel)}/members`;
-        for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
+        for (let page = 0; page < MAX_CHANNEL_MEMBER_PAGES && nextUrl; page++) {
             const resp = await FetchChatJson<GraphPagedResponse<GraphTeamsChannelMember>>(
                 nextUrl,
                 oauth.AccessToken,
@@ -400,145 +515,192 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 if (!uid) {
                     continue;
                 }
+                const odataType = (m['@odata.type'] ?? '').toLowerCase();
+                const rolesLower = (m.roles ?? []).map((r) => r.toLowerCase());
+                const isBot =
+                    rolesLower.includes('bot') ||
+                    (odataType.length > 0 && !odataType.includes('aaduserconversationmember'));
                 identities.push({
                     PlatformUserID: uid,
                     Email: m.email?.trim() || null,
                     DisplayName: m.displayName?.trim() || null,
-                    IsBot: false,
+                    IsBot: isBot,
                 });
             }
             nextUrl = resp['@odata.nextLink'];
         }
+
+        if (nextUrl) {
+            throw new ChannelMembershipTruncatedError('Teams', `${cleanTeam}::${cleanChannel}`, identities.length);
+        }
+
         return identities;
     }
 
-    private async fetchTeamsChannelDelta(
+    private async fetchTeamsChannelMessages(
         accessToken: string,
         teamId: string,
         channelId: string,
+        selectedChannelKey: string,
         channelName: string | undefined,
-        existingCursor: string | null,
-        sinceIso: string,
+        sinceMs: number,
         remainingLimit: number,
-        ownerExternalId: string | null,
-        ownerDisplayName: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; NextCursor: string | null }> {
-        const scopeKey = `${teamId}::${channelId}`;
-        const buildInitialUrl = (): string =>
-            `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/delta?$top=${Math.max(1, remainingLimit)}&$filter=${encodeURIComponent(`lastModifiedDateTime gt ${sinceIso}`)}`;
+        ownerExternalId: string | null
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; LatestMs: number; Truncated: boolean }> {
+        const canonicalScopeKey = `${teamId}::${channelId}`;
+        const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
+        let nextUrl: string | undefined =
+            `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages?$top=${top}`;
 
-        const runDelta = async (startUrl: string): Promise<{ Items: ObservedWorkSurfaceItem[]; NextCursor: string | null }> => {
-            const collected: ObservedWorkSurfaceItem[] = [];
-            let nextUrl: string | undefined = startUrl;
-            let nextCursor: string | null = null;
-            for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl && collected.length < remainingLimit; page++) {
-                const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
-                    nextUrl,
-                    accessToken,
-                    ['graph.microsoft.com'],
-                    'Microsoft Graph Teams channel delta'
+        const collected: ObservedWorkSurfaceItem[] = [];
+        let latestMs = Number.isFinite(sinceMs) ? sinceMs : 0;
+        let truncated = false;
+
+        for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
+            const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
+                nextUrl,
+                accessToken,
+                ['graph.microsoft.com'],
+                'Microsoft Graph Teams channel messages'
+            );
+            let sawOlderThanSince = false;
+            for (const raw of data.value ?? []) {
+                const tsStr = raw.lastModifiedDateTime ?? raw.createdDateTime;
+                const tsMs = tsStr ? Date.parse(tsStr) : NaN;
+                if (Number.isFinite(sinceMs) && Number.isFinite(tsMs) && tsMs <= sinceMs) {
+                    sawOlderThanSince = true;
+                    continue;
+                }
+                const mapped = mapGraphTeamsMessage(
+                    raw,
+                    canonicalScopeKey,
+                    selectedChannelKey,
+                    channelName,
+                    false,
+                    ownerExternalId
                 );
-                for (const raw of data.value ?? []) {
-                    if (collected.length >= remainingLimit) {
-                        break;
-                    }
-                    const mapped = mapGraphTeamsMessage(
-                        raw,
-                        scopeKey,
-                        channelName,
-                        false,
-                        ownerExternalId,
-                        ownerDisplayName
-                    );
-                    if (mapped) {
-                        collected.push(mapped);
-                    }
+                if (!mapped) {
+                    continue;
                 }
-                if (data['@odata.deltaLink']) {
-                    nextCursor = data['@odata.deltaLink'];
-                    nextUrl = undefined;
-                } else if (data['@odata.nextLink']) {
-                    nextCursor = data['@odata.nextLink'];
-                    nextUrl = data['@odata.nextLink'];
-                } else {
-                    nextUrl = undefined;
+                if (collected.length >= remainingLimit) {
+                    truncated = true;
+                    break;
+                }
+                collected.push(mapped);
+                if (Number.isFinite(tsMs) && tsMs > latestMs) {
+                    latestMs = tsMs;
                 }
             }
-            return { Items: collected, NextCursor: nextCursor ?? existingCursor };
-        };
-
-        const initialUrl =
-            existingCursor && existingCursor.startsWith('https://')
-                ? existingCursor
-                : buildInitialUrl();
-        try {
-            return await runDelta(initialUrl);
-        } catch (err) {
-            if (existingCursor && err instanceof ChatSurfaceHttpError && (err.StatusCode === 410 || err.StatusCode === 404)) {
-                return runDelta(buildInitialUrl());
+            if (sawOlderThanSince || !data['@odata.nextLink']) {
+                nextUrl = undefined;
+                break;
             }
-            throw err;
+            if (truncated || collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
+                truncated = true;
+                break;
+            }
+            nextUrl = data['@odata.nextLink'];
         }
+
+        return { Items: collected, LatestMs: latestMs, Truncated: truncated };
     }
 
     private async listUserChats(
         accessToken: string
-    ): Promise<Array<{ id: string; topic?: string | null }>> {
-        const url = `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_DM_CONVERSATIONS_PER_SYNC}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`;
-        const data = await FetchChatJson<GraphPagedResponse<GraphTeamsChat>>(
-            url,
-            accessToken,
-            ['graph.microsoft.com'],
-            'Microsoft Graph Teams user chats'
-        );
-        return (data.value ?? [])
-            .filter((c): c is { id: string; topic?: string | null } => Boolean(c.id && c.id.trim()))
-            .map((c) => ({ id: c.id.trim(), topic: c.topic ?? null }));
+    ): Promise<{ Chats: Array<{ id: string; topic?: string | null }>; HasMore: boolean }> {
+        const chats: Array<{ id: string; topic?: string | null }> = [];
+        let nextUrl: string | undefined =
+            `${MS_GRAPH_API_BASE}/me/chats?$top=${Math.min(MAX_GRAPH_TEAMS_TOP, MAX_DM_CONVERSATIONS_PER_SYNC)}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`;
+        let hasMore = false;
+
+        for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC; page++) {
+            const data = await FetchChatJson<GraphPagedResponse<GraphTeamsChat>>(
+                nextUrl,
+                accessToken,
+                ['graph.microsoft.com'],
+                'Microsoft Graph Teams user chats'
+            );
+            for (const c of data.value ?? []) {
+                if (c.id && c.id.trim() && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC) {
+                    chats.push({ id: c.id.trim(), topic: c.topic ?? null });
+                }
+            }
+            const next = data['@odata.nextLink'];
+            if (!next) {
+                break;
+            }
+            if (chats.length >= MAX_DM_CONVERSATIONS_PER_SYNC || page === MAX_CHAT_SYNC_PAGES - 1) {
+                hasMore = true;
+                break;
+            }
+            nextUrl = next;
+        }
+
+        return { Chats: chats, HasMore: hasMore };
     }
 
     private async fetchChatMessages(
         accessToken: string,
         chatId: string,
         topic: string | undefined,
-        sinceIso: string,
+        sinceMs: number,
         remainingLimit: number,
-        ownerExternalId: string | null,
-        ownerDisplayName: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; LatestIso: string | null }> {
-        const url = `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${Math.max(1, remainingLimit)}`;
-        const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
-            url,
-            accessToken,
-            ['graph.microsoft.com'],
-            'Microsoft Graph Teams chat messages'
-        );
-        const sinceMs = Date.parse(sinceIso);
+        ownerExternalId: string | null
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; LatestMs: number; Truncated: boolean }> {
+        const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
+        let nextUrl: string | undefined =
+            `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${top}`;
+
         const collected: ObservedWorkSurfaceItem[] = [];
         let latestMs = Number.isFinite(sinceMs) ? sinceMs : 0;
-        let latestIso: string | null = null;
+        let truncated = false;
 
-        for (const raw of data.value ?? []) {
-            const tsStr = raw.createdDateTime ?? raw.lastModifiedDateTime;
-            const tsMs = tsStr ? Date.parse(tsStr) : NaN;
-            if (Number.isFinite(sinceMs) && Number.isFinite(tsMs) && tsMs <= sinceMs) {
-                continue;
-            }
-            if (Number.isFinite(tsMs) && tsMs > latestMs) {
-                latestMs = tsMs;
-                latestIso = new Date(tsMs).toISOString();
-            }
-            const mapped = mapGraphTeamsMessage(
-                raw,
-                chatId,
-                topic,
-                true,
-                ownerExternalId,
-                ownerDisplayName
+        for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
+            const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
+                nextUrl,
+                accessToken,
+                ['graph.microsoft.com'],
+                'Microsoft Graph Teams chat messages'
             );
-            if (mapped && collected.length < remainingLimit) {
+            let sawOlderThanSince = false;
+            for (const raw of data.value ?? []) {
+                const tsStr = raw.lastModifiedDateTime ?? raw.createdDateTime;
+                const tsMs = tsStr ? Date.parse(tsStr) : NaN;
+                if (Number.isFinite(sinceMs) && Number.isFinite(tsMs) && tsMs <= sinceMs) {
+                    sawOlderThanSince = true;
+                    continue;
+                }
+                const mapped = mapGraphTeamsMessage(
+                    raw,
+                    chatId,
+                    chatId,
+                    topic,
+                    true,
+                    ownerExternalId
+                );
+                if (!mapped) {
+                    continue;
+                }
+                if (collected.length >= remainingLimit) {
+                    truncated = true;
+                    break;
+                }
                 collected.push(mapped);
+                if (Number.isFinite(tsMs) && tsMs > latestMs) {
+                    latestMs = tsMs;
+                }
             }
+            if (sawOlderThanSince || !data['@odata.nextLink']) {
+                nextUrl = undefined;
+                break;
+            }
+            if (truncated || collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
+                truncated = true;
+                break;
+            }
+            nextUrl = data['@odata.nextLink'];
         }
-        return { Items: collected, LatestIso: latestIso };
+
+        return { Items: collected, LatestMs: latestMs, Truncated: truncated };
     }
 }

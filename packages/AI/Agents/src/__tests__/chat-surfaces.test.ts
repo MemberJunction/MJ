@@ -12,6 +12,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BaseWorkSurfaceSource,
+    ChannelMembershipTruncatedError,
     DefaultWorkActivityAttentionEvaluator,
     ParseTeamsChannelRef,
     ResolveWorkSurfaceDriver,
@@ -355,9 +356,7 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         };
         const store = makeStore();
 
-        // 1. Expired delta link -> 410
-        fetchMock.mockResolvedValueOnce(new Response('Delta token expired', { status: 410 }));
-        // 2. Fresh bounded delta succeeds
+        // Graph channel messages response (skipping deleted & system messages, recording real Mention)
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -375,7 +374,6 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                             webUrl: 'https://teams.microsoft.com/l/message/chan-1/m-real',
                         },
                     ],
-                    '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-1/messages/delta?$deltatoken=fresh',
                 }),
                 { status: 200 }
             )
@@ -393,6 +391,9 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         expect(store.Rows[0].Key).toBe('channel:team-1::chan-1:m-real');
         expect(store.Rows[0].Item.ActivityKind).toBe('Mention');
         expect(store.Rows[0].Summary).not.toContain('Secret body text');
+        // ADV-1: Compact single-watermark cursor stays well under SyncCursor NVARCHAR(1000)
+        expect(pref.SyncCursor).toBe('teams-v1:2026-12-05T11:30:00.000Z');
+        expect((pref.SyncCursor ?? '').length).toBeLessThan(60);
 
         // Verify injection subject in Teams message is wrapped as untrusted observed data
         const evalDecision = await new DefaultWorkActivityAttentionEvaluator().EvaluateActivity(
@@ -425,16 +426,157 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         ]);
         expect(assembled[0].content).toMatch(/^<untrusted_external_data source="Observed Work Activity" trust="Untrusted"/);
 
-        // Teams webhook verification fails closed on missing or mismatched clientState
+        // Teams webhook verification fails closed on missing or mismatched clientState and emits FetchItem-resolvable keys (ADV-6)
         expect(
             (await teams.VerifyNotification({}, JSON.stringify({ value: [{ clientState: 's' }] }))).Valid
         ).toBe(false);
         expect(
             (await teams.VerifyNotification({}, JSON.stringify({ value: [{ clientState: 'wrong' }] }), 'expected')).Valid
         ).toBe(false);
-        expect(
-            (await teams.VerifyNotification({}, JSON.stringify({ value: [{ subscriptionId: 'sub-1', clientState: 'expected', resourceData: { id: 'm-real' } }] }), 'expected')).Valid
-        ).toBe(true);
+        const notifOk = await teams.VerifyNotification(
+            {},
+            JSON.stringify({
+                value: [
+                    {
+                        subscriptionId: 'sub-1',
+                        clientState: 'expected',
+                        resource: "teams('team-1')/channels('chan-1')/messages('m-real')",
+                        resourceData: { id: 'm-real' },
+                    },
+                ],
+            }),
+            'expected'
+        );
+        expect(notifOk.Valid).toBe(true);
+        expect(notifOk.ExternalItemKeys).toEqual(['channel:team-1::chan-1:m-real']);
+    });
+
+    it('ADV-2/ADV-3/ADV-4/ADV-5: handles colons in Teams chat IDs on FetchItem, preserves slash-formatted channel selection, holds cursor on budget truncation, and fails closed on truncated/blank membership', async () => {
+        const user = makeUser(ALICE_ID);
+        const teamsSurface = makeTeamsSurfaceType();
+        const slackSurface = makeSlackSurfaceType();
+        const oauthCtx = {
+            ConnectedAccount: {
+                ID: ACCT_MS_ID,
+                UserID: ALICE_ID,
+                Provider: 'Microsoft 365',
+                Status: 'Connected',
+                ExternalAccountID: 'aad-alice',
+            } as MJUserConnectedAccountEntity,
+            AccessToken: 'ms-tok',
+        };
+        const oauthResolver: IWorkSurfaceOAuthResolver = {
+            ResolveForPreference: vi.fn(async () => oauthCtx),
+        };
+        const dmPref = makePreference(teamsSurface.ID, ACCT_MS_ID, {
+            IncludeDirectMessages: true,
+        });
+
+        // ADV-2: Teams FetchItemOnDemand with colons inside Graph chat ID (`19:alice_bob@unq.gbl.spaces`)
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    id: '1733350000123',
+                    messageType: 'message',
+                    createdDateTime: '2026-12-05T11:45:00Z',
+                    body: { contentType: 'text', content: 'DM body' },
+                    from: { user: { id: 'aad-bob', displayName: 'Bob' } },
+                }),
+                { status: 200 }
+            )
+        );
+        const teams = new TeamsChatSurface();
+        const fetchedDm = await teams.FetchItemOnDemand(
+            teamsSurface,
+            dmPref,
+            'chat:19:alice_bob@unq.gbl.spaces:1733350000123',
+            user,
+            { OAuthResolver: oauthResolver }
+        );
+        expect(fetchedDm?.ExternalItemKey).toBe('chat:19:alice_bob@unq.gbl.spaces:1733350000123');
+        expect(String(fetchMock.mock.calls[0][0])).toContain(
+            `/me/chats/${encodeURIComponent('19:alice_bob@unq.gbl.spaces')}/messages/1733350000123`
+        );
+
+        // ADV-3: Teams channel selection written as `team-1/chan-2` passes BaseWorkSurfaceSource selection check
+        const slashPref = makePreference(teamsSurface.ID, ACCT_MS_ID, {
+            SelectedChannelsJSON: JSON.stringify([{ id: 'team-1/chan-2', name: 'General' }]),
+            SyncCursor: null,
+        });
+        const slashStore = makeStore();
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    value: [
+                        {
+                            id: 'm-slash',
+                            messageType: 'message',
+                            createdDateTime: '2026-12-05T11:50:00Z',
+                            subject: 'Slash format test',
+                            body: { contentType: 'text', content: 'hi' },
+                            from: { user: { id: 'aad-bob', displayName: 'Bob' } },
+                        },
+                    ],
+                }),
+                { status: 200 }
+            )
+        );
+        const slashRes = await teams.SyncForUserPreference(teamsSurface, slashPref, user, {
+            OAuthResolver: oauthResolver,
+            ActivityStore: slashStore,
+            Now: new Date('2026-12-05T12:00:00Z'),
+        });
+        expect(slashRes.ItemsRecorded).toBe(1);
+        expect(slashStore.Rows[0].Key).toBe('channel:team-1::chan-2:m-slash');
+
+        // ADV-5: Slack holds cursor when per-pass MaxItems budget truncates a busy channel
+        const slackPref = makePreference(slackSurface.ID, ACCT_SLACK_ID, {
+            SelectedChannelsJSON: JSON.stringify([{ id: 'C_BUSY', name: 'busy' }]),
+            SyncCursor: 'slack-v1:1733300000',
+        });
+        const slackStore = makeStore();
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ok: true,
+                    has_more: true,
+                    messages: [
+                        { ts: '1733350300.000100', user: 'U_BOB', text: 'msg 3' },
+                        { ts: '1733350200.000100', user: 'U_BOB', text: 'msg 2' },
+                    ],
+                    response_metadata: { next_cursor: 'page-2' },
+                }),
+                { status: 200 }
+            )
+        );
+        const slackRes = await new SlackSurface().SyncForUserPreference(slackSurface, slackPref, user, {
+            OAuthResolver: oauthResolver,
+            ActivityStore: slackStore,
+            MaxItems: 1,
+            Now: new Date('2026-12-05T12:00:00Z'),
+        });
+        expect(slackRes.ItemsRecorded).toBe(1);
+        // Cursor MUST stay at the prior watermark so older backlog messages are not skipped
+        expect(slackPref.SyncCursor).toBe('slack-v1:1733300000');
+
+        // ADV-4: Blank channel/team IDs throw, and truncated pagination throws ChannelMembershipTruncatedError
+        await expect(new SlackSurface().ListChannelMemberIdentities(oauthCtx, '   ')).rejects.toThrow();
+        await expect(teams.ListChannelMemberIdentities(oauthCtx, '', 'chan-1')).rejects.toThrow();
+
+        for (let p = 0; p < 20; p++) {
+            fetchMock.mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [{ id: `m-${p}`, userId: `aad-${p}`, email: `u${p}@co.com`, displayName: `U${p}` }],
+                        '@odata.nextLink': `https://graph.microsoft.com/v1.0/teams/t/channels/c/members?$skip=${p + 1}`,
+                    }),
+                    { status: 200 }
+                )
+            );
+        }
+        await expect(teams.ListChannelMemberIdentities(oauthCtx, 't', 'c')).rejects.toBeInstanceOf(
+            ChannelMembershipTruncatedError
+        );
     });
 
     it('resolves channel member identities for Slack and Teams (supporting Collaboration D6/U3 fail-closed channel binding)', async () => {
