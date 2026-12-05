@@ -675,7 +675,7 @@ function buildSlice56LiveReport(input: {
     return {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
         RecordedAtIso: new Date().toISOString(),
-        CorpusSource: 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval',
+        CorpusSource: 'metadata-optional/canon-eval-demo/documents',
         AIConfigurationName: input.AIConfigurationName,
         EmbeddingModelName: input.EmbeddingModelName,
         EmbeddingModelID: input.EmbeddingModelID,

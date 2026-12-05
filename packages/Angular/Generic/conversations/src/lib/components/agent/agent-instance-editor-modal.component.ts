@@ -13,12 +13,15 @@ import {
 } from '@angular/core';
 import { CompositeKey, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
+  ConversationEngine,
   MJAIAgentEntity,
   MJAIAgentPersonaEntity,
   MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride,
   MJAIAgentUserPolicyEntity,
   MJAIPersonaEntity,
+  MJConversationEntity,
 } from '@memberjunction/core-entities';
+import { HomeConversationService } from '../../services/home-conversation.service';
 import {
   AgentUserPolicyEngine,
   ApplyDefaultAgentUserPolicyValues,
@@ -118,6 +121,7 @@ const COORDINATION_MODES: readonly {
 })
 export class AgentInstanceEditorModalComponent extends BaseAngularComponent implements OnChanges {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly homeConversationService = inject(HomeConversationService, { optional: true });
 
   @Input() Visible = false;
   @Output() VisibleChange = new EventEmitter<boolean>();
@@ -137,6 +141,9 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
   @Output() Closed = new EventEmitter<void>();
 
   public readonly CoordinationModeOptions = COORDINATION_MODES;
+  public SelectedHomeConversationId: string = '';
+  public InitialHomeConversationId: string = '';
+  public AvailableHomeConversations: MJConversationEntity[] = [];
   public readonly AvatarPromptBuilderFn: AvatarPromptBuilder = (style: string) =>
     this.BuildContextualAvatarPrompt(style);
 
@@ -662,6 +669,21 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         await this.saveUserPolicy(entity.ID, entity.Name, user);
       }
 
+      // Persist changed home conversation pointer (Master Plan §6.5 — redirects future activity only)
+      if (
+        this.Mode === 'edit' &&
+        this.homeConversationService &&
+        this.SelectedHomeConversationId !== this.InitialHomeConversationId
+      ) {
+        const homeRes = await this.homeConversationService.SetHomeConversation(
+          entity.ID,
+          this.SelectedHomeConversationId.trim() || null
+        );
+        if (!homeRes.Success) {
+          throw new Error(homeRes.Message || 'Failed to update home conversation.');
+        }
+      }
+
       const refreshed = engine.GetAgentByID(entity.ID) ?? entity;
       this.closeInternal(false);
       this.Saved.emit(refreshed);
@@ -773,6 +795,9 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         this.Tone = resolvedPersona?.Tone ?? '';
         this.SpeakingStyle = resolvedPersona?.SpeakingStyle ?? '';
         this.CoordinationMode = null;
+        this.SelectedHomeConversationId = '';
+        this.InitialHomeConversationId = '';
+        this.AvailableHomeConversations = [];
 
         if (user) {
           const pol = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
@@ -783,7 +808,12 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
           );
           if (pol.status === 'found' && pol.policy) {
             this.CoordinationMode = pol.policy.CoordinationMode;
+            this.SelectedHomeConversationId = pol.policy.HomeConversationID ?? '';
+            this.InitialHomeConversationId = this.SelectedHomeConversationId;
           }
+          this.AvailableHomeConversations = ConversationEngine.Instance.Conversations.filter(
+            (c) => !c.IsArchived && (!c.UserID || UUIDsEqual(c.UserID, user.ID))
+          );
         }
         this.updateSiblingCount();
         this.AdvancedExpanded =

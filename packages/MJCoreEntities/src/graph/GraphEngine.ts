@@ -3357,9 +3357,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             (isConcept || isGraphEntity) && rows.length > 0 && isNonOwnerAdmin
                 ? await this.resolveAdminAllowedGraphIds(rows, isGraphEntity, pkField, principal, provider)
                 : null;
-        const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         const canReadEffectiveFrom = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveFrom', [principal]);
         const canReadEffectiveTo = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveTo', [principal]);
+        // ADV-10: When a reader is denied EffectiveFrom/EffectiveTo via FLS (Finding 250 fail-closed rule),
+        // ensure the graphs owning these concepts are loaded into the lazy per-graph cache before reading
+        // `this.ConceptsByID` so direct callers of `FilterNodesForUser` do not silently miss uncached rows.
+        if (isConcept && rows.length > 0 && (!canReadEffectiveFrom || !canReadEffectiveTo)) {
+            const neededGraphIds = new UUIDSet();
+            for (const row of rows) {
+                const gid = row['GraphID'];
+                if (typeof gid === 'string' && gid.trim().length > 0) {
+                    neededGraphIds.Add(gid);
+                }
+            }
+            if (neededGraphIds.Size > 0) {
+                await this.EnsureGraphsConceptsLoaded(Array.from(neededGraphIds), principal, provider);
+            }
+        }
+        const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         // Adapter-required fields (including approval fingerprints and definition columns).
         // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
         // the returned row omits that field, the recomputed fingerprint will not match

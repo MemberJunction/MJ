@@ -22,6 +22,7 @@ import {
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
@@ -149,6 +150,8 @@ interface EvalRunRow {
     ID: string;
     GraphID: string | null;
     Tier: string;
+    CorpusName: string;
+    CorpusVersion: string;
     PromptHash: string;
     ConceptRecall: number;
     EdgeRecall: number;
@@ -157,6 +160,50 @@ interface EvalRunRow {
     TotalCostUSD: number | null;
     CostUnknown: boolean;
     CompletedAt: Date | string | null;
+}
+
+const EVAL_RUN_SELECT_FIELDS = [
+    'ID',
+    'GraphID',
+    'Tier',
+    'CorpusName',
+    'CorpusVersion',
+    'PromptHash',
+    'ConceptRecall',
+    'EdgeRecall',
+    'JudgedPrecision',
+    'JudgedHumanVerified',
+    'TotalCostUSD',
+    'CostUnknown',
+    'CompletedAt',
+];
+
+async function canPersistScorecardForGraph(
+    graph: MJGraphEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Allowed: boolean; readonly SystemUser: UserInfo | null }> {
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+    } catch {
+        systemUser = null;
+    }
+    if (systemUser && UUIDsEqual(systemUser.ID, contextUser.ID)) {
+        return { Allowed: true, SystemUser: systemUser };
+    }
+    if (
+        contextUser.Type?.trim().toLowerCase() === 'owner' ||
+        GraphEngine.Instance.IsGraphAdminUser(contextUser)
+    ) {
+        return { Allowed: true, SystemUser: systemUser };
+    }
+    const canApprove = await GraphEngine.Instance.CanUserApproveGraph(
+        contextUser,
+        graph.ID,
+        provider,
+    );
+    return { Allowed: canApprove, SystemUser: systemUser };
 }
 
 function evaluateTarget(
@@ -207,50 +254,67 @@ async function loadExtractionRunsForGraph(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly Latest: EvalRunRow | null; readonly Prior: EvalRunRow | null }> {
-    const filter = `[Status] = 'Completed' AND ([GraphID] = '${EscapeSQLString(graphId)}' OR [GraphID] IS NULL)`;
-    const res = await RunView.FromMetadataProvider(provider).RunView<EvalRunRow>(
-        {
-            EntityName: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY,
-            ExtraFilter: filter,
-            OrderBy: 'CompletedAt DESC, __mj_CreatedAt DESC',
-            MaxRows: 10,
-            Fields: [
-                'ID',
-                'GraphID',
-                'Tier',
-                'PromptHash',
-                'ConceptRecall',
-                'EdgeRecall',
-                'JudgedPrecision',
-                'JudgedHumanVerified',
-                'TotalCostUSD',
-                'CostUnknown',
-                'CompletedAt',
-            ],
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    const rows = res.Success && Array.isArray(res.Results) ? res.Results : [];
-    const prioritized = [
-        ...rows.filter((r) => r.GraphID != null && UUIDsEqual(r.GraphID, graphId)),
-        ...rows.filter((r) => r.GraphID == null),
-    ];
+    const rv = RunView.FromMetadataProvider(provider);
+    const matchesCohort = (candidate: EvalRunRow, latest: EvalRunRow): boolean =>
+        !UUIDsEqual(candidate.ID, latest.ID) &&
+        candidate.Tier === latest.Tier &&
+        candidate.CorpusName === latest.CorpusName &&
+        candidate.CorpusVersion === latest.CorpusVersion;
+
+    // ADV-6: Query graph-specific and corpus-wide runs separately so corpus-wide runs never evict graph runs.
+    const [graphRunsRes, corpusRunsRes] = await Promise.all([
+        rv.RunView<EvalRunRow>(
+            {
+                EntityName: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY,
+                ExtraFilter: `[Status] = 'Completed' AND [GraphID] = '${EscapeSQLString(graphId)}'`,
+                OrderBy: 'CompletedAt DESC, __mj_CreatedAt DESC',
+                MaxRows: 10,
+                Fields: EVAL_RUN_SELECT_FIELDS,
+                ResultType: 'simple',
+            },
+            contextUser,
+        ),
+        rv.RunView<EvalRunRow>(
+            {
+                EntityName: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY,
+                ExtraFilter: `[Status] = 'Completed' AND [GraphID] IS NULL`,
+                OrderBy: 'CompletedAt DESC, __mj_CreatedAt DESC',
+                MaxRows: 10,
+                Fields: EVAL_RUN_SELECT_FIELDS,
+                ResultType: 'simple',
+            },
+            contextUser,
+        ),
+    ]);
+    const graphRows = graphRunsRes.Success && Array.isArray(graphRunsRes.Results) ? graphRunsRes.Results : [];
+    const corpusRows = corpusRunsRes.Success && Array.isArray(corpusRunsRes.Results) ? corpusRunsRes.Results : [];
+    const prioritized = [...graphRows, ...corpusRows];
 
     if (explicitEvalRunId && explicitEvalRunId.trim().length > 0) {
-        const match = prioritized.find((r) => UUIDsEqual(r.ID, explicitEvalRunId));
-        if (!match) {
+        // ADV-6: Look up explicit run directly by ID so runs older than the latest 10 still resolve.
+        const directRes = await rv.RunView<EvalRunRow>(
+            {
+                EntityName: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY,
+                ExtraFilter: `[ID] = '${EscapeSQLString(explicitEvalRunId.trim())}' AND [Status] = 'Completed'`,
+                MaxRows: 1,
+                Fields: EVAL_RUN_SELECT_FIELDS,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        const directRow = directRes.Success && Array.isArray(directRes.Results) ? directRes.Results[0] : undefined;
+        if (!directRow || (directRow.GraphID != null && !UUIDsEqual(directRow.GraphID, graphId))) {
             throw new Error(
                 `ExtractionEvaluationRunID '${explicitEvalRunId}' was not found or belongs to a different graph (A62).`,
             );
         }
-        const prior = prioritized.find((r) => !UUIDsEqual(r.ID, match.ID)) ?? null;
-        return { Latest: match, Prior: prior };
+        const prior = prioritized.find((r) => matchesCohort(r, directRow)) ?? null;
+        return { Latest: directRow, Prior: prior };
     }
-    return {
-        Latest: prioritized[0] ?? null,
-        Prior: prioritized[1] ?? null,
-    };
+
+    const latest = prioritized[0] ?? null;
+    const prior = latest ? (prioritized.find((r) => matchesCohort(r, latest)) ?? null) : null;
+    return { Latest: latest, Prior: prior };
 }
 
 /**
@@ -270,6 +334,16 @@ export async function RunCanonScorecardForGraph(
     const graph = await resolveGraphOrThrow(input.GraphID, contextUser, provider);
     const rv = RunView.FromMetadataProvider(provider);
 
+    // ADV-2: Gate persisted A55 system scorecard writes on privileged callers (System, Owner, Graph Admin,
+    // or graph Approve holder). Ordinary Read-only callers receive a non-persisted, caller-scoped report.
+    // Persisted runs evaluate inputs under one consistent system identity so fleet health never depends
+    // on the triggering caller's partial RLS view.
+    const persistenceAuth = await canPersistScorecardForGraph(graph, contextUser, provider);
+    const shouldPersist = input.PersistRun !== false && persistenceAuth.Allowed;
+    const evaluationUser: UserInfo = shouldPersist
+        ? (persistenceAuth.SystemUser ?? contextUser)
+        : contextUser;
+
     // 1. Load approved/provisional concepts in graph
     const conceptsRes = await rv.RunView<{
         ID: string;
@@ -284,7 +358,7 @@ export async function RunCanonScorecardForGraph(
             ResultType: 'simple',
             IgnoreMaxRows: true,
         },
-        contextUser,
+        evaluationUser,
     );
     const allConcepts = conceptsRes.Success && Array.isArray(conceptsRes.Results) ? conceptsRes.Results : [];
     const approvedConcepts = allConcepts.filter((c) => c.Status === 'Approved');
@@ -306,7 +380,7 @@ export async function RunCanonScorecardForGraph(
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
             },
-            contextUser,
+            evaluationUser,
         );
         if (ctxRes.Success && Array.isArray(ctxRes.Results)) {
             const usedIds = new UUIDSet();
@@ -343,7 +417,7 @@ export async function RunCanonScorecardForGraph(
                 EntityID: provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? '',
                 RecordID: c.ID,
             })),
-            contextUser,
+            evaluationUser,
             undefined,
             { Graph: graph, StaleMemberPolicy: 'Show With Warning', Provider: provider },
         );
@@ -393,7 +467,7 @@ export async function RunCanonScorecardForGraph(
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
             },
-            contextUser,
+            evaluationUser,
         );
         if (propRes.Success && Array.isArray(propRes.Results)) {
             for (const p of propRes.Results) {
@@ -436,7 +510,7 @@ export async function RunCanonScorecardForGraph(
             MaxRows: 1,
             ResultType: 'simple',
         },
-        contextUser,
+        evaluationUser,
     );
     const contradictsTypeId = edgeTypesRes.Success ? edgeTypesRes.Results?.[0]?.ID : undefined;
     if (contradictsTypeId) {
@@ -446,7 +520,7 @@ export async function RunCanonScorecardForGraph(
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [EdgeTypeID] = '${EscapeSQLString(contradictsTypeId)}' AND [Status] = 'Proposed'`,
                 ResultType: 'count_only',
             },
-            contextUser,
+            evaluationUser,
         );
         if (cRes.Success) {
             openContradictionCount = cRes.TotalRowCount ?? 0;
@@ -463,7 +537,7 @@ export async function RunCanonScorecardForGraph(
                 Fields: ['ID', 'Name'],
                 ResultType: 'simple',
             },
-            contextUser,
+            evaluationUser,
         );
         const gapTypeIds = (typesRes.Success && Array.isArray(typesRes.Results) ? typesRes.Results : []).map((r) => r.ID);
         if (gapTypeIds.length > 0) {
@@ -473,7 +547,7 @@ export async function RunCanonScorecardForGraph(
                     ExtraFilter: `[AuditLogTypeID] IN (${gapTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [RecordID] = '${EscapeSQLString(graph.ID)}' AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
                     ResultType: 'count_only',
                 },
-                contextUser,
+                evaluationUser,
             );
             if (gapRes.Success) {
                 gapAlertCount = gapRes.TotalRowCount ?? 0;
@@ -482,13 +556,13 @@ export async function RunCanonScorecardForGraph(
     }
 
     // 7. D67 Near-duplicate concept groups (via ClusteringEngine; strictly read-only, merges NONE!)
-    const nearDuplicateReport = await FindNearDuplicateConceptsForGraph(graph.ID, contextUser, provider);
+    const nearDuplicateReport = await FindNearDuplicateConceptsForGraph(graph.ID, evaluationUser, provider);
 
     // 8. Latest vs prior Extraction Evaluation Run (A62 / A68)
     const { Latest: latestEval, Prior: priorEval } = await loadExtractionRunsForGraph(
         graph.ID,
         input.ExtractionEvaluationRunID,
-        contextUser,
+        evaluationUser,
         provider,
     );
     const extractionComparison: ScorecardExtractionComparisonSummary = {
@@ -753,32 +827,47 @@ export async function RunCanonScorecardForGraph(
     }
     const summaryMarkdown = summaryLines.join('\n');
 
-    const reportPayload = {
+    // ADV-2: Never persist concept names, synonyms, or Draft/Proposed labels into ReportJSON
+    // because MJ: Graph Scorecard Runs is readable by any user with graph Read. Store IDs and counts only;
+    // callers with appropriate concept visibility resolve labels through FilterNodesForUser at read time.
+    const persistedReportPayload = {
         graphId: graph.ID,
         graphName: graph.Name,
         windowDays,
         rejectedByProposer,
-        nearDuplicateReport,
+        nearDuplicateSummary: {
+            VectorSourceMode: nearDuplicateReport.VectorSourceMode,
+            Parameters: nearDuplicateReport.Parameters,
+            EvaluatedConceptCount: nearDuplicateReport.EvaluatedConceptCount,
+            GroupCount: nearDuplicateReport.Groups.length,
+            MergedCount: 0,
+            Groups: nearDuplicateReport.Groups.map((g) => ({
+                GroupIndex: g.GroupIndex,
+                ConceptIDs: g.ConceptIDs,
+                MemberCount: g.ConceptIDs.length,
+                MeanPairwiseSimilarity: g.MeanPairwiseSimilarity,
+            })),
+        },
         extractionComparison,
         synonymsComparison,
         measures,
     };
 
     let scorecardRunId: string | null = null;
-    if (input.PersistRun !== false) {
+    if (shouldPersist) {
         const completedAt = new Date();
         scorecardRunId = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_SCORECARD_WRITE_OPERATION,
                 allowedEntities: [GRAPH_SCORECARD_RUNS_ENTITY, GRAPH_SCORECARD_MEASURES_ENTITY],
                 source: 'ServerEngine',
-                userId: contextUser.ID,
+                userId: evaluationUser.ID,
             },
             async () => {
                 return RunInEntityTransaction(provider instanceof DatabaseProviderBase ? provider : undefined, async () => {
                     const run = await provider.GetEntityObject<MJGraphScorecardRunEntity>(
                         GRAPH_SCORECARD_RUNS_ENTITY,
-                        contextUser,
+                        evaluationUser,
                     );
                     run.NewRecord();
                     run.GraphID = graph.ID;
@@ -796,7 +885,7 @@ export async function RunCanonScorecardForGraph(
                     run.GapAlertCount = gapAlertCount;
                     run.NearDuplicateGroupCount = nearDuplicateReport.Groups.length;
                     run.PolicyReversalCount = policyReversalCount;
-                    run.ReportJSON = JSON.stringify(reportPayload);
+                    run.ReportJSON = JSON.stringify(persistedReportPayload);
                     run.SummaryMarkdown = summaryMarkdown;
                     run.ErrorMessage = null;
 
@@ -809,7 +898,7 @@ export async function RunCanonScorecardForGraph(
                     for (const m of measures) {
                         const row = await provider.GetEntityObject<MJGraphScorecardMeasureEntity>(
                             GRAPH_SCORECARD_MEASURES_ENTITY,
-                            contextUser,
+                            evaluationUser,
                         );
                         row.NewRecord();
                         row.ScorecardRunID = run.ID;
