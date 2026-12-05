@@ -66,7 +66,7 @@ export interface MetricTriggerEvaluationOutcome {
     readonly GraphConceptID: string;
     readonly QueryID: string | null;
     readonly MeasuredValue: number | null;
-    readonly Outcome: 'Breached' | 'CooldownSuppressed' | 'Recovered' | 'WithinThreshold' | 'Error';
+    readonly Outcome: 'Breached' | 'CooldownSuppressed' | 'StillBreached' | 'Recovered' | 'WithinThreshold' | 'Error';
     readonly EventID: string | null;
     readonly Message: string;
 }
@@ -86,15 +86,19 @@ function parseQueryParameters(raw: string | null | undefined): Record<string, un
     if (!raw || !raw.trim()) {
         return {};
     }
+    let parsed: unknown;
     try {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
-        }
-    } catch {
-        // Fall through to empty params
+        parsed = JSON.parse(raw);
+    } catch (parseErr: unknown) {
+        // Running the query with no parameters would measure something other than what the trigger
+        // describes. The caller reports this trigger as an Error for the sweep.
+        const msg = parseErr instanceof Error ? parseErr.message : String(parseErr);
+        throw new Error(`QueryParameters is not valid JSON: ${msg}`);
     }
-    return {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+    }
+    throw new Error('QueryParameters must be a JSON object.');
 }
 
 function extractNumericField(row: Record<string, unknown>, fieldName: string): number | null {
@@ -325,7 +329,11 @@ export async function EvaluateCanonMetricTriggersForGraph(
         },
         sysUser,
     );
-    const triggers = triggersRes.Success && Array.isArray(triggersRes.Results) ? triggersRes.Results : [];
+    if (!triggersRes.Success) {
+        // A failed read is not "no triggers": report it instead of a clean, empty sweep.
+        throw new Error(`Could not load metric triggers for graph '${graph.ID}': ${triggersRes.ErrorMessage || 'unknown error'}`);
+    }
+    const triggers = Array.isArray(triggersRes.Results) ? triggersRes.Results : [];
     const executeQuery = input.QueryExecutor ?? defaultQueryExecutor;
 
     const outcomes: MetricTriggerEvaluationOutcome[] = [];
@@ -453,13 +461,15 @@ export async function EvaluateCanonMetricTriggersForGraph(
                     sysUser,
                 ),
             ]);
-            const latestBreach = latestBreachRes.Success && Array.isArray(latestBreachRes.Results)
-                ? latestBreachRes.Results[0]
-                : undefined;
-            const openBreachIds = (openBreachesRes.Success && Array.isArray(openBreachesRes.Results)
-                ? openBreachesRes.Results
-                : []
-            ).map((r) => r.ID);
+            // A failed read must not be mistaken for "no prior breach": that would write a duplicate
+            // breach or skip a recovery. Throw so this trigger is reported as an Error for this sweep.
+            if (!latestBreachRes.Success || !openBreachesRes.Success) {
+                throw new Error(
+                    `Could not read prior events for trigger '${trigger.ID}': ${latestBreachRes.ErrorMessage || openBreachesRes.ErrorMessage || 'unknown error'}`,
+                );
+            }
+            const latestBreach = Array.isArray(latestBreachRes.Results) ? latestBreachRes.Results[0] : undefined;
+            const openBreachIds = (Array.isArray(openBreachesRes.Results) ? openBreachesRes.Results : []).map((r) => r.ID);
             const hasOpenBreach = openBreachIds.length > 0;
 
             const isBreached = EvaluateMetricThreshold(
@@ -483,6 +493,22 @@ export async function EvaluateCanonMetricTriggersForGraph(
                         Outcome: 'CooldownSuppressed',
                         EventID: null,
                         Message: `Breach suppressed by ${trigger.CooldownMinutes}m cooldown window.`,
+                    });
+                    continue;
+                }
+                // One breach stays one event until it recovers. UX_GraphMetricTrigEvt_OpenBreach allows a
+                // single Open or Acknowledged breach per trigger, so inserting another one after the
+                // cooldown fails and used to surface as an Error on every sweep.
+                if (hasOpenBreach) {
+                    outcomes.push({
+                        TriggerID: trigger.ID,
+                        TriggerName: trigger.Name,
+                        GraphConceptID: trigger.GraphConceptID,
+                        QueryID: queryId,
+                        MeasuredValue: measuredValue,
+                        Outcome: 'StillBreached',
+                        EventID: openBreachIds[0] ?? null,
+                        Message: `Threshold still breached (${measuredValue}); the existing breach event remains open.`,
                     });
                     continue;
                 }

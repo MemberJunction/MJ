@@ -54,6 +54,8 @@ import {
 const QUERIES_ENTITY = 'MJ: Queries';
 const QUERY_ENTITIES_ENTITY = 'MJ: Query Entities';
 const AUDIT_LOGS_ENTITY = 'MJ: Audit Logs';
+/** `AuditLogType` name the data provider writes for an audited query run. */
+const RUN_QUERY_AUDIT_LOG_TYPE = 'Run Query';
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
 const EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
@@ -508,8 +510,11 @@ export class CanonUsageMeasuresProposer {
             {
                 EntityName: AUDIT_LOGS_ENTITY,
                 Fields: ['ID', 'UserID', 'EntityID', 'RecordID', 'Details', '__mj_CreatedAt'],
+                // The provider's own "Run Query" audit row carries no EntityID; the query is in
+                // RecordID and in Details.QueryID. Match on the audit log type as well, or no real
+                // query run is ever counted.
                 ExtraFilter:
-                    `[EntityID] = '${EscapeSQLString(queriesEntityID)}'` +
+                    `([EntityID] = '${EscapeSQLString(queriesEntityID)}' OR [AuditLogType] = '${EscapeSQLString(RUN_QUERY_AUDIT_LOG_TYPE)}')` +
                     ` AND [Status] = 'Success'` +
                     ` AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
                 ResultType: 'simple',

@@ -178,6 +178,27 @@ const EVAL_RUN_SELECT_FIELDS = [
     'CompletedAt',
 ];
 
+/**
+ * Returns the near-duplicate report with concept names, synonyms and the name-bearing review note
+ * removed, keeping IDs, statuses and similarity so a caller can still act on the groups.
+ */
+function withoutConceptLabels(report: NearDuplicateConceptReport): NearDuplicateConceptReport {
+    return {
+        ...report,
+        Groups: report.Groups.map((g) => ({
+            ...g,
+            Concepts: g.Concepts.map((c) => ({
+                ConceptID: c.ConceptID,
+                Name: '',
+                ConceptType: c.ConceptType,
+                Status: c.Status,
+                Synonyms: [],
+            })),
+            SuggestedReviewNote: `Near-duplicate candidates (${g.ConceptIDs.length} concepts, mean cosine similarity ${g.MeanPairwiseSimilarity.toFixed(2)}). Review manually; no automatic merge was performed.`,
+        })),
+    };
+}
+
 async function canPersistScorecardForGraph(
     graph: MJGraphEntity,
     contextUser: UserInfo,
@@ -186,7 +207,9 @@ async function canPersistScorecardForGraph(
     let systemUser: UserInfo | null = null;
     try {
         systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
-    } catch {
+    } catch (sysErr: unknown) {
+        const msg = sysErr instanceof Error ? sysErr.message : String(sysErr);
+        LogError(`canPersistScorecardForGraph: could not resolve the system user: ${msg}`);
         systemUser = null;
     }
     if (systemUser && UUIDsEqual(systemUser.ID, contextUser.ID)) {
@@ -426,8 +449,10 @@ export async function RunCanonScorecardForGraph(
                 staleApprovalCount += 1;
             }
         }
-    } catch {
-        // Non-fatal: keep staleApprovalCount = 0 when graph evaluation is unavailable in minimal mocks
+    } catch (staleErr: unknown) {
+        // Non-fatal for the run, but never silent: a zero here means "not evaluated", not "none stale".
+        const msg = staleErr instanceof Error ? staleErr.message : String(staleErr);
+        LogError(`RunCanonScorecardForGraph: stale-approval evaluation failed for graph '${graph.ID}': ${msg}`);
     }
 
     // 4. Proposals in window: rejected by proposer, policy reversals, reviewer minutes & AI agreement
@@ -796,10 +821,14 @@ export async function RunCanonScorecardForGraph(
         policyReversalCount > 0 ||
         openContradictionCount > 0 ||
         measures.some((m) => m.HoldsMerge && m.TargetMet === false);
+    // A measure that holds the merge and was not measured cannot be reported as healthy: without
+    // this, a run with no answer-accuracy, leak or latency measurement at all would come out Green.
+    const hasUnmeasuredBlockingMeasure = measures.some((m) => m.HoldsMerge && m.TargetMet === null);
     const hasWarning =
         staleApprovalCount > 0 ||
         nearDuplicateReport.Groups.length > 0 ||
         gapAlertCount > 0 ||
+        hasUnmeasuredBlockingMeasure ||
         measures.some((m) => !m.HoldsMerge && m.TargetMet === false);
     const overallHealth: NonNullable<MJGraphScorecardRunEntity['OverallHealth']> = hasBlockingFailure
         ? 'Red'
@@ -815,6 +844,12 @@ export async function RunCanonScorecardForGraph(
         `- **Open Contradictions:** ${openContradictionCount} | **Gap Alerts:** ${gapAlertCount} | **Near-Duplicate Groups (D67, 0 merged):** ${nearDuplicateReport.Groups.length}`,
         `- **Policy Reversals:** ${policyReversalCount}`,
     ];
+    const unmeasuredBlockingNames = measures
+        .filter((m) => m.HoldsMerge && m.TargetMet === null)
+        .map((m) => m.MeasureName);
+    if (unmeasuredBlockingNames.length > 0) {
+        summaryLines.push(`- **Not measured (hold the merge):** ${unmeasuredBlockingNames.join(', ')}`);
+    }
     if (latestEval) {
         summaryLines.push(
             `- **Latest Extraction Eval:** Concept Recall ${latestEval.ConceptRecall.toFixed(3)}, Edge Recall ${latestEval.EdgeRecall.toFixed(3)} (Tier: ${latestEval.Tier}, PromptHash: \`${latestEval.PromptHash.slice(0, 12)}\`)`,
@@ -941,7 +976,12 @@ export async function RunCanonScorecardForGraph(
         GapAlertCount: gapAlertCount,
         NearDuplicateGroupCount: nearDuplicateReport.Groups.length,
         PolicyReversalCount: policyReversalCount,
-        NearDuplicateReport: nearDuplicateReport,
+        // The report was computed as `evaluationUser`. When that is the system identity acting for
+        // another caller, concept labels are withheld: the caller may not be allowed to see every
+        // concept in the graph, and can resolve the IDs under their own visibility.
+        NearDuplicateReport: UUIDsEqual(evaluationUser.ID, contextUser.ID)
+            ? nearDuplicateReport
+            : withoutConceptLabels(nearDuplicateReport),
         ExtractionComparison: extractionComparison,
         SynonymsComparison: synonymsComparison,
         Measures: measures,
