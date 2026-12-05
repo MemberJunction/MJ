@@ -429,34 +429,34 @@ function defaultResolveRequestUrl(req: express.Request): string {
 const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeHeaders(rawHeaders: express.Request['headers']): Record<string, string> {
-    const normalized: Record<string, string> = Object.create(null) as Record<string, string>;
+    const entries: Array<[string, string]> = [];
     for (const [k, v] of Object.entries(rawHeaders)) {
         const lowerKey = k.toLowerCase();
         if (FORBIDDEN_PROP_KEYS.has(lowerKey)) {
             continue;
         }
         if (typeof v === 'string') {
-            normalized[lowerKey] = v;
+            entries.push([lowerKey, v]);
         } else if (Array.isArray(v) && v.length > 0) {
-            normalized[lowerKey] = v.join(', ');
+            entries.push([lowerKey, v.join(', ')]);
         }
     }
-    return normalized;
+    return Object.fromEntries(entries);
 }
 
 function normalizeQueryParams(rawQuery: express.Request['query']): Record<string, string> {
-    const normalized: Record<string, string> = Object.create(null) as Record<string, string>;
+    const entries: Array<[string, string]> = [];
     for (const [k, v] of Object.entries(rawQuery ?? {})) {
         if (FORBIDDEN_PROP_KEYS.has(k)) {
             continue;
         }
         if (typeof v === 'string') {
-            normalized[k] = v;
+            entries.push([k, v]);
         } else if (Array.isArray(v) && typeof v[0] === 'string') {
-            normalized[k] = v[0];
+            entries.push([k, v[0]]);
         }
     }
-    return normalized;
+    return Object.fromEntries(entries);
 }
 
 /**
