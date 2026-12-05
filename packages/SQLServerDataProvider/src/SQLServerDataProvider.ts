@@ -101,8 +101,15 @@ import {
   RowFilterParameterCollector,
   type RowFilterBoundParameter,
   RecordChangeSnapshotColumnKindOf,
+  ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import type {
+  DatabasePoolStats,
+  DescribeStatementResult,
+  RLSIntrospectionQueryRunner,
+  RLSLiveEnforcementState,
+  RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
 import { BindTypedParameters } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
@@ -907,6 +914,250 @@ export class SQLServerDataProvider
 
   public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
     return BuildSQLServerSessionStampPrefix(stamp);
+  }
+
+  /**
+   * Canonical SQL Server live RLS catalog & login-exemption introspection routine shared by
+   * `SQLServerDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+   * preflight guards (single source of truth for SQL Server catalog queries).
+   */
+  public static async IntrospectLiveRLSEnforcementStateWithRunner(
+    queryRunner: RLSIntrospectionQueryRunner,
+    bypassRoleName: string = 'mj_rls_bypass',
+    coreSchemaName: string = '__mj',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    const escapedRole = bypassRoleName.replace(/'/g, "''");
+    const escapedSchema = coreSchemaName.replace(/'/g, "''");
+    const policyHashes = new Map<string, string | null>();
+    const viewHashes = new Map<string, string | null>();
+    const indexSigs = new Set<string>();
+    const integrityViolations = new Map<string, string[]>();
+
+    const addIntegrityViolation = (tableKey: string, message: string): void => {
+      let list = integrityViolations.get(tableKey);
+      if (!list) {
+        list = [];
+        integrityViolations.set(tableKey, list);
+      }
+      if (!list.includes(message)) {
+        list.push(message);
+      }
+    };
+
+    const loginRows = await queryRunner<{
+      current_user_name?: string;
+      is_exempt?: number;
+      can_view_def?: number;
+      active_policy_count?: number;
+    }>(
+      `SELECT
+          USER_NAME() AS current_user_name,
+          CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
+          ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def,
+          (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
+    );
+    const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+    const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
+    const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+
+    const polRows = await queryRunner<{
+      schema_name: string;
+      table_name: string;
+      policy_name?: string;
+      is_enabled?: number | boolean;
+      is_schema_bound?: number | boolean;
+      fn_definition: string | null;
+      stored_digest?: string | null;
+      live_digest?: string | null;
+    }>(
+      `SELECT DISTINCT
+          s.name AS schema_name,
+          t.name AS table_name,
+          sp.name AS policy_name,
+          sp.is_enabled AS is_enabled,
+          sp.is_schema_bound AS is_schema_bound,
+          COALESCE(m_read.definition, m_any.definition) AS fn_definition,
+          CAST(ep.value AS NVARCHAR(64)) AS stored_digest,
+          LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(
+              CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(p2.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(p2.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + p2.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY p2.predicate_type_desc COLLATE DATABASE_DEFAULT, p2.operation_desc COLLATE DATABASE_DEFAULT, p2.predicate_definition COLLATE DATABASE_DEFAULT)
+                  FROM sys.security_predicates p2
+                  WHERE p2.object_id = sp.object_id
+              ), N'') + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(o2.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m2.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY o2.name COLLATE DATABASE_DEFAULT)
+                  FROM sys.objects o2
+                  INNER JOIN sys.sql_modules m2 ON m2.object_id = o2.object_id
+                  WHERE o2.schema_id = sp.schema_id AND o2.name LIKE N'fn_rls_' + t.name + N'_%'
+              ), N''),
+              N''
+          )), 2)) AS live_digest
+       FROM sys.security_policies sp
+       INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+       INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+       INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+       LEFT JOIN sys.objects fn_read ON fn_read.schema_id = s.schema_id AND fn_read.name = N'fn_rls_' + t.name + N'_read'
+       LEFT JOIN sys.sql_modules m_read ON m_read.object_id = fn_read.object_id
+       OUTER APPLY (
+           SELECT TOP 1 m3.definition
+           FROM sys.objects o3
+           INNER JOIN sys.sql_modules m3 ON m3.object_id = o3.object_id
+           WHERE o3.schema_id = s.schema_id AND o3.name LIKE N'fn_rls_' + t.name + N'_%'
+           ORDER BY o3.name
+       ) m_any
+       LEFT JOIN sys.extended_properties ep
+           ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'
+       WHERE sp.name LIKE N'sp_rls_%'`
+    );
+    for (const row of polRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+      const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
+      if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+        policyHashes.set(key, hash);
+      }
+      if (row.is_enabled === 0 || row.is_enabled === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is disabled (is_enabled = 0)`);
+      }
+      if (row.is_schema_bound === 0 || row.is_schema_bound === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} does not have SCHEMABINDING enabled`);
+      }
+      if (row.live_digest !== undefined) {
+        const stored = (row.stored_digest ?? '').trim().toLowerCase();
+        const live = (row.live_digest ?? '').trim().toLowerCase();
+        if (!stored) {
+          addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is missing MJ_RLS_IntegrityDigest`);
+        } else if (live && stored !== live) {
+          addIntegrityViolation(
+            key,
+            `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} predicates or TVF definitions drifted from compiled digest`
+          );
+        }
+      }
+    }
+
+    // Flag any unexpected non-MJ security policy attached to an MJ-protected table.
+    if (policyHashes.size > 0) {
+      const foreignRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        policy_name: string;
+      }>(
+        `SELECT DISTINCT
+            s.name AS schema_name,
+            t.name AS table_name,
+            sp.name AS policy_name
+         FROM sys.security_policies sp
+         INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+         INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         WHERE sp.name NOT LIKE N'sp_rls_%'
+           AND EXISTS (
+               SELECT 1
+               FROM sys.security_policies mj_sp
+               INNER JOIN sys.security_predicates mj_pred ON mj_pred.object_id = mj_sp.object_id
+               WHERE mj_sp.name LIKE N'sp_rls_%' AND mj_pred.target_object_id = t.object_id
+           )`
+      );
+      for (const row of foreignRows ?? []) {
+        const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+        addIntegrityViolation(key, `Unexpected non-MJ security policy '${row.policy_name}' attached to ${key}`);
+      }
+    }
+
+    const viewRows = await queryRunner<{
+      schema_name: string;
+      view_name: string;
+      view_definition: string | null;
+    }>(
+      `SELECT
+          s.name AS schema_name,
+          v.name AS view_name,
+          m.definition AS view_definition
+       FROM sys.views v
+       INNER JOIN sys.schemas s ON s.schema_id = v.schema_id
+       LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id
+       WHERE EXISTS (
+           SELECT 1 FROM sys.views u
+           WHERE u.schema_id = v.schema_id
+             AND u.name = v.name + N'_Unfiltered'
+       )`
+    );
+    for (const row of viewRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+      viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
+    }
+
+    if (options?.IncludeIndexSignatures) {
+      const idxRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        cols: string | null;
+      }>(
+        `SELECT
+            s.name AS schema_name,
+            t.name AS table_name,
+            STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS cols
+         FROM sys.indexes i
+         INNER JOIN sys.tables t ON t.object_id = i.object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0
+         INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+         WHERE i.name IS NOT NULL
+         GROUP BY s.name, t.name, i.index_id`
+      );
+      for (const row of idxRows ?? []) {
+        if (row.cols) {
+          indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+        }
+      }
+    }
+
+    const catalogWarning =
+      !canViewDef && policyHashes.size === 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${coreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchemaName}] TO [${loginName}]\` so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+        : undefined;
+
+    const grantBypassHint =
+      loginName.toLowerCase() === 'dbo'
+        ? `On SQL Server, 'dbo' (including 'sa' and db_owner logins mapped to dbo) is NOT a member of user-defined roles and cannot be added to [${bypassRoleName}]; create a dedicated non-dbo CodeGen/migration database user, grant it DDL/DML permissions, and run ALTER ROLE [${bypassRoleName}] ADD MEMBER [<user>].`
+        : `Run ALTER ROLE [${bypassRoleName}] ADD MEMBER [${loginName}].`;
+
+    return {
+      LoginName: loginName,
+      LoginExempt: loginExempt,
+      ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
+      PolicyHashes: policyHashes,
+      ViewHashes: viewHashes,
+      ExistingIndexSignatures: indexSigs,
+      IntegrityViolationsByTable: integrityViolations,
+      GrantBypassHint: grantBypassHint,
+      ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+    };
+  }
+
+  public override async IntrospectLiveRLSEnforcementState(
+    bypassRoleName: string = 'mj_rls_bypass',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    return SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+      async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+        const rows = (await this.ExecuteSQL(
+          sql,
+          undefined,
+          MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
+          this.CurrentUser
+        )) as T[] | undefined;
+        return rows ?? [];
+      },
+      bypassRoleName,
+      this.MJCoreSchemaName,
+      options
+    );
   }
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
@@ -3871,6 +4122,7 @@ IF ${varName} IS NOT NULL
     const transaction = this._transaction;
     await this.enqueueTransactionAction('commit', transaction, async () => {
       await this.waitForActiveRequest();
+      await this.clearRLSSessionContextOnTransaction(transaction);
       try {
         await transaction.commit();
       } finally {
@@ -3916,6 +4168,7 @@ IF ${varName} IS NOT NULL
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
         await this.waitForActiveRequest();
+        await this.clearRLSSessionContextOnTransaction(transaction);
         try {
           await transaction.rollback();
         } finally {
@@ -3930,6 +4183,27 @@ IF ${varName} IS NOT NULL
 
   protected override async OnBeginFailedAtDepthZero(): Promise<void> {
     await this.AbandonPhysicalTransaction();
+  }
+
+  /**
+   * Defense-in-depth cleanup: clears all `mj.*` `SESSION_CONTEXT` keys on a transaction's
+   * dedicated connection right before `commit()` / `rollback()` returns the connection to the
+   * pool (SQL Server `SESSION_CONTEXT` is session-scoped and survives `ROLLBACK`). Best-effort:
+   * if the transaction is already doomed/aborted (`XACT_STATE() = -1`), errors are ignored and
+   * every subsequent `ExecuteSQL` call through this provider still overwrites all 10 keys.
+   */
+  private async clearRLSSessionContextOnTransaction(transaction: sql.Transaction): Promise<void> {
+    if (!this.EnableRLSSessionStamping) {
+      return;
+    }
+    try {
+      const req = new sql.Request(transaction);
+      const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
+      BindSQLServerSessionStampParameters(req, Parameters);
+      await req.query(PrefixSQL);
+    } catch {
+      // Doomed or already-aborted transaction; subsequent ExecuteSQL calls still overwrite all keys.
+    }
   }
 
   /**

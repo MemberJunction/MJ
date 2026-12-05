@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Agent User Policies - Own Rows Only",
+      "Description": "Restricts UI role access on MJ: AI Agent User Policies to the current user's own policy rows.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "04C4D359-8F6C-42CF-AA6B-B9AE5C2EFBE5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "Description": "Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify communication channel modes on their own agent user policies.",
+      "FilterText": "EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AgentUserPolicyID] AND [p].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgentUserPolicy\\\" p WHERE p.\\\"ID\\\" = \\\"AgentUserPolicyID\\\" AND p.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "ECEDFC73-1136-4A09-9937-2A7CB8FBAC2B"
+    }
+  }
+]

@@ -47,6 +47,10 @@
     "./user-impersonation-resolver": {
       "types": "./dist/resolvers/UserImpersonationResolver.d.ts",
       "default": "./dist/resolvers/UserImpersonationResolver.js"
+    },
+    "./canon-steward-resolver": {
+      "types": "./dist/resolvers/CanonStewardResolver.d.ts",
+      "default": "./dist/resolvers/CanonStewardResolver.js"
     }
   },
   "scripts": {

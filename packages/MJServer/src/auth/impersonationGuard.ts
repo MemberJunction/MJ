@@ -117,6 +117,8 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: O Auth Authorization States',
     'MJ: O Auth Client Registrations',
     'MJ: O Auth Auth Server Metadata Caches',
+    'MJ: User Connected Accounts',
+    'MJ: User Connected Account Tokens',
     // Audit Trail & Full Record-Change History (captures snapshots of forbidden entities)
     'MJ: Audit Logs',
     'MJ: Audit Log Types',

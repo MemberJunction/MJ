@@ -1059,25 +1059,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Graph Extraction Evaluation Runs Section -->
+    <!-- Transcription Runs Section -->
     <mj-collapsible-panel
-        SectionKey="mJGraphExtractionEvaluationRuns"
-        SectionName="Graph Extraction Evaluation Runs"
-        Icon="fa-solid fa-chart-line"
+        SectionKey="mJTranscriptionRuns"
+        SectionName="Transcription Runs"
+        Icon="fa-solid fa-microphone-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJGraphExtractionEvaluationRuns')"
+        [BadgeCount]="GetSectionRowCount('mJTranscriptionRuns')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Extraction Evaluation Runs','AIModelID')"
-                [NewRecordValues]="NewRecordValues('MJ: Graph Extraction Evaluation Runs','AIModelID')"
-                [AllowLoad]="IsSectionExpanded('mJGraphExtractionEvaluationRuns')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcription Runs','AIModelID')"
+                [NewRecordValues]="NewRecordValues('MJ: Transcription Runs','AIModelID')"
+                [AllowLoad]="IsSectionExpanded('mJTranscriptionRuns')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationRuns', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJTranscriptionRuns', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

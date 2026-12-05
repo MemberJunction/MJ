@@ -8,9 +8,28 @@ export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
 export * from './CanonSemanticSearch';
 export * from './ConceptAuthorityResolver';
+export * from './ContradictionConceptFingerprint';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './CanonProposalLedger';
+export * from './CanonProposalScorer';
+export * from './CanonProposalSourceFactsResolver';
+export * from './CanonProposalScoringInputsResolver';
+export {
+    GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
+    RegisterCanonExtractionReadMemoContextStore,
+    RunWithCanonExtractionReadMemo,
+    type CanonExtractionReadMemo,
+    type CanonExtractionReadMemoContextStore,
+} from './canonProposalInternalScopes';
+export * from './CanonKnowledgeHubSettings';
+export * from './CanonAutonomySuggestionAdvisor';
+export * from './CanonAgreementStats';
+export * from './CanonProposalOverrule';
+export * from './CanonProvisionalExtensions';
+export * from './CanonProvisionalExpiry';
+export * from './CanonPromotionRouter';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';
 export * from './AgentConstraintConflictRequests';

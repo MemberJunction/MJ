@@ -248,6 +248,7 @@ export * from './resolvers/SearchKnowledgeStreamResolver.js';
 export * from './resolvers/AvailableSearchProvidersResolver.js';
 export * from './resolvers/FetchEntityVectorsResolver.js';
 export * from './resolvers/RunClusterAnalysisResolver.js';
+export * from './resolvers/CanonStewardResolver.js';
 export * from './resolvers/GenerateSeedTaxonomyResolver.js';
 export * from './resolvers/PipelineProgressResolver.js';
 export * from './resolvers/IntegrationProgressResolver.js';
@@ -660,16 +661,31 @@ const setupComplete$ = new ReplaySubject(1);
 function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
   const rlsCfg = configInfo.rlsEnforcement;
   if (rlsCfg) {
-    provider.RLSEnforcementRolloutConfig = {
+    provider.ConfigureRLSEnforcementRollout({
       Mode: rlsCfg.mode,
       EntityOverrides: rlsCfg.entityOverrides,
       AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
-    };
-    const hasEnabledOverride = Object.values(rlsCfg.entityOverrides ?? {}).some(v => v === 'on');
-    if (rlsCfg.mode !== 'off' || hasEnabledOverride) {
-      provider.EnableRLSSessionStamping = true;
-    }
+    });
     provider.ValidateRLSEnforcementRolloutAtStartup();
+  }
+}
+
+/**
+ * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
+ * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
+ * status on `/healthcheck`. Refuses startup by default whenever `rlsEnforcement.mode !== 'off'`
+ * (unless `rlsEnforcement.strictStartupCheck` is explicitly set to `false`).
+ */
+async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
+  const rlsCfg = configInfo.rlsEnforcement;
+  const effectiveMode = rlsCfg?.mode ?? 'off';
+  const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
+  const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
+  if (report.Status === 'misconfigured' && strictStartup) {
+    throw new Error(
+      `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
+      (report.FixHint ? ` Fix: ${report.FixHint}` : '')
+    );
   }
 }
 
@@ -817,6 +833,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
     auditUnscopedProtectedQueriesAtStartup(provider);
+    await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1038,6 +1055,13 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    if (configInfo.rlsEnforcement) {
+      config.RLSEnforcementRolloutConfig = {
+        Mode: configInfo.rlsEnforcement.mode,
+        EntityOverrides: configInfo.rlsEnforcement.entityOverrides,
+        AllowBootstrapEntities: configInfo.rlsEnforcement.allowBootstrapEntities,
+      };
+    }
     // MJAPI is a long-running server, so entry-point default is 'full' engine pre-warm;
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
@@ -1047,6 +1071,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
+      await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the

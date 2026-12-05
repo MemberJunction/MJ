@@ -10,9 +10,13 @@ import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
     CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
     EvaluateRLSEntityRollout,
     FindDependentViewsForEntity,
     GenerateEntityRLSEnforcementPlan,
+    RLS_RULE_HASH_FORMAT_VERSION,
+    SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     ValidateRLSRolloutAtStartup,
     type IRowLevelSecurityEnforcementDriver,
     type RLSEntityEnforcementRules,
@@ -30,7 +34,7 @@ function makeEntity(init: {
     BaseTable: string;
     BaseView: string;
     ParentID?: string | null;
-    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; Type?: string }>;
+    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; Type?: string; Length?: number; SQLFullType?: string }>;
 }): EntityInfo {
     const entity = new EntityInfo({
         ID: init.ID,
@@ -46,6 +50,8 @@ function makeEntity(init: {
             IsVirtual: Boolean(f.IsVirtual),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),
             Type: f.Type ?? 'uniqueidentifier',
+            ...(typeof f.Length === 'number' ? { Length: f.Length } : {}),
+            ...(f.SQLFullType ? { SQLFullType: f.SQLFullType } : {}),
         })),
         configurable: true,
     });
@@ -257,6 +263,29 @@ describe('Generic RLS Enforcement Orchestrator', () => {
             expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.vwConversations_Unfiltered', dialect, true)).toThrow(/_Unfiltered/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.Conversation', dialect, true, { ProtectedBaseTables: protectedSet, Entities: entities })).toThrow(/Conversation/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT __mj.fn_rls_conversation_read(1)', dialect, true)).toThrow(/fn_rls_conversation_read/);
+            // Item 7: Approved saved queries (SkipRelationAllowList: true) MUST STILL refuse *_Unfiltered,
+            // fn_rls_* predicate functions, and RLS-protected base tables on both dialects.
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.vwConversations_Unfiltered', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/_Unfiltered/);
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.fn_rls_Conversation_read(1)', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/fn_rls_Conversation_read/i);
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.Conversation', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/Conversation/);
             // Fail closed when ProtectedBaseTables is active but Entities is omitted:
             expect(() => SafetyGate.AssertSafeToExecute('SELECT ID FROM __mj.vwConversations', dialect, true, { ProtectedBaseTables: protectedSet })).toThrow(/entity metadata is required/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT ID FROM __mj.vwConversations', dialect, true, { ProtectedBaseTables: protectedSet, Entities: entities })).not.toThrow();
@@ -602,5 +631,207 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(ClientClauseScreen.ProtectedBaseTablesOf({ GetProtectedRLSBaseTables: () => new Set<string>() })).toBeUndefined();
         expect(ClientClauseScreen.ProtectedBaseTablesOf({ GetProtectedRLSBaseTables: () => protectedSet })).toBe(protectedSet);
         expect(ClientClauseScreen.ProtectedBaseTablesOf({})).toBeUndefined();
+    });
+
+    it('detects N-hop mutual RLS policy cycles on PostgreSQL without wrapping non-cyclic cross-table policies', () => {
+        const PARENT_ID = '33333333-1111-1111-1111-111111111111';
+        const CHILD_ID = '33333333-2222-2222-2222-222222222222';
+        const LEAF_ID = '33333333-3333-3333-3333-333333333333';
+        const F_PARENT_READ = '44444444-1111-1111-1111-111111111111';
+        const F_CHILD_READ = '44444444-2222-2222-2222-222222222222';
+        const F_LEAF_READ = '44444444-3333-3333-3333-333333333333';
+
+        const parentEntity = makeEntity({
+            ID: PARENT_ID,
+            Name: 'Cycle Parent',
+            SchemaName: '__mj',
+            BaseTable: 'CycleParent',
+            BaseView: 'vwCycleParents',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+        const childEntity = makeEntity({
+            ID: CHILD_ID,
+            Name: 'Cycle Child',
+            SchemaName: '__mj',
+            BaseTable: 'CycleChild',
+            BaseView: 'vwCycleChildren',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'ParentID' }],
+        });
+        const leafEntity = makeEntity({
+            ID: LEAF_ID,
+            Name: 'Acyclic Leaf',
+            SchemaName: '__mj',
+            BaseTable: 'AcyclicLeaf',
+            BaseView: 'vwAcyclicLeaves',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+
+        const parentPerm = new EntityPermissionInfo({
+            EntityID: PARENT_ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: F_PARENT_READ,
+        });
+        const childPerm = new EntityPermissionInfo({
+            EntityID: CHILD_ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: F_CHILD_READ,
+            CanCreate: true,
+            CreateRLSFilterID: F_CHILD_READ,
+        });
+        const leafPerm = new EntityPermissionInfo({
+            EntityID: LEAF_ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: F_LEAF_READ,
+        });
+
+        Object.defineProperty(parentEntity, 'Permissions', { value: [parentPerm], configurable: true });
+        Object.defineProperty(childEntity, 'Permissions', { value: [childPerm], configurable: true });
+        Object.defineProperty(leafEntity, 'Permissions', { value: [leafPerm], configurable: true });
+
+        // Parent <-> Child forms a 2-hop mutual cycle; AcyclicLeaf -> CycleParent does NOT cycle back to AcyclicLeaf.
+        const parentFilter = new RowLevelSecurityFilterInfo({
+            ID: F_PARENT_READ,
+            Name: 'Parent references Child',
+            FilterText: `"UserID" = '{{UserID}}' OR "ID" IN (SELECT c."ParentID" FROM "__mj"."CycleChild" c)`,
+        });
+        const childFilter = new RowLevelSecurityFilterInfo({
+            ID: F_CHILD_READ,
+            Name: 'Child references Parent',
+            FilterText: `"ParentID" IN (SELECT p."ID" FROM "__mj"."CycleParent" p WHERE p."UserID" = '{{UserID}}')`,
+        });
+        const leafFilter = new RowLevelSecurityFilterInfo({
+            ID: F_LEAF_READ,
+            Name: 'Leaf references Parent one-way',
+            FilterText: `"UserID" IN (SELECT p."UserID" FROM "__mj"."CycleParent" p WHERE p."UserID" = '{{UserID}}')`,
+        });
+
+        const allEntities = [parentEntity, childEntity, leafEntity];
+        const cycleCatalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const filtersMap = new Map<string, RowLevelSecurityFilterInfo>([
+            [F_PARENT_READ, parentFilter],
+            [F_CHILD_READ, childFilter],
+            [F_LEAF_READ, leafFilter],
+        ]);
+
+        // PostgreSQL: both cyclic entities get SECURITY DEFINER helpers (Read + cyclic Write).
+        const pgParentRules = CompileRLSEntityEnforcementRules(parentEntity, [parentPerm], filtersMap, cycleCatalog, 'postgresql', allEntities);
+        expect(pgParentRules.Operations.Read.RequiresSelfReferenceHelper).toBe(true);
+        expect(pgParentRules.RequiresSelfReferenceHelper).toBe(true);
+
+        const pgChildRules = CompileRLSEntityEnforcementRules(childEntity, [childPerm], filtersMap, cycleCatalog, 'postgresql', allEntities);
+        expect(pgChildRules.Operations.Read.RequiresSelfReferenceHelper).toBe(true);
+        expect(pgChildRules.Operations.Create.RequiresSelfReferenceHelper).toBe(true);
+
+        // PostgreSQL: non-cyclic AcyclicLeaf -> CycleParent stays inline (no unnecessary helper).
+        const pgLeafRules = CompileRLSEntityEnforcementRules(leafEntity, [leafPerm], filtersMap, cycleCatalog, 'postgresql', allEntities);
+        expect(pgLeafRules.Operations.Read.RequiresSelfReferenceHelper).toBe(false);
+        expect(pgLeafRules.RequiresSelfReferenceHelper).toBe(false);
+
+        // SQL Server: TVFs never recurse across policies, so RequiresSelfReferenceHelper remains false.
+        const sqlParentRules = CompileRLSEntityEnforcementRules(parentEntity, [parentPerm], filtersMap, cycleCatalog, 'sqlserver', allEntities);
+        expect(sqlParentRules.Operations.Read.RequiresSelfReferenceHelper).toBe(false);
+    });
+
+    it('excludes unbounded LOB and NVARCHAR(MAX) columns from RequiredIndexes while keeping indexable key columns', () => {
+        const LOB_ENTITY_ID = '55555555-1111-1111-1111-111111111111';
+        const F_LOB_ID = '66666666-1111-1111-1111-111111111111';
+
+        const lobEntity = makeEntity({
+            ID: LOB_ENTITY_ID,
+            Name: 'LOB Test Entity',
+            SchemaName: '__mj',
+            BaseTable: 'LobTest',
+            BaseView: 'vwLobTests',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'UserID', Type: 'uniqueidentifier' },
+                { Name: 'AdditionalData', Type: 'nvarchar', Length: -1, SQLFullType: 'NVARCHAR(MAX)' },
+                { Name: 'Notes', Type: 'text' },
+            ],
+        });
+
+        const lobFilter = new RowLevelSecurityFilterInfo({
+            ID: F_LOB_ID,
+            Name: 'UserID + LOB filter',
+            FilterText: `UserID = '{{UserID}}' AND AdditionalData LIKE '%"inherit":true%' AND Notes LIKE '%ok%'`,
+        });
+        const lobPerm = new EntityPermissionInfo({
+            EntityID: LOB_ENTITY_ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: F_LOB_ID,
+        });
+        const lobCatalog = BuildRLSFilterCatalogFromMetadata([lobEntity]);
+        const rules = CompileRLSEntityEnforcementRules(
+            lobEntity,
+            [lobPerm],
+            new Map([[F_LOB_ID, lobFilter]]),
+            lobCatalog,
+            'sqlserver',
+            [lobEntity]
+        );
+
+        const idxCols = rules.RequiredIndexes.flatMap(i => i.Columns);
+        expect(idxCols).toContain('UserID');
+        expect(idxCols).not.toContain('AdditionalData');
+        expect(idxCols).not.toContain('Notes');
+    });
+
+    it('SanitizeSQLBlockComment and SanitizeSQLLineComment neutralize block/line comments, newlines, control chars, and PostgreSQL dollar-quote delimiters', () => {
+        const hostile = "Role */ DROP TABLE x; /* -- $$ $mj_rls_fn$ $tag$\r\nSELECT 1\x00";
+        for (const fn of [SanitizeSQLBlockComment, SanitizeSQLLineComment]) {
+            const cleaned = fn(hostile);
+            expect(cleaned).not.toContain('/*');
+            expect(cleaned).not.toContain('*/');
+            expect(cleaned).not.toContain('--');
+            expect(cleaned).not.toContain('$$');
+            expect(cleaned).not.toContain('$mj_rls_fn$');
+            expect(cleaned).not.toContain('$tag$');
+            expect(cleaned).not.toMatch(/[\r\n\t\x00-\x1F\x7F]/);
+            // Nested/constructed breakout patterns must also converge to fixed point
+            expect(fn('/*/ *//* $$$ $a$$b$')).not.toMatch(/\/\*|\*\/|--|\$[A-Za-z0-9_]*\$/);
+        }
+    });
+
+    it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening', () => {
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v4-helper-acl');
+        const convEntity = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Own Conversations',
+            FilterText: "UserID = '{{UserID}}'",
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: convEntity.ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: filter.ID,
+        });
+        const catalog = BuildRLSFilterCatalogFromMetadata([convEntity]);
+        const rules = CompileRLSEntityEnforcementRules(
+            convEntity,
+            [perm],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'postgresql',
+            [convEntity]
+        );
+        const hash = ComputeRLSEntityRuleHash(rules);
+        expect(hash).toMatch(/^[a-f0-9]{16,}$/);
+        // Deterministic on repeat calls
+        expect(ComputeRLSEntityRuleHash(rules)).toBe(hash);
     });
 });

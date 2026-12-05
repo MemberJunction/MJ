@@ -667,6 +667,24 @@ describe('MJDialogComponent tab stops (DOM)', () => {
     expect(document.activeElement).toBe(editor);
     expect(document.activeElement).not.toBe(query(f, '.frozen'));
   });
+
+  it('omits aria-describedby by default when AriaDescribedBy is not set', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Title]="'Plain'"><p>Body</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    expect(query(f, '.mj-dialog-container')?.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('forwards AriaDescribedBy onto the dialog container when provided', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Role]="'alertdialog'" [Title]="'Reset?'" [AriaDescribedBy]="'alert-desc'"><p id="alert-desc">Resets layout.</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    const container = query(f, '.mj-dialog-container');
+    expect(container?.getAttribute('role')).toBe('alertdialog');
+    expect(container?.getAttribute('aria-describedby')).toBe('alert-desc');
+  });
 });
 
 describe('MJDialogActionsComponent (DOM)', () => {
