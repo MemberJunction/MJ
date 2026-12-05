@@ -1631,7 +1631,8 @@ async function applyCreateEdgeProposal(
                     EntityName: CONCEPT_ENTITY,
                     ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected' AND LOWER([Name]) IN (${inList})`,
                     Fields: ['ID', 'Name', 'Status'],
-                    MaxRows: 20, // Targeted lookup for at most 2 endpoint concept names
+                    OrderBy: '[Status] ASC, __mj_CreatedAt DESC', // Alphabetical puts Approved ahead of Deprecated/Draft/Proposed/Provisional
+                    MaxRows: 100, // Generous cap for at most 2 endpoint concept names while avoiding full-graph scans
                     ResultType: 'simple',
                     BypassCache: true,
                 },

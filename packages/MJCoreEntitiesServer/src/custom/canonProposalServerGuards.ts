@@ -440,19 +440,7 @@ export function ValidateCreateServerOnlyProposalFields(
                 );
             }
         }
-        // Wave 8 ADV-13: 'Taxonomy Import' is server-only so clients cannot bypass D61 corroboration via direct CRUD.
-    if (entity.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY && !IsInProposalTaxonomyImportCreateScope(entity.ContextCurrentUser)) {
-        errors.push(
-            new ValidationErrorInfo(
-                'SamplerStrategy',
-                `SamplerStrategy '${TAXONOMY_IMPORT_SAMPLER_STRATEGY}' is server-only and can only be created through RunCanonTaxonomyImport (Wave 8 ADV-13).`,
-                entity.SamplerStrategy,
-                ValidationErrorType.Failure,
-            ),
-        );
-    }
-
-    for (const fieldName of [...PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS, 'PromotionRoute'] as const) {
+        for (const fieldName of [...PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS, 'PromotionRoute'] as const) {
             const field = entity.GetFieldByName(fieldName);
             if (field && field.Dirty && field.Value != null) {
                 errors.push(

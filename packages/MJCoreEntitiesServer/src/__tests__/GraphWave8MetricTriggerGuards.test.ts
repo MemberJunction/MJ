@@ -229,14 +229,23 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
         );
         expect(allowedCreateErrors.some((e) => e.Source === 'SamplerStrategy')).toBe(false);
 
-        // 3. Direct client update flipping SamplerStrategy to 'Taxonomy Import' is refused
-        const updateResult = ValidateUpdateServerOnlyProposalFields(
+        // 3. Direct client update flipping SamplerStrategy to OR away from 'Taxonomy Import' is refused
+        const updateToResult = ValidateUpdateServerOnlyProposalFields(
             makeProposalStub(TAXONOMY_IMPORT_SAMPLER_STRATEGY, true, 'Agent Extraction'),
+            false,
             null,
         );
-        expect(updateResult.Errors.some((e) => e.Source === 'SamplerStrategy' && e.Message.includes('ADV-13'))).toBe(true);
+        expect(updateToResult.Errors.some((e) => e.Source === 'SamplerStrategy' && e.Message.includes('ADV-13'))).toBe(true);
 
-        // 4. D61 policy NEVER downgrades OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional)
+        const updateAwayResult = ValidateUpdateServerOnlyProposalFields(
+            makeProposalStub('Agent Extraction', true, TAXONOMY_IMPORT_SAMPLER_STRATEGY),
+            false,
+            null,
+        );
+        expect(updateAwayResult.Errors.some((e) => e.Source === 'SamplerStrategy' && e.Message.includes('ADV-13'))).toBe(true);
+
+        // 4. D61 policy NEVER downgrades OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional),
+        // and only lifts backing for source-less EmployeeStatement Taxonomy Import proposals
         const orgPolicy = EvaluateD61ProposalPolicy({
             SourceKind: 'OrganizingPolicy',
             HasDocumentSource: true,
@@ -252,5 +261,14 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
         });
         expect(procDoc.DefaultPromotionRoute).toBe('Provisional');
+
+        const empImport = EvaluateD61ProposalPolicy({
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 1,
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+        });
+        expect(empImport.EligibleForApprovalOffering).toBe(true);
+        expect(empImport.DefaultPromotionRoute).toBe('Human');
     });
 });
