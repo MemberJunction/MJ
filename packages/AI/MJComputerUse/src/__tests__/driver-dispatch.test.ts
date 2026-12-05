@@ -305,6 +305,28 @@ describe('cost aggregation across prompt runs and replay fallback', () => {
         expect(out.fellBackToLlm).toBe(true);
         expect(out.result.TotalCost).toBeCloseTo(0.03882, 8);
     });
+
+    it('dispatchRun matches trace GoalHash against canonicalGoal even when baseUrl rewrote params.Goal', async () => {
+        const replayRes = result('Completed', { done: true });
+        const llmRes = result('Completed', { done: true });
+        const engine = new StubEngine(replayRes, llmRes);
+        const rewrittenParams = params();
+        rewrittenParams.Goal = `${GOAL} (http://localhost:4201/app/data)`;
+
+        const out = await driver.dispatch(
+            engine as unknown as MJComputerUseEngine,
+            rewrittenParams,
+            {},
+            ctx(fakeTest(scriptJson())),
+            undefined,
+            GOAL
+        );
+
+        expect(out.tier).toBe('replay-with-heal');
+        expect(out.fellBackToLlm).toBe(false);
+        expect(engine.replayCalls).toBe(1);
+        expect(engine.runCalls).toBe(0);
+    });
 });
 
 describe('maybePersistAuthState gating', () => {

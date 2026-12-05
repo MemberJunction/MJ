@@ -491,6 +491,36 @@ describe('ApplyBaseUrlOverride and ApplyBaseUrlOverrideToTrace', () => {
         expect(ApplyBaseUrlOverride(input, expected, config, 'http://localhost:4200')).toEqual({ input, expected, config });
     });
 
+    it('rewrites bare localhost:4200 host patterns and literal http://localhost:4200 URLs inside goal prose', () => {
+        const input = {
+            goal: 'Navigate to http://localhost:4200/app/Admin or fallback http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts (not http://localhost:42000).',
+            startUrl: 'http://localhost:4200',
+        };
+        const expected = { finalUrlPattern: 'localhost:4200' };
+        const config = {
+            oracles: [{ type: 'url-match', config: { pattern: 'localhost:4200' } }],
+        };
+
+        const out = ApplyBaseUrlOverride(input, expected, config, 'http://localhost:4201');
+
+        expect(out.input.goal).toBe(
+            'Navigate to http://localhost:4201/app/Admin or fallback http://localhost:4201/app/data-explorer/Data?entity=MJ:%20AI%20Prompts (not http://localhost:42000).'
+        );
+        expect(out.expected.finalUrlPattern).toBe('localhost:4201');
+        expect(out.config.oracles![0].config!.pattern).toBe('localhost:4201');
+        expect(new RegExp(out.config.oracles![0].config!.pattern as string).test('http://localhost:4201/app/Admin')).toBe(true);
+
+        // Single-pass rewrite must not double-rewrite ports prefixed by 4200 (e.g. :42001) or corrupt :42000
+        const edgeOut = ApplyBaseUrlOverride(
+            { startUrl: 'http://localhost:4200' },
+            { finalUrlPattern: '^http://localhost:4200/app' },
+            { oracles: [{ type: 'url-match', config: { pattern: 'localhost:42000' } }] },
+            'http://localhost:42001'
+        );
+        expect(edgeOut.expected.finalUrlPattern).toBe('^http://localhost:42001/app');
+        expect(edgeOut.config.oracles![0].config!.pattern).toBe('localhost:42000');
+    });
+
     it('rewrites hardcoded http://localhost:4200 origins inside a loaded replay trace', () => {
         const trace = {
             Steps: [{

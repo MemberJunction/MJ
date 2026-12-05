@@ -343,8 +343,16 @@ export function findUnresolvedPlaceholders(value: string | undefined): string[] 
 /** Default local Explorer origin authored in legacy tests before `{{baseUrl}}` parameterization. */
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:4200';
 
-/** Matches the default origin in regex patterns (with or without escaped slashes/colons). */
-const DEFAULT_LOCAL_ORIGIN_PATTERN_RE = /http(?:\\)?:(?:\\)?\/(?:\\)?\/localhost(?:\\)?:4200/g;
+/**
+ * Single-pass matcher for either full `http://localhost:4200` (with optional regex
+ * backslash escapes) or bare `localhost:4200` in URL regex patterns. Single-pass
+ * prevents double-rewriting when `baseUrl` uses a port prefixed by `4200` (e.g.
+ * `:42001`), and `(?![0-9])` avoids corrupting longer port numbers like `:42000`.
+ */
+const DEFAULT_LOCAL_URL_PATTERN_RE = /(http(?:\\)?:(?:\\)?\/(?:\\)?\/)?localhost(?:\\)?:4200(?![0-9])/g;
+
+/** Matches literal `http://localhost:4200` inside goal prose (avoiding partial port prefixes like `:42000`). */
+const DEFAULT_LOCAL_ORIGIN_LITERAL_RE = /http:\/\/localhost:4200(?![0-9])/g;
 
 /** Escape regex metacharacters in a URL string for safe insertion into a JS RegExp pattern. */
 function escapeForRegex(literal: string, escapeSlashes: boolean): string {
@@ -352,11 +360,14 @@ function escapeForRegex(literal: string, escapeSlashes: boolean): string {
     return escapeSlashes ? escaped.replace(/\//g, '\\/') : escaped;
 }
 
-/** Rewrite occurrences of `http://localhost:4200` inside a regex URL pattern. */
-function rewriteUrlPatternOrigin(pattern: string, normalizedBaseUrl: string): string {
-    return pattern.replace(DEFAULT_LOCAL_ORIGIN_PATTERN_RE, (matched) => {
-        const usedEscapedSlashes = matched.includes('\\/');
-        return escapeForRegex(normalizedBaseUrl, usedEscapedSlashes);
+/** Rewrite occurrences of `http://localhost:4200` (and bare `localhost:4200`) inside a regex URL pattern in a single pass. */
+function rewriteUrlPatternOrigin(pattern: string, normalizedBaseUrl: string, targetHost: string): string {
+    return pattern.replace(DEFAULT_LOCAL_URL_PATTERN_RE, (matched, schemePart: string | undefined) => {
+        if (schemePart) {
+            const usedEscapedSlashes = matched.includes('\\/');
+            return escapeForRegex(normalizedBaseUrl, usedEscapedSlashes);
+        }
+        return escapeForRegex(targetHost, false);
     });
 }
 
@@ -377,6 +388,7 @@ function rewriteLiteralOrigin(url: string, normalizedBaseUrl: string): string {
 
 /** Shape consumed by {@link ApplyBaseUrlOverride}. */
 interface BaseUrlOverridableInput {
+    goal?: string;
     startUrl?: string;
     allowedDomains?: string[];
     auth?: {
@@ -441,6 +453,12 @@ export function ApplyBaseUrlOverride<
     }
 
     let nextInput = input;
+    if (typeof input.goal === 'string') {
+        const rewrittenGoal = input.goal.replace(DEFAULT_LOCAL_ORIGIN_LITERAL_RE, normalizedBase);
+        if (rewrittenGoal !== input.goal) {
+            nextInput = { ...nextInput, goal: rewrittenGoal };
+        }
+    }
     if (typeof input.startUrl === 'string') {
         const rewrittenStart = rewriteLiteralOrigin(input.startUrl, normalizedBase);
         if (rewrittenStart !== input.startUrl) {
@@ -470,7 +488,7 @@ export function ApplyBaseUrlOverride<
 
     let nextExpected = expected;
     if (typeof expected.finalUrlPattern === 'string') {
-        const rewrittenPattern = rewriteUrlPatternOrigin(expected.finalUrlPattern, normalizedBase);
+        const rewrittenPattern = rewriteUrlPatternOrigin(expected.finalUrlPattern, normalizedBase, parsedBase.host);
         if (rewrittenPattern !== expected.finalUrlPattern) {
             nextExpected = { ...expected, finalUrlPattern: rewrittenPattern };
         }
@@ -481,7 +499,7 @@ export function ApplyBaseUrlOverride<
         let oraclesChanged = false;
         const rewrittenOracles = config.oracles.map(o => {
             if (o.type === 'url-match' && typeof o.config?.pattern === 'string') {
-                const rewritten = rewriteUrlPatternOrigin(o.config.pattern, normalizedBase);
+                const rewritten = rewriteUrlPatternOrigin(o.config.pattern, normalizedBase, parsedBase.host);
                 if (rewritten !== o.config.pattern) {
                     oraclesChanged = true;
                     return { ...o, config: { ...o.config, pattern: rewritten } };

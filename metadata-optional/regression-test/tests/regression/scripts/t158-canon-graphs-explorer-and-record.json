@@ -1,0 +1,80 @@
+{
+  "TestId": "E158A001-7230-4C05-9A01-000000000158",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8537e115",
+  "RecordedAt": "2026-12-05T15:27:59.251Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The 'MJ: Graphs' grid is loaded with 4 rows, including 'MJ Schema', 'CWRS Wildlife Rescue Canon', and 'MJ Canon'. I will click the 'MJ Canon' row to open its preview.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "MJ Canon\nCurated graph over MemberJunction's canon: entities, fields, alternate base views, queries and the governed con",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[7]",
+          "BoundingBox": {
+            "XMin": 282,
+            "YMin": 486,
+            "XMax": 932,
+            "YMax": 526
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs"
+      }
+    },
+    {
+      "Instruction": "The 'MJ Canon' row is selected and the preview panel is open on the right. I will click 'Open Full Record' (index 89) to open the full Graph detail form.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 664,
+            "XMax": 1260,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Graphs"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

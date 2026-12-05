@@ -277,6 +277,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // prefixed with MJ_TEST_VAR_ as an ad-hoc fallback when no schema is defined.
             // Escaped `\{{…}}` stays escaped until the guard below has run, so it is
             // never mistaken for a missing variable.
+            // Capture the authored canonical goal BEFORE variable substitution or
+            // `ApplyBaseUrlOverride` rewrites `{{baseUrl}}` / `http://localhost:4200`
+            // onto a run-specific port/host so replay GoalHashes stay port-independent.
+            const canonicalGoal = UnescapeLiteralBraces(input.goal);
             const variableValues = BuildVariableValuesFromContext(context);
             if (Object.keys(variableValues).length > 0) {
                 config = SubstituteVariables(config, variableValues, { KeepEscapes: true });
@@ -305,10 +309,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             input = UnescapeLiteralBraces(input);
             expected = UnescapeLiteralBraces(expected);
 
-            // 1b-2. When `--var baseUrl=...` or `MJ_TEST_VAR_baseUrl` is supplied, also
-            // rewrite any hardcoded `http://localhost:4200` default origin in startUrl,
-            // finalUrlPattern, url-match oracles, and domain allowlists so legacy tests
-            // run cleanly against an alternate local port (e.g. :4201) or host.
+            // 1b-2. Rewrite hardcoded `http://localhost:4200` references onto the run's
+            // port/host (`canonicalGoal` was captured pre-substitution above so GoalHash
+            // checks stay port-independent across environments).
             const overridden = ApplyBaseUrlOverride(input, expected, config, variableValues.baseUrl);
             input = overridden.input;
             expected = overridden.expected;
@@ -374,7 +377,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             const effectiveTimeout = this.getEffectiveTimeout(context.test, config);
             runParams.MaxExecutionTimeMs = effectiveTimeout;
             const { result, timedOut, browserDiagnostics, tier, replayInfo, fellBackToLlm } =
-                await this.executeWithTimeout(runParams, effectiveTimeout, context, config, variableValues);
+                await this.executeWithTimeout(runParams, effectiveTimeout, context, config, variableValues, canonicalGoal);
 
             // 4. Build actual output with execution configuration
             const actualOutput = this.buildActualOutput(result);
@@ -478,7 +481,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             await this.appendTraceArtifact(outputs, result, tracePolicy, status === 'Passed', context);
 
             // 7b. record the replay script from a green, recordable LLM leg.
-            await this.maybeRecordScript({ result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config });
+            await this.maybeRecordScript({ result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config, canonicalGoal });
 
             // 7c. Persist authenticated storageState to `authStateFile` ONLY after a green,
             //     authenticated run — never on failure/timeout/cancel or unauthenticated pages,
@@ -800,7 +803,8 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         timeoutMs: number,
         context: DriverExecutionContext,
         config: ComputerUseTestConfig,
-        variableValues: Record<string, unknown> = {}
+        variableValues: Record<string, unknown> = {},
+        canonicalGoal?: string
     ): Promise<{ result: ComputerUseResult; timedOut: boolean; browserDiagnostics: BrowserDiagnosticEvent[]; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const engine = new MJComputerUseEngine();
 
@@ -870,7 +874,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // gets the whole failsafe window instead of whatever replay left over —
             // otherwise a slow replay could hard-Stop the fresh run mid-flight and
             // surface it as an unscored infra timeout rather than a graceful expiry.
-            const dispatch = await this.dispatchRun(engine, params, config, context, armFailsafe);
+            const dispatch = await this.dispatchRun(engine, params, config, context, armFailsafe, canonicalGoal);
             const result = dispatch.result;
 
             // Collect browser diagnostics (console errors, network failures, crashes).
@@ -919,14 +923,16 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         params: MJRunComputerUseParams,
         config: ComputerUseTestConfig,
         context: DriverExecutionContext,
-        onLlmRestart?: () => void
+        onLlmRestart?: () => void,
+        canonicalGoal?: string
     ): Promise<{ result: ComputerUseResult; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const rawTrace = LoadScript(context.test);
         const trace = rawTrace ? ApplyBaseUrlOverrideToTrace(rawTrace, params.VariableValues?.baseUrl) : null;
         const appBuildHash = process.env.APP_BUILD_HASH ?? '';
+        const goalForHash = canonicalGoal ?? params.Goal;
         const decision = config.forceTier
             ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
-            : decideReplayTier({ trace, currentGoal: params.Goal, currentBuildHash: appBuildHash });
+            : decideReplayTier({ trace, currentGoal: goalForHash, currentBuildHash: appBuildHash });
 
         if (decision.tier !== 'llm' && trace) {
             this.logToTestRun(context, 'info', `Tier: ${decision.tier} — ${decision.reason}`);
@@ -986,8 +992,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         variableValues: Record<string, unknown>;
         context: DriverExecutionContext;
         config: ComputerUseTestConfig;
+        canonicalGoal?: string;
     }): Promise<void> {
-        const { result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config } = args;
+        const { result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config, canonicalGoal } = args;
 
         if (!RecordsReplayScript(config)) {
             return;
@@ -1017,7 +1024,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             const trace = recordTrace({
                 result,
                 testId: context.test.ID,
-                goal: input.goal,
+                goal: canonicalGoal ?? input.goal,
                 appBuildHash: process.env.APP_BUILD_HASH ?? '',
                 recordedAt: new Date().toISOString(),
                 variables: Object.keys(varMap),

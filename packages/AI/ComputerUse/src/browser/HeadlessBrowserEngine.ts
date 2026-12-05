@@ -24,6 +24,8 @@
  *   await engine.Shutdown();
  */
 
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { BaseSingleton } from '@memberjunction/global';
 import type { Browser, BrowserContext } from 'playwright';
 import { BrowserConfig } from '../types/browser.js';
@@ -392,10 +394,6 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
     public async EnsureSharedStorageStateFromFile(path: string): Promise<boolean> {
         if (this._sharedSeedState && this._sharedSeedLoadedFrom === path) return true;
         try {
-            // Dynamic import mirrors this module's lazy-Node pattern (see the
-            // `import('playwright')` in Initialize): the engine is Node-only but
-            // never eagerly binds Node built-ins at module top level.
-            const { readFile } = await import('node:fs/promises');
             const raw = await readFile(path, 'utf8');
             const parsed = JSON.parse(raw) as StorageState;
             if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.cookies) && !Array.isArray(parsed.origins))) {
@@ -429,9 +427,7 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
             return false;
         }
         try {
-            const { mkdir, writeFile, rename } = await import('node:fs/promises');
-            const pathMod = await import('node:path');
-            await mkdir(pathMod.dirname(filePath), { recursive: true });
+            await mkdir(dirname(filePath), { recursive: true });
             const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
             await writeFile(tmpPath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
             await rename(tmpPath, filePath);

@@ -161,6 +161,43 @@ export function traceUrlMatches(pattern: string, actualUrl: string, volatilePara
  return TraceUrlMatches(pattern, actualUrl, volatileParams);
 }
 
+/** Path prefixes that indicate an auth/error detour rather than an authenticated SPA landing route. */
+const SPA_ROOT_REDIRECT_DISALLOWED_RE = /^\/(?:u\/login|login|logout|signin|sign-in|callback|auth|oauth|authorize|sso|mfa|consent|error|login-error|unauthorized|forbidden|not-found|401|403|404|500)(?:\/|$)/i;
+
+/**
+ * Whether an entry-step (`index === 0`) precondition recorded at the app root
+ * (`http(s)://<origin>/`) is satisfied after an SPA client-side root redirect
+ * (e.g. `/` → `/app/home/Home` or `/app/home/Home?entity=...`).
+ *
+ * Scoped strictly to step-0 entry preconditions (never postconditions or
+ * `GoalPostconditions`): requires exact same origin, an origin-root pattern
+ * with no query parameters, and a live path that is not an auth/login/error
+ * route. Mid-flow steps and postconditions keep strict {@link TraceUrlMatches}.
+ */
+export function IsSpaRootEntryRedirect(pattern: string, actualUrl: string): boolean {
+    if (!pattern || !actualUrl) {
+        return false;
+    }
+    let patternUrl: URL;
+    let actualParsed: URL;
+    try {
+        patternUrl = new URL(pattern);
+        actualParsed = new URL(actualUrl);
+    } catch {
+        return false;
+    }
+    if (patternUrl.origin !== actualParsed.origin) {
+        return false;
+    }
+    if ((patternUrl.pathname !== '/' && patternUrl.pathname !== '') || patternUrl.search !== '') {
+        return false;
+    }
+    if (actualParsed.pathname === '/' || actualParsed.pathname === '') {
+        return true;
+    }
+    return !SPA_ROOT_REDIRECT_DISALLOWED_RE.test(actualParsed.pathname);
+}
+
 /** Same path, or a descendant of it — `/app/data` contains `/app/data/records`
  *  but not `/app/data-archive`. */
 function pathContains(patternPath: string, actualPath: string): boolean {

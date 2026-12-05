@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T156 - My Agents Chief of Staff Overview",
+    "Description": "Opens the My Agents (Chief of Staff) application and verifies the Overview dashboard and top navigation sections (Overview, Agents, Agent Channels) render cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"You open directly at http://localhost:4200/app/my-agents (the My Agents / Chief of Staff application). Wait patiently for the My Agents workspace to finish loading on its default Overview section. Verify that the Chief of Staff Overview page renders cleanly with navigation tabs for Overview, Agents, and Agent Channels and no error messages.\",\n  \"startUrl\": \"http://localhost:4200/app/my-agents\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The My Agents (Chief of Staff) application is open\",\n    \"Top navigation sections (Overview, Agents, Agent Channels) are visible\",\n    \"Overview workspace content renders cleanly with no error messages or blank screens\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t156-my-agents-chief-of-staff-overview.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,chief-of-staff",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "E156A001-7230-4C05-9A01-000000000156"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T16:46:14.502Z",
+    "checksum": "c3155a63867ecdf187f3a3932db94ba98d6645835535e89ecbe5ab8dc3c7c45e"
+  }
+}

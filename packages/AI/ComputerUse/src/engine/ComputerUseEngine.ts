@@ -70,7 +70,7 @@ import {
     DEFAULT_MAX_ACTIONS_PER_BATCH,
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
-import { TraceUrlMatches, HashGoal } from './trace.js';
+import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
     EvaluatePrecondition,
@@ -1609,12 +1609,14 @@ export class ComputerUseEngine {
         // to record a UrlPattern; without this the rewritten selector is what the
         // rest of the step acts on.
         const resolvedPreUrl = SubstituteVariables(traceStep.Precondition?.UrlPattern, values);
+        const isEntryStep = index === 0;
         const onRecordedPage = !resolvedPreUrl
-            || TraceUrlMatches(resolvedPreUrl, this.browserAdapter.CurrentUrl, volatile);
+            || TraceUrlMatches(resolvedPreUrl, this.browserAdapter.CurrentUrl, volatile)
+            || (isEntryStep && IsSpaRootEntryRedirect(resolvedPreUrl, this.browserAdapter.CurrentUrl));
         const repointed = onRecordedPage
             && this.repointDriftedSelector(traceStep, step.InteractiveElements, step.StepNumber, context.Params.ReplayHeal ?? 'llm');
 
-        const pre = await this.replayPrecondition(traceStep, volatile, values);
+        const pre = await this.replayPrecondition(traceStep, volatile, values, isEntryStep);
         if (!pre.pass) {
             return this.divergeOrHeal(trace, index, context, step, result, `precondition — ${pre.reason}`);
         }
@@ -1812,12 +1814,14 @@ export class ComputerUseEngine {
     private async replayPrecondition(
         traceStep: TraceStep,
         volatile: string[],
-        values: Record<string, string> = {}
+        values: Record<string, string> = {},
+        isEntryStep: boolean = false
     ): Promise<GuardResult> {
         const pre = traceStep.Precondition;
         const resolvedUrlPattern = SubstituteVariables(pre.UrlPattern, values);
         const urlMatched = resolvedUrlPattern
-            ? TraceUrlMatches(resolvedUrlPattern, this.browserAdapter.CurrentUrl, volatile)
+            ? (TraceUrlMatches(resolvedUrlPattern, this.browserAdapter.CurrentUrl, volatile)
+                || (isEntryStep && IsSpaRootEntryRedirect(resolvedUrlPattern, this.browserAdapter.CurrentUrl)))
             : true;
         const sel = TargetSelector(traceStep);
         const targetChecked = pre.WaitForTarget && sel !== undefined;
