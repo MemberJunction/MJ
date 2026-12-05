@@ -2088,9 +2088,10 @@ import {
     ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (1 classes)
+// @memberjunction/actions-content-autotag (2 classes)
 import {
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
 // @memberjunction/work-queue-engine (14 classes)
@@ -3761,6 +3762,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     XMLParserAction,
     ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -3798,11 +3800,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
-    DiagnosticsGetMySessionStatusServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
@@ -3833,7 +3835,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1611;
+export const CLASS_REGISTRATIONS_COUNT = 1612;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
