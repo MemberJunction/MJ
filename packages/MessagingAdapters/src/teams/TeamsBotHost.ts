@@ -92,6 +92,11 @@ export class TeamsBotHost {
         this.subscription = null;
     }
 
+    /** Runs one update now, after the queued ones. Builds each bot record that changed since its last build. */
+    public Refresh(): Promise<void> {
+        return this.enqueue(null);
+    }
+
     /** Resolves when all queued updates are done. */
     public WhenIdle(): Promise<void> {
         return this.queue;

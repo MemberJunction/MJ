@@ -325,6 +325,23 @@ describe('TeamsMessagingExtension', () => {
         });
     });
 
+    describe('RefreshBots', () => {
+        it('starts a bot record that was added after initialization', async () => {
+            await extension.Initialize(createMockApp(), createConfig());
+            extension.Sources.Records.push(SageBotRecord());
+            extension.Sources.Logins.Set(SageBotRecord().ID, { AppID: SAGE_APP_ID, Secret: 'sage-secret', TenantID: TENANT_ID });
+
+            await extension.RefreshBots();
+
+            const health = await extension.HealthCheck();
+            expect(health.Details!.bots).toContainEqual({ Name: 'Sage', Path: 'sage', State: 'Running' });
+        });
+
+        it('does nothing before initialization', async () => {
+            await expect(extension.RefreshBots()).resolves.toBeUndefined();
+        });
+    });
+
     describe('webhook handler', () => {
         it('should delegate to CloudAdapter.process for incoming requests', async () => {
             const app = createMockApp();

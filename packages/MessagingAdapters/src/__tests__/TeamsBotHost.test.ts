@@ -199,6 +199,19 @@ describe('TeamsBotHost', () => {
         expect(onMainBotChanged.mock.calls[1][0]?.Name).toBe('MJ Bot 2');
     });
 
+    it('builds a bot added after start when Refresh is called, with no change event', async () => {
+        const sources = new FakeTeamsBotSources().WithMainAndSage();
+        sources.Records = [MainBotRecord()];
+        const host = newHost(sources);
+        await host.Start();
+
+        sources.Records.push(SageBotRecord());
+        await host.Refresh();
+
+        expect(host.Find('sage')?.BotID).toBe(SAGE_BOT_ID);
+        expect(host.Status.find((bot) => bot.Name === 'Sage')?.State).toBe('Running');
+    });
+
     it('runs the main bot from the environment login until a main bot record exists', async () => {
         const sources = new FakeTeamsBotSources().WithMainAndSage();
         sources.Records = [SageBotRecord()];

@@ -295,6 +295,11 @@ export class TeamsMessagingExtension extends BaseServerExtension {
         LogStatus('Teams: sending notifications on the Messaging channel as Teams DMs');
     }
 
+    /** Loads the current bot records now and resolves when the bots are up to date. Does nothing when the extension is not running. */
+    public async RefreshBots(): Promise<void> {
+        await this.host?.Refresh();
+    }
+
     /**
      * Health check for the Teams extension. Lists each bot and its state.
      */
