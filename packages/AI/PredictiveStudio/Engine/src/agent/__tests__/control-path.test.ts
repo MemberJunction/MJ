@@ -387,3 +387,29 @@ describe('AgentControlPath.RenderPlan', () => {
     }
   });
 });
+
+describe('Task 14b (A7b pure-noise-n1c-7 r3): gather refuses Success while a started plan is still incomplete', () => {
+  const noTarget: Partial<ModelingPlanSpec> = { ...PLAN, TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: '', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const success = step({ step: 'Success', terminate: true, message: "I've put together a modeling plan…" });
+
+  it('Success on a plan with a goal, features and experiments but no TargetVariable → Retry naming the missing target and the Goal Analyst', () => {
+    const gated = AgentControlPath.Gate('gather', success, noTarget);
+    expect(gated.step).toBe('Retry');
+    expect(gated.terminate).toBe(false);
+    expect(gated.retryReason ?? '').toContain('TargetDefinition.TargetVariable');
+    expect(gated.retryReason ?? '').toContain('Goal Analyst');
+  });
+
+  it('names every missing slice: no features and no experiments', () => {
+    const reason = AgentControlPath.Gate('gather', success, { Goal: 'g', TargetDefinition: PLAN.TargetDefinition }).retryReason ?? '';
+    expect(reason).toContain('CandidateFeatures');
+    expect(reason).toContain('ProposedExperiments');
+  });
+
+  it('Success with no plan started, a Chat question on a started plan, and Success in report pass unchanged', () => {
+    expect(AgentControlPath.Gate('gather', success, {})).toBe(success);
+    expect(AgentControlPath.Gate('gather', success)).toBe(success);
+    const chat = step({ step: 'Chat', terminate: true, message: 'which column is the outcome?' });
+    expect(AgentControlPath.Gate('gather', chat, noTarget)).toBe(chat);
+  });
+});

@@ -65,8 +65,6 @@ interface ActionOutput {
   readonly Params: ReadonlyMap<string, string>;
 }
 
-/** The planning sub-agents the orchestrator hands the compact catalog to, and whether each gets the target's fields. */
-const CATALOG_READERS: Readonly<Record<string, 'with-fields' | 'entities-only'>> = { 'Data Scout': 'with-fields', 'Goal Analyst': 'entities-only' };
 
 /** A transition's effect as the log records it: the decision, the payload before and after, its tool calls and why. */
 interface LoggedTransition {
@@ -502,7 +500,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       const code = await this.codeTransitionInPlaceOf<P>(params, payload, decided, facts);
       if (code !== null) return code;
     }
-    const gated = this.withCatalog<P>(payload, AgentControlPath.Gate(state, decided), decided);
+    const gated = this.withCatalog<P>(payload, AgentControlPath.Gate(state, decided, payload), decided);
     if (gated !== decided && String(decided.step) === String(PLAN_STEP) && facts.PlanComplete) return this.presentPlanStep<P>(params, payload, decided, decided.message);
     // A replaced step goes to the control path, not back to the prompt (D5-A2-7): executing the gate's Retry here would
     // run the prompt inside the framework, so a `request-build` state would never reach its code-decided transition.
@@ -523,20 +521,20 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /**
-   * A planning sub-agent call with the compact entity catalog in its template parameters (DD-2): the Data Scout gets
-   * the fields of the entities within two hops of the target, the Goal Analyst the entity list. The catalog is added to
+   * A planning sub-agent call with the compact entity catalog in its template parameters (DD-2): the Data Scout and the
+   * Goal Analyst get the fields of the entities within two hops of the target once the plan names one
+   * (`CatalogRenderer.ForSubAgent`), the entity list before that. The catalog is added to
    * the prompt's own sub-agent request (the step the gate let through is the step executed); a replaced step, and every
    * other step, is returned as it is.
    */
   private withCatalog<P>(payload: PredictiveStudioBuilderPayload, gated: BaseAgentNextStep<P>, decided: BaseAgentNextStep<P>): BaseAgentNextStep<P> {
     const sub = gated.subAgent;
-    const reader = sub ? CATALOG_READERS[sub.name] : undefined;
     const provider = this.ProviderToUse;
-    if (gated !== decided || !sub || reader === undefined || !provider) return gated;
+    if (gated !== decided || !sub || !provider) return gated;
     // A provider that carries no entity metadata has no catalog to render; the call goes ahead without one.
     if (!Array.isArray(provider.Entities)) return gated;
-    const target = reader === 'with-fields' ? payload.TargetDefinition?.EntityName || null : null;
-    const catalog = CatalogRenderer.Compact(provider.Entities, target, 2);
+    const catalog = CatalogRenderer.ForSubAgent(sub.name, provider.Entities, payload.TargetDefinition?.EntityName || null);
+    if (catalog === null) return gated;
     sub.templateParameters = { ...(sub.templateParameters || {}), [CatalogRenderer.DATA_KEY]: catalog };
     return gated;
   }

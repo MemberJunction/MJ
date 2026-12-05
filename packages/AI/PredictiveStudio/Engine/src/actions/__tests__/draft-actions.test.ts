@@ -214,6 +214,31 @@ describe('Task 14b: "predict whether X is set / equals" drafts a column-is-set /
   });
 });
 
+describe('Task 14b (A7b pure-noise-n1c-7 r1, leaky-c1-*): a classification label read raw from a float or date column is refused with the fix', () => {
+  const { TaskType: _declared, ...noTask } = VALID_PROPOSAL;
+  void _declared;
+  const problemOf = (out: Awaited<ReturnType<typeof DraftPredictionUnitAction.Draft>>): string => (out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : `not refused: ${out.Kind}`);
+
+  it('a label column holding fractional numbers (every value its own class) → draft-invalid naming the column and LabelTest', async () => {
+    const years = UnitYearsWorld.Years().map((r) => ({ ...r, EventsAttended: Number(r.EventsAttended) + 0.25 }));
+    const deps: DraftUnitDeps = { Provider: provider(), ReadDevelopmentRows: (draft) => AgentReadScope.DevelopmentRowsWith(draft, { DataAccess: new TableDataAccess(UnitYearsWorld.Tables(years)), Metadata: UnitYearsWorld.Metadata(), Now: NOW }) };
+    const problem = problemOf(await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'EventsAttended' }), TargetVariable: 'EventsAttended' }, deps));
+    expect(problem).toContain('EventsAttended holds fractional numbers');
+    expect(problem).toContain('LabelTest');
+  });
+
+  it('a date label column → draft-invalid pointing at LabelTest {"Kind":"is-set"}', async () => {
+    const problem = problemOf(await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'StartDate' }), TargetVariable: 'StartDate' }, unitDeps()));
+    expect(problem).toContain('StartDate is a date column');
+    expect(problem).toContain('{"Kind":"is-set"}');
+  });
+
+  it('the same date column under a LabelTest drafts', async () => {
+    const tested = await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'StartDate', LabelTest: { Kind: 'is-set' } }), TargetVariable: 'StartDate' }, unitDeps());
+    expect(tested.Kind === 'draft' ? tested.Draft.LabelRule : problemOf(tested)).toEqual({ kind: 'column-is-set', column: 'StartDate' });
+  });
+});
+
 /** A unit draft of the years world for the protocol Action. */
 async function yearsUnit(): Promise<UnitDraft> {
   const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());

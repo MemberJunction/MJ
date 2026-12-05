@@ -376,7 +376,9 @@ export class AgentControlPath {
    * only the neutral steps. A replaced step in `report` ends the run with the report's
    * text; elsewhere it becomes a `Retry` that names what was refused, so the prompt decides again.
    */
-  public static Gate(state: AgentControlState, step: BaseAgentNextStep): BaseAgentNextStep {
+  public static Gate(state: AgentControlState, step: BaseAgentNextStep, payload?: Partial<ModelingPlanSpec>): BaseAgentNextStep {
+    const unfinished = state === 'gather' ? AgentControlPath.unfinishedPlanRefusal(step, payload) : null;
+    if (unfinished !== null) return unfinished;
     if (AgentControlPath.allowed(state, step)) return step;
     const refused = AgentControlPath.describe(step);
     if (state === 'report') {
@@ -388,6 +390,43 @@ export class AgentControlPath {
       step: 'Retry',
       terminate: false,
       retryReason: `${refused} is not allowed in state ${state}: the control path decides builds, drafts and plan presentation.${next}`,
+      previousPayload: step.previousPayload,
+      newPayload: step.newPayload ?? step.previousPayload,
+    };
+  }
+
+  /**
+   * The slices a started plan still lacks, each with the sub-agent that writes it; empty for a complete plan or for no
+   * plan at all (a plan is started once any planning slice is written).
+   */
+  public static MissingPlanSlices(payload: Partial<ModelingPlanSpec> | undefined): string[] {
+    if (!payload) return [];
+    const t = payload.TargetDefinition;
+    const features = (payload.CandidateFeatures?.length ?? 0) > 0;
+    const experiments = (payload.ProposedExperiments?.length ?? 0) > 0;
+    if (!payload.Goal && !t && !features && !experiments) return [];
+    const missing: string[] = [];
+    if (!payload.Goal) missing.push('Goal (Goal Analyst)');
+    if (!t?.EntityName) missing.push('TargetDefinition.EntityName (Goal Analyst)');
+    if (!t?.TargetVariable) missing.push('TargetDefinition.TargetVariable, the outcome column (Goal Analyst)');
+    if (!features) missing.push('CandidateFeatures (Data Scout)');
+    if (!experiments) missing.push('ProposedExperiments (Experiment Designer)');
+    return missing;
+  }
+
+  /**
+   * A `Success` in gather on a started plan that is still incomplete ends the session with no plan presented, no
+   * draft, no profile and no decline (A7b pure-noise-n1c-7 r3): it is replaced by a Retry naming the missing slices.
+   * Asking the person (Chat) stays allowed. Null when the step is not such a Success.
+   */
+  private static unfinishedPlanRefusal(step: BaseAgentNextStep, payload: Partial<ModelingPlanSpec> | undefined): BaseAgentNextStep | null {
+    if (String(step.step) !== 'Success') return null;
+    const missing = AgentControlPath.MissingPlanSlices(payload);
+    if (missing.length === 0) return null;
+    return {
+      step: 'Retry',
+      terminate: false,
+      retryReason: `A Success step is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
       previousPayload: step.previousPayload,
       newPayload: step.newPayload ?? step.previousPayload,
     };

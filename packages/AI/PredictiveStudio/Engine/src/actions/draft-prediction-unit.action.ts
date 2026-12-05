@@ -92,6 +92,8 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (DraftPredictionUnitAction.WindowWithoutDecisionDate(proposal)) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [WINDOW_NEEDS_DATE] });
     const rule = DraftPredictionUnitAction.LabelRuleOf(proposal, names.LabelColumn);
     if (typeof rule === 'string') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [rule] });
+    const dateLabel = DraftPredictionUnitAction.DateLabelProblem(target, rule, names);
+    if (dateLabel !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [dateLabel] });
     const today = UtcDay.UtcDayIso(deps.Today || new Date());
     const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule);
     const problems = DraftPredictionUnitAction.ParseProblems(provisional);
@@ -156,6 +158,26 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
       return values.length > 0 ? { kind: 'column-equals', column, values } : 'TargetDefinition.Unit.LabelTest {"Kind":"equals"} needs the values that count as the outcome in "Values" (e.g. ["Voided"]).';
     }
     return `TargetDefinition.Unit.LabelTest must be {"Kind":"is-set"} or {"Kind":"equals","Values":[...]}; got ${JSON.stringify(test)}.`;
+  }
+
+  /**
+   * A classification whose label is a date column's raw value (each date its own class), worded as the fix: a "was it
+   * reversed / cancelled" outcome is a LabelTest is-set on that column. Null for any other draft.
+   */
+  public static DateLabelProblem(target: DraftUnitTarget, rule: LabelRule, names: ResolvedUnitNames): string | null {
+    if (target.ProblemType !== 'classification' || rule.kind !== 'column') return null;
+    if (DraftPredictionUnitAction.field(names.Grain, rule.column)?.TSType !== 'Date') return null;
+    return `${rule.column} is a date column: its dates are not classes. To predict whether it is set (e.g. whether the record was reversed), set TargetDefinition.Unit.LabelTest to {"Kind":"is-set"} with LabelColumn "${rule.column}"; otherwise set TargetVariable and Unit.LabelColumn to the outcome column.`;
+  }
+
+  /**
+   * A classification label holding fractional numbers (each value its own class: a measurement, not an outcome),
+   * worded as the fix; null when every label is a class label.
+   */
+  public static FractionalLabelProblem(column: string, classes: readonly string[]): string | null {
+    const fractional = classes.find((c) => Number.isFinite(Number(c)) && !Number.isInteger(Number(c)));
+    if (fractional === undefined) return null;
+    return `${column} holds fractional numbers (e.g. ${fractional}), so each value would be its own class: it is a measurement, not a yes/no or category outcome. Set TargetDefinition.TargetVariable and Unit.LabelColumn to the outcome column (columns the person predicts *with* are features), or describe the outcome with TargetDefinition.Unit.LabelTest.`;
   }
 
   /**
@@ -228,6 +250,8 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (rows.Status !== 'read') return { Ok: false, Problem: rows.Reason };
     const classes = [...new Set(rows.Rows.map((r) => String(r.Label).trim()).filter((l) => l.length > 0))].sort();
     const [first, second] = classes;
+    const fractional = DraftPredictionUnitAction.FractionalLabelProblem(provisional.LabelRule.kind === 'column' ? provisional.LabelRule.column : target.TargetVariable, classes);
+    if (fractional !== null) return { Ok: false, Problem: fractional };
     if (classes.length < 2 || first === undefined || second === undefined) return { Ok: false, Problem: `the development rows hold ${classes.length} class of ${target.TargetVariable}; a classification needs two or more` };
     const quoted = classes.map((c) => `"${c}"`);
     const declaredIndex = declaredAdverse === null ? -1 : classes.indexOf(declaredAdverse);

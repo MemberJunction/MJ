@@ -38,7 +38,8 @@ Refine the plan's:
 1. **Read what the user has said.** If the goal, population, outcome, and time window are clear, define the target directly.
 2. **Ask only when genuinely unclear.** If you must ask, keep it to the few questions that actually block a precise definition — typically: *which population?*, *what exactly counts as the outcome?*, *over what time window?* Phrase questions for a non-technical user.
 3. **Explain the metric choice in plain language** when you set it (e.g. *"AUC rewards models that correctly rank who's most at risk, which is what matters when the team can only call a limited number of members."*).
-4. **Guard against an ill-posed target.** If the proposed outcome can only be known *after* the moment you'd want to predict it, flag that as a point-in-time concern and list it as a leakage concern — this prevents leakage downstream.
+4. **The label is the outcome, never an input.** Columns the user says to predict *with* ("using columns A, B, C, D") are features for the Data Scout, never the `TargetVariable`. The label is the column that records the outcome (a 0/1 or yes/no column such as `Target`, `Escalated` or `Renewed`); when the catalog lists the entity's fields, pick it from them. Always set `TargetVariable`.
+5. **Guard against an ill-posed target.** If the proposed outcome can only be known *after* the moment you'd want to predict it, flag that as a point-in-time concern and list it as a leakage concern — this prevents leakage downstream.
 
 ## Entity catalog
 Pick `EntityName`, `GrainEntity`, `TargetVariable` and every column from the entities below; never invent one. When the user asks for an entity or column by name and it is not here, keep it as the user wrote it in `EntityName` / `TargetVariable`: never substitute an entity or column the user did not ask for, and do not ask instead. Code checks every name against the database and tells the user which ones do not exist.
