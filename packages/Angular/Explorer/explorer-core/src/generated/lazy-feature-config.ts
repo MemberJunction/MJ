@@ -65,7 +65,7 @@ const loadNgDashboardsActionsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/actions-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (23 entries) ---
+// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (24 entries) ---
 const loadNgDashboardsAiDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/ai-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/ai-dashboards.module').then(() => {})
@@ -238,6 +238,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::ChiefOfStaffAgentChannels': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffApprovals': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffDashboard': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::ChiefOfStaffFollowedSurfaces': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffGovernance': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffOverview': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffResource': loadNgDashboardsAiDashboardsModule,
@@ -410,4 +411,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 154;
+export const LAZY_FEATURE_CONFIG_COUNT = 155;

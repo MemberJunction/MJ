@@ -128,6 +128,20 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
             expect(byName.get('D38 Graph First Load Time')?.TargetMet).toBe(true);
             expect(byName.get('D38 Context Request P95 Latency')?.TargetMet).toBe(true);
             expect(result.OverallHealth).toBe('Yellow'); // 1 near-duplicate group triggers Yellow
+            expect(result.SummaryMarkdown).not.toContain('Not measured');
+
+            // A run with no external measurements leaves merge-holding measures unmeasured. That
+            // must be stated, and must never be reported as Green.
+            const unmeasured = await RunCanonScorecardForGraph(
+                { GraphID: GRAPH_ID, PersistRun: false },
+                { ID: 'u-1' } as unknown as UserInfo,
+                provider,
+            );
+            const unmeasuredByName = new Map(unmeasured.Measures.map((m) => [m.MeasureName, m]));
+            expect(unmeasuredByName.get('Visibility Leaks')?.TargetMet).toBeNull();
+            expect(unmeasured.OverallHealth).not.toBe('Green');
+            expect(unmeasured.SummaryMarkdown).toContain('Not measured (hold the merge)');
+            expect(unmeasured.SummaryMarkdown).toContain('Visibility Leaks');
         } finally {
             cfgSpy.mockRestore();
             graphSpy.mockRestore();

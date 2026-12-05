@@ -771,7 +771,7 @@ Every autonomous, background, or prompt-modifying Canon capability ships **switc
 | **Harness Refiner Loop** | Knowledge Hub `canon.learning.harnessRefinerEnabled` | `false` | Set `true` to enable offline `Propose → Probe → Compose → Reflect` proposals (`'Awaiting Approval'`, or `'Draft'` when backing sources are missing — never auto-applied). |
 | **In-Flight Agent Memory Search** | `MJ: AI Agents` (`AllowInFlightMemorySearch`) | `false` | Enable selectively per agent record. |
 | **Usage Retrospective Proposals** | Knowledge Hub `canon.retrospective.enabled` | `false` | Set `true` before running `Propose Canon Retrospectives`. |
-| **Baseline Autonomy Off-Switch Catalog** | [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) (`canon.autonomy.*`) | All 7 `'false'` | Seeded application-level autonomy off-switches paired with the runtime keys above. |
+| **Baseline Autonomy Off-Switch Catalog** | [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) (`canon.autonomy.*`) | All 7 `'false'` | Seeded application-level catalog of the autonomy switches. **No code reads these rows today**: the runtime reads the keys named in the rows above (`canon.contextResolver.enabled`, `canon.randomHoldout.enabled`, `canon.learning.*`, `canon.retrospective.enabled`, and the per-graph decision classes). Changing a `canon.autonomy.*` row changes nothing. |
 | **Scheduled Background Jobs (6 jobs)** | `Canon Proposal AI Review`, `Canon Provisional Expiry Ratification`, `Canon Contradiction Sweep`, `Canon Scorecard`, `Canon Workflow Health`, `Canon Metric Triggers` | All `Status = 'Disabled'` | Verify cost caps (`canon.contradictionSweep.maxCostUSD`, `maxTotalCostUSD`), embedding config, and `RunAsUserID` triggers, then set `Status = 'Active'` per job. |
 | **Taxonomy Importers & Domain Proposer** | `Import Canon Taxonomy` (`DryRun`), `Propose Canon Domains` (`DryRun`) | `DryRun = true` | Inspect dry-run report first, then run with `DryRun = false` to write `'Awaiting Approval'` ledger entries proposing `Proposed` concepts/edges. |
 | **Content Pipeline Graph Overlay** | `MJ: Content Sources` (`Configuration.GraphOverlay.Enabled`) | `false` (off) | Configure `canon.embedding.vectorIndexId` and an extraction `AIConfigurationID`, then enable per source (`"Enabled": true`) with `ConceptTaxonomyMode = 'propose-only'` and a `MaxCostPerRunUSD` ceiling. |
@@ -782,6 +782,19 @@ Every autonomous, background, or prompt-modifying Canon capability ships **switc
 2. **Start with one source in `propose-only` mode**: Enable `GraphOverlay` on one `MJ: Content Sources` row targeting a Canon graph with a conservative `MaxCostPerRunUSD`, and settle resulting proposals in the Steward Review Queue.
 3. **Run manual verification before scheduling**: Execute `Run Canon Scorecard`, `Run Canon Workflow Health`, `Review Canon Proposals`, and `Evaluate Canon Metric Triggers` on demand to confirm permissions, cost telemetry, and visibility boundaries.
 4. **Enable scheduled jobs and autonomy incrementally**: Activate the 6 Canon scheduled jobs one by one; only graduate low-impact, non-hard-floored decision classes from `'Review'` to `'Auto With Audit'` after reviewing blind-sample agreement metrics.
+
+### Known Limits As Shipped
+
+Read these before turning anything on. Each is recorded as an open item in the Canon punch list.
+
+- **Contradiction sweep.** On the measured run over the seven-document evaluation set, the sweep itself found neither of the two planted contradictions; the extraction step had already proposed both, so the sweep skipped them. The default spend ceiling of $2 covered about a quarter of the candidate pairs at the strong model tier. The sweep also has nowhere to store a "no contradiction" verdict, so each run judges every unchanged pair again. Keep the `Canon Contradiction Sweep` job disabled until a verdict store exists.
+- **Offline learning.** Dreaming cycles, the harness refiner, evidence-backed concept profiles and usage-driven `Measures` proposals exist as library code with tests. No action, scheduled job or screen calls them yet, so setting `canon.learning.dreamingEnabled` or `canon.learning.harnessRefinerEnabled` has no effect on a running system.
+- **Usage-driven `Measures` proposals** count a query run only when that run was audited, which happens only for queries with `AuditQueryRuns` set.
+- **Scorecards.** Answer accuracy, win and loss rate, visibility leaks and the load-time measures are filled only from measurements passed in by the caller. A scheduled or on-demand run supplies none, reports those measures as not measured, and is never Green while a merge-holding measure is unmeasured.
+- **Extraction evaluation runs** are saved only by the integration suite today. No production path writes one.
+- **Metric triggers.** A breach writes an event row and nothing else. `NotifyUserID`, `NotifyRoleID` and `ActionID` on a trigger are stored and not yet acted on. A trigger is not yet required to sit on a `Metric` concept.
+- **Skip.** The core side of the Skip context bridge is in place. Nothing calls it until the Skip client and Skip-Brain changes merge.
+- **Scale.** The load test for 250,000 concepts and 2,000,000 edges runs against an in-memory provider. There is no measured database baseline.
 
 ---
 
