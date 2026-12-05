@@ -1200,7 +1200,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (65 classes)
+// @memberjunction/ai-agents (67 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1257,12 +1257,14 @@ import {
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -2815,12 +2817,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
+    TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
@@ -2849,12 +2853,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
-    DurableTaskGraphSubmitter,
-    TaskGraphCancelServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DurableTaskGraphSubmitter,
+    TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
     TaskGraphForceCompleteTaskServerOperation,
     TaskGraphGetStatusServerOperation,
@@ -3053,12 +3057,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
-    CopyObjectAction,
-    CreateDirectoryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CopyObjectAction,
+    CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
@@ -3257,12 +3261,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
-    XMLParserAction,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    XMLParserAction,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
@@ -3352,7 +3356,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1471;
+export const CLASS_REGISTRATIONS_COUNT = 1473;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
