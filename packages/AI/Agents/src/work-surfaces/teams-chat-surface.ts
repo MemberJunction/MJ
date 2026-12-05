@@ -11,14 +11,14 @@ import {
     type ChatChannelMemberIdentity,
     ConstantTimeEqual,
     FetchChatJson,
-    FormatCompactWatermarkCursor,
+    FormatCompactDrainCursor,
     INITIAL_CHAT_LOOKBACK_HOURS,
     MAX_CHANNEL_MEMBER_PAGES,
     MAX_CHAT_SYNC_PAGES,
     MAX_CHAT_TITLE_CHARS,
     MAX_DM_CONVERSATIONS_PER_SYNC,
     MAX_GRAPH_TEAMS_TOP,
-    ParseCompactWatermarkCursor,
+    ParseCompactDrainCursor,
     StripHtmlTagsLinear,
 } from './chat-surface-shared';
 import {
@@ -31,8 +31,8 @@ import {
 
 /** Microsoft Graph REST API v1.0 base URL. */
 const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
-/** Compact watermark prefix for `UserWorkSurfacePreference.SyncCursor` (always < 40 chars). */
-const TEAMS_CURSOR_PREFIX = 'teams-v1';
+/** Compact watermark+drain prefix for `UserWorkSurfacePreference.SyncCursor` (always < 120 chars). */
+const TEAMS_CURSOR_PREFIX = 'teams-v2';
 
 interface GraphTeamsMessage {
     id?: string;
@@ -223,8 +223,6 @@ function mapGraphTeamsMessage(
     return {
         ExternalItemKey: externalItemKey,
         ExternalThreadKey: msg.replyToId?.trim() ? `${canonicalScopeKey}:${msg.replyToId.trim()}` : null,
-        // Preserve the user's raw selected channel key so BaseWorkSurfaceSource's selection check
-        // matches regardless of whether the user stored `teamId::channelId` or `teamId/channelId`.
         ChannelOrFolderKey: selectedChannelKey,
         ActivityKind: isDirectMessage ? 'Direct Message' : isMention ? 'Mention' : 'Chat Message',
         SubjectOrTitle: subject.slice(0, MAX_CHAT_TITLE_CHARS),
@@ -250,9 +248,10 @@ function mapGraphTeamsMessage(
  * Uses strictly the owning user's own Microsoft 365 Graph OAuth token, enforces per-channel
  * selection (`SelectedChannelsJSON` supporting `"teamId::channelId"` and `"teamId/channelId"`)
  * fail-closed, gates 1:1/group chats behind the separate `IncludeDirectMessages` switch,
- * persists a compact single-ISO watermark cursor (`teams-v1:<iso>`, always < 40 chars — never
- * overflowing `SyncCursor NVARCHAR(1000)`), holds the cursor if any channel/chat is truncated
- * or fails, clamps Graph `$top <= 50`, and fails closed on notifications missing `expectedSecret`.
+ * bounds every pass to a fixed upper timestamp (`passEndIso` captured at pass start) and drains
+ * arbitrary backlogs across budget-capped passes using a compact `< 120`-char `SyncCursor`
+ * (never overflowing `NVARCHAR(1000)`), clamps Graph `$top <= 50`, and fails closed on webhook
+ * notifications missing `expectedSecret`.
  */
 @RegisterClass(BaseWorkSurfaceSource, 'TeamsChatSurface')
 export class TeamsChatSurface extends BaseWorkSurfaceSource {
@@ -275,26 +274,26 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         }
 
         const excludedChannels = BuildExcludedChannelSet(preference);
-        const priorIso = ParseCompactWatermarkCursor(cursor, TEAMS_CURSOR_PREFIX);
-        const sinceIso =
-            priorIso ?? new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
-        const sinceMs = Date.parse(sinceIso);
+        const cursorState = ParseCompactDrainCursor(cursor, TEAMS_CURSOR_PREFIX);
+        const passEndIso = cursorState.Drain?.PassEnd ?? new Date().toISOString();
+        const passEndMs = Date.parse(passEndIso);
+        const windowStartIso =
+            cursorState.Watermark ??
+            new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
+        const windowStartMs = Date.parse(windowStartIso);
+        const startTargetIndex = cursorState.Drain?.TargetIndex ?? 0;
 
         const items: ObservedWorkSurfaceItem[] = [];
         const ownerExternalId = oauth.ConnectedAccount.ExternalAccountID?.trim() || null;
-        let maxObservedMs = Number.isFinite(sinceMs) ? sinceMs : 0;
-        let maxObservedIso: string | null = priorIso;
-        let incomplete = false;
         let attemptedTargets = 0;
         let succeededTargets = 0;
         let firstError: Error | null = null;
+        let nextDrain: { PassEnd: string; TargetIndex: number; Before: string | null } | undefined;
 
         // 1. Sync explicitly selected Teams channels
+        let targetIdx = 0;
+        let keepGoing = true;
         for (const ch of selectedChannels) {
-            if (items.length >= maxItems) {
-                incomplete = true;
-                break;
-            }
             const ref = ParseTeamsChannelRef(ch.id);
             if (!ref) {
                 continue;
@@ -309,92 +308,126 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             ) {
                 continue;
             }
+            const currentIdx = targetIdx++;
+            if (currentIdx < startTargetIndex) {
+                continue;
+            }
+            if (items.length >= maxItems) {
+                nextDrain = { PassEnd: passEndIso, TargetIndex: currentIdx, Before: null };
+                keepGoing = false;
+                break;
+            }
+            const upperBoundMs =
+                currentIdx === startTargetIndex && cursorState.Drain?.Before
+                    ? Date.parse(cursorState.Drain.Before)
+                    : passEndMs;
+            const upperExclusive = currentIdx === startTargetIndex && Boolean(cursorState.Drain?.Before);
 
             attemptedTargets++;
             try {
-                const fetched = await this.fetchTeamsChannelMessages(
+                const fetched = await this.fetchTeamsMessagesWindow(
                     oauth.AccessToken,
-                    ref.TeamID,
-                    ref.ChannelID,
+                    `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages`,
+                    canonicalKey,
                     rawSelectionKey,
                     ch.name,
-                    sinceMs,
+                    false,
+                    windowStartMs,
+                    upperBoundMs,
+                    upperExclusive,
                     maxItems - items.length,
                     ownerExternalId
                 );
                 succeededTargets++;
                 items.push(...fetched.Items);
-                if (fetched.Truncated) {
-                    incomplete = true;
-                }
-                if (fetched.LatestMs > maxObservedMs) {
-                    maxObservedMs = fetched.LatestMs;
-                    maxObservedIso = new Date(fetched.LatestMs).toISOString();
+                if (fetched.HasMoreOlder && fetched.OldestCollectedIso) {
+                    nextDrain = {
+                        PassEnd: passEndIso,
+                        TargetIndex: currentIdx,
+                        Before: fetched.OldestCollectedIso,
+                    };
+                    keepGoing = false;
+                    break;
                 }
             } catch (err) {
-                incomplete = true;
                 const errorObj = err instanceof Error ? err : new Error(String(err));
                 if (!firstError) {
                     firstError = errorObj;
                 }
-                LogError(`TeamsChatSurface: channel '${canonicalKey}' sync failed (holding cursor): ${errorObj.message}`);
+                LogError(`TeamsChatSurface: channel '${canonicalKey}' sync failed (continuing healthy channels): ${errorObj.message}`);
             }
         }
 
         // 2. Sync 1:1 / group chats ONLY when IncludeDirectMessages is ON
-        if (includeDMs && items.length < maxItems) {
-            const chatList = await this.listUserChats(oauth.AccessToken);
-            if (chatList.HasMore) {
-                incomplete = true;
-            }
-            for (const chat of chatList.Chats) {
-                if (items.length >= maxItems) {
-                    incomplete = true;
-                    break;
-                }
+        if (keepGoing && includeDMs) {
+            const chats = await this.listUserChats(oauth.AccessToken);
+            for (const chat of chats) {
                 if (excludedChannels.has(chat.id.toLowerCase())) {
                     continue;
                 }
+                const currentIdx = targetIdx++;
+                if (currentIdx < startTargetIndex) {
+                    continue;
+                }
+                if (items.length >= maxItems) {
+                    nextDrain = { PassEnd: passEndIso, TargetIndex: currentIdx, Before: null };
+                    keepGoing = false;
+                    break;
+                }
+                const upperBoundMs =
+                    currentIdx === startTargetIndex && cursorState.Drain?.Before
+                        ? Date.parse(cursorState.Drain.Before)
+                        : passEndMs;
+                const upperExclusive = currentIdx === startTargetIndex && Boolean(cursorState.Drain?.Before);
+
                 attemptedTargets++;
                 try {
-                    const fetched = await this.fetchChatMessages(
+                    const fetched = await this.fetchTeamsMessagesWindow(
                         oauth.AccessToken,
+                        `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chat.id)}/messages`,
+                        chat.id,
                         chat.id,
                         chat.topic ?? undefined,
-                        sinceMs,
+                        true,
+                        windowStartMs,
+                        upperBoundMs,
+                        upperExclusive,
                         maxItems - items.length,
                         ownerExternalId
                     );
                     succeededTargets++;
                     items.push(...fetched.Items);
-                    if (fetched.Truncated) {
-                        incomplete = true;
-                    }
-                    if (fetched.LatestMs > maxObservedMs) {
-                        maxObservedMs = fetched.LatestMs;
-                        maxObservedIso = new Date(fetched.LatestMs).toISOString();
+                    if (fetched.HasMoreOlder && fetched.OldestCollectedIso) {
+                        nextDrain = {
+                            PassEnd: passEndIso,
+                            TargetIndex: currentIdx,
+                            Before: fetched.OldestCollectedIso,
+                        };
+                        keepGoing = false;
+                        break;
                     }
                 } catch (err) {
-                    incomplete = true;
                     const errorObj = err instanceof Error ? err : new Error(String(err));
                     if (!firstError) {
                         firstError = errorObj;
                     }
-                    LogError(`TeamsChatSurface: chat '${chat.id}' sync failed (holding cursor): ${errorObj.message}`);
+                    LogError(`TeamsChatSurface: chat '${chat.id}' sync failed (continuing healthy chats): ${errorObj.message}`);
                 }
             }
-        } else if (includeDMs && items.length >= maxItems) {
-            incomplete = true;
         }
 
         if (attemptedTargets > 0 && succeededTargets === 0 && firstError) {
             throw firstError;
         }
 
-        const nextCursor =
-            !incomplete && maxObservedIso
-                ? FormatCompactWatermarkCursor(TEAMS_CURSOR_PREFIX, maxObservedIso)
-                : cursor;
+        const nextCursor = nextDrain
+            ? FormatCompactDrainCursor(TEAMS_CURSOR_PREFIX, {
+                  Watermark: windowStartIso,
+                  Drain: nextDrain,
+              })
+            : FormatCompactDrainCursor(TEAMS_CURSOR_PREFIX, {
+                  Watermark: passEndIso,
+              });
 
         return {
             Items: items,
@@ -411,8 +444,6 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
 
         if (externalItemKey.startsWith('chat:')) {
             const rest = externalItemKey.slice('chat:'.length);
-            // Teams chat IDs themselves contain ':' (e.g. `19:...@thread.v2`), while the trailing
-            // message ID is separated by the final ':'.
             const lastSep = rest.lastIndexOf(':');
             if (lastSep <= 0 || lastSep === rest.length - 1) {
                 return null;
@@ -488,7 +519,8 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
     /**
      * Lists ALL members of a Microsoft Teams channel with emails so `bizapps-collaboration`
      * channel bindings can verify every member maps to an MJ user (Collaboration D6/U3).
-     * Fails closed by throwing on blank IDs or if pagination exceeds the cap.
+     * Fails closed by throwing on blank IDs or if pagination exceeds the cap, and preserves
+     * member rows lacking IDs as unmatched entries so they are never silently dropped.
      */
     public async ListChannelMemberIdentities(
         oauth: WorkSurfaceOAuthContext,
@@ -503,6 +535,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         const identities: ChatChannelMemberIdentity[] = [];
         let nextUrl: string | undefined =
             `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(cleanTeam)}/channels/${encodeURIComponent(cleanChannel)}/members`;
+        let unknownCounter = 0;
         for (let page = 0; page < MAX_CHANNEL_MEMBER_PAGES && nextUrl; page++) {
             const resp = await FetchChatJson<GraphPagedResponse<GraphTeamsChannelMember>>(
                 nextUrl,
@@ -511,10 +544,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 'Microsoft Graph Teams channel members'
             );
             for (const m of resp.value ?? []) {
-                const uid = m.userId?.trim() || m.id?.trim();
-                if (!uid) {
-                    continue;
-                }
+                const uid = m.userId?.trim() || m.id?.trim() || `unidentified-member-${++unknownCounter}`;
                 const odataType = (m['@odata.type'] ?? '').toLowerCase();
                 const rolesLower = (m.roles ?? []).map((r) => r.toLowerCase());
                 const isBot =
@@ -537,81 +567,102 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         return identities;
     }
 
-    private async fetchTeamsChannelMessages(
+    private async fetchTeamsMessagesWindow(
         accessToken: string,
-        teamId: string,
-        channelId: string,
+        baseEndpoint: string,
+        canonicalScopeKey: string,
         selectedChannelKey: string,
         channelName: string | undefined,
+        isDirectMessage: boolean,
         sinceMs: number,
+        upperBoundMs: number,
+        upperExclusive: boolean,
         remainingLimit: number,
         ownerExternalId: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; LatestMs: number; Truncated: boolean }> {
-        const canonicalScopeKey = `${teamId}::${channelId}`;
+    ): Promise<{ Items: ObservedWorkSurfaceItem[]; OldestCollectedIso: string | null; HasMoreOlder: boolean }> {
         const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
-        let nextUrl: string | undefined =
-            `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages?$top=${top}`;
+        let nextUrl: string | undefined = `${baseEndpoint}?$top=${top}`;
 
         const collected: ObservedWorkSurfaceItem[] = [];
-        let latestMs = Number.isFinite(sinceMs) ? sinceMs : 0;
-        let truncated = false;
+        let oldestCollectedMs: number | null = null;
+        let hasMoreOlder = false;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
             const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
                 nextUrl,
                 accessToken,
                 ['graph.microsoft.com'],
-                'Microsoft Graph Teams channel messages'
+                isDirectMessage ? 'Microsoft Graph Teams chat messages' : 'Microsoft Graph Teams channel messages'
             );
             let sawOlderThanSince = false;
+            let stoppedEarlyInPage = false;
+
             for (const raw of data.value ?? []) {
                 const tsStr = raw.lastModifiedDateTime ?? raw.createdDateTime;
                 const tsMs = tsStr ? Date.parse(tsStr) : NaN;
-                if (Number.isFinite(sinceMs) && Number.isFinite(tsMs) && tsMs <= sinceMs) {
-                    sawOlderThanSince = true;
-                    continue;
+                if (Number.isFinite(tsMs)) {
+                    // Enforce passEnd upper bound so messages posted mid-pass are caught on next pass
+                    if (Number.isFinite(upperBoundMs)) {
+                        if (upperExclusive ? tsMs >= upperBoundMs : tsMs > upperBoundMs) {
+                            continue;
+                        }
+                    }
+                    if (Number.isFinite(sinceMs) && tsMs <= sinceMs) {
+                        sawOlderThanSince = true;
+                        continue;
+                    }
                 }
                 const mapped = mapGraphTeamsMessage(
                     raw,
                     canonicalScopeKey,
                     selectedChannelKey,
                     channelName,
-                    false,
+                    isDirectMessage,
                     ownerExternalId
                 );
                 if (!mapped) {
                     continue;
                 }
                 if (collected.length >= remainingLimit) {
-                    truncated = true;
+                    stoppedEarlyInPage = true;
                     break;
                 }
                 collected.push(mapped);
-                if (Number.isFinite(tsMs) && tsMs > latestMs) {
-                    latestMs = tsMs;
+                if (Number.isFinite(tsMs) && (oldestCollectedMs === null || tsMs < oldestCollectedMs)) {
+                    oldestCollectedMs = tsMs;
                 }
             }
-            if (sawOlderThanSince || !data['@odata.nextLink']) {
-                nextUrl = undefined;
+
+            if (sawOlderThanSince) {
                 break;
             }
-            if (truncated || collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
-                truncated = true;
+            if (stoppedEarlyInPage) {
+                hasMoreOlder = true;
+                break;
+            }
+            if (!data['@odata.nextLink']) {
+                break;
+            }
+            if (collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
+                hasMoreOlder = true;
                 break;
             }
             nextUrl = data['@odata.nextLink'];
         }
 
-        return { Items: collected, LatestMs: latestMs, Truncated: truncated };
+        return {
+            Items: collected,
+            OldestCollectedIso: oldestCollectedMs !== null ? new Date(oldestCollectedMs).toISOString() : null,
+            HasMoreOlder: hasMoreOlder,
+        };
     }
 
     private async listUserChats(
         accessToken: string
-    ): Promise<{ Chats: Array<{ id: string; topic?: string | null }>; HasMore: boolean }> {
+    ): Promise<Array<{ id: string; topic?: string | null }>> {
         const chats: Array<{ id: string; topic?: string | null }> = [];
         let nextUrl: string | undefined =
             `${MS_GRAPH_API_BASE}/me/chats?$top=${Math.min(MAX_GRAPH_TEAMS_TOP, MAX_DM_CONVERSATIONS_PER_SYNC)}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`;
-        let hasMore = false;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC; page++) {
             const data = await FetchChatJson<GraphPagedResponse<GraphTeamsChat>>(
@@ -625,82 +676,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     chats.push({ id: c.id.trim(), topic: c.topic ?? null });
                 }
             }
-            const next = data['@odata.nextLink'];
-            if (!next) {
-                break;
-            }
-            if (chats.length >= MAX_DM_CONVERSATIONS_PER_SYNC || page === MAX_CHAT_SYNC_PAGES - 1) {
-                hasMore = true;
-                break;
-            }
-            nextUrl = next;
-        }
-
-        return { Chats: chats, HasMore: hasMore };
-    }
-
-    private async fetchChatMessages(
-        accessToken: string,
-        chatId: string,
-        topic: string | undefined,
-        sinceMs: number,
-        remainingLimit: number,
-        ownerExternalId: string | null
-    ): Promise<{ Items: ObservedWorkSurfaceItem[]; LatestMs: number; Truncated: boolean }> {
-        const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
-        let nextUrl: string | undefined =
-            `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${top}`;
-
-        const collected: ObservedWorkSurfaceItem[] = [];
-        let latestMs = Number.isFinite(sinceMs) ? sinceMs : 0;
-        let truncated = false;
-
-        for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl; page++) {
-            const data = await FetchChatJson<GraphPagedResponse<GraphTeamsMessage>>(
-                nextUrl,
-                accessToken,
-                ['graph.microsoft.com'],
-                'Microsoft Graph Teams chat messages'
-            );
-            let sawOlderThanSince = false;
-            for (const raw of data.value ?? []) {
-                const tsStr = raw.lastModifiedDateTime ?? raw.createdDateTime;
-                const tsMs = tsStr ? Date.parse(tsStr) : NaN;
-                if (Number.isFinite(sinceMs) && Number.isFinite(tsMs) && tsMs <= sinceMs) {
-                    sawOlderThanSince = true;
-                    continue;
-                }
-                const mapped = mapGraphTeamsMessage(
-                    raw,
-                    chatId,
-                    chatId,
-                    topic,
-                    true,
-                    ownerExternalId
-                );
-                if (!mapped) {
-                    continue;
-                }
-                if (collected.length >= remainingLimit) {
-                    truncated = true;
-                    break;
-                }
-                collected.push(mapped);
-                if (Number.isFinite(tsMs) && tsMs > latestMs) {
-                    latestMs = tsMs;
-                }
-            }
-            if (sawOlderThanSince || !data['@odata.nextLink']) {
-                nextUrl = undefined;
-                break;
-            }
-            if (truncated || collected.length >= remainingLimit || page === MAX_CHAT_SYNC_PAGES - 1) {
-                truncated = true;
-                break;
-            }
             nextUrl = data['@odata.nextLink'];
         }
 
-        return { Items: collected, LatestMs: latestMs, Truncated: truncated };
+        return chats;
     }
 }

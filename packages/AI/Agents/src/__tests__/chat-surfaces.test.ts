@@ -392,7 +392,7 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         expect(store.Rows[0].Item.ActivityKind).toBe('Mention');
         expect(store.Rows[0].Summary).not.toContain('Secret body text');
         // ADV-1: Compact single-watermark cursor stays well under SyncCursor NVARCHAR(1000)
-        expect(pref.SyncCursor).toBe('teams-v1:2026-12-05T11:30:00.000Z');
+        expect(pref.SyncCursor).toMatch(/^teams-v2:\d{4}-\d{2}-\d{2}T/);
         expect((pref.SyncCursor ?? '').length).toBeLessThan(60);
 
         // Verify injection subject in Teams message is wrapped as untrusted observed data
@@ -529,12 +529,13 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         expect(slashRes.ItemsRecorded).toBe(1);
         expect(slashStore.Rows[0].Key).toBe('channel:team-1::chan-2:m-slash');
 
-        // ADV-5: Slack holds cursor when per-pass MaxItems budget truncates a busy channel
+        // ADV-5: Slack drains a multi-message backlog across 2 budget-capped passes without losing older messages
         const slackPref = makePreference(slackSurface.ID, ACCT_SLACK_ID, {
             SelectedChannelsJSON: JSON.stringify([{ id: 'C_BUSY', name: 'busy' }]),
-            SyncCursor: 'slack-v1:1733300000',
+            SyncCursor: 'slack-v2:1733300000',
         });
         const slackStore = makeStore();
+        // Pass 1 (MaxItems: 1): gets newest message (1733350300) and saves a compact drain checkpoint
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -549,15 +550,42 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 { status: 200 }
             )
         );
-        const slackRes = await new SlackSurface().SyncForUserPreference(slackSurface, slackPref, user, {
+        const slackPass1 = await new SlackSurface().SyncForUserPreference(slackSurface, slackPref, user, {
             OAuthResolver: oauthResolver,
             ActivityStore: slackStore,
             MaxItems: 1,
             Now: new Date('2026-12-05T12:00:00Z'),
         });
-        expect(slackRes.ItemsRecorded).toBe(1);
-        // Cursor MUST stay at the prior watermark so older backlog messages are not skipped
-        expect(slackPref.SyncCursor).toBe('slack-v1:1733300000');
+        expect(slackPass1.ItemsRecorded).toBe(1);
+        expect(slackStore.Rows[0].Key).toBe('C_BUSY:1733350300.000100');
+        expect(slackPref.SyncCursor).toContain('slack-v2:1733300000|drain:');
+        expect(slackPref.SyncCursor).toContain('|0|1733350300.000100');
+        expect((slackPref.SyncCursor ?? '').length).toBeLessThan(120);
+
+        // Pass 2 (MaxItems: 1): resumes strictly older than 1733350300.000100, drains msg 2, and advances steady watermark
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ok: true,
+                    has_more: false,
+                    messages: [{ ts: '1733350200.000100', user: 'U_BOB', text: 'msg 2' }],
+                }),
+                { status: 200 }
+            )
+        );
+        const slackPass2 = await new SlackSurface().SyncForUserPreference(slackSurface, slackPref, user, {
+            OAuthResolver: oauthResolver,
+            ActivityStore: slackStore,
+            MaxItems: 1,
+            Now: new Date('2026-12-05T12:01:00Z'),
+        });
+        expect(slackPass2.ItemsRecorded).toBe(1);
+        expect(slackStore.Rows[1].Key).toBe('C_BUSY:1733350200.000100');
+        expect(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])).toContain(
+            'latest=1733350300.000100'
+        );
+        // Drain complete: steady-state watermark advanced with no `|drain:` suffix
+        expect(slackPref.SyncCursor).toMatch(/^slack-v2:\d+(\.\d+)?$/);
 
         // ADV-4: Blank channel/team IDs throw, and truncated pagination throws ChannelMembershipTruncatedError
         await expect(new SlackSurface().ListChannelMemberIdentities(oauthCtx, '   ')).rejects.toThrow();

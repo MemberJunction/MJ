@@ -27,6 +27,25 @@ export interface ChatChannelMemberIdentity {
     IsBot: boolean;
 }
 
+/**
+ * Compact bounded cursor state (always < 120 chars, fitting safely inside
+ * `UserWorkSurfacePreference.SyncCursor NVARCHAR(1000)` regardless of channel count):
+ * - Steady state: `<prefix>:<watermark>`
+ * - Mid-backlog drain state: `<prefix>:<watermark>|drain:<passEnd>|<targetIndex>|<beforeCursor>`
+ *
+ * Freezing `passEnd` at pass start eliminates the cross-channel race window (`ADV-12`), and
+ * tracking `(targetIndex, beforeCursor)` guarantees newest-first backlogs drain to completion
+ * across multiple budget-capped passes without losing or re-reading older items (`ADV-5`).
+ */
+export interface CompactDrainCursorState {
+    Watermark: string | null;
+    Drain?: {
+        PassEnd: string;
+        TargetIndex: number;
+        Before: string | null;
+    };
+}
+
 export class ChatSurfaceHttpError extends Error {
     public readonly StatusCode: number;
 
@@ -95,29 +114,52 @@ export async function FetchChatJson<T>(
     return (await resp.json()) as T;
 }
 
-/**
- * Parses a compact single-watermark cursor (`"<prefix>:<value>"`), guaranteed to stay well
- * below `UserWorkSurfacePreference.SyncCursor`'s `NVARCHAR(1000)` column limit regardless of
- * how many channels or DMs are followed.
- */
-export function ParseCompactWatermarkCursor(
+export function ParseCompactDrainCursor(
     raw: string | null | undefined,
     prefix: string
-): string | null {
+): CompactDrainCursorState {
     if (!raw) {
-        return null;
+        return { Watermark: null };
     }
     const trimmed = raw.trim();
     const token = `${prefix}:`;
     if (!trimmed.startsWith(token)) {
-        return null;
+        return { Watermark: null };
     }
-    const value = trimmed.slice(token.length).trim();
-    return value.length > 0 ? value : null;
+    const body = trimmed.slice(token.length);
+    const drainSep = body.indexOf('|drain:');
+    if (drainSep < 0) {
+        const wm = body.trim();
+        return { Watermark: wm.length > 0 ? wm : null };
+    }
+    const wm = body.slice(0, drainSep).trim() || null;
+    const drainParts = body.slice(drainSep + '|drain:'.length).split('|');
+    const passEnd = drainParts[0]?.trim() ?? '';
+    const targetIndex = Number(drainParts[1]);
+    const before = drainParts[2]?.trim() || null;
+    if (!passEnd || !Number.isInteger(targetIndex) || targetIndex < 0) {
+        return { Watermark: wm };
+    }
+    return {
+        Watermark: wm,
+        Drain: {
+            PassEnd: passEnd,
+            TargetIndex: targetIndex,
+            Before: before,
+        },
+    };
 }
 
-export function FormatCompactWatermarkCursor(prefix: string, value: string): string {
-    return `${prefix}:${value.trim()}`;
+export function FormatCompactDrainCursor(
+    prefix: string,
+    state: CompactDrainCursorState
+): string | null {
+    const wm = state.Watermark?.trim() ?? '';
+    if (state.Drain) {
+        const before = state.Drain.Before?.trim() ?? '';
+        return `${prefix}:${wm}|drain:${state.Drain.PassEnd.trim()}|${state.Drain.TargetIndex}|${before}`;
+    }
+    return wm ? `${prefix}:${wm}` : null;
 }
 
 /**
