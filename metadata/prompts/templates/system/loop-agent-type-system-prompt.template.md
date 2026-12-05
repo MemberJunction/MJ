@@ -76,6 +76,11 @@ interface LoopAgentResponse {
     /** Page exact stored conversation messages back in by sequence, search history, or summarize a range through a lens (see Conversation History Tools). Results appear next turn. */
     conversationToolCalls?: Array<{ tool: 'getMessageBySequence' | 'getMessagesByRange' | 'searchConversation' | 'summarizeRange'; input: Record<string, unknown> }>;
 {% endif %}
+{%- if _MEMORY_TOOLS %}
+{# Keep tool-name union in sync with MemoryToolNames in packages/AI/Agents/src/MemoryToolManager.ts #}
+    /** Opt-in in-flight Canon memory search & graph expansion (only available when agent.AllowInFlightMemorySearch is enabled). Results appear next turn. */
+    memoryToolCalls?: Array<{ tool: 'searchMemory' | 'expandMemoryGraph'; input: Record<string, unknown> }>;
+{%- endif %}
 {% if __agentTypePromptParams.includeResponseTypeDefinition.memoryWrites != false and _MEMORY_WRITES_ENABLED %}
     /** Record durable facts/preferences to remember across runs (see Durable Memory). Processed inline, zero turn cost. */
     memoryWrites?: Array<{ note: string; type: 'Preference' | 'Context'; scopeHint?: 'user' | 'agent' }>;
@@ -1068,6 +1073,10 @@ Because results arrive on your NEXT turn, never combine tool calls with
 respond. (If you do combine them, the framework forces an extra turn.)
 {%- endif %}
 {% endif %}
+{%- if _MEMORY_TOOLS %}
+
+{{ _MEMORY_TOOLS | safe }}
+{%- endif %}
 
 {% if __agentTypePromptParams.includeMemoryWritesDocs != false and _MEMORY_WRITES_ENABLED %}
 ## Durable Memory

@@ -114,8 +114,22 @@ export class LoopAgentType extends BaseAgentType {
      * retries are exempt from the unproductive-retry limit, so without the ceiling the
      * combination could extend a run indefinitely).
      */
+    private inlineFields(response: LoopAgentResponse): Pick<
+        BaseAgentNextStep,
+        'decisions' | 'scratchpad' | 'artifactToolCalls' | 'conversationToolCalls' | 'memoryToolCalls' | 'memoryWrites'
+    > {
+        return {
+            decisions: response.decisions,
+            scratchpad: response.scratchpad,
+            artifactToolCalls: response.artifactToolCalls,
+            conversationToolCalls: response.conversationToolCalls,
+            memoryToolCalls: response.memoryToolCalls,
+            memoryWrites: response.memoryWrites,
+        };
+    }
+
     private buildReadToolPreemptionStep<P>(response: LoopAgentResponse, hasClientTools: boolean): BaseAgentNextStep<P> | null {
-        const hasInlineReadTools = (response.artifactToolCalls?.length || 0) + (response.conversationToolCalls?.length || 0) + (response.decisions?.length || 0) > 0;
+        const hasInlineReadTools = (response.artifactToolCalls?.length || 0) + (response.conversationToolCalls?.length || 0) + (response.memoryToolCalls?.length || 0) + (response.decisions?.length || 0) > 0;
         const wantsTerminalStep = response.nextStep?.type === 'Chat' || (response.taskComplete === true && !hasClientTools);
 
         if (!(hasInlineReadTools && wantsTerminalStep)) {
@@ -137,17 +151,10 @@ export class LoopAgentType extends BaseAgentType {
         });
         return this.createNextStep('Retry', {
             terminate: false,
-            decisions: response.decisions,
-            artifactToolCalls: response.artifactToolCalls,
-            conversationToolCalls: response.conversationToolCalls,
-            memoryWrites: response.memoryWrites,
-            scratchpad: response.scratchpad,
+            ...this.inlineFields(response),
             payloadChangeRequest: response.payloadChangeRequest,
             reasoning: response.reasoning,
             confidence: response.confidence
-            // deliberately NO errorMessage/message/retryInstructions: that keeps this
-            // retry "productive" (only errorMessage-bearing retries count toward the
-            // unproductive-retry limit) and suppresses the "Retrying due to:" message.
         });
     }
 
@@ -968,11 +975,7 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createNextStep('Retry', {
                     pipeline: response.nextStep.pipeline,
                     terminate: false,
-                    decisions: response.decisions,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
+                    ...this.inlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     reasoning: response.reasoning,
                     confidence: response.confidence
@@ -1003,13 +1006,9 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createNextStep('Chat', {
                     message: response.message,
                     terminate: true, // Chat always terminates to return to user
-                    decisions: response.decisions,
+                    ...this.inlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
                     responseForm: response.responseForm,
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands,
@@ -1036,13 +1035,9 @@ export class LoopAgentType extends BaseAgentType {
                     message: response.message,
                     reasoning: response.reasoning,
                     confidence: response.confidence,
-                    decisions: response.decisions,
+                    ...this.inlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
                     responseForm: response.responseForm,
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands
@@ -1056,13 +1051,9 @@ export class LoopAgentType extends BaseAgentType {
 
             // Determine next step based on type
             const retVal: Partial<BaseAgentNextStep<P>> = {
-                decisions: response.decisions,
+                ...this.inlineFields(response),
                 payloadChangeRequest: response.payloadChangeRequest,
                 artifactDirective: response.artifactDirective,
-                scratchpad: response.scratchpad,
-                artifactToolCalls: response.artifactToolCalls,
-                conversationToolCalls: response.conversationToolCalls,
-                memoryWrites: response.memoryWrites,
                 terminate: hasFinishIfStep ? false : response.taskComplete,
                 responseForm: response.responseForm,
                 actionableCommands: response.actionableCommands,

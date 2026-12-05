@@ -32,7 +32,8 @@ import type {
     WhileOperation,
     WorkflowBudgetBreachDiagnostic,
 } from '@memberjunction/ai-core-plus';
-import type { MJAIAgentRelationshipEntity, MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import type { MJActionFilterEntity, MJAIAgentRelationshipEntity, MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import type { BaseAgentMiddlewareHook } from '../hooks/BaseAgentMiddlewareHook';
 import { ActionResult, type ActionErrorRecovery, type ActionOutputTrustLevel, type ActionParam, type AIDirective, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import type { SecondaryScopeValue } from '@memberjunction/ai-core-plus';
 import type { ChatMessage, DecisionAnswer } from '@memberjunction/ai';
@@ -193,6 +194,14 @@ export interface ExecuteSingleActionOptions {
      * The run step (`MJ: AI Agent Run Steps`) this call is recorded under.
      */
     StepID?: string;
+    /**
+     * Optional `MJ: Action Filters` evaluated by `ActionEngineServer.RunAction` before dispatch.
+     */
+    Filters?: MJActionFilterEntity[];
+    /**
+     * Optional per-call middleware hooks merged with {@link AgentMiddlewareHookRegistry.Instance}.
+     */
+    MiddlewareHooks?: readonly BaseAgentMiddlewareHook[];
 }
 
 /**
