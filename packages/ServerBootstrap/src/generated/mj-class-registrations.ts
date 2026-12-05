@@ -1637,11 +1637,12 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (135 classes)
+// @memberjunction/core-entities-server (138 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -1720,6 +1721,8 @@ import {
     MJGraphExtractionEvaluationItemEntityServer,
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
@@ -1881,7 +1884,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (218 classes)
+// @memberjunction/core-actions (221 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1936,12 +1939,14 @@ import {
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -2005,6 +2010,7 @@ import {
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -3364,6 +3370,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -3406,11 +3413,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
     MJBrandKitEntityServer,
-    MJCollectionArtifactEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
@@ -3446,6 +3453,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphExtractionEvaluationItemEntityServer,
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
@@ -3608,13 +3617,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
-    CreateSVGInfographicAction,
-    CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateSVGInfographicAction,
+    CreateSVGNetworkAction,
+    CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
     Create_Conversation_Record_Action,
@@ -3626,12 +3635,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -3695,6 +3706,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -3809,16 +3821,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WorkQueueValidateBindingsServerOperation,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsRevokeSuppressionServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
     CreateGuestShareLinkServerOperation,
@@ -3865,7 +3877,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1627;
+export const CLASS_REGISTRATIONS_COUNT = 1633;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

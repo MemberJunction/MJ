@@ -117,6 +117,8 @@ export interface ApprovalOfferingEligibilityInput {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    /** Optional proposal sampler strategy; `'Taxonomy Import'` is a steward-initiated import eligible for human approval (D48 / MJ#6811). */
+    readonly SamplerStrategy?: string | null;
 }
 
 /** Result of {@link IsProposalEligibleForApprovalOffering} (D61). */
@@ -270,6 +272,16 @@ export function IsProposalEligibleForApprovalOffering(
             Reason: `SourceKind '${input.SourceKind}' is eligible for approval offering.`,
         };
     }
+    // ADV-13: Only lift the EmployeeStatement backing requirement for source-less server-authored
+    // Taxonomy Import proposals (guarded on create/update by GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION);
+    // never override OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional) routes.
+    if (input.SamplerStrategy === 'Taxonomy Import' && input.HasDocumentSource !== true) {
+        return {
+            Eligible: true,
+            RequiredBacking: 'None',
+            Reason: 'Taxonomy Import proposals are steward-initiated imports eligible for human approval offering (D48 / MJ#6811).',
+        };
+    }
     const hasDoc = input.HasDocumentSource === true;
     const distinctUsers =
         input.DistinctUserCount != null && Number.isFinite(input.DistinctUserCount)
@@ -299,6 +311,7 @@ export function EvaluateD61ProposalPolicy(input: {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    readonly SamplerStrategy?: string | null;
 }): D61ProposalPolicyEvaluation {
     const offering = IsProposalEligibleForApprovalOffering(input);
     if (!offering.Eligible) {

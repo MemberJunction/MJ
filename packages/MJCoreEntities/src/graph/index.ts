@@ -48,6 +48,8 @@ export * from './providers/AlternateBaseViewEdgeProvider';
 export * from './providers/SharedConceptEdgeProvider';
 export * from './providers/u2Providers';
 export * from './providers/LineageEdgeProviders';
+export * from './importers';
+export * from './GraphMetricTriggerOperations';
 
 import { LoadForeignKeyEdgeProvider } from './providers/ForeignKeyEdgeProvider';
 import { LoadJoinEntityEdgeProvider } from './providers/JoinEntityEdgeProvider';

@@ -151,9 +151,11 @@ interface ParsedEdgePayload {
     readonly graphId?: string;
     readonly edgeTypeId?: string;
     readonly sourceEntityId?: string;
-    readonly sourceRecordId?: string;
+    readonly sourceRecordId?: string | null;
+    readonly sourceConceptName?: string | null;
     readonly targetEntityId?: string;
-    readonly targetRecordId?: string;
+    readonly targetRecordId?: string | null;
+    readonly targetConceptName?: string | null;
     readonly weight?: number;
     readonly confidence?: number | null;
     readonly description?: string | null;
@@ -281,6 +283,7 @@ async function authorizeProposalSettlement(
             SourceKind: facts.SourceKind,
             HasDocumentSource: facts.HasDocumentSource,
             DistinctUserCount: facts.DerivedDistinctUserCount,
+            SamplerStrategy: storedProposal.SamplerStrategy,
         });
         if (d61.DefaultPromotionRoute === 'Named Owner' || storedProposal.PromotionRoute === 'Named Owner') {
             if (!facts.SourceApproverUserID && !facts.SourceApproverRoleID) {
@@ -1591,12 +1594,77 @@ async function applyCreateEdgeProposal(
         }
     } else {
         const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'edge');
+        const conceptsEntityId = provider.EntityByName(CONCEPT_ENTITY)?.ID ?? '';
+        let resolvedSourceRecordId = payload.sourceRecordId?.trim() || null;
+        let resolvedTargetRecordId = payload.targetRecordId?.trim() || null;
+
+        // Wave 8 ADV-1 & ADV-14: Imported edge proposals between newly imported concepts carry sourceConceptName/targetConceptName
+        // because the concepts do not have UUIDs until approved. Resolve both endpoints in ONE targeted SQL query
+        // with deterministic status precedence (Approved > Provisional > Proposed > Draft > Deprecated).
+        const needSourceLookup = Boolean(
+            !resolvedSourceRecordId &&
+                payload.sourceConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.sourceEntityId &&
+                UUIDsEqual(payload.sourceEntityId, conceptsEntityId),
+        );
+        const needTargetLookup = Boolean(
+            !resolvedTargetRecordId &&
+                payload.targetConceptName?.trim() &&
+                conceptsEntityId &&
+                payload.targetEntityId &&
+                UUIDsEqual(payload.targetEntityId, conceptsEntityId),
+        );
+        if (needSourceLookup || needTargetLookup) {
+            const wantedNamesLower = Array.from(
+                new Set(
+                    [
+                        needSourceLookup ? payload.sourceConceptName!.trim().toLowerCase() : null,
+                        needTargetLookup ? payload.targetConceptName!.trim().toLowerCase() : null,
+                    ].filter((n): n is string => Boolean(n)),
+                ),
+            );
+            const inList = wantedNamesLower.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>(
+                {
+                    EntityName: CONCEPT_ENTITY,
+                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected' AND LOWER([Name]) IN (${inList})`,
+                    Fields: ['ID', 'Name', 'Status'],
+                    OrderBy: '[Status] ASC, __mj_CreatedAt DESC', // Alphabetical puts Approved ahead of Deprecated/Draft/Proposed/Provisional
+                    MaxRows: 100, // Generous cap for at most 2 endpoint concept names while avoiding full-graph scans
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                contextUser,
+            );
+            const statusRank: Record<string, number> = {
+                Approved: 0,
+                Provisional: 1,
+                Proposed: 2,
+                Draft: 3,
+                Deprecated: 4,
+            };
+            const pickBestMatch = (wantedLower: string): string | null => {
+                const matches = (res.Results ?? [])
+                    .filter((r) => r.Name.trim().toLowerCase() === wantedLower)
+                    .sort((a, b) => (statusRank[a.Status] ?? 99) - (statusRank[b.Status] ?? 99));
+                return matches[0]?.ID ?? null;
+            };
+            if (needSourceLookup) {
+                resolvedSourceRecordId = pickBestMatch(payload.sourceConceptName!.trim().toLowerCase());
+            }
+            if (needTargetLookup) {
+                resolvedTargetRecordId = pickBestMatch(payload.targetConceptName!.trim().toLowerCase());
+            }
+        }
+
         if (
             !payload.edgeTypeId ||
             !payload.sourceEntityId ||
-            !payload.sourceRecordId ||
+            !resolvedSourceRecordId ||
             !payload.targetEntityId ||
-            !payload.targetRecordId
+            !resolvedTargetRecordId
         ) {
             throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphEdgeID and complete edge creation payload.`);
         }
@@ -1605,9 +1673,9 @@ async function applyCreateEdgeProposal(
         edge.GraphID = targetGraphId;
         edge.EdgeTypeID = payload.edgeTypeId;
         edge.SourceEntityID = payload.sourceEntityId;
-        edge.SourceRecordID = payload.sourceRecordId;
+        edge.SourceRecordID = resolvedSourceRecordId;
         edge.TargetEntityID = payload.targetEntityId;
-        edge.TargetRecordID = payload.targetRecordId;
+        edge.TargetRecordID = resolvedTargetRecordId;
         edge.Weight = payload.weight ?? 1.0;
         edge.Confidence = payload.confidence ?? null;
         edge.Description = payload.description ?? proposal.Claim;
