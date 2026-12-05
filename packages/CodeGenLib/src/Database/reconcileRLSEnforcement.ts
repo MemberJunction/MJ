@@ -57,6 +57,8 @@ export interface LiveRLSEnforcementDBState {
     readonly ViewWrapperHashesByView: ReadonlyMap<string, string | null>;
     /** Existing index column signatures (`schema.table:col1,col2` lowercased) to avoid re-emitting existing indexes. */
     readonly ExistingIndexSignatures: ReadonlySet<string>;
+    /** Live database RLS integrity violations per lowercased `schema.basetable` (e.g. disabled RLS, missing security_invoker on views, altered policy predicates). */
+    readonly IntegrityViolationsByTable: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface DBLoginRLSExemptionCheckOptions {
@@ -183,6 +185,7 @@ export async function LoadLiveRLSEnforcementState(
         PolicyHashesByTable: state.PolicyHashes,
         ViewWrapperHashesByView: state.ViewHashes,
         ExistingIndexSignatures: state.ExistingIndexSignatures,
+        IntegrityViolationsByTable: state.IntegrityViolationsByTable ?? new Map<string, readonly string[]>(),
     };
 }
 
@@ -376,10 +379,10 @@ export async function ReconcileRLSEnforcement(
         for (const entity of entities) {
             try {
                 const entityPerms: EntityPermissionInfo[] = entity.Permissions ?? [];
-                const baseViewSelectSQL = sqlOutputDir
+                let baseViewSelectSQL = sqlOutputDir
                     ? extractGeneratedBaseViewSelectBody(sqlOutputDir, entity)
                     : undefined;
-                const plan = GenerateEntityRLSEnforcementPlan(
+                let plan = GenerateEntityRLSEnforcementPlan(
                     driver,
                     entity,
                     entityPerms,
@@ -398,6 +401,34 @@ export async function ReconcileRLSEnforcement(
                 const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
                 const hasLiveNativePolicy = liveState?.PolicyHashesByTable.has(tableKey) ?? false;
                 const hasLiveViewWrapper = liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
+
+                // When running standalone `mj rls reconcile` without generated `.view.generated.sql`
+                // files on disk, fall back to inspecting the live DB catalog (`${BaseView}_Unfiltered`
+                // first, else `${BaseView}`) so View-layer entities wrap AND restore cleanly.
+                if (
+                    !baseViewSelectSQL &&
+                    conn &&
+                    ((plan.Enabled && plan.Rules.Operations.Read.EffectiveLayer === 'View') ||
+                        (!plan.Enabled && hasLiveViewWrapper && allowDropPolicies))
+                ) {
+                    baseViewSelectSQL = await extractLiveBaseViewSelectBody(conn, activePlatform, entity);
+                    if (baseViewSelectSQL && plan.Enabled) {
+                        plan = GenerateEntityRLSEnforcementPlan(
+                            driver,
+                            entity,
+                            entityPerms,
+                            filtersById,
+                            catalog,
+                            rolloutConfig,
+                            {
+                                BypassRoleName: effectiveConfig.bypassRoleName,
+                                BaseViewSelectSQL: baseViewSelectSQL,
+                                ...(liveState ? { ExistingIndexSignatures: liveState.ExistingIndexSignatures } : {}),
+                            },
+                            entities
+                        );
+                    }
+                }
 
                 if (!plan.Enabled) {
                     // W1: Dropping live DB RLS policies / view wrappers requires AllowDropPolicies=true
@@ -455,19 +486,26 @@ export async function ReconcileRLSEnforcement(
                     LogWarning(`   RLS enforcement warning: ${plan.Warning}`);
                 }
 
+                const ddlSeparator = activePlatform === 'sqlserver' ? '\nGO\n' : '\n\n';
                 const combinedDDL = [plan.EnforcementDDL, plan.IndexDDL]
                     .map(s => s.trim())
                     .filter(s => s.length > 0)
-                    .join('\n\n');
+                    .join(ddlSeparator);
 
-                // W5 warm-twice idempotency: compare compiled RuleHash against the live DB hash.
-                // Skip re-applying when the DB already holds the exact rule set and all required indexes exist.
+                // W5 warm-twice idempotency: compare compiled RuleHash against the live DB hash AND
+                // verify live DB RLS integrity (relrowsecurity, relforcerowsecurity, policy expression
+                // digest, command coverage, and PostgreSQL dependent-view security_invoker/security_barrier).
+                // Skip re-applying ONLY when the hash matches, integrity is intact, and no indexes are pending.
                 const needsNative = plan.NativeOperations.length > 0;
                 const needsView = plan.Rules.Operations.Read.EffectiveLayer === 'View';
                 const liveNativeHash = liveState?.PolicyHashesByTable.get(tableKey) ?? null;
                 const liveViewHash = liveState?.ViewWrapperHashesByView.get(viewKey) ?? null;
-                const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash);
-                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash);
+                const tableIntegrityViolations = liveState?.IntegrityViolationsByTable.get(tableKey) ?? [];
+                const viewIntegrityViolations = liveState?.IntegrityViolationsByTable.get(viewKey) ?? [];
+                const integrityIntact = tableIntegrityViolations.length === 0;
+                const viewIntegrityIntact = viewIntegrityViolations.length === 0;
+                const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash && integrityIntact);
+                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash && viewIntegrityIntact);
                 const indexPending = plan.IndexDDL.trim().length > 0;
 
                 if (combinedDDL.length > 0 && conn) {
@@ -746,6 +784,91 @@ function extractGeneratedBaseViewSelectBody(
         .replace(/\$\{flyway:defaultSchema\}/g, () => entity.SchemaName)
         .replace(/;\s*$/, '')
         .trim();
+}
+
+/**
+ * Strips leading SQL whitespace, `--` single-line comments, and `/* ... *\/` block comments
+ * in strict O(n) linear time (avoiding regex backtracking on pathological comment sequences).
+ */
+function stripLeadingSQLCommentsAndWhitespace(sql: string): string {
+    let i = 0;
+    const n = sql.length;
+    while (i < n) {
+        const ch = sql[i];
+        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+            i++;
+        } else if (ch === '-' && i + 1 < n && sql[i + 1] === '-') {
+            const nl = sql.indexOf('\n', i + 2);
+            i = nl === -1 ? n : nl + 1;
+        } else if (ch === '/' && i + 1 < n && sql[i + 1] === '*') {
+            const close = sql.indexOf('*/', i + 2);
+            i = close === -1 ? n : close + 2;
+        } else {
+            break;
+        }
+    }
+    return sql.slice(i);
+}
+
+/**
+ * Fallback view-body extractor for standalone `mj rls reconcile` (when `sqlOutputDir` is null or
+ * `.view.generated.sql` is absent): reads `${BaseView}_Unfiltered` first (preserving the original
+ * unfiltered SELECT if already wrapped), else `${BaseView}`, from the live database catalog.
+ */
+async function extractLiveBaseViewSelectBody(
+    conn: CodeGenConnection,
+    platform: 'sqlserver' | 'postgresql',
+    entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
+): Promise<string | undefined> {
+    if (!entity.BaseView) {
+        return undefined;
+    }
+    const candidates = [`${entity.BaseView}_Unfiltered`, entity.BaseView];
+    const escSchema = entity.SchemaName.replace(/'/g, "''");
+    for (const viewName of candidates) {
+        const escView = viewName.replace(/'/g, "''");
+        try {
+            if (platform === 'sqlserver') {
+                const res = await conn.query(
+                    `SELECT m.definition AS def ` +
+                    `FROM sys.views v ` +
+                    `INNER JOIN sys.schemas s ON s.schema_id = v.schema_id ` +
+                    `INNER JOIN sys.sql_modules m ON m.object_id = v.object_id ` +
+                    `WHERE s.name = N'${escSchema}' AND v.name = N'${escView}'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                // Strip leading line/block comments in O(n) before matching the CREATE [OR ALTER] VIEW header
+                // so a comment containing the word "AS" or WITH SCHEMABINDING options cannot confuse extraction.
+                const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
+                const match =
+                    /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[[^\]]+\]|"[^"]+"|[^\s(]+)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[^\s(]+))?(?:\s*\([^)]*\))?(?:\s+WITH\s+(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)(?:\s*,\s*(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA))*)?\s+AS\b\s*([\s\S]*)$/i.exec(
+                        strippedHeader
+                    );
+                const body = match?.[1]?.trim().replace(/;\s*$/, '').trim();
+                const strippedBody = body ? stripLeadingSQLCommentsAndWhitespace(body) : '';
+                if (body && /^(?:SELECT|WITH)\b/i.test(strippedBody)) {
+                    return body;
+                }
+            } else {
+                const res = await conn.query(
+                    `SELECT pg_catalog.pg_get_viewdef(c.oid, true) AS def ` +
+                    `FROM pg_catalog.pg_class c ` +
+                    `INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
+                    `WHERE n.nspname = '${escSchema}' AND c.relname = '${escView}' AND c.relkind = 'v'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                const body = def.trim().replace(/;\s*$/, '').trim();
+                if (body && /^(?:SELECT|WITH)\b/i.test(body)) {
+                    return body;
+                }
+            }
+        } catch {
+            // Try next candidate view name
+        }
+    }
+    return undefined;
 }
 
 function resolveActivePlatform(provider: IMetadataProvider): 'sqlserver' | 'postgresql' {

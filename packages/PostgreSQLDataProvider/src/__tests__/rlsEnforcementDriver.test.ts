@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
 import {
     BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
     GenerateEntityRLSEnforcementPlan,
+    RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_MARKER_PREFIX,
 } from '@memberjunction/generic-database-provider';
 import { PostgreSQLRLSEnforcementDriver } from '../rlsEnforcementDriver.js';
+import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
 
 function makeEntity(init: {
     ID: string;
@@ -257,5 +261,165 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('p_createdat timestamptz');
         expect(plan.EnforcementDDL).toContain('p_rank smallint');
         expect(plan.EnforcementDDL).not.toContain('datetimeoffset');
+    });
+
+    it('embeds live policy expression MD5 digest (@mj-rls-expr-md5:) inside COMMENT ON POLICY block', () => {
+        const perms = [
+            new EntityPermissionInfo({
+                EntityID: CONV_ID,
+                RoleID: ROLE_UI,
+                CanRead: true,
+                ReadRLSFilterID: FILTER_OWN_ID,
+            }),
+        ];
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            perms,
+            new Map([[FILTER_OWN_ID, ownFilter]]),
+            catalog,
+            { Mode: 'sensitive' }
+        );
+        expect(plan.EnforcementDDL).toContain(RLS_EXPR_MD5_MARKER_PREFIX);
+        expect(plan.EnforcementDDL).toContain('pg_catalog.pg_get_expr(p.polqual, p.polrelid)');
+        expect(plan.EnforcementDDL).toContain('DO $mj_rls_comment$');
+    });
+});
+
+describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner integrity checks', () => {
+    const hash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+    const digest = '0123456789abcdef0123456789abcdef';
+    const validComment = `${RLS_RULE_HASH_MARKER_PREFIX} ${hash} | ${RLS_EXPR_MD5_MARKER_PREFIX} ${digest} | Filtered: UI`;
+
+    function makePolRows(overrides?: Partial<{
+        rls_enabled: boolean;
+        rls_forced: boolean;
+        live_expr_md5: string;
+        cmds: string[];
+    }>) {
+        const cmds = overrides?.cmds ?? ['r', 'a', 'w', 'd'];
+        const suffixByCmd: Record<string, string> = { r: 'select', a: 'insert', w: 'update', d: 'delete' };
+        return cmds.map(cmd => ({
+            schema_name: '__mj',
+            table_name: 'Conversation',
+            rls_enabled: overrides?.rls_enabled ?? true,
+            rls_forced: overrides?.rls_forced ?? true,
+            policy_name: `pol_rls_conversation_${suffixByCmd[cmd] ?? cmd}`,
+            policy_cmd: cmd,
+            qual_expr: '(("UserID")::text = current_setting(\'mj.user_id\', true))',
+            with_check_expr: '',
+            live_expr_md5: overrides?.live_expr_md5 ?? digest,
+            comment: validComment,
+        }));
+    }
+
+    it('reports zero integrity violations when relrowsecurity, relforcerowsecurity, 4 command digests, and dependent view reloptions are intact', async () => {
+        const state = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                if (sql.includes('current_user::text')) {
+                    return [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 4 }] as unknown as T[];
+                }
+                if (sql.includes('pg_catalog.pg_get_expr')) {
+                    return makePolRows() as unknown as T[];
+                }
+                if (sql.includes('WITH RECURSIVE rls_tables')) {
+                    return [{
+                        src_schema: '__mj',
+                        src_table: 'Conversation',
+                        view_schema: '__mj',
+                        view_name: 'vwConversations',
+                        reloptions: ['security_invoker=true', 'security_barrier=true'],
+                    }] as unknown as T[];
+                }
+                return [] as T[];
+            }
+        );
+
+        expect(state.PolicyHashes.get('__mj.conversation')).toBe(hash);
+        expect(state.IntegrityViolationsByTable?.size ?? 0).toBe(0);
+    });
+
+    it('detects DISABLE RLS, NO FORCE RLS, altered policy predicate digest, missing command policy, and stripped view security_invoker', async () => {
+        const state = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                if (sql.includes('current_user::text')) {
+                    return [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 3 }] as unknown as T[];
+                }
+                if (sql.includes('pg_catalog.pg_get_expr')) {
+                    return makePolRows({
+                        rls_enabled: false,
+                        rls_forced: false,
+                        live_expr_md5: 'ffffffffffffffffffffffffffffffff',
+                        cmds: ['r', 'a', 'w'],
+                    }) as unknown as T[];
+                }
+                if (sql.includes('WITH RECURSIVE rls_tables')) {
+                    return [{
+                        src_schema: '__mj',
+                        src_table: 'Conversation',
+                        view_schema: '__mj',
+                        view_name: 'vwConversations',
+                        reloptions: [],
+                    }] as unknown as T[];
+                }
+                return [] as T[];
+            }
+        );
+
+        const violations = state.IntegrityViolationsByTable?.get('__mj.conversation') ?? [];
+        expect(violations.some(v => v.includes('relrowsecurity = false'))).toBe(true);
+        expect(violations.some(v => v.includes('relforcerowsecurity = false'))).toBe(true);
+        expect(violations.some(v => v.includes('expression drifted from compiled digest'))).toBe(true);
+        expect(violations.some(v => v.includes('3/4 command policies'))).toBe(true);
+        expect(violations.some(v => v.includes('vwConversations') && v.includes('security_invoker=true'))).toBe(true);
+    });
+
+    it('sanitizes dollar-quotes and newlines in PG helper DDL and revokes EXECUTE on fn_rls_*_check from PUBLIC', () => {
+        const driver = new PostgreSQLRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: "Evil $$ $mj_rls_fn$\nDROP TABLE x; -- */",
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: "UI $$ $mj_rls_fn$ */ \r\nSELECT 1",
+            CanRead: true,
+            ReadRLSFilterID: FILTER_SELF_ID,
+        });
+        // Self-referencing filter forces generation of SECURITY DEFINER helper fn_rls_conversation_select_check
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_SELF_ID,
+            Name: "SelfRef $$ $mj_rls_fn$ */ \nDROP SCHEMA x",
+            FilterText: `"UserID" = '{{UserID}}' OR "ID" IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."UserID" = '{{UserID}}')`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_SELF_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'postgresql'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read'] });
+        // Helper function must use tagged $mj_rls_fn$ delimiter and NEVER allow unescaped $$ or $mj_rls_fn$ inside comments
+        expect(ddl).toContain('AS $mj_rls_fn$');
+        expect(ddl).toContain('$mj_rls_fn$;');
+        const fnBodyMatch = /AS \$mj_rls_fn\$([\s\S]*?)\$mj_rls_fn\$;/.exec(ddl);
+        expect(fnBodyMatch).not.toBeNull();
+        expect(fnBodyMatch![1]).not.toContain('$$');
+        expect(fnBodyMatch![1]).not.toContain('$mj_rls_fn$');
+        expect(ddl).not.toMatch(/^\s*DROP TABLE/m);
+        expect(ddl).not.toMatch(/^\s*DROP SCHEMA/m);
+        // Item 9: EXECUTE on fn_rls_*_check MUST be revoked from PUBLIC and granted only to table-privileged roles
+        expect(ddl).toContain('REVOKE ALL ON FUNCTION "__mj"."fn_rls_conversation_select_check"');
+        expect(ddl).toContain('FROM PUBLIC;');
+        expect(ddl).toContain('has_table_privilege(r.oid,');
     });
 });

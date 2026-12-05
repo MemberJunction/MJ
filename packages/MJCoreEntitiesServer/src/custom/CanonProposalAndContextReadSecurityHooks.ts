@@ -14,6 +14,7 @@
  * @module @memberjunction/core-entities-server
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     AttachServerSecurityPredicate,
     BaseEntity,
@@ -26,6 +27,7 @@ import {
     GetServerSecurityPredicates,
     IMetadataProvider,
     LogError,
+    RegisterEntitySingleRecordReadChecker,
     ResolveVisibility,
     RunView,
     RunViewParams,
@@ -37,9 +39,12 @@ import {
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    type CanonExtractionReadMemo,
     EvaluateAuthorizationChecks,
+    GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
@@ -50,6 +55,7 @@ import {
     MJAIAgentLearningCycleProposalSourceEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    RegisterCanonExtractionReadMemoContextStore,
 } from '@memberjunction/core-entities';
 import {
     BlankFieldsOnProtectedRow,
@@ -57,6 +63,9 @@ import {
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
+import { EnsureCanonProposalBlindReviewSecurityRegistered } from './CanonProposalBlindSampleRedactor';
+import { EnsureGraphEdgeContradictionReadSecurityRegistered } from './GraphEdgeContradictionReadSecurityHook';
+import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
 
 export const LEARNING_CYCLE_PROPOSALS_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 export const LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
@@ -104,8 +113,205 @@ const PROPOSAL_REQUIRED_FIELDS = [
     'AppliedGraphConceptID',
     'AppliedGraphEdgeID',
     'AppliedGraphConcept',
+    'ProposalType',
+    'ProblemKey',
     'ProposedPayload',
 ] as const;
+
+/**
+ * Decision A69 (Findings 1231 & 1237): EVERY text or JSON-with-text column on
+ * `MJ: AI Agent Learning Cycle Proposals` blanked to `null` when a reader sees a contradiction
+ * proposal row but cannot see BOTH endpoint concepts.
+ */
+const CONTRADICTION_PROPOSAL_BLANK_FIELDS = [
+    'Title',
+    'Claim',
+    'Rationale',
+    'TestablePrediction',
+    'FalsifierCritique',
+    'VerificationEvidence',
+    'ProblemSummary',
+    'EffectMetric',
+    'EvaluationContext',
+    'ReviewBrief',
+    'AIReviewerRationale',
+    'HumanOverruleReason',
+    'AIReviewLastError',
+    'GeneratorMetadata',
+    'ImpactInputs',
+    'ConfidenceInputs',
+    'SecondaryScopes',
+    'SupersedesProposal',
+    'AppliedNote',
+    'AppliedSkill',
+    'AppliedGraphConcept',
+] as const;
+
+/**
+ * Explicit allow-list of non-text structural keys retained inside `ProposedPayload` on a
+ * restricted contradiction proposal (Finding 1237). Strips `description`, `higherAuthorityNote`,
+ * and any other free-text or future concept-naming keys fail-closed.
+ */
+const CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+    'proposalKind',
+    'graphId',
+    'edgeId',
+    'edgeTypeId',
+    'edgeTypeName',
+    'sourceEntityId',
+    'sourceRecordId',
+    'targetEntityId',
+    'targetRecordId',
+    'weight',
+    'confidence',
+    'similarity',
+]);
+
+/**
+ * Sanitizes `ProposedPayload` JSON for a restricted contradiction proposal (Decision A69 / Finding 1237),
+ * retaining only structural non-text keys from {@link CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS}.
+ * Returns `null` when the payload is absent or not a valid JSON object (fail closed).
+ */
+export function SanitizeRestrictedContradictionProposalPayload(rawPayload: string | null | undefined): string | null {
+    if (!rawPayload || rawPayload.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<unknown>(rawPayload);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (CONTRADICTION_PROPOSED_PAYLOAD_ALLOWED_KEYS.has(key)) {
+            sanitized[key] = value;
+        }
+    }
+    return JSON.stringify(sanitized);
+}
+
+const GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES = '__MJ_A69_REDACTED_PROPOSAL_ENTITIES__';
+
+function getRedactedProposalEntitiesSet(): WeakSet<BaseEntity> {
+    const store = GetGlobalObjectStore();
+    if (!store) {
+        return new WeakSet<BaseEntity>();
+    }
+    if (!(store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] instanceof WeakSet)) {
+        store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] = new WeakSet<BaseEntity>();
+    }
+    return store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] as WeakSet<BaseEntity>;
+}
+
+/** True when `entity` was A69-redacted on load (`InnerLoad` or `RunView('entity_object')`) (Finding 1248). */
+export function IsProposalRedactedOnLoad(entity: BaseEntity): boolean {
+    return getRedactedProposalEntitiesSet().has(entity);
+}
+
+const REDACTED_PROPOSAL_PROTECTED_FIELDS: readonly string[] = [...CONTRADICTION_PROPOSAL_BLANK_FIELDS, 'ProposedPayload'];
+
+/** Refuses client edits to any A69-redacted field on a redacted-load proposal (Finding 1248). */
+export function CheckRedactedProposalClientEditError(entity: BaseEntity): ValidationErrorInfo | null {
+    for (const fieldName of REDACTED_PROPOSAL_PROTECTED_FIELDS) {
+        const field = entity.GetFieldByName(fieldName);
+        if (field?.Dirty) {
+            return new ValidationErrorInfo(
+                fieldName,
+                `Cannot modify "${fieldName}" on a contradiction proposal whose text was redacted under visibility rules (A69).`,
+                field.Value,
+                ValidationErrorType.Failure,
+            );
+        }
+    }
+    return null;
+}
+
+/**
+ * Reloads authoritative unredacted text/payload columns from the database as the system user before
+ * saving a redacted-load contradiction proposal (Finding 1248). Fails closed if no system user is
+ * available or the read fails so blanked/sanitized values are never written back to the database.
+ */
+export async function HydrateUnredactedProposalFieldsForSaveAsync(
+    entity: BaseEntity,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const idVal = entity.GetFieldByName('ID')?.Value;
+    const proposalId = typeof idVal === 'string' ? idVal.trim() : '';
+    if (!proposalId) {
+        return 'Cannot save redacted contradiction proposal without a saved ID.';
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+        const msg = `Cannot save redacted contradiction proposal '${proposalId}': no system user is available to reload unredacted proposal fields (A69).`;
+        LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+        return msg;
+    }
+    try {
+        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
+            {
+                EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
+                Fields: ['ID', ...REDACTED_PROPOSAL_PROTECTED_FIELDS],
+                ExtraFilter: `[ID] = '${EscapeSQLString(proposalId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results?.[0]) {
+            const msg = `Cannot save redacted contradiction proposal '${proposalId}': failed reloading authoritative fields (${res.ErrorMessage || 'row not found'}).`;
+            LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+            return msg;
+        }
+        const stored = res.Results[0];
+        for (const fieldName of REDACTED_PROPOSAL_PROTECTED_FIELDS) {
+            const field = entity.GetFieldByName(fieldName);
+            if (field && !field.ReadOnly && !field.EntityFieldInfo?.IsVirtual && fieldName in stored) {
+                field.Value = stored[fieldName] ?? null;
+                field.ResetOldValue();
+            }
+        }
+        return null;
+    } catch (err: unknown) {
+        const msg = `Cannot save redacted contradiction proposal '${proposalId}': exception reloading authoritative fields: ${err instanceof Error ? err.message : String(err)}`;
+        LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+        return msg;
+    }
+}
+
+/** Re-applies A69 in-memory redaction to `entity` after a system-hydrated save completes (Finding 1248). */
+export function ReapplyRestrictedContradictionProposalRedaction(entity: BaseEntity): void {
+    redactRestrictedContradictionProposalRow(entity);
+}
+
+function redactRestrictedContradictionProposalRow(rawRow: unknown): unknown {
+    const blanked = BlankFieldsOnProtectedRow(rawRow, CONTRADICTION_PROPOSAL_BLANK_FIELDS);
+    if (blanked instanceof BaseEntity) {
+        getRedactedProposalEntitiesSet().add(blanked);
+    }
+    const rawPayload = ReadProtectedRowStringField(blanked, 'ProposedPayload');
+    if (rawPayload === null) {
+        return blanked;
+    }
+    const sanitizedPayload = SanitizeRestrictedContradictionProposalPayload(rawPayload);
+    if (blanked instanceof BaseEntity) {
+        const field = blanked.GetFieldByName('ProposedPayload');
+        if (field) {
+            field.Value = sanitizedPayload;
+            field.ResetOldValue();
+        }
+        return blanked;
+    }
+    if (blanked && typeof blanked === 'object') {
+        const rec = blanked as Record<string, unknown>;
+        const payloadKey = Object.keys(rec).find((k) => k.trim().toLowerCase() === 'proposedpayload') ?? 'ProposedPayload';
+        if (rec[payloadKey] === sanitizedPayload) {
+            return blanked;
+        }
+        return { ...rec, [payloadKey]: sanitizedPayload };
+    }
+    return blanked;
+}
 
 const PROPOSAL_SOURCE_REQUIRED_FIELDS = [
     'ID',
@@ -127,6 +333,8 @@ interface ProposalPayloadGraphRef {
     graphID?: string;
     conceptId?: string;
     conceptID?: string;
+    conceptAID?: string;
+    conceptBID?: string;
 }
 
 type ConceptStatus = MJGraphConceptEntity['Status'];
@@ -148,6 +356,8 @@ const RETRACTED_EDGE_STATUSES: ReadonlySet<EdgeStatus> = new Set<EdgeStatus>(RET
 interface LiveEdgeMeta {
     readonly GraphID: string;
     readonly Status: EdgeStatus | null;
+    readonly EdgeType: string | null;
+    readonly IsContradicts: boolean;
     readonly ConceptIds: string[];
 }
 
@@ -158,6 +368,9 @@ interface ProposalRowMeta {
     readonly TargetGraphId: string | null;
     readonly ConceptId: string | null;
     readonly EdgeId: string | null;
+    readonly ProposalType: string | null;
+    readonly ProblemKey: string | null;
+    readonly PayloadContradictionConceptIds: readonly string[];
 }
 
 async function resolveSystemReadUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
@@ -215,7 +428,7 @@ async function lookupEdgesMeta(
     }
     const params: RunViewParams = {
         EntityName: GRAPH_EDGES_ENTITY,
-        Fields: ['ID', 'GraphID', 'Status', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+        Fields: ['ID', 'GraphID', 'Status', 'EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
@@ -225,6 +438,7 @@ async function lookupEdgesMeta(
         ID: string;
         GraphID: string;
         Status?: EdgeStatus | null;
+        EdgeType?: string | null;
         SourceEntityID: string | null;
         SourceRecordID: string | null;
         TargetEntityID: string | null;
@@ -242,7 +456,14 @@ async function lookupEdgesMeta(
         if (conceptsEntityId && row.TargetEntityID && UUIDsEqual(row.TargetEntityID, conceptsEntityId) && row.TargetRecordID?.trim()) {
             cids.push(row.TargetRecordID.trim());
         }
-        out.Set(row.ID, { GraphID: row.GraphID, Status: row.Status ?? null, ConceptIds: cids });
+        const edgeType = row.EdgeType ?? null;
+        out.Set(row.ID, {
+            GraphID: row.GraphID,
+            Status: row.Status ?? null,
+            EdgeType: edgeType,
+            IsContradicts: (edgeType ?? '').trim().toLowerCase() === 'contradicts',
+            ConceptIds: cids,
+        });
     }
     return out;
 }
@@ -316,6 +537,16 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
             (typeof payload?.conceptId === 'string' && payload.conceptId.trim().length > 0 ? payload.conceptId.trim() : null) ??
             (typeof payload?.conceptID === 'string' && payload.conceptID.trim().length > 0 ? payload.conceptID.trim() : null);
 
+        const proposalType = ReadProtectedRowStringField(row, 'ProposalType');
+        const problemKey = ReadProtectedRowStringField(row, 'ProblemKey');
+        const payloadContradictionConceptIds: string[] = [];
+        if (typeof payload?.conceptAID === 'string' && payload.conceptAID.trim().length > 0) {
+            payloadContradictionConceptIds.push(payload.conceptAID.trim());
+        }
+        if (typeof payload?.conceptBID === 'string' && payload.conceptBID.trim().length > 0) {
+            payloadContradictionConceptIds.push(payload.conceptBID.trim());
+        }
+
         parsed.push({
             Index: i,
             ProposalId: proposalId,
@@ -323,6 +554,9 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
             TargetGraphId: targetGraphId,
             ConceptId: appliedConceptId ?? payloadConceptId,
             EdgeId: appliedEdgeId,
+            ProposalType: proposalType,
+            ProblemKey: problemKey,
+            PayloadContradictionConceptIds: payloadContradictionConceptIds,
         });
     }
     return parsed;
@@ -620,6 +854,8 @@ async function evaluateProposalRows(
         readonly LinkedConceptIds: string[];
         readonly HasLinkedGraphRow: boolean;
         readonly HasDeletedOrRetractedTarget: boolean;
+        readonly IsContradictionProposal: boolean;
+        readonly ContradictionEndpointConceptIds: string[];
     }
 
     const resolved: ResolvedProposalRow[] = metas.map((m) => {
@@ -649,8 +885,22 @@ async function evaluateProposalRows(
                 hasDeletedOrRetractedTarget = true;
             }
         }
+        const isContradictionProposal = Boolean(
+            edgeMeta?.IsContradicts ||
+            m.ProposalType === 'Resolve Graph Contradiction' ||
+            (m.ProblemKey ?? '').startsWith('canon:contradiction:'),
+        );
+        // Decision A69 (Finding 1231): always resolve endpoint visibility for contradiction proposals
+        // (even after the Contradicts edge is Rejected) so Title and Claim are only returned when
+        // the reader can see BOTH concepts.
+        const contradictionEndpointConceptIds = isContradictionProposal
+            ? (edgeMeta && edgeMeta.ConceptIds.length > 0 ? [...edgeMeta.ConceptIds] : [...m.PayloadContradictionConceptIds])
+            : [];
         const hasLinkedGraphRow = Boolean(m.ConceptId || m.EdgeId);
         for (const cid of linkedConceptIds) {
+            conceptIdsToCheck.Add(cid);
+        }
+        for (const cid of contradictionEndpointConceptIds) {
             conceptIdsToCheck.Add(cid);
         }
         if (effectiveGraphId) {
@@ -666,6 +916,8 @@ async function evaluateProposalRows(
             LinkedConceptIds: linkedConceptIds,
             HasLinkedGraphRow: hasLinkedGraphRow,
             HasDeletedOrRetractedTarget: hasDeletedOrRetractedTarget,
+            IsContradictionProposal: isContradictionProposal,
+            ContradictionEndpointConceptIds: contradictionEndpointConceptIds,
         };
     });
 
@@ -696,9 +948,22 @@ async function evaluateProposalRows(
         if (!EffectiveGraphId && !HasLinkedGraphRow) {
             return { Action: 'Keep' };
         }
+        const canSeeBothContradictionEndpoints =
+            entry.IsContradictionProposal &&
+            entry.ContradictionEndpointConceptIds.length >= 2 &&
+            entry.ContradictionEndpointConceptIds.every((cid) => allowedConceptIds.Has(cid));
         if (HasLinkedGraphRow && !HasDeletedOrRetractedTarget) {
             if (!EffectiveGraphId || graphReadCache.Get(EffectiveGraphId) !== true) {
                 return { Action: 'Drop' };
+            }
+            // Decision A69 (Finding 1237): ANY contradiction proposal (Proposed, Approved, or
+            // Provisional edge) where the reader cannot see BOTH endpoint concepts is KEPT so it
+            // still counts, with all text fields blanked and ProposedPayload stripped of judge text.
+            if (entry.IsContradictionProposal) {
+                if (canSeeBothContradictionEndpoints) {
+                    return { Action: 'Keep' };
+                }
+                return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rows[idx]) };
             }
             if (LinkedConceptIds.some((cid) => !allowedConceptIds.Has(cid))) {
                 return { Action: 'Drop' };
@@ -713,10 +978,15 @@ async function evaluateProposalRows(
         if (!isProposer && !canApprove) {
             return { Action: 'Drop' };
         }
-        // Defense-in-depth (Findings 429 & 465): blank AppliedGraphConcept label whenever the concept is absent or not Allowed.
+        // Defense-in-depth (Findings 429 & 465) + Decision A69 (Findings 1231 & 1237):
+        // - For contradiction proposals, return text fields and judge payload ONLY to a reader who
+        //   can see BOTH endpoint concepts; otherwise keep the row with all text blanked & payload sanitized.
+        // - Blank AppliedGraphConcept label whenever the concept is absent or retracted.
         const rawRow = rows[idx];
-        const joinedConceptLabel = ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept');
-        if (joinedConceptLabel) {
+        if (entry.IsContradictionProposal && !canSeeBothContradictionEndpoints) {
+            return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rawRow) };
+        }
+        if (ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept')) {
             return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) };
         }
         return { Action: 'Keep' };
@@ -996,11 +1266,13 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
     }
 
     /**
-     * Finding 451: freeze proposal sources while the parent proposal has an open review or is in a
-     * terminal status (`Awaiting Approval`, `ApprovalRequestID != null`, `Applied`, `Rejected`, `Rolled Back`),
-     * permitting only authorized server scopes (`GRAPH_PROPOSAL_DETACH_TARGET_OPERATION` on update,
-     * or `GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION` / `GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION` /
-     * `GRAPH_PROPOSAL_SETTLEMENT_OPERATION` on create).
+     * Findings 451, 482, 494 & 657: `MJ: AI Agent Learning Cycle Proposal Sources` rows are strictly
+     * server-managed and immutable to direct clients:
+     * - Creates require `GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION` (`ServerEngine`,
+     *   `targetRecordId === ProposalID`) on an unreviewed, non-terminal parent proposal.
+     * - Updates require `GRAPH_PROPOSAL_DETACH_TARGET_OPERATION` (`ServerEngine`,
+     *   `targetRecordId === ProposalID`), and `ProposalID` is immutable after creation.
+     * - `Delete()` is unconditionally refused.
      */
     private async evaluateParentProposalFreezeErrorAsync(): Promise<ValidationErrorInfo | null> {
         const nextProposalId = this.ProposalID?.trim() ?? '';
@@ -1037,28 +1309,66 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
             const detachFrame =
                 scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) ??
                 scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSALS_ENTITY);
-            // Finding 494: REQUIRE a non-empty targetRecordId matching the stored ProposalID.
-            if (detachFrame?.targetRecordId && UUIDsEqual(detachFrame.targetRecordId, storedProposalId)) {
+            // Findings 494 & 657: ProposalSource updates are strictly server-only (detach target with matching ProposalID).
+            if (
+                detachFrame &&
+                detachFrame.source === 'ServerEngine' &&
+                detachFrame.targetRecordId &&
+                UUIDsEqual(detachFrame.targetRecordId, storedProposalId)
+            ) {
                 return null;
             }
-        } else {
-            const createSourcesFrame = scopeMgr.GetActiveOperationFrame(
-                [GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION],
-                LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
-            );
-            if (createSourcesFrame?.targetRecordId && UUIDsEqual(createSourcesFrame.targetRecordId, effectiveProposalId)) {
-                return null;
-            }
-        }
-
-        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        if (!provider) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to verify parent proposal freeze state before modifying proposal source.',
+                'MJ: AI Agent Learning Cycle Proposal Sources rows are server-managed and cannot be updated directly by clients (Finding 657).',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
+        }
+
+        // Finding 657: ProposalSource creates are strictly server-only via RecordCanonProposal's
+        // GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION scope — NEVER direct client writes — and
+        // NEVER permitted on an already-reviewed or terminal proposal.
+        const createSourcesFrame = scopeMgr.GetActiveOperationFrame(
+            [GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION],
+            LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+        );
+        if (
+            !createSourcesFrame ||
+            createSourcesFrame.source !== 'ServerEngine' ||
+            !createSourcesFrame.targetRecordId ||
+            !UUIDsEqual(createSourcesFrame.targetRecordId, effectiveProposalId)
+        ) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'MJ: AI Agent Learning Cycle Proposal Sources rows are server-managed and cannot be created directly by clients (Finding 657).',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+            // Finding 682: fail closed when provider cannot verify parent proposal state!
+            LogError(
+                `MJAIAgentLearningCycleProposalSourceEntityServer: refusing ProposalSource create for proposal '${effectiveProposalId}' because provider lacks RunView to verify parent proposal state.`,
+            );
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'Unable to verify parent proposal state because the metadata provider does not support RunView (fail closed).',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        // Finding 1236: when RecordCanonProposal saves multiple initial ProposalSource rows for the
+        // same brand-new proposal inside GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION, reuse the
+        // DB verification from the 1st source row within the active GraphStage.Run AsyncLocalStorage memo.
+        const extractionMemo = GetActiveCanonExtractionReadMemo();
+        const verifiedProposalKey = extractionMemo
+            ? `${GetExtractionMemoProviderPrefix(provider)}${NormalizeUUID(effectiveProposalId)}`
+            : null;
+        if (extractionMemo && verifiedProposalKey && extractionMemo.VerifiedUnreviewedProposalKeys.has(verifiedProposalKey)) {
+            return null;
         }
         const readUser = this.ContextCurrentUser
             ? await resolveSystemReadUser(provider, this.ContextCurrentUser)
@@ -1066,43 +1376,50 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
         if (!readUser) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to resolve user context to verify parent proposal freeze state.',
+                'Unable to resolve user context to verify parent proposal state before attaching source.',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
         }
-
         const pParams: RunViewParams = {
             EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
-            Fields: ['ID', 'Status', 'ApprovalRequestID'],
+            Fields: ['ID', 'Status', 'AIReviewedAt'],
             ExtraFilter: `${quoteColForProvider(provider, 'ID')} = '${EscapeSQLString(effectiveProposalId)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
+            BypassCache: true,
         };
         proposalHooks.MarkInternalParams(pParams);
         const pRes = await RunView.FromMetadataProvider(provider).RunView<{
             ID: string;
             Status: string;
-            ApprovalRequestID: string | null;
+            AIReviewedAt: Date | string | null;
         }>(pParams, readUser);
         const parent = pRes.Success ? pRes.Results?.[0] : undefined;
         if (!pRes.Success || !parent) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to load parent proposal to verify freeze state for proposal source.',
+                'Unable to load parent proposal to verify state before attaching source.',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
         }
-        const isFrozen =
-            parent.Status !== 'Draft' || Boolean(parent.ApprovalRequestID && parent.ApprovalRequestID.trim().length > 0);
-        if (isFrozen) {
+        const isTerminalOrReviewed =
+            parent.AIReviewedAt != null ||
+            parent.Status === 'Applied' ||
+            parent.Status === 'Rejected' ||
+            parent.Status === 'Rolled Back';
+        if (isTerminalOrReviewed) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                `Proposal sources are frozen while the parent proposal is in "${parent.Status}" status or has an open review request.`,
+                `Proposal sources cannot be added once the parent proposal has been reviewed or entered "${parent.Status}" status (Finding 657).`,
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
+        }
+        if (extractionMemo && verifiedProposalKey) {
+            extractionMemo.VerifiedUnreviewedProposalKeys.add(verifiedProposalKey);
         }
         return null;
     }
@@ -1271,13 +1588,61 @@ function isMetadataProvider(value: unknown): value is IMetadataProvider {
 }
 
 /**
- * Registers `PreRunView`/`PostRunView` hooks and `PostRunView`-protected entity flags for all
- * three Canon proposal/context entities (Findings 417, 429, 431). Idempotent.
+ * Single-record GraphQL read authorization checker for `MJ: AI Agent Learning Cycle Proposals`
+ * (Findings 736 & 752 / Decision A50):
+ * Enforces the exact same row-visibility policy as `CanonProposalPostRunViewHook` for non-Owner
+ * callers (returning `false` so `ResolverBase.MapFieldNamesToCodeNames` returns `null`, and
+ * blanking `AppliedGraphConcept` in-place when required). Under Decision A50, blind-sampled AI
+ * answers are never written to the ledger row until settlement, so no read-time redaction is needed.
+ */
+export async function CheckSingleProposalRecordVisibilityForUser(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    _entityName: string,
+    record: Record<string, unknown>,
+): Promise<boolean> {
+    if (IsProtectedHookExemptUser(user, true)) {
+        return true;
+    }
+    const decisions = await evaluateProposalRows(
+        [record],
+        { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY },
+        user,
+        provider,
+        (p) => proposalHooks.MarkInternalParams(p),
+    );
+    const decision = decisions[0];
+    if (!decision || decision.Action === 'Drop') {
+        return false;
+    }
+    if (decision.Action === 'Transform' && decision.Row && typeof decision.Row === 'object') {
+        const transformed = decision.Row as Record<string, unknown>;
+        for (const key of Object.keys(record)) {
+            if (key in transformed) {
+                record[key] = transformed[key];
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Registers `PreRunView`/`PostRunView` hooks, `PostRunView`-protected entity flags, and
+ * single-record GraphQL read checkers for Canon proposal, context, and Decision A50 blind-review
+ * entities (Findings 417, 429, 431, 736 & 752). Idempotent.
  */
 export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
+    RegisterCanonExtractionReadMemoContextStore(new AsyncLocalStorage<CanonExtractionReadMemo>());
     proposalHooks.EnsureRegistered();
     proposalSourceHooks.EnsureRegistered();
     contextItemHooks.EnsureRegistered();
+    EnsureGraphEdgeContradictionReadSecurityRegistered();
+    EnsureCanonProposalBlindReviewSecurityRegistered();
+    RegisterEntitySingleRecordReadChecker(
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        (provider, user, targetEntity, record) =>
+            CheckSingleProposalRecordVisibilityForUser(provider, user, targetEntity, record),
+    );
 }
 
 EnsureCanonProposalAndContextReadHooksRegistered();

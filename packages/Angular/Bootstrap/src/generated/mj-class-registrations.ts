@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (578 classes)
+// @memberjunction/core-entities (588 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -105,6 +105,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -451,6 +452,12 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJNotetakerNoteEntity,
+    MJNotetakerRecordingShardEntity,
+    MJNotetakerSessionEntity,
+    MJNotetakerSessionParticipantEntity,
+    MJNotetakerTemplateEntity,
+    MJNotetakerTypeEntity,
     MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
@@ -569,6 +576,9 @@ import {
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
+    MJTranscriptEntity,
+    MJTranscriptSegmentEntity,
+    MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserEntity,
@@ -767,7 +777,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (87 classes)
+// @memberjunction/ng-core-entity-forms (89 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -807,6 +817,8 @@ import {
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJContentItemFormComponentExtended,
+    MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
@@ -863,7 +875,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (134 classes)
+// @memberjunction/ng-dashboards (135 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -947,6 +959,7 @@ import {
     MappingWorkspaceComponent,
     ModelManagementComponent,
     OverviewComponent,
+    PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
@@ -1109,6 +1122,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1228,11 +1242,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationActivityEntity,
     MJCommunicationBaseMessageTypeEntity,
     MJCommunicationComplianceRegimeEntity,
-    MJCommunicationComplianceRegimeJurisdictionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCommunicationComplianceRegimeJurisdictionEntity,
     MJCommunicationComplianceRegimeRuleEntity,
     MJCommunicationComplianceRuleTypeEntity,
     MJCommunicationConsentAuditLogEntity,
@@ -1432,11 +1446,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMCPServerEntity,
     MJMCPServerToolEntity,
     MJMCPToolExecutionLogEntity,
-    MJMCPToolFavoriteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJMCPToolFavoriteEntity,
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
@@ -1463,6 +1477,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJNotetakerNoteEntity,
+    MJNotetakerRecordingShardEntity,
+    MJNotetakerSessionEntity,
+    MJNotetakerSessionParticipantEntity,
+    MJNotetakerTemplateEntity,
+    MJNotetakerTypeEntity,
     MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
@@ -1581,6 +1601,9 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
+    MJTranscriptEntity,
+    MJTranscriptSegmentEntity,
+    MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserEntity,
@@ -1627,6 +1650,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
@@ -1637,10 +1664,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJAIModelEntityExtended,
     MJAIPromptCategoryEntityExtended,
     MJAIPromptEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJAIPromptRunEntityExtended,
     MJEntityDocumentEntityExtended,
     LinearPriceUnitType,
@@ -1751,6 +1774,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJContentItemFormComponentExtended,
+    MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
@@ -1829,6 +1854,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ChiefOfStaffOverviewComponent,
     ClassRegistryInspectorComponent,
     ClusterVisualizationResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     CodeManagementComponent,
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
@@ -1841,10 +1870,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
@@ -1887,6 +1912,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MappingWorkspaceComponent,
     ModelManagementComponent,
     OverviewComponent,
+    PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
@@ -1969,7 +1995,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 909;
+export const CLASS_REGISTRATIONS_COUNT = 922;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -143,8 +143,10 @@ export * from './custom/MJMLSearchStrategyComparisonEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
 export * from './custom/MJGraphEntityServer.server';
 export * from './custom/MJGraphConceptEntityServer.server';
+export * from './custom/MJGraphDecisionClassEntityServer.server';
 export * from './custom/ProtectedEntityReadHookHelper';
 export * from './custom/GraphConceptReadSecurityHook';
+export * from './custom/GraphEdgeContradictionReadSecurityHook';
 export * from './custom/CanonProposalAndContextReadSecurityHooks';
 export * from './custom/MJAIAgentLearningCycleProposalEntityServer.server';
 export * from './custom/graphInitialProvenanceCheck';
@@ -153,12 +155,15 @@ export * from './custom/MJGraphEdgeTypeEntityServer.server';
 export * from './custom/MJGraphEdgeProviderEntityServer.server';
 export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
+export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
 export * from './custom/GraphRecordChangesReadSecurityHook';
 export * from './custom/MJContentSourceEntityServer.server';
 export * from './custom/MJContentSourceTypeEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
+export * from './custom/MJNotetakerRecordingShardEntityServer.server';
+export * from './custom/MJNotetakerSessionEntityServer.server';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,

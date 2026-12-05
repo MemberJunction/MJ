@@ -218,7 +218,7 @@ export function BuildSensitiveRLSFilterRecords() {
     wrapConversationChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildOwnDetail = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${buildOwnConvChild(d)})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationChild(d, BuildConversationWritablePredicate(d, 'c'))}) OR ${buildOwnConvChild(d)})`;
 
   const buildOwnDetailChild = (d) =>
     wrapConversationDetailChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);

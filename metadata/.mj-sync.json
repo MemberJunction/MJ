@@ -110,6 +110,8 @@
     "remote-operations",
     "communication-base-message-types",
     "conversation-detail-sources",
+    "notetaker-types",
+    "notetaker-templates",
     "communication-principals",
     "entity-communication-message-types",
     "communication-sender-types",

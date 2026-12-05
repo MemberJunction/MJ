@@ -31,6 +31,8 @@ export * from './graph/CanonEmbeddingConfig.js';
 export * from './graph/CanonVectorStore.js';
 export * from './graph/CanonVectorSyncService.js';
 export * from './graph/CanonConceptMatcher.js';
+export * from './graph/CanonContradictionSweepHelpers.js';
+export * from './graph/CanonContradictionSweep.js';
 export * from './graph/CanonSemanticConceptSearchProvider.js';
 export * from './ManagedPromptClassifier.js';
 export * from './ManagedPromptConceptSynthesizer.js';

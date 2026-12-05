@@ -4162,9 +4162,15 @@ importers:
       '@memberjunction/ai-vector-sync':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Vectors/Sync
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Engine
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.3
         version: link:../../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.3
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -17437,6 +17443,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.3
         version: link:../../Actions/Base
+      '@memberjunction/actions-content-autotag':
+        specifier: 6.3.0-edge.3
+        version: link:../../Actions/ContentAutotag
       '@memberjunction/ai':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Core

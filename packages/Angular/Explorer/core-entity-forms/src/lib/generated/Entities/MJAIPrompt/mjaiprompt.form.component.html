@@ -1164,6 +1164,56 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Notetaker Types (Enhancement Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerTypesEnhancementPromptID"
+        SectionName="Notetaker Types (Enhancement Prompt ID)"
+        Icon="fa-solid fa-sliders"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerTypesEnhancementPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Types','EnhancementPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Types','EnhancementPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerTypesEnhancementPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerTypesEnhancementPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Notetaker Types (Live Assist Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerTypesLiveAssistPromptID"
+        SectionName="Notetaker Types (Live Assist Prompt ID)"
+        Icon="fa-solid fa-sliders"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerTypesLiveAssistPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Types','LiveAssistPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Types','LiveAssistPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerTypesLiveAssistPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerTypesLiveAssistPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

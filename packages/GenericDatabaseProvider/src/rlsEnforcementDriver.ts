@@ -62,6 +62,14 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+    'MJ: Transcripts',
+    'MJ: Transcription Runs',
+    'MJ: Transcript Segments',
+    'MJ: Notetaker Templates',
+    'MJ: Notetaker Sessions',
+    'MJ: Notetaker Session Participants',
+    'MJ: Notetaker Recording Shards',
+    'MJ: Notetaker Notes',
 ]);
 
 /**
@@ -165,19 +173,48 @@ export interface BuildRLSAllowedExpressionOptions {
  */
 export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
 
-const RLS_RULE_HASH_FORMAT_VERSION = 'v2-formatted-comments';
+/**
+ * Prefix for the live PostgreSQL policy-expression MD5 digest embedded in `COMMENT ON POLICY`
+ * at apply time so catalog introspection can detect out-of-band `ALTER POLICY` tampering even
+ * when the policy comment (and `@mj-rls-rule-hash:`) stays intact.
+ */
+export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
 
 /**
- * Sanitizes arbitrary display text (such as a Role name or RowLevelSecurityFilter name) so it can
- * be safely placed inside a SQL block comment (`/* ... *\/`) without any possibility of comment
- * breakout or line-break injection.
+ * Format version salt mixed into {@link ComputeRLSEntityRuleHash}. Bump whenever generated RLS
+ * DDL changes security semantics without changing the underlying metadata rules (for example,
+ * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
+ * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
+ */
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
+
+/**
+ * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
+ * or bypass role name) so it can be safely placed inside a SQL block comment (`/* ... *\/`), a
+ * `-- ...` line comment, or a PostgreSQL dollar-quoted function body (`$tag$ ... $tag$` / `$$ ... $$`)
+ * without any possibility of comment breakout, line-break injection, or dollar-quote termination.
  */
 export function SanitizeSQLBlockComment(text: string): string {
     let out = text.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ');
-    while (out.includes('/*') || out.includes('*/')) {
-        out = out.replace(/\/\*/g, '/ *').replace(/\*\//g, '* /');
+    let prev = '';
+    while (out !== prev) {
+        prev = out;
+        out = out
+            .replace(/\/\*/g, '/ *')
+            .replace(/\*\//g, '* /')
+            .replace(/--/g, '- -')
+            .replace(/\$([A-Za-z0-9_]*)\$/g, (_, tag: string) => (tag ? `$ ${tag} $` : '$ $'));
     }
     return out.trim();
+}
+
+/**
+ * Sanitizes arbitrary display text (such as an Entity name, schema/table name, or role summary)
+ * for safe inclusion in a single-line SQL `-- ...` comment (including inside PostgreSQL
+ * dollar-quoted function bodies).
+ */
+export function SanitizeSQLLineComment(text: string): string {
+    return SanitizeSQLBlockComment(text);
 }
 
 /**
@@ -190,6 +227,18 @@ export function ExtractRLSRuleHashFromSQL(sql: string | null | undefined): strin
         return null;
     }
     const match = /@mj-rls-rule-hash:\s*([a-f0-9]{16,64})/i.exec(sql);
+    return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Extracts a PostgreSQL policy-expression MD5 digest embedded via {@link RLS_EXPR_MD5_MARKER_PREFIX}
+ * from `pg_description.description`.
+ */
+export function ExtractRLSExprMd5FromSQL(sql: string | null | undefined): string | null {
+    if (!sql) {
+        return null;
+    }
+    const match = /@mj-rls-expr-md5:\s*([a-f0-9]{32})/i.exec(sql);
     return match ? match[1].toLowerCase() : null;
 }
 
@@ -1237,7 +1286,13 @@ export function GenerateEntityRLSEnforcementPlan(
         };
     }
 
-    if (!rules.HasAnyRLSFilter) {
+    const isSensitiveStrictDenyOnly =
+        SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+        (rules.Operations.Read.HasAnyGrant ||
+            rules.Operations.Create.HasAnyGrant ||
+            rules.Operations.Update.HasAnyGrant ||
+            rules.Operations.Delete.HasAnyGrant);
+    if (!rules.HasAnyRLSFilter && !isSensitiveStrictDenyOnly) {
         return {
             EntityName: entity.Name,
             Platform: platform,
