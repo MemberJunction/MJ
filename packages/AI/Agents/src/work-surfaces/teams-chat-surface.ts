@@ -10,6 +10,7 @@ import {
     BuildExcludedChannelSet,
     ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
+    ChatSurfaceHttpError,
     CompareTargetKeys,
     ConstantTimeEqual,
     FetchChatJson,
@@ -38,14 +39,22 @@ const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 const TEAMS_CURSOR_PREFIX = 'teams-v3';
 /** Prefix encoding a validated Graph `@odata.nextLink` resume token inside `CompactDrainCursorState.Drain.Before`. */
 const TEAMS_NEXTLINK_TOKEN_PREFIX = 'next:';
+/** Maximum encoded `nextLink` token length so full `SyncCursor` stays safely inside `NVARCHAR(1000)`. */
+const MAX_TEAMS_NEXTLINK_TOKEN_CHARS = 780;
 
-function encodeTeamsChannelNextLinkToken(baseEndpoint: string, nextLink: string): string {
+function encodeTeamsChannelNextLinkToken(baseEndpoint: string, nextLink: string): string | null {
     const trusted = AssertTrustedHttpsUrl(nextLink, ['graph.microsoft.com']);
     const prefixWithQuery = `${baseEndpoint}?`;
-    if (trusted.startsWith(prefixWithQuery)) {
-        return `${TEAMS_NEXTLINK_TOKEN_PREFIX}?${trusted.slice(prefixWithQuery.length)}`;
+    const token = trusted.startsWith(prefixWithQuery)
+        ? `${TEAMS_NEXTLINK_TOKEN_PREFIX}?${trusted.slice(prefixWithQuery.length)}`
+        : `${TEAMS_NEXTLINK_TOKEN_PREFIX}${trusted}`;
+    if (token.length > MAX_TEAMS_NEXTLINK_TOKEN_CHARS) {
+        LogError(
+            `TeamsChatSurface: @odata.nextLink token (${token.length} chars) exceeds safe SyncCursor budget (${MAX_TEAMS_NEXTLINK_TOKEN_CHARS} chars); omitting resume token.`
+        );
+        return null;
     }
-    return `${TEAMS_NEXTLINK_TOKEN_PREFIX}${trusted}`;
+    return token;
 }
 
 function decodeTeamsChannelNextLinkToken(baseEndpoint: string, token: string): string | null {
@@ -407,6 +416,21 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 const errorObj = err instanceof Error ? err : new Error(String(err));
                 if (!firstError) {
                     firstError = errorObj;
+                }
+                // ADV-20: If a persisted Graph @odata.nextLink expires or is rejected (400/410), clear the stale
+                // resume token and checkpoint from the start of the channel window instead of looping forever.
+                const isExpiredChannelNextLink =
+                    Boolean(channelResumeUrl) &&
+                    err instanceof ChatSurfaceHttpError &&
+                    (err.StatusCode === 400 || err.StatusCode === 410);
+                if (isExpiredChannelNextLink) {
+                    LogError(`TeamsChatSurface: persisted @odata.nextLink expired for '${target.canonicalKey}' (${err.StatusCode}); resetting channel drain to pass start.`);
+                    nextDrain = {
+                        PassEnd: passEndIso,
+                        TargetKey: target.key,
+                        Before: null,
+                    };
+                    return false;
                 }
                 if (IsPermanentChatTargetError(err)) {
                     LogError(`TeamsChatSurface: permanent failure on '${target.canonicalKey}' (skipping broken target): ${errorObj.message}`);
