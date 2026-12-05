@@ -102,6 +102,34 @@ export interface WorkActivityAttentionPassResult {
 }
 
 /**
+ * Linear-time `O(n)` scanner stripping markdown `[label](url)` and `![alt](url)` constructs
+ * down to their plain label text without any backtracking regular expressions.
+ */
+function stripMarkdownLinksLinear(input: string): string {
+    let out = '';
+    let i = 0;
+    const len = input.length;
+    while (i < len) {
+        const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
+        const openBracket = isImage ? i + 1 : input[i] === '[' ? i : -1;
+        if (openBracket !== -1) {
+            const closeBracket = input.indexOf(']', openBracket + 1);
+            if (closeBracket !== -1 && closeBracket + 1 < len && input[closeBracket + 1] === '(') {
+                const closeParen = input.indexOf(')', closeBracket + 2);
+                if (closeParen !== -1) {
+                    out += input.slice(openBracket + 1, closeBracket);
+                    i = closeParen + 1;
+                    continue;
+                }
+            }
+        }
+        out += input[i];
+        i++;
+    }
+    return out;
+}
+
+/**
  * Neutralizes markdown syntax, XML/HTML tags, and control characters in untrusted third-party
  * text before placing it inside a home-thread observed-activity envelope so external senders
  * cannot forge markdown links, images, headings, code fences, or assistant voice.
@@ -110,10 +138,9 @@ export function SanitizeObservedTextForHomeThread(raw: string | null | undefined
     if (!raw) {
         return '';
     }
-    return raw
+    const withoutLinks = stripMarkdownLinksLinear(raw);
+    return withoutLinks
         .replace(/[\r\n\t]+/g, ' ')
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/[<>]/g, '')
         .replace(/[`*_~#[\]]/g, '')
         .replace(/\s{2,}/g, ' ')

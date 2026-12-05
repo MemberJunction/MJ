@@ -332,12 +332,16 @@ function parseEmailHeaderAddress(raw: string | undefined): { name?: string; addr
     if (!trimmed) {
         return {};
     }
-    const angleMatch = /^(.*)<([^<>]+)>$/.exec(trimmed);
-    if (angleMatch) {
-        return {
-            name: angleMatch[1].replace(/^["'\s]+|["'\s]+$/g, '') || undefined,
-            address: angleMatch[2].trim(),
-        };
+    const ltIdx = trimmed.lastIndexOf('<');
+    if (ltIdx >= 0 && trimmed.endsWith('>')) {
+        const inner = trimmed.slice(ltIdx + 1, -1).trim();
+        if (inner.length > 0 && !inner.includes('<') && !inner.includes('>')) {
+            const rawName = trimmed.slice(0, ltIdx).trim().replace(/^["']+|["']+$/g, '').trim();
+            return {
+                name: rawName || undefined,
+                address: inner,
+            };
+        }
     }
     return { address: trimmed };
 }
