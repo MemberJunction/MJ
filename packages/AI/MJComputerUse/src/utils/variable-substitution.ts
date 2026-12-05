@@ -454,7 +454,7 @@ export function ApplyBaseUrlOverride<
 
     let nextInput = input;
     if (typeof input.goal === 'string') {
-        const rewrittenGoal = input.goal.replace(DEFAULT_LOCAL_ORIGIN_LITERAL_RE, normalizedBase);
+        const rewrittenGoal = input.goal.replace(DEFAULT_LOCAL_ORIGIN_LITERAL_RE, () => normalizedBase);
         if (rewrittenGoal !== input.goal) {
             nextInput = { ...nextInput, goal: rewrittenGoal };
         }
