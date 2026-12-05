@@ -4,6 +4,7 @@ import {
     ResolveVisibility,
     RunView,
     type IMetadataProvider,
+    type IRunViewProvider,
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
@@ -49,7 +50,12 @@ const provider = {
         const entry = Object.entries(entityIdMap).find(([, v]) => v === id);
         return entry ? { ID: entry[1], Name: entry[0] } : undefined;
     },
-} as unknown as IMetadataProvider;
+    RunView: vi.fn(),
+    RunViews: vi.fn(),
+    FullTextSearch: vi.fn(),
+    SearchEntity: vi.fn(),
+    SearchEntities: vi.fn(),
+} as unknown as IMetadataProvider & IRunViewProvider;
 
 describe('LineageEdgeProviders & ComputeBoundedEMAEdgeWeight (Wave 6 / Slice 6.3)', () => {
     beforeEach(() => {
@@ -97,7 +103,7 @@ describe('LineageEdgeProviders & ComputeBoundedEMAEdgeWeight (Wave 6 / Slice 6.3
                     Key: key,
                     Ref: r,
                     Outcome: r.RecordID === RUN_ID ? 'Hidden' : 'Allowed',
-                    DecidingStep: r.RecordID === RUN_ID ? 'Provenance' : 'Allowed',
+                    DecidingStep: r.RecordID === RUN_ID ? 'DerivedContent' : 'Allowed',
                     Reason: r.RecordID === RUN_ID ? 'Hidden' : 'Allowed',
                 });
             }

@@ -542,7 +542,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT225 - Canon Wave 6: Concept Profiles, Learning and D46 Hooks, and Usage Measures Proposer (Slices 6.2-6.4)",
-            "Sequence": 50,
+            "Sequence": 48,
             "Status": "Active"
           },
           "primaryKey": {
