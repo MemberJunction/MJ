@@ -10,6 +10,7 @@ import {
     BuildExcludedChannelSet,
     ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
+    CompareTargetKeys,
     ConstantTimeEqual,
     FetchChatJson,
     FormatCompactDrainCursor,
@@ -205,7 +206,7 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             }
             channelTargets.push({ key: `c:${channelId}`, id: channelId, name: ch.name, isDirectMessage: false });
         }
-        channelTargets.sort((a, b) => a.key.localeCompare(b.key));
+        channelTargets.sort((a, b) => CompareTargetKeys(a.key, b.key));
 
         const processTarget = async (target: {
             key: string;
@@ -287,7 +288,7 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             const dmTargets = (await this.listDirectMessageChannels(oauth.AccessToken))
                 .filter((dm) => !excludedChannels.has(dm.id.toLowerCase()))
                 .map((dm) => ({ key: `d:${dm.id}`, id: dm.id, name: dm.name, isDirectMessage: true }))
-                .sort((a, b) => a.key.localeCompare(b.key));
+                .sort((a, b) => CompareTargetKeys(a.key, b.key));
             for (const dm of dmTargets) {
                 keepGoing = await processTarget(dm);
                 if (!keepGoing) {

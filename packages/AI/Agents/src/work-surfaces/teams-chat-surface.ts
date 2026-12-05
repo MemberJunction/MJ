@@ -9,6 +9,7 @@ import {
     BuildExcludedChannelSet,
     ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
+    CompareTargetKeys,
     ConstantTimeEqual,
     FetchChatJson,
     FormatCompactDrainCursor,
@@ -322,7 +323,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 isDirectMessage: false,
             });
         }
-        channelTargets.sort((a, b) => a.key.localeCompare(b.key));
+        channelTargets.sort((a, b) => CompareTargetKeys(a.key, b.key));
 
         const processTarget = async (target: {
             key: string;
@@ -412,7 +413,7 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     name: chat.topic ?? undefined,
                     isDirectMessage: true,
                 }))
-                .sort((a, b) => a.key.localeCompare(b.key));
+                .sort((a, b) => CompareTargetKeys(a.key, b.key));
             for (const chat of chatTargets) {
                 keepGoing = await processTarget(chat);
                 if (!keepGoing) {
@@ -588,13 +589,23 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         const sinceMs = Date.parse(sinceIso);
         const upperBoundMs = Date.parse(upperBoundIso);
         const top = Math.min(MAX_GRAPH_TEAMS_TOP, Math.max(1, remainingLimit));
-        // Push both lower and upper time bounds to Microsoft Graph via $filter so deep drains
-        // start strictly below upperBoundIso without burning page budget skipping newer messages.
-        const upperOp = upperExclusive ? 'lt' : 'le';
-        const filterExpr = `lastModifiedDateTime gt ${sinceIso} and lastModifiedDateTime ${upperOp} ${upperBoundIso}`;
-        const orderParam = isDirectMessage ? '&$orderby=lastModifiedDateTime%20desc' : '';
-        let nextUrl: string | undefined =
-            `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}${orderParam}`;
+        // Use strictly documented Microsoft Graph $filter operators:
+        // - Chats (`/me/chats/{id}/messages`): `gt` and `lt` with `$orderby=lastModifiedDateTime desc`
+        //   (never `le`; add +1ms when inclusive so passEnd messages are included).
+        // - Channels (`/teams/{t}/channels/{c}/messages/delta`): documented single lower bound
+        //   `lastModifiedDateTime gt <since>` with upperBound enforced in-memory.
+        let nextUrl: string | undefined;
+        if (isDirectMessage) {
+            const upperLtIso =
+                !upperExclusive && Number.isFinite(upperBoundMs)
+                    ? new Date(upperBoundMs + 1).toISOString()
+                    : upperBoundIso;
+            const filterExpr = `lastModifiedDateTime gt ${sinceIso} and lastModifiedDateTime lt ${upperLtIso}`;
+            nextUrl = `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}&$orderby=lastModifiedDateTime%20desc`;
+        } else {
+            const filterExpr = `lastModifiedDateTime gt ${sinceIso}`;
+            nextUrl = `${baseEndpoint}?$top=${top}&$filter=${encodeURIComponent(filterExpr)}`;
+        }
 
         const collected: ObservedWorkSurfaceItem[] = [];
         let oldestRawMs: number | null = null;
@@ -623,9 +634,6 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                         sawOlderThanSince = true;
                         continue;
                     }
-                    if (oldestRawMs === null || tsMs < oldestRawMs) {
-                        oldestRawMs = tsMs;
-                    }
                 }
                 const mapped = mapGraphTeamsMessage(
                     raw,
@@ -636,13 +644,21 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                     ownerExternalId
                 );
                 if (!mapped) {
+                    // Track oldest raw ts for skipped/unmappable messages so filtered pages advance
+                    if (Number.isFinite(tsMs) && (oldestRawMs === null || tsMs < oldestRawMs)) {
+                        oldestRawMs = tsMs;
+                    }
                     continue;
                 }
+                // Check budget BEFORE advancing oldestRawMs so the boundary message is never dropped (ADV-17)
                 if (collected.length >= remainingLimit) {
                     stoppedEarlyInPage = true;
                     break;
                 }
                 collected.push(mapped);
+                if (Number.isFinite(tsMs) && (oldestRawMs === null || tsMs < oldestRawMs)) {
+                    oldestRawMs = tsMs;
+                }
             }
 
             if (sawOlderThanSince) {

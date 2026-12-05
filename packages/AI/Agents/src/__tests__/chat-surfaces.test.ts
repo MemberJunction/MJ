@@ -586,24 +586,38 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         );
         expect(slackPref.SyncCursor).toMatch(/^slack-v3:\d+(\.\d+)?$/);
 
-        // ADV-5 (Teams 2-pass drain): server-side $filter pushes upper bound `< Before` so deep backlogs resume directly below Before
+        // ADV-5 / ADV-17 / ADV-18 (Teams 2-pass DM drain): boundary message `m-old` is NOT dropped
+        // (`OldestRawIso` stays at `m-new` = 11:50:00Z, NOT 11:10:00Z), and Pass 2 sends strict Graph `lt` filter
         const teamsDrainPref = makePreference(teamsSurface.ID, ACCT_MS_ID, {
-            SelectedChannelsJSON: JSON.stringify([{ id: 'team-1::chan-busy', name: 'Busy' }]),
+            SelectedChannelsJSON: null,
+            IncludeDirectMessages: true,
             SyncCursor: 'teams-v3:2026-12-05T10:00:00.000Z',
         });
         const teamsDrainStore = makeStore();
-        fetchMock.mockResolvedValueOnce(
-            new Response(
-                JSON.stringify({
-                    value: [
-                        { id: 'm-new', messageType: 'message', createdDateTime: '2026-12-05T11:50:00.000Z', body: { contentType: 'text', content: 'newer' } },
-                        { id: 'm-old', messageType: 'message', createdDateTime: '2026-12-05T11:10:00.000Z', body: { contentType: 'text', content: 'older' } },
-                    ],
-                    '@odata.nextLink': 'https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-busy/messages/delta?$skip=2',
-                }),
-                { status: 200 }
+        // Pass 1: chats list has mixed-case IDs (`19:Bbb` sorts BEFORE `19:aaa` in code-unit order!)
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [
+                            { id: '19:aaa@thread.v2', topic: 'Lowercase' },
+                            { id: '19:Bbb@thread.v2', topic: 'MixedCase' },
+                        ],
+                    }),
+                    { status: 200 }
+                )
             )
-        );
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [
+                            { id: 'm-new', messageType: 'message', createdDateTime: '2026-12-05T11:50:00.000Z', body: { contentType: 'text', content: 'newer' } },
+                            { id: 'm-old', messageType: 'message', createdDateTime: '2026-12-05T11:10:00.000Z', body: { contentType: 'text', content: 'older' } },
+                        ],
+                    }),
+                    { status: 200 }
+                )
+            );
         const tPass1 = await teams.SyncForUserPreference(teamsSurface, teamsDrainPref, user, {
             OAuthResolver: oauthResolver,
             ActivityStore: teamsDrainStore,
@@ -611,27 +625,64 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             Now: new Date('2026-12-05T12:00:00Z'),
         });
         expect(tPass1.ItemsRecorded).toBe(1);
-        expect(teamsDrainPref.SyncCursor).toContain(`|${encodeURIComponent('c:team-1::chan-busy')}|2026-12-05T11:10:00.000Z`);
-
-        fetchMock.mockResolvedValueOnce(
-            new Response(
-                JSON.stringify({
-                    value: [
-                        { id: 'm-older', messageType: 'message', createdDateTime: '2026-12-05T10:30:00.000Z', body: { contentType: 'text', content: 'even older' } },
-                    ],
-                }),
-                { status: 200 }
-            )
+        expect(teamsDrainStore.Rows[0].Key).toBe('chat:19:Bbb@thread.v2:m-new');
+        // ADV-17: Before is 11:50:00.000Z (the collected message), NOT 11:10:00.000Z (the uncollected boundary message!)
+        expect(teamsDrainPref.SyncCursor).toContain(
+            `|${encodeURIComponent('d:19:Bbb@thread.v2')}|2026-12-05T11:50:00.000Z`
         );
+        // ADV-18: Pass 1 chat query uses strict `lt` (never `le`)
+        const teamsPass1Url = decodeURIComponent(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]));
+        expect(teamsPass1Url).toContain('lastModifiedDateTime lt ');
+        expect(teamsPass1Url).not.toContain('lastModifiedDateTime le ');
+
+        // Pass 2: a NEW chat `19:000@thread.v2` appears in the list (list churn!), yet code-unit resume lands cleanly on `19:Bbb` then `19:aaa`
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [
+                            { id: '19:000@thread.v2', topic: 'NewChat' },
+                            { id: '19:aaa@thread.v2', topic: 'Lowercase' },
+                            { id: '19:Bbb@thread.v2', topic: 'MixedCase' },
+                        ],
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [
+                            { id: 'm-old', messageType: 'message', createdDateTime: '2026-12-05T11:10:00.000Z', body: { contentType: 'text', content: 'older' } },
+                        ],
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        value: [
+                            { id: 'm-aaa', messageType: 'message', createdDateTime: '2026-12-05T11:20:00.000Z', body: { contentType: 'text', content: 'from aaa' } },
+                        ],
+                    }),
+                    { status: 200 }
+                )
+            );
         const tPass2 = await teams.SyncForUserPreference(teamsSurface, teamsDrainPref, user, {
             OAuthResolver: oauthResolver,
             ActivityStore: teamsDrainStore,
-            MaxItems: 1,
+            MaxItems: 5,
             Now: new Date('2026-12-05T12:01:00Z'),
         });
-        expect(tPass2.ItemsRecorded).toBe(1);
-        const teamsPass2Url = decodeURIComponent(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]));
-        expect(teamsPass2Url).toContain('lastModifiedDateTime lt 2026-12-05T11:10:00.000Z');
+        expect(tPass2.ItemsRecorded).toBe(2);
+        expect(teamsDrainStore.Rows.map((r) => r.Key)).toEqual([
+            'chat:19:Bbb@thread.v2:m-new',
+            'chat:19:Bbb@thread.v2:m-old',
+            'chat:19:aaa@thread.v2:m-aaa',
+        ]);
+        const teamsPass2BbbUrl = decodeURIComponent(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 2][0]));
+        expect(teamsPass2BbbUrl).toContain('lastModifiedDateTime lt 2026-12-05T11:50:00.000Z');
         expect(teamsDrainPref.SyncCursor).toMatch(/^teams-v3:\d{4}-\d{2}-\d{2}T/);
 
         // ADV-15: Transient 429 on second Slack channel checkpoints AT that channel instead of advancing watermark past it

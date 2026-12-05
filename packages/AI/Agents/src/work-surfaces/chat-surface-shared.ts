@@ -82,14 +82,28 @@ const PERMANENT_SLACK_ERRORS = new Set([
 ]);
 
 /**
- * Distinguishes permanent per-target failures (e.g. 403/404, archived/removed channel) from
- * transient failures (429, 5xx, timeouts, network errors, Slack `ratelimited`).
- * Transient failures save a retry drain checkpoint so messages are never skipped; permanent
- * per-target failures log and skip only the broken channel so healthy channels keep advancing.
+ * Locale-independent UTF-16 code-unit comparator matching `<` / `>` / `===` operators used
+ * during `TargetKey` drain resumption (`ADV-16`), ensuring identical ordering across all hosts
+ * and mixed-case platform IDs (e.g. Teams `19:Bbb` vs `19:aaa`).
+ */
+export function CompareTargetKeys(a: string, b: string): number {
+    if (a < b) {
+        return -1;
+    }
+    if (a > b) {
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * Distinguishes permanent per-target failures (e.g. 403/404/410, archived/removed channel) from
+ * transient or request errors (400, 429, 5xx, timeouts, network errors, Slack `ratelimited`).
+ * HTTP 400 is deliberately NOT treated as a silent skip so malformed requests remain visible.
  */
 export function IsPermanentChatTargetError(err: unknown): boolean {
     if (err instanceof ChatSurfaceHttpError) {
-        return err.StatusCode === 400 || err.StatusCode === 403 || err.StatusCode === 404 || err.StatusCode === 410;
+        return err.StatusCode === 403 || err.StatusCode === 404 || err.StatusCode === 410;
     }
     if (err instanceof Error) {
         const lower = err.message.toLowerCase();
