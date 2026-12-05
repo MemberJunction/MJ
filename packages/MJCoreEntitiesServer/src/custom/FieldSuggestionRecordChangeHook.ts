@@ -129,7 +129,9 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
         }
 
         const entityInList = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const recordInList = recordIdCandidates.map((r) => `'${EscapeSQLString(r)}'`).join(',');
+        const recordInList = recordIdCandidates
+            .map((r) => `'${EscapeSQLString(r.toLowerCase())}'`)
+            .join(',');
         const fieldInList = Array.from(changedLower)
             .map((f) => `'${EscapeSQLString(f)}'`)
             .join(',');
@@ -140,9 +142,9 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
                 EntityName: 'MJ: Field Suggestions',
                 ExtraFilter:
                     `LinkedEntityID IN (${entityInList})` +
-                    ` AND LinkedRecordID IN (${recordInList})` +
+                    ` AND LOWER(LinkedRecordID) IN (${recordInList})` +
                     ` AND AnchorType='Field'` +
-                    ` AND AnchorKey IN (${fieldInList})` +
+                    ` AND LOWER(AnchorKey) IN (${fieldInList})` +
                     ` AND Outcome IS NULL`,
                 ResultType: 'entity_object',
             },

@@ -907,7 +907,9 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         const recordIdVariants = BuildLinkedRecordIdCandidates(targetEntityInfo, linkedRecordId);
 
         const entityInList = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const recordInList = recordIdVariants.map((rid) => `'${EscapeSQLString(rid)}'`).join(',');
+        const recordInList = recordIdVariants
+            .map((rid) => `'${EscapeSQLString(rid.toLowerCase())}'`)
+            .join(',');
 
         const rv = RunView.FromMetadataProvider(provider);
         const pendingRes = await rv.RunView<MJFieldSuggestionEntity>(
@@ -915,9 +917,9 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
                 EntityName: 'MJ: Field Suggestions',
                 ExtraFilter:
                     `LinkedEntityID IN (${entityInList})` +
-                    ` AND LinkedRecordID IN (${recordInList})` +
+                    ` AND LOWER(LinkedRecordID) IN (${recordInList})` +
                     ` AND AnchorType='Field'` +
-                    ` AND AnchorKey='${EscapeSQLString(anchorKey)}'` +
+                    ` AND LOWER(AnchorKey)='${EscapeSQLString(anchorKey.toLowerCase())}'` +
                     ` AND Outcome IS NULL` +
                     ` AND ID<>'${EscapeSQLString(newSuggestion.ID)}'`,
                 ResultType: 'entity_object',
