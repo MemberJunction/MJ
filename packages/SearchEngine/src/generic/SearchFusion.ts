@@ -336,6 +336,7 @@ export class SearchFusion {
                                   result.Score > existing.Score ? result : existing;
 
                 const mergedTags = Array.from(new Set([...(existing.Tags ?? []), ...(result.Tags ?? [])]));
+                const matchedFields = UnionMatchedFields(existing.MatchedFields, result.MatchedFields);
 
                 const other = preferred === existing ? result : existing;
                 let snippet = preferred.Snippet;
@@ -355,6 +356,7 @@ export class SearchFusion {
                     Score: maxScore,
                     ScoreBreakdown: mergedBreakdown,
                     Tags: mergedTags,
+                    MatchedFields: matchedFields,
                     ...MergeScopeAttributions(scopePrimary, scopeSecondary),
                 });
             }
@@ -425,6 +427,7 @@ export class SearchFusion {
                     resultMap.set(key, {
                         ...existing,
                         ScoreBreakdown: { ...existing.ScoreBreakdown, ...r.ScoreBreakdown },
+                        MatchedFields: UnionMatchedFields(existing.MatchedFields, r.MatchedFields),
                         ...MergeScopeAttributions(existing, r),
                     });
                 }
@@ -530,6 +533,15 @@ export class SearchFusion {
     }
 }
 
+/**
+ * The union of two results' matched field names, in first-seen order; undefined when neither has any,
+ * so a result no text lane matched keeps no `MatchedFields`.
+ */
+export function UnionMatchedFields(a: string[] | undefined, b: string[] | undefined): string[] | undefined {
+    if (!a?.length && !b?.length) return undefined;
+    return Array.from(new Set([...(a ?? []), ...(b ?? [])]));
+}
+
 function ensureScopeAttribution(item: SearchResultItem, scopeID: string): SearchResultItem {
     const existing = CollectScopeAttributions(item);
     if (existing.length > 0) {
@@ -544,6 +556,7 @@ function mergeCrossScopePair(winner: SearchResultItem, loser: SearchResultItem):
         ...winner,
         ScoreBreakdown: { ...loser.ScoreBreakdown, ...winner.ScoreBreakdown },
         Tags: mergedTags,
+        MatchedFields: UnionMatchedFields(winner.MatchedFields, loser.MatchedFields),
         ...MergeScopeAttributions(winner, loser),
     };
 }
