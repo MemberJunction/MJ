@@ -192,5 +192,9 @@ export * from './custom/search/search-query.util';
 // Governed Artifact Actions
 export * from './custom/artifacts';
 
+// Meeting Transcript Sources & Actions
+export * from './custom/meetings';
+
+
 
 
