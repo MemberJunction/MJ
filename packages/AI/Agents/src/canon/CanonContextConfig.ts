@@ -75,6 +75,10 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     MaxDreamCycleCostUSD: 'canon.learning.maxDreamCycleCostUSD',
     /** Wave 6 / Slice 6.3: harness refinement Propose->Probe->Compose->Reflect loop (ships false). */
     HarnessRefinerEnabled: 'canon.learning.harnessRefinerEnabled',
+    /** Wave 7 / D47: include concept synonyms in rendered prompt text (default true until sponsor rules from scorecard). */
+    IncludeSynonymsInPrompt: 'canon.contextResolver.includeSynonymsInPrompt',
+    /** Wave 7 / D36: retrospective usage-driven Canon proposals (ships false). */
+    RetrospectiveProposalsEnabled: 'canon.retrospective.enabled',
 } as const;
 
 /** Resolved host configuration for {@link CanonContextResolver} and its callers. */
@@ -102,6 +106,10 @@ export interface CanonContextConfig {
     readonly MaxDreamCycleCostUSD: number;
     /** Wave 6 / Slice 6.3: harness refiner loop (ships `false`). */
     readonly HarnessRefinerEnabled: boolean;
+    /** Wave 7 / D47: write concept synonyms into rendered prompt text (default `true`; retrieval always uses synonyms). */
+    readonly IncludeSynonymsInPrompt: boolean;
+    /** Wave 7 / D36: retrospective usage-driven proposal generator (ships `false`). */
+    readonly RetrospectiveProposalsEnabled: boolean;
 }
 
 /** Safe defaults when no Knowledge Hub application setting or env override is configured. */
@@ -123,6 +131,8 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     DreamingEnabled: false, // Wave 6 / MJ 6213 dreaming cycles ship OFF by default
     MaxDreamCycleCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when dreaming is enabled
     HarnessRefinerEnabled: false, // Wave 6 / MJ 6213 harness refiner ships OFF by default
+    IncludeSynonymsInPrompt: true, // D47 default retains existing behavior until scorecard informs sponsor ruling
+    RetrospectiveProposalsEnabled: false, // D36 retrospective proposals ship OFF by default
 };
 
 function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
@@ -307,6 +317,17 @@ export async function ResolveCanonContextConfig(
         ),
         HarnessRefinerEnabled:
             ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
+                ?.trim()
+                .toLowerCase() === 'true',
+        IncludeSynonymsInPrompt:
+            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.IncludeSynonymsInPrompt, khAppId)
+                ?.trim()
+                .toLowerCase() !== 'false',
+        RetrospectiveProposalsEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(
+                CANON_CONTEXT_SETTING_KEYS.RetrospectiveProposalsEnabled,
+                khAppId,
+            )
                 ?.trim()
                 .toLowerCase() === 'true',
     };
