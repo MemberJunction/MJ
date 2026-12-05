@@ -206,6 +206,9 @@ export class AgentTurnToolsAndFinishIfHelper {
                 },
             });
 
+            if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+                await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+            }
             const result = await ctx.MemoryWriteManager.ExecuteWrite(write, this.MemoryWriteOptions(ctx, params));
 
             const failed = result.disposition === 'error' || result.disposition === 'rejected-type';

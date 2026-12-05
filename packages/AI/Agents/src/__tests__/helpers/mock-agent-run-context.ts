@@ -605,6 +605,10 @@ export function CreateMockAgentRunContext(
         AgentInactivityAbortReason: 'Agent execution stalled with no progress signal',
         LivenessWatchdog: null,
         StuckDetector: new AgentStuckDetector(),
+        TreePersistence: null,
+        OwnsTreePersistence: false,
+        RunInsertQueued: false,
+        RunFinalized: false,
         ...restOverrides,
         Hooks: {
             ...defaultHooks,

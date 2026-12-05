@@ -89,6 +89,7 @@ export * from './learning/CanonDreamingCycleService';
 export * from './learning/CanonHarnessRefinerService';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';
+export * from './AgentRunPersistenceCoordinator';
 export * from './ActiveRunGovernanceRegistry';
 export * from './DefaultResumeContinuationDispatcher';
 export * from './BudgetEnforcementGuard';

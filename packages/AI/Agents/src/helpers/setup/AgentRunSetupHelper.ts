@@ -61,6 +61,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
      */
     private resetPerRunState(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         ctx.TreeBudget = undefined;
+        ctx.TreePersistence = null;
+        ctx.OwnsTreePersistence = false;
+        ctx.RunInsertQueued = false;
+        ctx.RunFinalized = false;
         ctx.AgentRun = null;
         ctx.PausedRunOutcome = null;
         if (!params.resumeCheckpointRunId) {
@@ -406,6 +410,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             if (bindingError) {
                 ctx.Hooks.LogStatus(`🚫 ${bindingError}`, false, params);
                 if (ctx.AgentRun) {
+                    ctx.RunFinalized = true;
+                    if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun.ID) {
+                        await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+                    }
                     ctx.AgentRun.Status = 'Failed';
                     ctx.AgentRun.ErrorMessage = bindingError;
                     this.ReleaseFinishedRun(ctx, await ctx.AgentRun.Save());
@@ -744,6 +752,27 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             });
         }
         await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        // Release active-tree persistence registration: root flushes any straggling queued writes
+        // (e.g. an unexpected early throw before FinalizeAgentRun) and disposes the tree; children
+        // only unregister their own ID so the root's final flush still drains their queued writes.
+        if (ctx.TreePersistence) {
+            if (ctx.OwnsTreePersistence) {
+                try {
+                    await ctx.TreePersistence.FlushAll();
+                } catch (flushErr) {
+                    ctx.Hooks.LogError(flushErr instanceof Error ? flushErr : String(flushErr), {
+                        category: 'AgentPersistenceFlush',
+                    });
+                } finally {
+                    ctx.TreePersistence.Dispose();
+                }
+            } else {
+                ctx.TreePersistence.UnregisterRun(ctx.AgentRun?.ID);
+            }
+            ctx.TreePersistence = null;
+            ctx.OwnsTreePersistence = false;
+            ctx.RunInsertQueued = false;
+        }
         this.ClearRunBoundState(ctx);
     }
 
@@ -754,6 +783,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
     ): Promise<never> {
         ctx.Hooks.LogStatus(`🚫 ${errorMessage}`, false, params);
         if (ctx.AgentRun) {
+            ctx.RunFinalized = true;
+            if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun.ID) {
+                await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+            }
             ctx.AgentRun.Status = 'Failed';
             ctx.AgentRun.ErrorMessage = errorMessage;
             await ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' });

@@ -767,6 +767,7 @@ export class AgentRunner {
                 // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.
                 // (BaseAgent tests `inputArtifacts?.length`, so [] and undefined behave identically there.)
                 inputArtifacts,
+                ...(isNewConversation ? { isNewConversation: true } : {}),
                 conversationDetailId: agentResponseDetailId,
                 ...(runBranchId !== undefined ? { ConversationBranchID: runBranchId } : {}),
                 onProgress: wrappedOnProgress

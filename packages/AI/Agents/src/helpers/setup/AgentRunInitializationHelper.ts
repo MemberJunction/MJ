@@ -31,6 +31,7 @@ import {
 import type { MJConversationDetailEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
+import { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordinator';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
@@ -377,6 +378,9 @@ export class AgentRunInitializationHelper {
             'MJ: AI Agent Runs',
             params.contextUser
         );
+        if (typeof agentRun.NewRecord === 'function') {
+            agentRun.NewRecord();
+        }
         ctx.AgentRun = agentRun;
         agentRun.AgentID = params.agent.ID;
         if (params.scheduledJobRunId) {
@@ -481,44 +485,85 @@ export class AgentRunInitializationHelper {
 
         const planModeGatePromise = ctx.Hooks.ResolvePlanModeGate(params);
 
-        if (!(await agentRun.Save({ SaveReturnMode: 'datestamps_only' }))) {
-            await planModeGatePromise.catch(() => undefined);
-            const errorMessage = JSON.stringify(CopyScalarsAndArrays(agentRun.LatestResult));
-            throw new Error(`Failed to create agent run record: Details: ${errorMessage}`);
+        // Acquire (or join, for child/action-started runs) the tree-wide persistence coordinator.
+        const { Coordinator: treePersistence, IsOwner: ownsTreePersistence } =
+            AgentRunPersistenceCoordinator.AcquireForRun(params.parentRun?.ID);
+        ctx.TreePersistence = treePersistence;
+        ctx.OwnsTreePersistence = ownsTreePersistence;
+        ctx.RunFinalized = false;
+
+        // Root runs (`ownsTreePersistence === true`) await their initial INSERT synchronously so
+        // the root row is always durable immediately and fails fast on DB errors. Child/sub-agent
+        // runs (`!ownsTreePersistence`) with a client-assigned UUID PK queue their initial
+        // 'Running' INSERT fire-and-forget on the shared save queue instead of blocking the parent
+        // on a SQL round-trip: step INSERTs chain behind `runInsertReady`
+        // (`FK_AIAgentRunStep_AgentRunID`) and nested child runs chain behind their parent's INSERT
+        // (`FK_AIAgentRun_ParentRunID`). Bare test stubs without client-assigned PKs also take the
+        // synchronous Save() path.
+        const hasClientAssignedId = typeof agentRun.ID === 'string' && agentRun.ID.length > 0;
+        if (!ownsTreePersistence && hasClientAssignedId) {
+            ctx.RunInsertQueued = true;
+            const runInsertReady = treePersistence.QueueRunInsert(agentRun, {
+                parentRunId: params.parentRun?.ID,
+                onInserted: (saved) => {
+                    if (saved && !ctx.RunFinalized && runProvider instanceof DatabaseProviderBase && params.contextUser) {
+                        AgentRunWatchdog.Instance.Track(
+                            agentRun.ID,
+                            runProvider,
+                            params.contextUser,
+                            ctx.RunAbortController ?? undefined
+                        );
+                    }
+                },
+            });
+            ctx.StepSaveQueue.SetRunReady(runInsertReady);
+        } else {
+            ctx.RunInsertQueued = false;
+            ctx.StepSaveQueue.SetRunReady(undefined);
+            if (!(await agentRun.Save({ SaveReturnMode: 'datestamps_only' }))) {
+                await planModeGatePromise.catch(() => undefined);
+                const errorMessage = JSON.stringify(CopyScalarsAndArrays(agentRun.LatestResult));
+                throw new Error(`Failed to create agent run record: Details: ${errorMessage}`);
+            }
+            treePersistence.RegisterActiveRun(agentRun);
+            if (runProvider instanceof DatabaseProviderBase && params.contextUser) {
+                AgentRunWatchdog.Instance.Track(
+                    agentRun.ID,
+                    runProvider,
+                    params.contextUser,
+                    ctx.RunAbortController ?? undefined
+                );
+            }
         }
         if (ctx.CurrentLateJudgeScope) {
             ctx.CurrentLateJudgeScope.AgentRun = agentRun;
             ctx.CurrentLateJudgeScope.TreeBudget = ctx.TreeBudget;
         }
-
-        if (runProvider instanceof DatabaseProviderBase && params.contextUser) {
-            AgentRunWatchdog.Instance.Track(
-                agentRun.ID,
-                runProvider,
-                params.contextUser,
-                ctx.RunAbortController ?? undefined
-            );
-        }
         ctx.Hooks.RegisterActiveRunForCooperativePause();
 
-        if (modifiedParams.onAgentRunCreated) {
-            try {
-                await modifiedParams.onAgentRunCreated(agentRun.ID);
-            } catch (callbackError) {
-                const msg = callbackError instanceof Error ? callbackError.message : String(callbackError);
-                LogStatus(`Error in onAgentRunCreated callback: ${msg}`);
-            }
-        }
+        // Run callback, Plan Mode gate resolution, and skill pre-activation concurrently now that
+        // `agentRun.ID` and `ctx.Depth` are set (any Skill step created by `PreActivateRequestedSkills`
+        // queues on `ctx.StepSaveQueue`, which already waits on `runInsertReady`).
+        const onCreatedPromise = modifiedParams.onAgentRunCreated
+            ? Promise.resolve()
+                  .then(() => modifiedParams.onAgentRunCreated!(agentRun.ID))
+                  .catch((callbackError: unknown) => {
+                      const msg = callbackError instanceof Error ? callbackError.message : String(callbackError);
+                      LogStatus(`Error in onAgentRunCreated callback: ${msg}`);
+                  })
+            : Promise.resolve();
 
-        const planModeGate = await planModeGatePromise;
+        const [planModeGate] = await Promise.all([
+            planModeGatePromise,
+            onCreatedPromise,
+            ctx.Hooks.PreActivateRequestedSkills(params),
+        ]);
         ctx.PlanModeActive = planModeGate.active;
         ctx.PlanApproved = planModeGate.approved;
 
         if (ctx.AgentRun && planModeGate.active) {
             ctx.AgentRun.PlanMode = true;
         }
-
-        await ctx.Hooks.PreActivateRequestedSkills(params);
 
         ctx.AllProgressSteps = [];
 
@@ -661,6 +706,14 @@ export class AgentRunInitializationHelper {
             );
         }
         ctx.Hooks.RegisterActiveRunForCooperativePause();
+        const { Coordinator: treePersistence, IsOwner: ownsTreePersistence } =
+            AgentRunPersistenceCoordinator.AcquireForRun(params.parentRun?.ID);
+        ctx.TreePersistence = treePersistence;
+        ctx.OwnsTreePersistence = ownsTreePersistence;
+        ctx.RunInsertQueued = false;
+        ctx.RunFinalized = false;
+        ctx.StepSaveQueue.SetRunReady(undefined);
+        treePersistence.RegisterActiveRun(ctx.AgentRun);
     }
 
     public async ResolvePlanModeGate(
