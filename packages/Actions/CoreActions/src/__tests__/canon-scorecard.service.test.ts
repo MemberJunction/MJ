@@ -1,0 +1,179 @@
+/**
+ * @fileoverview Unit tests for Canon Wave 7 Slice 7.1 U6 Scorecard, Fleet Summary, and Workflow Health.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
+import { RunCanonScorecardForGraph } from '../custom/data/canon-scorecard.service';
+import {
+    ComputeCanonFleetScorecardSummary,
+    RunCanonWorkflowHealthCheck,
+} from '../custom/data/canon-workflow-health.service';
+
+const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
+
+describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
+    it('computes all D50 measures, near-duplicate candidates (0 merged), extraction comparison, and D69 unverified precision guard', async () => {
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const graphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
+            ID: GRAPH_ID,
+            Name: 'MJ Canon',
+            Status: 'Active',
+        } as unknown as MJGraphEntity);
+        const filterSpy = vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
+            new Map() as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.FilterNodesForUser>>,
+        );
+
+        const provider = {
+            Applications: [],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'c1', Name: 'Annual Recurring Revenue', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', Synonyms: '["ARR"]', Description: null },
+                            { ID: 'c2', Name: 'Annual Recurring Revenues', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', Synonyms: '["ARR"]', Description: null },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Context Items') {
+                    return {
+                        Success: true,
+                        Results: [{ GraphConceptID: 'c1', EventType: 'Cited' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Extraction Evaluation Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'eval-2',
+                                GraphID: GRAPH_ID,
+                                Tier: 'Strong',
+                                PromptHash: 'hash-v2',
+                                ConceptRecall: 0.72,
+                                EdgeRecall: 0.55,
+                                JudgedPrecision: 0.85,
+                                JudgedHumanVerified: false, // D69: unverified MUST NOT report TargetMet=true!
+                                TotalCostUSD: 3.25,
+                                CostUnknown: false,
+                                CompletedAt: new Date().toISOString(),
+                            },
+                            {
+                                ID: 'eval-1',
+                                GraphID: GRAPH_ID,
+                                Tier: 'Strong',
+                                PromptHash: 'hash-v1',
+                                ConceptRecall: 0.54,
+                                EdgeRecall: 0.46,
+                                JudgedPrecision: 0.81,
+                                JudgedHumanVerified: false,
+                                TotalCostUSD: 4.1,
+                                CostUnknown: false,
+                                CompletedAt: new Date(Date.now() - 86400_000).toISOString(),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            },
+        } as unknown as IMetadataProvider;
+
+        try {
+            const result = await RunCanonScorecardForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    PersistRun: false,
+                    ExternalMeasurements: {
+                        AnswerEval: {
+                            QuestionCount: 30,
+                            CanonOnAccuracy: 0.9,
+                            CanonOffAccuracy: 0.35,
+                            CanonOnWinRate: 0.83,
+                            CanonOnLossRate: 0.03,
+                        },
+                        VisibilityLeakCount: 0,
+                        LoadTest: {
+                            ConceptCount: 250_000,
+                            EdgeCount: 2_000_000,
+                            FirstLoadMs: 4200,
+                            ContextP95Ms: 45,
+                            PathSearchP95Ms: 60,
+                        },
+                    },
+                },
+                { ID: 'u-1' } as unknown as UserInfo,
+                provider,
+            );
+
+            expect(result.GraphID).toBe(GRAPH_ID);
+            expect(result.UnusedMemberCount).toBe(1); // c2 unused, c1 cited
+            expect(result.NearDuplicateReport.MergedCount).toBe(0);
+            expect(result.NearDuplicateGroupCount).toBe(1);
+            expect(result.ExtractionComparison.LatestRunID).toBe('eval-2');
+            expect(result.ExtractionComparison.PriorRunID).toBe('eval-1');
+            expect(result.ExtractionComparison.ConceptRecallDelta).toBe(0.18);
+            expect(result.ExtractionComparison.PromptHashChanged).toBe(true);
+
+            const byName = new Map(result.Measures.map((m) => [m.MeasureName, m]));
+            expect(byName.get('Answer Accuracy (Canon On)')?.TargetMet).toBe(true);
+            expect(byName.get('Extraction Concept Recall')?.TargetMet).toBe(true);
+            expect(byName.get('Extraction Edge Recall')?.TargetMet).toBe(true);
+            // D69 guard: unverified judged precision must NEVER be marked TargetMet=true
+            expect(byName.get('Extraction Judged Precision')?.TargetMet).toBeNull();
+            expect(byName.get('Policy Approval Reversals')?.TargetMet).toBe(true);
+            expect(byName.get('Visibility Leaks')?.TargetMet).toBe(true);
+            expect(byName.get('D38 Graph First Load Time')?.TargetMet).toBe(true);
+            expect(byName.get('D38 Context Request P95 Latency')?.TargetMet).toBe(true);
+            expect(result.OverallHealth).toBe('Yellow'); // 1 near-duplicate group triggers Yellow
+        } finally {
+            cfgSpy.mockRestore();
+            graphSpy.mockRestore();
+            filterSpy.mockRestore();
+        }
+    });
+
+    it('computes read-time fleet summary and workflow health cleanly', async () => {
+        const provider = {
+            Applications: [],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graph Scorecard Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'sc-1',
+                                GraphID: GRAPH_ID,
+                                CompletedAt: new Date().toISOString(),
+                                OverallHealth: 'Green',
+                                StaleApprovalCount: 0,
+                                UnusedMemberCount: 2,
+                                RejectedProposalCount: 1,
+                                OpenContradictionCount: 0,
+                                GapAlertCount: 3,
+                                NearDuplicateGroupCount: 0,
+                                PolicyReversalCount: 0,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Scheduled Jobs') {
+                    return { Success: true, Results: [{ ID: 'sj-1', Name: 'Canon Scorecard', Status: 'Disabled' }] };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            },
+        } as unknown as IMetadataProvider;
+
+        const fleet = await ComputeCanonFleetScorecardSummary({ ID: 'u-1' } as unknown as UserInfo, provider);
+        expect(fleet.GraphCount).toBe(1);
+        expect(fleet.HealthCounts.Green).toBe(1);
+        expect(fleet.Totals.GapAlertCount).toBe(3);
+
+        const health = await RunCanonWorkflowHealthCheck({}, { ID: 'u-1' } as unknown as UserInfo, provider);
+        expect(health.OverallHealth).toBe('Green');
+        expect(health.Checks.length).toBeGreaterThanOrEqual(4);
+    });
+});

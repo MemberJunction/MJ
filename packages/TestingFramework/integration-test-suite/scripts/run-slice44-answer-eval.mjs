@@ -27,7 +27,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '../../../..');
 const FIXTURE_DIR = join(REPO_ROOT, 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval');
-const DRAFTED_QUESTIONS_PATH = join(FIXTURE_DIR, 'drafted-questions-v1.json');
+const DEMO_DOCS_DIR = join(REPO_ROOT, 'metadata-optional/canon-eval-demo/documents');
+const DRAFTED_QUESTIONS_PATH = join(DEMO_DOCS_DIR, 'drafted-questions-v1.json');
 const EVAL_REPORT_V2_PATH = join(FIXTURE_DIR, 'eval-report-v2.json');
 const EVAL_REPORT_V3_PATH = join(FIXTURE_DIR, 'eval-report-v3.json');
 

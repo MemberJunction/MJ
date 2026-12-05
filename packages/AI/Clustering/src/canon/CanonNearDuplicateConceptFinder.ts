@@ -1,0 +1,377 @@
+/**
+ * @fileoverview Canon Near-Duplicate Concept Finder backed by {@link ClusteringEngine}
+ * (Wave 7 Slice 7.1 / Decisions D67 & A53).
+ *
+ * Groups caller-visible concepts in a graph into candidate near-duplicate clusters for human review
+ * on the Canon scorecard. Strictly READ-ONLY: NEVER merges, deletes, deprecates, or mutates any
+ * `MJ: Graph Concepts` row (`MergedCount` is always `0`).
+ *
+ * Supports both pre-computed semantic embedding vectors (when supplied by the caller or loaded from
+ * Canon's embedding index) and deterministic lexical hashed-token + character-trigram TF vectors
+ * (transparently surfaced via `VectorSourceMode` & `Parameters` just like A53).
+ *
+ * @module @memberjunction/clustering-engine
+ */
+
+import { type IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
+import { type MJGraphConceptEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
+import { ClusteringEngine } from '../ClusteringEngine';
+import { InMemoryVectorSource } from '../adapters/InMemoryVectorSource';
+import { type ClusterConfig, type ClusterInputVector, DefaultClusterConfig } from '../types';
+
+const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const LEXICAL_VECTOR_DIMENSIONS = 512; // Non-negative hashed-feature dimension preventing unrelated bucket collisions
+const DEFAULT_EPSILON = 0.35; // Cosine distance threshold (~0.65 cosine similarity) for DBSCAN near-duplicate groups
+const DEFAULT_MIN_POINTS = 2; // Minimum group size: at least 2 concepts form a near-duplicate candidate group
+
+/** Input concept record evaluated by {@link FindNearDuplicateConcepts}. */
+export interface NearDuplicateConceptInput {
+    readonly ConceptID: string;
+    readonly Name: string;
+    readonly ConceptType?: string | null;
+    readonly Status: MJGraphConceptEntity['Status'];
+    readonly Synonyms?: readonly string[];
+    readonly Description?: string | null;
+    /** Optional pre-computed embedding vector (preferred when available). */
+    readonly Vector?: readonly number[] | null;
+}
+
+/** Options controlling D67 near-duplicate concept clustering. */
+export interface FindNearDuplicateConceptsOptions {
+    /** Cosine distance threshold for DBSCAN (`0..2`, default `0.35` => cosine similarity >= `0.65`). */
+    readonly Epsilon?: number;
+    /** Minimum concepts required to form a candidate group (default `2`, minimum `2`). */
+    readonly MinPoints?: number;
+    /** Include `Proposed` concepts alongside `Approved`/`Provisional` (default `true`; excludes `Deprecated`/`Rejected`). */
+    readonly IncludeProposed?: boolean;
+}
+
+/** One candidate group of near-duplicate concepts flagged for human review (never auto-merged). */
+export interface NearDuplicateConceptGroup {
+    readonly GroupIndex: number;
+    readonly ConceptIDs: readonly string[];
+    readonly Concepts: ReadonlyArray<{
+        readonly ConceptID: string;
+        readonly Name: string;
+        readonly ConceptType: string | null;
+        readonly Status: MJGraphConceptEntity['Status'];
+        readonly Synonyms: readonly string[];
+    }>;
+    readonly MeanPairwiseSimilarity: number;
+    readonly SuggestedReviewNote: string;
+}
+
+/** Complete read-only report of near-duplicate concept candidates for a graph (Slice 7.1 / D67). */
+export interface NearDuplicateConceptReport {
+    readonly GraphID: string;
+    readonly VectorSourceMode: 'embedding' | 'lexical-hashed-ngrams';
+    readonly Parameters: {
+        readonly Algorithm: 'dbscan';
+        readonly DistanceMetric: 'cosine';
+        readonly Epsilon: number;
+        readonly MinPoints: number;
+        readonly LexicalFeatureDimensions: number | null;
+    };
+    readonly EvaluatedConceptCount: number;
+    readonly Groups: readonly NearDuplicateConceptGroup[];
+    /** Always `0`: near-duplicate detection is strictly advisory and never merges concepts automatically (D67). */
+    readonly MergedCount: 0;
+}
+
+function fnv1aHash(token: string): number {
+    let hash = 2166136261;
+    for (let i = 0; i < token.length; i++) {
+        hash ^= token.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+}
+
+function normalizeTextTokens(text: string): string[] {
+    return text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+}
+
+/**
+ * Builds a normalized 128-dimensional lexical hashed feature vector combining word tokens (weight 2.0),
+ * synonym tokens (weight 1.5), and character trigrams (weight 1.0) so spelling variants, pluralizations,
+ * and shared terminology cluster cleanly under cosine distance.
+ */
+export function BuildConceptLexicalVector(concept: NearDuplicateConceptInput): number[] {
+    const vec = new Array<number>(LEXICAL_VECTOR_DIMENSIONS).fill(0);
+    const addFeature = (feature: string, weight: number): void => {
+        const h = fnv1aHash(feature);
+        const bucket = h % LEXICAL_VECTOR_DIMENSIONS;
+        vec[bucket] += weight;
+    };
+
+    const nameTokens = normalizeTextTokens(concept.Name);
+    for (const token of nameTokens) {
+        addFeature(`w:${token}`, 2.5);
+        // Simple singularization stem so singular/plural variants align strongly
+        if (token.length > 3 && token.endsWith('s')) {
+            addFeature(`w:${token.slice(0, -1)}`, 1.5);
+        }
+        const padded = `^${token}$`;
+        for (let i = 0; i <= padded.length - 3; i++) {
+            addFeature(`g:${padded.slice(i, i + 3)}`, 1.0);
+        }
+    }
+
+    for (const syn of concept.Synonyms ?? []) {
+        for (const token of normalizeTextTokens(syn)) {
+            addFeature(`w:${token}`, 1.5);
+        }
+    }
+
+    if (concept.ConceptType) {
+        addFeature(`t:${concept.ConceptType.trim().toLowerCase()}`, 0.75);
+    }
+
+    let normSq = 0;
+    for (const v of vec) {
+        normSq += v * v;
+    }
+    const norm = Math.sqrt(normSq);
+    if (norm > 0) {
+        for (let i = 0; i < vec.length; i++) {
+            vec[i] = vec[i] / norm;
+        }
+    }
+    return vec;
+}
+
+function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+    const len = Math.min(a.length, b.length);
+    if (len === 0) return 0;
+    let dot = 0;
+    let magA = 0;
+    let magB = 0;
+    for (let i = 0; i < len; i++) {
+        dot += a[i] * b[i];
+        magA += a[i] * a[i];
+        magB += b[i] * b[i];
+    }
+    const denom = Math.sqrt(magA) * Math.sqrt(magB);
+    return denom > 0 ? Math.max(-1, Math.min(1, dot / denom)) : 0;
+}
+
+function computeMeanPairwiseSimilarity(vectors: readonly (readonly number[])[]): number {
+    if (vectors.length < 2) return 1;
+    let sum = 0;
+    let pairs = 0;
+    for (let i = 0; i < vectors.length; i++) {
+        for (let j = i + 1; j < vectors.length; j++) {
+            sum += cosineSimilarity(vectors[i], vectors[j]);
+            pairs += 1;
+        }
+    }
+    return pairs > 0 ? Math.round((sum / pairs) * 10_000) / 10_000 : 0;
+}
+
+/**
+ * Groups near-duplicate concepts using {@link ClusteringEngine} (DBSCAN + cosine distance).
+ * Strictly read-only: merges ZERO concepts and returns candidate groups for human review (D67).
+ */
+export async function FindNearDuplicateConcepts(
+    graphId: string,
+    concepts: readonly NearDuplicateConceptInput[],
+    options: FindNearDuplicateConceptsOptions = {},
+): Promise<NearDuplicateConceptReport> {
+    const includeProposed = options.IncludeProposed !== false;
+    const epsilon =
+        typeof options.Epsilon === 'number' && Number.isFinite(options.Epsilon) && options.Epsilon > 0
+            ? Math.min(2, options.Epsilon)
+            : DEFAULT_EPSILON;
+    const minPoints =
+        typeof options.MinPoints === 'number' && Number.isFinite(options.MinPoints) && options.MinPoints >= 2
+            ? Math.floor(options.MinPoints)
+            : DEFAULT_MIN_POINTS;
+
+    const eligible = concepts.filter((c) => {
+        if (c.Status === 'Deprecated' || c.Status === 'Rejected') {
+            return false;
+        }
+        if (!includeProposed && c.Status === 'Proposed') {
+            return false;
+        }
+        return c.Name.trim().length > 0;
+    });
+
+    const allHaveConsistentEmbeddings =
+        eligible.length >= 2 &&
+        eligible.every((c) => Array.isArray(c.Vector) && c.Vector.length > 0) &&
+        eligible.every((c) => c.Vector!.length === eligible[0].Vector!.length);
+
+    const vectorSourceMode: 'embedding' | 'lexical-hashed-ngrams' = allHaveConsistentEmbeddings
+        ? 'embedding'
+        : 'lexical-hashed-ngrams';
+
+    const baseParameters = {
+        Algorithm: 'dbscan' as const,
+        DistanceMetric: 'cosine' as const,
+        Epsilon: epsilon,
+        MinPoints: minPoints,
+        LexicalFeatureDimensions: vectorSourceMode === 'lexical-hashed-ngrams' ? LEXICAL_VECTOR_DIMENSIONS : null,
+    };
+
+    if (eligible.length < minPoints) {
+        return {
+            GraphID: graphId,
+            VectorSourceMode: vectorSourceMode,
+            Parameters: baseParameters,
+            EvaluatedConceptCount: eligible.length,
+            Groups: [],
+            MergedCount: 0,
+        };
+    }
+
+    const conceptById = new Map(eligible.map((c) => [c.ConceptID, c]));
+    const vectorById = new Map<string, number[]>();
+    const inputVectors: ClusterInputVector[] = eligible.map((c) => {
+        const vector = allHaveConsistentEmbeddings
+            ? Array.from(c.Vector!)
+            : BuildConceptLexicalVector(c);
+        vectorById.set(c.ConceptID, vector);
+        return {
+            Key: c.ConceptID,
+            Vector: vector,
+            Label: c.Name,
+            Metadata: {
+                ConceptType: c.ConceptType ?? '',
+                Status: c.Status,
+            },
+        };
+    });
+
+    const config: ClusterConfig = {
+        ...DefaultClusterConfig(),
+        Algorithm: 'dbscan',
+        DistanceMetric: 'cosine',
+        Epsilon: epsilon,
+        MinPoints: minPoints,
+        SkipProjection: true,
+        NameClusters: false,
+    };
+
+    const engine = new ClusteringEngine();
+    const result = await engine.RunPipeline(config, new InMemoryVectorSource(inputVectors));
+
+    const groups: NearDuplicateConceptGroup[] = [];
+    for (const cluster of result.Clusters) {
+        // Ignore DBSCAN noise cluster (Index < 0) and singleton clusters
+        if (cluster.Index < 0 || cluster.MemberCount < minPoints) {
+            continue;
+        }
+        const memberPoints = result.Points.filter((p) => p.ClusterIndex === cluster.Index);
+        const members = memberPoints
+            .map((p) => conceptById.get(p.Key))
+            .filter((c): c is NearDuplicateConceptInput => Boolean(c))
+            .sort((a, b) => a.Name.localeCompare(b.Name));
+
+        if (members.length < minPoints) {
+            continue;
+        }
+
+        const memberVectors = members
+            .map((m) => vectorById.get(m.ConceptID))
+            .filter((v): v is number[] => Boolean(v));
+        const meanSim = computeMeanPairwiseSimilarity(memberVectors);
+        const namesList = members.map((m) => `"${m.Name}"`).join(', ');
+
+        groups.push({
+            GroupIndex: groups.length,
+            ConceptIDs: members.map((m) => m.ConceptID),
+            Concepts: members.map((m) => ({
+                ConceptID: m.ConceptID,
+                Name: m.Name,
+                ConceptType: m.ConceptType ?? null,
+                Status: m.Status,
+                Synonyms: m.Synonyms ?? [],
+            })),
+            MeanPairwiseSimilarity: meanSim,
+            SuggestedReviewNote: `Near-duplicate candidates (${members.length} concepts, mean cosine similarity ${meanSim.toFixed(2)}): ${namesList}. Review manually to confirm whether to merge or add synonyms; no automatic merge was performed.`,
+        });
+    }
+
+    groups.sort((a, b) => b.MeanPairwiseSimilarity - a.MeanPairwiseSimilarity);
+
+    return {
+        GraphID: graphId,
+        VectorSourceMode: vectorSourceMode,
+        Parameters: baseParameters,
+        EvaluatedConceptCount: eligible.length,
+        Groups: groups.map((g, idx) => ({ ...g, GroupIndex: idx })),
+        MergedCount: 0,
+    };
+}
+
+/**
+ * Loads caller-visible concepts for `graphId` via `RunView` (honoring per-graph permissions and
+ * `GraphConceptReadSecurityHook`) and runs {@link FindNearDuplicateConcepts}.
+ */
+export async function FindNearDuplicateConceptsForGraph(
+    graphId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    options: FindNearDuplicateConceptsOptions = {},
+): Promise<NearDuplicateConceptReport> {
+    const res = await RunView.FromMetadataProvider(provider).RunView<{
+        ID: string;
+        Name: string;
+        ConceptType: string | null;
+        Status: MJGraphConceptEntity['Status'];
+        Synonyms: string | null;
+        Description: string | null;
+    }>(
+        {
+            EntityName: GRAPH_CONCEPTS_ENTITY,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] NOT IN ('Deprecated', 'Rejected')`,
+            Fields: ['ID', 'Name', 'ConceptType', 'Status', 'Synonyms', 'Description'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+        },
+        contextUser,
+    );
+
+    const concepts: NearDuplicateConceptInput[] =
+        res.Success && Array.isArray(res.Results)
+            ? res.Results.map((r) => ({
+                  ConceptID: r.ID,
+                  Name: r.Name ?? '',
+                  ConceptType: r.ConceptType ?? null,
+                  Status: r.Status,
+                  Synonyms: parseSynonymsField(r.Synonyms),
+                  Description: r.Description ?? null,
+              }))
+            : [];
+
+    return FindNearDuplicateConcepts(graphId, concepts, options);
+}
+
+function parseSynonymsField(raw: string | null | undefined): string[] {
+    if (!raw || raw.trim().length === 0) {
+        return [];
+    }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+                return parsed
+                    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                    .map((v) => v.trim());
+            }
+        } catch {
+            // Fall through to comma-delimited split
+        }
+    }
+    return trimmed
+        .split(/[,;|]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+}

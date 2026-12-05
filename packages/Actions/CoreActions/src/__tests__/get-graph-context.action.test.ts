@@ -148,6 +148,9 @@ describe('GetGraphContextAction', () => {
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockResolvedValue(undefined);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphConceptsLoaded').mockResolvedValue([]);
+        vi.spyOn(GraphEngine.Instance, 'ConceptsForGraph').mockReturnValue([]);
         vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
             new Map([['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }]]),
         );

@@ -1,0 +1,106 @@
+[
+  {
+    "fields": {
+      "Name": "Run Canon Scorecard",
+      "Description": "Computes and persists the U6 Canon Scorecard (Wave 7 Slice 7.1 / Decisions D47, D50, D67, A55-A57, A62, A68) for one named graph or all active Canon graphs the caller has Read permission on. Records stale approvals, unused members, rejected proposals per proposer, open contradictions, gap alerts, D67 near-duplicate concept groups (read-only, 0 merges), extraction evaluation comparison, and all 8 D50 Canon measures.",
+      "DriverClass": "Run Canon Scorecard",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-gauge-high",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to score. When omitted, scores all active Canon graphs the caller can Read.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Trailing lookback window in days for usage, proposals, and gap alerts (default 30).",
+            "IsRequired": false,
+            "DefaultValue": "30"
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C12"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether to persist MJ: Graph Scorecard Runs and MJ: Graph Scorecard Measures rows (default true).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C13"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsScoredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active graphs scored during this invocation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C14"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScorecardsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of per-graph Canon scorecard reports.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C15"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FleetSummaryJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Read-time fleet summary JSON aggregated strictly across graphs the caller has Read permission on (A56).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C16"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C10"
+    }
+  }
+]

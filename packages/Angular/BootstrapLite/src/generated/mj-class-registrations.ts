@@ -1708,7 +1708,6 @@ export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
 export const CLASS_REGISTRATIONS_COUNT = 786;
-export const CLASS_REGISTRATIONS_COUNT = 782;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

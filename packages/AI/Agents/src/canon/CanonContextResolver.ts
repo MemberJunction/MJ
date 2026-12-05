@@ -583,6 +583,11 @@ export class CanonContextResolver {
         const withheldHits: Array<{ readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }> = [];
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
         const usableGraphNames = usableGraphs.map((g) => g.Name);
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            usableGraphs.map((g) => g.ID),
+            params.ContextUser,
+            provider,
+        );
         const semanticResults = await Promise.all(
             terms.map((term) => {
                 const termKey = term.trim().toLowerCase();
