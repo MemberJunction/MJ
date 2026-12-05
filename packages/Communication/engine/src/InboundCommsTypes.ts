@@ -162,11 +162,44 @@ export function ExtractTwilioMediaAttachments(
     return attachments;
 }
 
+function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; result: string }> {
+    const trimmed = dkimRaw.trim().replace(/^\{|\}$/g, '').trim();
+    if (!trimmed) {
+        return [];
+    }
+    const entries: Array<{ domain: string; result: string }> = [];
+    for (const part of trimmed.split(',')) {
+        const match = /^\s*@([a-z0-9.-]+)\s*:\s*([a-z0-9_-]+)\s*$/i.exec(part);
+        if (match) {
+            entries.push({
+                domain: match[1].toLowerCase(),
+                result: match[2].toLowerCase(),
+            });
+        }
+    }
+    return entries;
+}
+
+function extractClausePropertyValue(clause: string, propName: string): string | null {
+    // Matches `propName=value` terminated by whitespace, ';', '(', ')', or end of clause.
+    const escaped = propName.replace(/\./g, '\\.');
+    const regex = new RegExp(`(?:^|[\\s;])${escaped}=([a-z0-9@._-]+)(?=$|[\\s;()])`, 'i');
+    const match = regex.exec(clause);
+    if (!match) {
+        return null;
+    }
+    const rawVal = match[1].toLowerCase();
+    return rawVal.includes('@') ? rawVal.split('@')[1] : rawVal;
+}
+
 /**
  * Evaluates provider-supplied email sender authentication evidence (SendGrid Inbound Parse
  * `SPF` / `dkim` fields, or RFC 8601 `Authentication-Results` header from Microsoft Graph / Gmail)
- * aligned with the normalized `From` domain. Strictly fail-closed: returns `Verified: false`
- * whenever passing authentication evidence is absent or fails.
+ * strictly aligned with the exact normalized `From` domain.
+ *
+ * Security invariant: strictly tokenized per-entry / per-clause matching with exact domain equality;
+ * NEVER uses unanchored substring checks so `{@evil.com : pass, @victim.com : fail}`,
+ * `{@victim.com.evil.com : pass}`, and cross-clause `dmarc=fail` spoofs all return `Verified: false`.
  */
 export function EvaluateInboundEmailSenderAuth(
     fromAddress: string,
@@ -174,9 +207,9 @@ export function EvaluateInboundEmailSenderAuth(
     headers?: Record<string, string>
 ): { Verified: boolean; Detail: string } {
     const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
-    const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1] : '';
-    if (!fromDomain) {
-        return { Verified: false, Detail: 'Missing From domain for email sender authentication.' };
+    const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1].toLowerCase() : '';
+    if (!fromDomain || !/^[a-z0-9.-]+$/.test(fromDomain)) {
+        return { Verified: false, Detail: 'Missing or invalid From domain for email sender authentication.' };
     }
 
     // 1. SendGrid Inbound Parse supplies top-level `SPF` (e.g. "pass") and `dkim` (e.g. "{@domain.com : pass}").
@@ -184,19 +217,25 @@ export function EvaluateInboundEmailSenderAuth(
         const spfRaw = typeof rawData['SPF'] === 'string' ? rawData['SPF'] : typeof rawData['spf'] === 'string' ? rawData['spf'] : '';
         const dkimRaw = typeof rawData['dkim'] === 'string' ? rawData['dkim'] : typeof rawData['DKIM'] === 'string' ? rawData['DKIM'] : '';
         if (spfRaw || dkimRaw) {
+            const entries = parseSendGridDkimEntries(dkimRaw);
+            const hasExactPassingDkim = entries.some(
+                (entry) => entry.domain === fromDomain && entry.result === 'pass'
+            );
+            const hasFailingDkimForDomain = entries.some(
+                (entry) => entry.domain === fromDomain && entry.result !== 'pass'
+            );
             const spfPassed = spfRaw.trim().toLowerCase() === 'pass';
-            const dkimLower = dkimRaw.toLowerCase();
-            const dkimAlignedPass =
-                dkimLower.includes(`@${fromDomain}`) && dkimLower.includes('pass');
-            if (spfPassed && dkimAlignedPass) {
-                return { Verified: true, Detail: `SendGrid SPF=pass & aligned DKIM=pass (${fromDomain})` };
-            }
-            if (dkimAlignedPass) {
-                return { Verified: true, Detail: `SendGrid aligned DKIM=pass (${fromDomain})` };
+            if (hasExactPassingDkim && !hasFailingDkimForDomain) {
+                return {
+                    Verified: true,
+                    Detail: spfPassed
+                        ? `SendGrid SPF=pass & exact DKIM=pass (${fromDomain})`
+                        : `SendGrid exact DKIM=pass (${fromDomain})`,
+                };
             }
             return {
                 Verified: false,
-                Detail: `SendGrid sender auth failed or unaligned (SPF='${spfRaw}', dkim='${dkimRaw}', fromDomain='${fromDomain}').`,
+                Detail: `SendGrid sender auth failed or unaligned for '${fromDomain}'.`,
             };
         }
     }
@@ -212,19 +251,45 @@ export function EvaluateInboundEmailSenderAuth(
               : '');
 
     if (authHeader && authHeader.trim().length > 0) {
-        const lower = authHeader.toLowerCase();
-        const dmarcPass = /\bdmarc=pass\b/.test(lower);
-        const dkimPass = /\bdkim=pass\b/.test(lower);
-        const spfPass = /\bspf=pass\b/.test(lower);
-        const alignedDomainPresent =
-            lower.includes(`header.d=${fromDomain}`) ||
-            lower.includes(`header.from=${fromDomain}`) ||
-            lower.includes(`@${fromDomain}`);
-        if (dmarcPass && alignedDomainPresent) {
+        // RFC 8601 format: authserv-id; resinfo1; resinfo2; ...
+        const clauses = authHeader
+            .split(';')
+            .slice(1)
+            .map((c) => c.trim())
+            .filter((c) => c.length > 0);
+
+        let dmarcAlignedPass = false;
+        let dmarcFailed = false;
+        let dkimAlignedPass = false;
+
+        for (const clause of clauses) {
+            const methodMatch = /^([a-z0-9-]+)\s*=\s*([a-z0-9_-]+)(?=$|[\s(])/i.exec(clause);
+            if (!methodMatch) {
+                continue;
+            }
+            const method = methodMatch[1].toLowerCase();
+            const outcome = methodMatch[2].toLowerCase();
+
+            if (method === 'dmarc') {
+                const headerFrom = extractClausePropertyValue(clause, 'header.from');
+                if (outcome === 'pass' && headerFrom === fromDomain) {
+                    dmarcAlignedPass = true;
+                } else {
+                    dmarcFailed = true;
+                }
+            } else if (method === 'dkim') {
+                const headerD = extractClausePropertyValue(clause, 'header.d');
+                if (outcome === 'pass' && headerD === fromDomain) {
+                    dkimAlignedPass = true;
+                }
+            }
+        }
+
+        if (dmarcAlignedPass && !dmarcFailed) {
             return { Verified: true, Detail: `Authentication-Results dmarc=pass (${fromDomain})` };
         }
-        if (dkimPass && spfPass && alignedDomainPresent) {
-            return { Verified: true, Detail: `Authentication-Results spf=pass & dkim=pass (${fromDomain})` };
+        if (dkimAlignedPass && !dmarcFailed) {
+            return { Verified: true, Detail: `Authentication-Results exact dkim=pass (${fromDomain})` };
         }
         return {
             Verified: false,

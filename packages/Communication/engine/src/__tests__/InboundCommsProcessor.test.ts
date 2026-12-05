@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     ClassifySmsComplianceKeyword,
+    EvaluateInboundEmailSenderAuth,
     ExtractTwilioMediaAttachments,
     InboundCommsProcessor,
     IsEndpointSuppressedForChannel,
@@ -326,5 +327,57 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         expect(recoveredStopRes.Success).toBe(true);
         expect(recoveredStopRes.HandledByCompliance).toBe(true);
         expect(recoveredStopRes.Deduplicated).toBe(false);
+    });
+
+    it('strictly validates email sender auth and rejects mixed pass/fail, prefix-domain, and cross-clause dmarc=fail spoofs', () => {
+        // SendGrid attack 1: mixed pass/fail
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', {
+                SPF: 'pass',
+                dkim: '{@evil.com : pass, @victim.com : fail}',
+            }).Verified
+        ).toBe(false);
+
+        // SendGrid attack 2: prefix-domain spoof
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', {
+                SPF: 'pass',
+                dkim: '{@victim.com.evil.com : pass}',
+            }).Verified
+        ).toBe(false);
+
+        // SendGrid legitimate exact domain pass
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', {
+                SPF: 'pass',
+                dkim: '{@victim.com : pass}',
+            }).Verified
+        ).toBe(true);
+
+        // Authentication-Results attack 3: cross-clause dkim=pass + dmarc=fail for victim
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; spf=pass smtp.mailfrom=evil.com; dkim=pass header.d=evil.com; dmarc=fail header.from=victim.com',
+            }).Verified
+        ).toBe(false);
+
+        // Authentication-Results attack 4: prefix-domain spoof in header.d
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results': 'mx.google.com; dkim=pass header.d=victim.com.evil.com',
+            }).Verified
+        ).toBe(false);
+
+        // Authentication-Results legitimate exact aligned dmarc=pass
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dkim=pass header.d=victim.com; dmarc=pass header.from=victim.com',
+            }).Verified
+        ).toBe(true);
+
+        // Missing auth -> fail closed
+        expect(EvaluateInboundEmailSenderAuth('alice@victim.com').Verified).toBe(false);
     });
 });
