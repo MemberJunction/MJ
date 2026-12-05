@@ -1,0 +1,146 @@
+[
+  {
+    "fields": {
+      "Code": "MicrosoftMail",
+      "Name": "Microsoft 365 Mail",
+      "Category": "Mail",
+      "ConnectedAccountProvider": "Microsoft 365",
+      "DriverClass": "MicrosoftMailSurface",
+      "SupportsChannelSelection": false,
+      "SupportsDirectMessages": false,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 1,
+      "IconClass": "fa-solid fa-envelope",
+      "Description": "Observes the user's Microsoft 365 mailbox via Microsoft Graph using their own connected account. Stores references and short summaries only (never raw message bodies) and honors sender, folder, and sensitivity-label exclusions before writing.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.229Z",
+      "checksum": "0f8867be6448dccc81d18a8c45774e32351d15b34895619686752e1f911d6051"
+    }
+  },
+  {
+    "fields": {
+      "Code": "Gmail",
+      "Name": "Gmail",
+      "Category": "Mail",
+      "ConnectedAccountProvider": "Google",
+      "DriverClass": "GmailSurface",
+      "SupportsChannelSelection": false,
+      "SupportsDirectMessages": false,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 1,
+      "IconClass": "fa-brands fa-google",
+      "Description": "Observes the user's Gmail mailbox via the Gmail REST API using their own connected account. Stores references and short summaries only (never raw message bodies) and honors sender and label exclusions before writing.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000002"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.290Z",
+      "checksum": "54ae0c0155c5d938fc6197724e71aebadaa338733a27831e775b4edddda7d740"
+    }
+  },
+  {
+    "fields": {
+      "Code": "MicrosoftCalendar",
+      "Name": "Microsoft 365 Calendar",
+      "Category": "Calendar",
+      "ConnectedAccountProvider": "Microsoft 365",
+      "DriverClass": "MicrosoftCalendarSurface",
+      "SupportsChannelSelection": false,
+      "SupportsDirectMessages": false,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 0.5,
+      "IconClass": "fa-solid fa-calendar-days",
+      "Description": "Observes upcoming and changed events on the user's Microsoft 365 calendar using their own connected account to prepare meeting briefs. Skips private events and excluded sensitivity labels before writing.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000003"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.306Z",
+      "checksum": "c970b743a55972e67c11b1f5b416ef4fc75ffebe472708b5c5f381a93e620259"
+    }
+  },
+  {
+    "fields": {
+      "Code": "GoogleCalendar",
+      "Name": "Google Calendar",
+      "Category": "Calendar",
+      "ConnectedAccountProvider": "Google",
+      "DriverClass": "GoogleCalendarSurface",
+      "SupportsChannelSelection": false,
+      "SupportsDirectMessages": false,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 0.5,
+      "IconClass": "fa-regular fa-calendar",
+      "Description": "Observes upcoming and changed events on the user's Google Calendar using their own connected account to prepare meeting briefs. Skips private events and excluded calendars before writing.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000004"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.320Z",
+      "checksum": "a0b16c47e66e8848a6d93304f3ad411947ba47ba99083c2cd620237c831dde4a"
+    }
+  },
+  {
+    "fields": {
+      "Code": "Slack",
+      "Name": "Slack",
+      "Category": "Chat",
+      "ConnectedAccountProvider": "Slack",
+      "DriverClass": "SlackSurface",
+      "SupportsChannelSelection": true,
+      "SupportsDirectMessages": true,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 1,
+      "IconClass": "fa-brands fa-slack",
+      "Description": "Observes user-selected Slack channels (and optional direct messages on a separate switch) using the user's own Slack authorization. Stores references and short summaries only.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000005"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.334Z",
+      "checksum": "36a5b1f0a10bc744e0e0b12a1b1d1ad1e43ef7b473898af08886cba48157833d"
+    }
+  },
+  {
+    "fields": {
+      "Code": "TeamsChat",
+      "Name": "Microsoft Teams Chat",
+      "Category": "Chat",
+      "ConnectedAccountProvider": "Microsoft 365",
+      "DriverClass": "TeamsChatSurface",
+      "SupportsChannelSelection": true,
+      "SupportsDirectMessages": true,
+      "SupportsPushNotifications": true,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 1,
+      "IconClass": "fa-brands fa-microsoft",
+      "Description": "Observes user-selected Microsoft Teams channels (and optional 1:1/group chats on a separate switch) via Microsoft Graph using the user's own Microsoft 365 account. Stores references and short summaries only.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C4100001-8A2B-4E91-9D31-000000000006"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:06.347Z",
+      "checksum": "561b29477569990d46a9f9bee28cba9489e6af723de06f7627c53df0440f44ed"
+    }
+  }
+]

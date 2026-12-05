@@ -216,3 +216,4 @@ export * from './GrowthCoachService';
 export * from './InboundCommsWakeRouter';
 export * from './canon/CanonSkipBridge';
 export * from './notetaker';
+export * from './work-surfaces';

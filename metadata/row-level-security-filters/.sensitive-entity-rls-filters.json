@@ -358,5 +358,35 @@
       "lastModified": "2026-12-04T21:12:11.790Z",
       "checksum": "d598e4c25ca78d7539183a6864d06b81e0f09c73b5c384f09cc86a8a21311fe1"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: User Work Surface Preferences - Owner Rows",
+      "Description": "Restricts UserWorkSurfacePreference rows strictly to the owning user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "A2E5F3D9-4B78-4F62-9C83-7F5D2B0A8142"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:31:56.178Z",
+      "checksum": "5d4fad1ff761571b55915ae102694cf2e41dfc4fe63d0986caf36ee566e543d7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Work Activities - Owner Rows",
+      "Description": "Restricts WorkActivity rows strictly to the owning user with zero administrator read path.",
+      "FilterText": "[OwnerUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"OwnerUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "B3F604EA-5C89-4073-AD94-806E3C1B9253"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:31:56.231Z",
+      "checksum": "887ee33125a4aed91a999f6ed216fe8fe0a4f1642e3e5dcdf117c90b7f14815e"
+    }
   }
 ]

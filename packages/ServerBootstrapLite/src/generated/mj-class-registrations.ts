@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (599 classes)
+// @memberjunction/core-entities (602 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -795,6 +795,7 @@ import {
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -804,12 +805,14 @@ import {
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
@@ -1197,7 +1200,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (61 classes)
+// @memberjunction/ai-agents (65 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1231,6 +1234,8 @@ import {
     FlowAgentType,
     ForEachStepHandler,
     GenericBinaryToolLibrary,
+    GmailSurface,
+    GoogleCalendarSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -1243,6 +1248,8 @@ import {
     MediaChannelServer,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
+    MicrosoftCalendarSurface,
+    MicrosoftMailSurface,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -1323,7 +1330,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (12 classes)
+// @memberjunction/scheduling-engine (13 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1337,9 +1344,10 @@ import {
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
+    WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (141 classes)
+// @memberjunction/core-entities-server (143 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1479,7 +1487,9 @@ import {
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
+    MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
+    MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
@@ -2471,6 +2481,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -2480,12 +2491,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
@@ -2634,13 +2647,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInCreateArticleAction,
     LinkedInCreatePostAction,
     LinkedInGetFollowersAction,
-    LinkedInGetOrganizationPostsAction,
-    LinkedInGetPersonalPostsAction,
-    LinkedInGetPostAnalyticsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInGetOrganizationPostsAction,
+    LinkedInGetPersonalPostsAction,
+    LinkedInGetPostAnalyticsAction,
     LinkedInSchedulePostAction,
     LinkedInSearchPostsAction,
     SearchVideosAction,
@@ -2779,6 +2792,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     FlowAgentType,
     ForEachStepHandler,
     GenericBinaryToolLibrary,
+    GmailSurface,
+    GoogleCalendarSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -2791,6 +2806,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MediaChannelServer,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
+    MicrosoftCalendarSurface,
+    MicrosoftMailSurface,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -2834,6 +2851,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessRunNowServerOperation,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphCompleteWaitingStepServerOperation,
     TaskGraphForceCompleteTaskServerOperation,
     TaskGraphGetStatusServerOperation,
@@ -2841,10 +2862,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TaskGraphPauseServerOperation,
     TaskGraphResumeServerOperation,
     TaskGraphRetryTaskServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphSetBreakpointsServerOperation,
     TaskGraphSkipTaskServerOperation,
     TaskGraphStepServerOperation,
@@ -2865,6 +2882,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
+    WorkActivityAttentionPassDriver,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3003,7 +3021,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
+    MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
+    MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     APIRateLimiterAction,
@@ -3035,6 +3055,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
@@ -3045,10 +3069,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CreateMermaidDiagramAction,
     CreatePlatformMeetingAction,
     CreateRecordAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
@@ -3239,6 +3259,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WriteEntityFieldsAction,
     XMLParserAction,
     ZoomMeetingProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ZoomTranscriptSource,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
@@ -3249,10 +3273,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     RubricCalibrationTestDriver,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
@@ -3332,7 +3352,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1461;
+export const CLASS_REGISTRATIONS_COUNT = 1471;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
