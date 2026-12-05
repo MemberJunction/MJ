@@ -177,8 +177,17 @@ export class TelephonyCallSessionStarter {
             await this.deps.Engine.Config(false, args.ContextUser, args.MetadataProvider);
             const carrier = args.ResolveProvider();
             const coAgentID = await this.deps.CoAgentResolver(args.Identity.AgentID, undefined, args.ContextUser, args.MetadataProvider);
+            // ADV-1: Only route into a per-(user, agent) home conversation when ContextUser is the
+            // real, identified human party (authenticated outbound user call — never an inbound shared
+            // run-as service account or system/Owner account, which would mix unrelated callers' transcripts).
             let homeConversationID: string | undefined;
-            if (args.ContextUser?.ID && !args.ContextUser.IsMagicLinkAnonymous) {
+            const isSystemOrOwner = args.ContextUser?.Type?.trim().toLowerCase() === 'owner';
+            const canUseHomeThread =
+                args.Direction === 'Outbound' &&
+                Boolean(args.ContextUser?.ID) &&
+                !args.ContextUser.IsMagicLinkAnonymous &&
+                !isSystemOrOwner;
+            if (canUseHomeThread) {
                 try {
                     const resolved = await ResolveOrCreateHomeConversation({
                         userId: args.ContextUser.ID,
@@ -188,7 +197,7 @@ export class TelephonyCallSessionStarter {
                     });
                     homeConversationID = resolved.conversationId;
                 } catch {
-                    // Best-effort: fall back to SessionManager creating a session conversation
+                    // Best-effort: fall back to SessionManager creating a per-session conversation
                 }
             }
             agentSession = await this.deps.SessionManager.CreateSession(

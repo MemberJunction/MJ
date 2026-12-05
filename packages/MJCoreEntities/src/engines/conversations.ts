@@ -4888,7 +4888,20 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         if (!rows.Success) {
             throw new Error(`Failed to load conversation window for conversation ${conversationId}: ${rows.ErrorMessage}`);
         }
-        return rows.Results || [];
+        const results = rows.Results || [];
+
+        // ADV-4: findSummaryBoundary requires a trimmed non-empty summary. If the probed
+        // latest non-null SummaryOfEarlierConversation row turned out to be empty/whitespace,
+        // fall back to loading the full live path so an earlier valid summary boundary is never lost.
+        if (
+            latestBoundarySeq != null &&
+            !results.some(
+                (r) => typeof r.SummaryOfEarlierConversation === 'string' && r.SummaryOfEarlierConversation.trim().length > 0
+            )
+        ) {
+            return ConversationEngine.LoadWindowRowsFresh(conversationId, contextUser, provider, undefined, branchId);
+        }
+        return results;
     }
 
     /**

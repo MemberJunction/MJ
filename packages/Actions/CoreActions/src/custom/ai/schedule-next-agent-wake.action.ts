@@ -11,7 +11,6 @@ import {
     CheckActivePolicyForAgentAndUser,
     LookupActiveRhythmTemplateForWorkstream,
     ResolveAgentConfigurationIDInput,
-    ResolveOrCreateHomeConversation,
     ResolveRoutineSeededAgentConfigurationID,
 } from '@memberjunction/ai-agents';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
@@ -263,25 +262,11 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
             }
             if (conversationId) {
                 routine.ConversationID = conversationId;
-            } else {
-                // Master Plan §6.2: default wakes to the user's home thread (ensuring it exists now)
-                // without freezing routine.ConversationID, so changing the home thread redirects future wakes.
-                try {
-                    const home = await ResolveOrCreateHomeConversation({
-                        userId: contextUser.ID,
-                        agentId,
-                        contextUser,
-                        provider: md,
-                    });
-                    this.setOutputParam(params, 'ConversationID', home.conversationId);
-                } catch (homeErr) {
-                    LogError(
-                        `ScheduleNextAgentWakeAction: unable to pre-resolve home conversation for agent "${agentName}": ${
-                            homeErr instanceof Error ? homeErr.message : String(homeErr)
-                        }`
-                    );
-                }
             }
+            // When ConversationID is omitted, routine.ConversationID stays null so
+            // UserRoutineDispatcherDriver.EnsureRoutineConversation dynamically resolves the
+            // effective agent instance's current home conversation at dispatch time (redirecting
+            // automatically if the user changes their home conversation before the wake fires).
 
             const saved = await routine.Save();
             if (!saved) {

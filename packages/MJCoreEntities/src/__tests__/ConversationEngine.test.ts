@@ -2317,7 +2317,10 @@ describe('ConversationEngine', () => {
     describe('LoadWindowRowsFromLatestBoundaryFresh & Home Thread Context', () => {
         it('probes the latest summary boundary and reads only rows at or after that Sequence', async () => {
             runViewResultQueue.push({ Success: true, Results: [{ Sequence: 42 }] });
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd42', Sequence: 42, Role: 'User', Message: 'hi', SummaryOfEarlierConversation: 'Prior summary' }],
+            });
 
             await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-home', contextUser);
 
@@ -2327,6 +2330,28 @@ describe('ConversationEngine', () => {
             expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
             expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
             expect(runViewParamsLog[1].Fields).toEqual(expect.arrayContaining(['SourceTypeID', 'SourceType', 'SourceEntityID', 'SourceRecordID']));
+        });
+
+        it('ADV-4: falls back to full LoadWindowRowsFresh when the latest non-null summary row is blank/whitespace', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 50 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' }],
+            });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [
+                    { ID: 'd20', Sequence: 20, Role: 'User', Message: 'earlier', SummaryOfEarlierConversation: 'Real earlier summary' },
+                    { ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' },
+                ],
+            });
+
+            const rows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-blank', contextUser);
+            expect(runViewParamsLog).toHaveLength(3);
+            expect(rows).toHaveLength(2);
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled[0].content).toContain('Real earlier summary');
         });
 
         it('falls back to loading all live rows when no summary boundary exists yet', async () => {

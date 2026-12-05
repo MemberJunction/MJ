@@ -5,7 +5,9 @@ import {
     ResolveOrCreateHomeConversation,
     SetHomeConversation,
 } from '@memberjunction/ai-agents';
-import { LogError } from '@memberjunction/core';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import type { AppContext } from '../types.js';
 import { GetReadOnlyProvider, GetReadWriteProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
@@ -30,10 +32,39 @@ export class HomeConversationOutput {
 }
 
 /**
+ * Verifies that `agentID` names an existing, Active `MJ: AI Agents` record that the
+ * authenticated caller has `run` permission on before any read or write occurs (ADV-2).
+ */
+async function assertAgentActiveAndRunnable(
+    agentID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+): Promise<void> {
+    const trimmed = agentID?.trim();
+    if (!trimmed) {
+        throw new HomeConversationAccessError('A valid agentID is required.');
+    }
+    const agent = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', contextUser);
+    const loaded = await agent.Load(trimmed);
+    if (!loaded || agent.Status !== 'Active') {
+        throw new HomeConversationAccessError(`Agent "${trimmed}" was not found or is not active.`);
+    }
+    const canRun = await AIAgentPermissionHelper.HasPermission(agent.ID, contextUser, 'run');
+    if (!canRun) {
+        throw new HomeConversationAccessError(
+            `You do not have permission to run agent "${agent.Name || trimmed}".`
+        );
+    }
+}
+
+/**
  * GraphQL resolver for per-(user, agent) durable home threads (`MJ: AI Agent User Policies.HomeConversationID`).
  *
- * Security invariant: every operation operates strictly on `userPayload.userRecord` (the authenticated caller) —
- * no client-supplied `userID` parameter exists, so a caller can NEVER read or modify another user's home pointer.
+ * Security invariants:
+ * - Every operation operates strictly on `userPayload.userRecord` (the authenticated caller) —
+ *   no client-supplied `userID` parameter exists, so a caller can NEVER read or modify another user's home pointer.
+ * - Refuses scope-limited principals via `@RefuseScopeLimitedPrincipals()`.
+ * - Validates `agentID` exists, is `Active`, and the caller has `CanRun` permission before any read/write.
  */
 @RefuseScopeLimitedPrincipals()
 @Resolver()
@@ -54,6 +85,7 @@ export class HomeConversationResolver {
         }
         try {
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+            await assertAgentActiveAndRunnable(agentID, contextUser, provider);
             const conversationId = await GetHomeConversation({
                 userId: contextUser.ID,
                 agentId: agentID,
@@ -99,6 +131,7 @@ export class HomeConversationResolver {
         }
         try {
             const provider = GetReadWriteProvider(providers);
+            await assertAgentActiveAndRunnable(agentID, contextUser, provider);
             const result = await ResolveOrCreateHomeConversation({
                 userId: contextUser.ID,
                 agentId: agentID,
@@ -146,6 +179,7 @@ export class HomeConversationResolver {
         }
         try {
             const provider = GetReadWriteProvider(providers);
+            await assertAgentActiveAndRunnable(agentID, contextUser, provider);
             const result = await SetHomeConversation({
                 userId: contextUser.ID,
                 agentId: agentID,

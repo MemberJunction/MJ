@@ -491,3 +491,33 @@ describe('CloseAgentSessionRow', () => {
         expect(trustedAtSave).toBe(true);
     });
 });
+
+describe('ADV-1: inbound call conversation isolation', () => {
+    it('gives two inbound calls under the same run-as user distinct per-session conversations (never sharing a home thread)', async () => {
+        let seq = 0;
+        const createSession = vi.fn(async (input: { conversationID?: string }) => {
+            seq++;
+            return { ID: `AS-${seq}`, ConversationID: input.conversationID ?? `CONV-${seq}` };
+        });
+        const s = setup();
+        const isolatedStarter = new TelephonyCallSessionStarter({
+            Engine: s.engine as never,
+            SessionFactory: s.sessionFactory as never,
+            SessionManager: { CreateSession: createSession } as never,
+            CoAgentResolver: s.coAgentResolver as never,
+            CallerResolver: { ResolveCaller: vi.fn(async () => ({ Verified: false })) },
+            OutboundPolicy: ResolveOutboundPolicy(),
+            TransferTargets: DIRECTORY,
+        });
+
+        await isolatedStarter.Start(s.args({ Direction: 'Inbound', RemoteNumber: '+14155550111' }));
+        await isolatedStarter.Start(s.args({ Direction: 'Inbound', RemoteNumber: '+14155550222' }));
+
+        expect(createSession).toHaveBeenCalledTimes(2);
+        // Neither inbound call passed a pre-resolved home conversationID — each gets its own conversation
+        expect(createSession.mock.calls[0][0].conversationID).toBeUndefined();
+        expect(createSession.mock.calls[1][0].conversationID).toBeUndefined();
+        expect(s.sessionFactory.mock.calls[0][0].ConversationID).toBe('CONV-1');
+        expect(s.sessionFactory.mock.calls[1][0].ConversationID).toBe('CONV-2');
+    });
+});

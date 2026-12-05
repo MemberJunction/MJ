@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
@@ -7,6 +7,7 @@ import {
     type MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
+import { CheckActivePolicyForAgentAndUser, EvaluateActivePolicyFromSummary } from '../wake-policy-guard';
 import {
     GetHomeConversation,
     HomeConversationAccessError,
@@ -17,6 +18,7 @@ import {
 const ALICE_ID = '11111111-1111-4111-8111-111111111111';
 const BOB_ID = '22222222-2222-4222-8222-222222222222';
 const AGENT_ID = '33333333-3333-4333-8333-333333333333';
+const POLICY_ID = '88888888-8888-4888-8888-888888888801';
 const CONV_1_ID = '44444444-4444-4444-8444-444444444441';
 const CONV_2_ID = '44444444-4444-4444-8444-444444444442';
 const BOB_CONV_ID = '55555555-5555-4555-8555-555555555555';
@@ -42,13 +44,22 @@ interface StoredPolicy {
     AgentID: string;
     UserID: string;
     HomeConversationID: string | null;
-    Status: string;
+    Status: MJAIAgentUserPolicyEntity['Status'];
+    CoordinationMode?: MJAIAgentUserPolicyEntity['CoordinationMode'];
+    DefaultDataAccessMode?: MJAIAgentUserPolicyEntity['DefaultDataAccessMode'];
+    EmailChannelMode?: MJAIAgentUserPolicyEntity['EmailChannelMode'];
+    PhoneChannelMode?: MJAIAgentUserPolicyEntity['PhoneChannelMode'];
+    MessagingChannelMode?: MJAIAgentUserPolicyEntity['MessagingChannelMode'];
+    CalendarChannelMode?: MJAIAgentUserPolicyEntity['CalendarChannelMode'];
+    AllowInterAgentCoordination?: boolean;
+    RequireApprovalForExternalComms?: boolean;
 }
 
 function createFakeStoreProvider(initial?: {
     conversations?: StoredConv[];
     policies?: StoredPolicy[];
     createDelayMs?: number;
+    failPolicySave?: boolean;
 }) {
     const conversations = new Map<string, StoredConv>();
     for (const c of initial?.conversations ?? []) {
@@ -59,6 +70,7 @@ function createFakeStoreProvider(initial?: {
         policies.set(p.ID.toLowerCase(), { ...p });
     }
     let createdConvCount = 0;
+    let deletedConvCount = 0;
     let createdPolicyCount = 0;
 
     const provider = {
@@ -112,6 +124,11 @@ function createFakeStoreProvider(initial?: {
                         conversations.set(state.ID.toLowerCase(), { ...state });
                         return true;
                     }),
+                    Delete: vi.fn(async () => {
+                        deletedConvCount++;
+                        conversations.delete(state.ID.toLowerCase());
+                        return true;
+                    }),
                     LatestResult: null,
                 } as unknown as MJConversationEntity;
             }
@@ -121,7 +138,7 @@ function createFakeStoreProvider(initial?: {
                     AgentID: '',
                     UserID: '',
                     HomeConversationID: null,
-                    Status: 'Active',
+                    Status: 'Paused',
                 };
                 return {
                     get ID() { return state.ID; },
@@ -133,7 +150,25 @@ function createFakeStoreProvider(initial?: {
                     get HomeConversationID() { return state.HomeConversationID; },
                     set HomeConversationID(v: string | null) { state.HomeConversationID = v; },
                     get Status() { return state.Status; },
-                    set Status(v: string) { state.Status = v; },
+                    set Status(v: MJAIAgentUserPolicyEntity['Status']) { state.Status = v; },
+                    get CoordinationMode() { return state.CoordinationMode; },
+                    set CoordinationMode(v: MJAIAgentUserPolicyEntity['CoordinationMode']) { state.CoordinationMode = v; },
+                    get DefaultDataAccessMode() { return state.DefaultDataAccessMode; },
+                    set DefaultDataAccessMode(v: MJAIAgentUserPolicyEntity['DefaultDataAccessMode']) { state.DefaultDataAccessMode = v; },
+                    get EmailChannelMode() { return state.EmailChannelMode; },
+                    set EmailChannelMode(v: MJAIAgentUserPolicyEntity['EmailChannelMode']) { state.EmailChannelMode = v; },
+                    get PhoneChannelMode() { return state.PhoneChannelMode; },
+                    set PhoneChannelMode(v: MJAIAgentUserPolicyEntity['PhoneChannelMode']) { state.PhoneChannelMode = v; },
+                    get MessagingChannelMode() { return state.MessagingChannelMode; },
+                    set MessagingChannelMode(v: MJAIAgentUserPolicyEntity['MessagingChannelMode']) { state.MessagingChannelMode = v; },
+                    get CalendarChannelMode() { return state.CalendarChannelMode; },
+                    set CalendarChannelMode(v: MJAIAgentUserPolicyEntity['CalendarChannelMode']) { state.CalendarChannelMode = v; },
+                    get AllowInterAgentCoordination() { return state.AllowInterAgentCoordination; },
+                    set AllowInterAgentCoordination(v: boolean | undefined) { state.AllowInterAgentCoordination = v; },
+                    get AllowInternalMessaging() { return state.AllowInternalMessaging; },
+                    set AllowInternalMessaging(v: boolean | undefined) { state.AllowInternalMessaging = v; },
+                    get RequireApprovalForExternalComms() { return state.RequireApprovalForExternalComms; },
+                    set RequireApprovalForExternalComms(v: boolean | undefined) { state.RequireApprovalForExternalComms = v; },
                     get IsSaved() { return Boolean(state.ID); },
                     NewRecord: vi.fn(),
                     Load: vi.fn(async (id: string) => {
@@ -143,6 +178,9 @@ function createFakeStoreProvider(initial?: {
                         return true;
                     }),
                     Save: vi.fn(async () => {
+                        if (initial?.failPolicySave) {
+                            return false;
+                        }
                         if (!state.ID) {
                             createdPolicyCount++;
                             state.ID = `88888888-8888-4888-8888-88888888880${createdPolicyCount}`;
@@ -150,13 +188,14 @@ function createFakeStoreProvider(initial?: {
                         policies.set(state.ID.toLowerCase(), { ...state });
                         return true;
                     }),
-                    LatestResult: null,
+                    LatestResult: initial?.failPolicySave ? { CompleteMessage: 'DB constraint error' } : null,
                 } as unknown as MJAIAgentUserPolicyEntity;
             }
             if (entityName === 'MJ: AI Agents') {
                 return {
                     ID: AGENT_ID,
                     Name: 'Pepper',
+                    Status: 'Active',
                     Load: vi.fn(async () => true),
                 };
             }
@@ -169,6 +208,7 @@ function createFakeStoreProvider(initial?: {
         conversations,
         policies,
         getCreatedConvCount: () => createdConvCount,
+        getDeletedConvCount: () => deletedConvCount,
         getCreatedPolicyCount: () => createdPolicyCount,
     };
 }
@@ -177,10 +217,15 @@ describe('HomeConversationService', () => {
     beforeEach(() => {
         AgentUserPolicyEngine.Instance.ClearCache();
         vi.restoreAllMocks();
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+        } as unknown as RunView);
     });
 
-    it('creates a Global CHAT conversation with DefaultAgentID and records HomeConversationID on the policy', async () => {
-        const store = createFakeStoreProvider();
+    it('creates a Global CHAT conversation with DefaultAgentID and records HomeConversationID on an existing policy', async () => {
+        const store = createFakeStoreProvider({
+            policies: [{ ID: POLICY_ID, AgentID: AGENT_ID, UserID: ALICE_ID, HomeConversationID: null, Status: 'Active' }],
+        });
         vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(
             async (agentId, userId) => {
                 const match = [...store.policies.values()].find(
@@ -207,7 +252,7 @@ describe('HomeConversationService', () => {
         expect(res.conversation.UserID).toBe(ALICE_ID);
         expect(res.conversation.Name).toBe('Pepper');
         expect(store.getCreatedConvCount()).toBe(1);
-        expect(store.getCreatedPolicyCount()).toBe(1);
+        expect(store.policies.get(POLICY_ID.toLowerCase())?.HomeConversationID).toBe(res.conversationId);
 
         // Second call reuses the exact same conversation without creating another
         const second = await ResolveOrCreateHomeConversation({
@@ -221,8 +266,122 @@ describe('HomeConversationService', () => {
         expect(store.getCreatedConvCount()).toBe(1);
     });
 
+    it('ADV-2: does NOT create a policy row when none exists, keeping CheckActivePolicyForAgentAndUser fail-closed (Allowed=false)', async () => {
+        const store = createFakeStoreProvider();
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(
+            async (agentId, userId) => {
+                const match = [...store.policies.values()].find(
+                    (p) => p.AgentID.toLowerCase() === agentId.toLowerCase() && p.UserID.toLowerCase() === userId.toLowerCase()
+                );
+                return match
+                    ? { status: 'found', policy: match as unknown as MJAIAgentUserPolicyEntity, error: null }
+                    : { status: 'not_found', policy: null, error: null };
+            }
+        );
+
+        const res = await ResolveOrCreateHomeConversation({
+            userId: ALICE_ID,
+            agentId: AGENT_ID,
+            contextUser: ALICE,
+            provider: store.provider,
+        });
+
+        expect(res.created).toBe(true);
+        expect(res.policyUpdated).toBe(false);
+        expect(store.getCreatedPolicyCount()).toBe(0);
+        expect(store.policies.size).toBe(0);
+
+        const wakeGate = await CheckActivePolicyForAgentAndUser(AGENT_ID, ALICE_ID, ALICE, {
+            provider: store.provider,
+        });
+        expect(wakeGate.Allowed).toBe(false);
+    });
+
+    it('ADV-2: SetHomeConversation for an agent with no policy creates a non-granting Paused/Observer row that still denies wakes', async () => {
+        const store = createFakeStoreProvider({
+            conversations: [
+                {
+                    ID: CONV_1_ID,
+                    UserID: ALICE_ID,
+                    DefaultAgentID: AGENT_ID,
+                    ApplicationScope: 'Global',
+                    TypeID: BUILT_IN_CONVERSATION_TYPE_IDS.CHAT,
+                    Name: 'Sage Home',
+                    Status: 'Available',
+                    EnvironmentID: null,
+                    IsArchived: false,
+                },
+            ],
+        });
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(async () => ({
+            status: 'not_found',
+            policy: null,
+            error: null,
+        }));
+
+        const res = await SetHomeConversation({
+            userId: ALICE_ID,
+            agentId: AGENT_ID,
+            conversationId: CONV_1_ID,
+            contextUser: ALICE,
+            provider: store.provider,
+        });
+
+        expect(res.conversationId).toBe(CONV_1_ID);
+        expect(store.getCreatedPolicyCount()).toBe(1);
+        const createdPolicy = [...store.policies.values()][0];
+        expect(createdPolicy.Status).toBe('Paused');
+        expect(createdPolicy.CoordinationMode).toBe('Observer');
+        expect(createdPolicy.EmailChannelMode).toBe('Disabled');
+        expect(createdPolicy.PhoneChannelMode).toBe('Disabled');
+        expect(createdPolicy.MessagingChannelMode).toBe('Disabled');
+        expect(createdPolicy.CalendarChannelMode).toBe('Disabled');
+        expect(createdPolicy.AllowInterAgentCoordination).toBe(false);
+
+        // EvaluateActivePolicyFromSummary must still deny autonomous wakes
+        const wakeVerdict = EvaluateActivePolicyFromSummary(
+            {
+                ID: createdPolicy.ID,
+                AgentID: createdPolicy.AgentID,
+                UserID: createdPolicy.UserID,
+                Status: createdPolicy.Status,
+            },
+            AGENT_ID,
+            ALICE_ID
+        );
+        expect(wakeVerdict.Allowed).toBe(false);
+    });
+
+    it('ADV-3: cleans up the newly created orphan conversation if persisting HomeConversationID on the policy fails', async () => {
+        const store = createFakeStoreProvider({
+            policies: [{ ID: POLICY_ID, AgentID: AGENT_ID, UserID: ALICE_ID, HomeConversationID: null, Status: 'Active' }],
+            failPolicySave: true,
+        });
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(async () => ({
+            status: 'found',
+            policy: store.policies.get(POLICY_ID.toLowerCase()) as unknown as MJAIAgentUserPolicyEntity,
+            error: null,
+        }));
+
+        await expect(
+            ResolveOrCreateHomeConversation({
+                userId: ALICE_ID,
+                agentId: AGENT_ID,
+                contextUser: ALICE,
+                provider: store.provider,
+            })
+        ).rejects.toThrow(/Failed to persist HomeConversationID/);
+
+        expect(store.getCreatedConvCount()).toBe(1);
+        expect(store.getDeletedConvCount()).toBe(1);
+        expect(store.conversations.size).toBe(0);
+    });
+
     it('serializes concurrent ResolveOrCreateHomeConversation calls per (user, agent) so only one thread is created', async () => {
-        const store = createFakeStoreProvider({ createDelayMs: 25 });
+        const store = createFakeStoreProvider({
+            policies: [{ ID: POLICY_ID, AgentID: AGENT_ID, UserID: ALICE_ID, HomeConversationID: null, Status: 'Active' }],
+            createDelayMs: 25,
+        });
         vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(
             async (agentId, userId) => {
                 const match = [...store.policies.values()].find(
@@ -263,7 +422,7 @@ describe('HomeConversationService', () => {
             ],
             policies: [
                 {
-                    ID: '88888888-8888-4888-8888-888888888801',
+                    ID: POLICY_ID,
                     AgentID: AGENT_ID,
                     UserID: ALICE_ID,
                     HomeConversationID: CONV_1_ID,
@@ -273,7 +432,7 @@ describe('HomeConversationService', () => {
         });
         vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(async () => ({
             status: 'found',
-            policy: store.policies.get('88888888-8888-4888-8888-888888888801') as unknown as MJAIAgentUserPolicyEntity,
+            policy: store.policies.get(POLICY_ID.toLowerCase()) as unknown as MJAIAgentUserPolicyEntity,
             error: null,
         }));
 
@@ -286,7 +445,7 @@ describe('HomeConversationService', () => {
 
         expect(res.created).toBe(true);
         expect(res.conversationId).not.toBe(CONV_1_ID);
-        expect(store.policies.get('88888888-8888-4888-8888-888888888801')?.HomeConversationID).toBe(res.conversationId);
+        expect(store.policies.get(POLICY_ID.toLowerCase())?.HomeConversationID).toBe(res.conversationId);
     });
 
     it('blocks a user from reading, resolving, or setting another user home conversation pointer', async () => {
@@ -370,7 +529,7 @@ describe('HomeConversationService', () => {
             ],
             policies: [
                 {
-                    ID: '88888888-8888-4888-8888-888888888801',
+                    ID: POLICY_ID,
                     AgentID: AGENT_ID,
                     UserID: ALICE_ID,
                     HomeConversationID: CONV_1_ID,
@@ -380,7 +539,7 @@ describe('HomeConversationService', () => {
         });
         vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockImplementation(async () => ({
             status: 'found',
-            policy: store.policies.get('88888888-8888-4888-8888-888888888801') as unknown as MJAIAgentUserPolicyEntity,
+            policy: store.policies.get(POLICY_ID.toLowerCase()) as unknown as MJAIAgentUserPolicyEntity,
             error: null,
         }));
 
