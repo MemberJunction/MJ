@@ -128,9 +128,7 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
@@ -157,6 +155,30 @@ SELECT
 FROM
     [${entity.SchemaName}].[${entity.BaseTable}] AS ${alias}${context.parentJoins ? '\n' + context.parentJoins : ''}${context.relatedFieldsJoins ? '\n' + context.relatedFieldsJoins : ''}${context.rootJoins}
 ${whereClause}GO`;
+    }
+
+    /**
+     * Builds the soft-delete `WHERE` clause for a SQL Server base view: filters out rows where
+     * the entity itself is soft-deleted, and (for IS-A child entities whose `ParentChain` is
+     * joined via `__mj_isa_p<N>`) rows where any soft-delete ancestor is soft-deleted (#3607 Gap 3).
+     */
+    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
+        const predicates: string[] = [];
+        if (entity.DeleteType === 'Soft') {
+            predicates.push(`${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL`);
+        }
+        if (entity.IsChildType && hasParentJoins) {
+            const parentChain = entity.ParentChain;
+            for (let i = 0; i < parentChain.length; i++) {
+                if (parentChain[i].DeleteType === 'Soft') {
+                    predicates.push(`__mj_isa_p${i + 1}.[${EntityInfo.DeletedAtFieldName}] IS NULL`);
+                }
+            }
+        }
+        if (predicates.length === 0) {
+            return '';
+        }
+        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────

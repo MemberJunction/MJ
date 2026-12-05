@@ -608,14 +608,19 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * identity — which has SELECT only on views — can execute the union. All
      * identifier and string-literal formatting goes through the dialect.
      */
-    protected override BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string {
+    protected override BuildChildDiscoverySQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string,
+        includeDeleted: boolean = false
+    ): string {
         const pkValueLit = pgDialect.QuoteStringLiteral(recordPKValue);
         const aliasName = pgDialect.QuoteColumnAlias('EntityName');
         const unionParts = childEntities
             .filter(child => child.PrimaryKeys.length > 0)
             .map(child => {
                 const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-                const sourceRef = pgDialect.QuoteSchema(schema, child.BaseView);
+                const objectName = includeDeleted ? child.BaseTable : child.BaseView;
+                const sourceRef = pgDialect.QuoteSchema(schema, objectName);
                 const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
                 const nameLit = pgDialect.QuoteStringLiteral(child.Name);
                 return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${pkValueLit}`;

@@ -209,7 +209,7 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
 
         const selectParts = this.buildBaseViewSelectParts(context, alias);
         const fromParts = this.buildBaseViewFromParts(context, entity, alias);
@@ -2890,11 +2890,24 @@ WHERE p.prokind IN ('f', 'p')
     }
 
     /** Builds the WHERE clause for soft-delete filtering */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string): string {
+    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
+        const deletedCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const predicates: string[] = [];
         if (entity.DeleteType === 'Soft') {
-            return `WHERE\n    ${alias}.${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL\n`;
+            predicates.push(`${alias}.${deletedCol} IS NULL`);
         }
-        return '';
+        if (entity.IsChildType && hasParentJoins) {
+            const parentChain = entity.ParentChain;
+            for (let i = 0; i < parentChain.length; i++) {
+                if (parentChain[i].DeleteType === 'Soft') {
+                    predicates.push(`__mj_isa_p${i + 1}.${deletedCol} IS NULL`);
+                }
+            }
+        }
+        if (predicates.length === 0) {
+            return '';
+        }
+        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
     }
 
     /** Assembles the SELECT parts for a base view */
