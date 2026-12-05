@@ -26,6 +26,7 @@ import {
     GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
     GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+    GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
     GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
@@ -33,6 +34,7 @@ import {
     RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
     ResolveCanonProposalScoringInput,
     StampProposalImpactAndConfidence,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
     type D61ProposalPolicyEvaluation,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
@@ -248,6 +250,16 @@ export function IsInProposalProvisionalExpiryCreateScope(user?: UserInfo | null)
     return Boolean(frame && frame.source === 'ServerEngine');
 }
 
+/** True only inside {@link GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION} (`source === 'ServerEngine'`, Wave 8 ADV-13). */
+export function IsInProposalTaxonomyImportCreateScope(user?: UserInfo | null): boolean {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        user ?? undefined,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine');
+}
+
 /** True only inside {@link GRAPH_PROPOSAL_REVIEW_RESET_OPERATION} (`source === 'ServerEngine'`, exact `targetRecordId`, Finding 756). */
 export function IsInProposalReviewResetScope(
     proposalId: string | null | undefined,
@@ -349,6 +361,18 @@ export function ValidateCreateServerOnlyProposalFields(
                 ),
             );
         }
+    }
+
+    // Wave 8 ADV-13: 'Taxonomy Import' is server-only so clients cannot bypass D61 corroboration via direct CRUD.
+    if (entity.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY && !IsInProposalTaxonomyImportCreateScope(entity.ContextCurrentUser)) {
+        errors.push(
+            new ValidationErrorInfo(
+                'SamplerStrategy',
+                `SamplerStrategy '${TAXONOMY_IMPORT_SAMPLER_STRATEGY}' is server-only and can only be created through RunCanonTaxonomyImport (Wave 8 ADV-13).`,
+                entity.SamplerStrategy,
+                ValidationErrorType.Failure,
+            ),
+        );
     }
 
     for (const fieldName of [
@@ -476,6 +500,20 @@ export function ValidateUpdateServerOnlyProposalFields(
             new ValidationErrorInfo(
                 'SamplerStrategy',
                 `SamplerStrategy cannot be changed to '${PROVISIONAL_EXPIRY_SAMPLER_STRATEGY}' on update (Finding 761).`,
+                entity.SamplerStrategy,
+                ValidationErrorType.Failure,
+            ),
+        );
+    }
+    if (
+        strategyField?.Dirty &&
+        (entity.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY ||
+            strategyField.OldValue === TAXONOMY_IMPORT_SAMPLER_STRATEGY)
+    ) {
+        errors.push(
+            new ValidationErrorInfo(
+                'SamplerStrategy',
+                `SamplerStrategy cannot be changed to or from '${TAXONOMY_IMPORT_SAMPLER_STRATEGY}' on update (Wave 8 ADV-13).`,
                 entity.SamplerStrategy,
                 ValidationErrorType.Failure,
             ),
@@ -690,6 +728,7 @@ export async function ComputeAndStampServerScoreAsync(
             SourceKind: Facts.SourceKind,
             HasDocumentSource: Facts.HasDocumentSource,
             DistinctUserCount: Facts.DerivedDistinctUserCount,
+            SamplerStrategy: entity.SamplerStrategy,
         });
         if (entity.GetFieldByName('SourceTrustCeiling')) {
             entity.SourceTrustCeiling = Facts.DerivedSourceTrustCeiling;

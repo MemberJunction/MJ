@@ -1637,11 +1637,12 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (137 classes)
+// @memberjunction/core-entities-server (140 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -1722,6 +1723,8 @@ import {
     MJGraphExtractionEvaluationItemEntityServer,
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
@@ -1883,7 +1886,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (219 classes)
+// @memberjunction/core-actions (222 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1938,12 +1941,14 @@ import {
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -2007,6 +2012,7 @@ import {
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -2106,9 +2112,10 @@ import {
     ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (1 classes)
+// @memberjunction/actions-content-autotag (2 classes)
 import {
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
 // @memberjunction/work-queue-engine (14 classes)
@@ -3371,6 +3378,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -3413,11 +3421,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
-    MJBrandKitEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
@@ -3455,6 +3463,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphExtractionEvaluationItemEntityServer,
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
@@ -3615,13 +3625,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateMermaidDiagramAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
-    CreateSVGChartAction,
-    CreateSVGDiagramAction,
-    CreateSVGInfographicAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateSVGChartAction,
+    CreateSVGDiagramAction,
+    CreateSVGInfographicAction,
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
@@ -3635,12 +3645,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
+    EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
+    ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
@@ -3704,6 +3716,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
+    ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
@@ -3802,6 +3815,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     XMLParserAction,
     ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
+    SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -3815,6 +3829,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     WorkQueueValidateBindingsServerOperation,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -3822,10 +3840,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AzureWebPubSubBroadcastProvider,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
     CommsDispatchWorkHandler,
@@ -3879,7 +3893,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1634;
+export const CLASS_REGISTRATIONS_COUNT = 1641;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

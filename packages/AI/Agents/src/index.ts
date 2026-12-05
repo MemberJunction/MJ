@@ -214,3 +214,4 @@ export * from './wake-coalescer';
 export * from './ChiefOfStaffTeamBriefing';
 export * from './GrowthCoachService';
 export * from './InboundCommsWakeRouter';
+export * from './canon/CanonSkipBridge';
