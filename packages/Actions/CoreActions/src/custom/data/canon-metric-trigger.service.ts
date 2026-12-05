@@ -1,0 +1,548 @@
+/**
+ * @fileoverview Canon Metric Threshold Trigger evaluation service
+ * (Wave 8 Slice 8.2 / Decisions A55, A56, A60, A61, S10, S13/S19).
+ *
+ * Evaluates active `MJ: Graph Metric Triggers` for a graph:
+ * 1. Resolves the measuring query: explicit `trigger.QueryID` OR an approved `Measures` edge
+ *    pointing to `trigger.GraphConceptID` (`SourceEntity = 'MJ: Queries'`, `Status = 'Approved'`).
+ * 2. Executes the measuring query strictly as `trigger.RunAsUserID` (Decision S10 — never escalates
+ *    to SystemUser for query execution!).
+ * 3. Extracts numeric `trigger.ValueFieldName` from row 0 and compares via {@link EvaluateMetricThreshold}.
+ * 4. Persists `MJ: Graph Metric Trigger Events` inside `ServerEngine` authority (`GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION`):
+ *    - Threshold crossed -> raises ONE `Breached` (`Status = 'Open'`) event (suppressing repeats inside `CooldownMinutes`).
+ *    - Returned within bounds after an open breach -> raises ONE `Recovered` (`Status = 'Resolved'`, S13/S19) event
+ *      and transitions the prior open breach to `Resolved`.
+ *    - Missing query, query execution failure, or non-numeric field -> raises ONE `Error` (`Status = 'Resolved'`, S13/S19).
+ *
+ * @module @memberjunction/core-actions
+ */
+
+import {
+    DatabaseProviderBase,
+    LogError,
+    RunInEntityTransaction,
+    RunQuery,
+    RunView,
+    ServerOperationScopeManager,
+    WellKnownUserSource,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import {
+    EvaluateMetricThreshold,
+    GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+    GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
+    GRAPH_METRIC_TRIGGERS_ENTITY,
+    GraphEngine,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
+} from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+
+const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
+const QUERIES_ENTITY = 'MJ: Queries';
+
+/** Optional caller-supplied query executor override for deterministic unit testing. */
+export type MetricQueryExecutor = (params: {
+    readonly QueryID: string;
+    readonly Parameters: Record<string, unknown>;
+    readonly RunAsUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}) => Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }>;
+
+/** Input for {@link EvaluateCanonMetricTriggersForGraph}. */
+export interface EvaluateCanonMetricTriggersInput {
+    readonly GraphID: string;
+    readonly TriggerID?: string | null;
+    readonly ScheduledJobRunID?: string | null;
+    readonly QueryExecutor?: MetricQueryExecutor;
+}
+
+/** Per-trigger evaluation outcome. */
+export interface MetricTriggerEvaluationOutcome {
+    readonly TriggerID: string;
+    readonly TriggerName: string;
+    readonly GraphConceptID: string;
+    readonly QueryID: string | null;
+    readonly MeasuredValue: number | null;
+    readonly Outcome: 'Breached' | 'CooldownSuppressed' | 'Recovered' | 'WithinThreshold' | 'Error';
+    readonly EventID: string | null;
+    readonly Message: string;
+}
+
+/** Aggregate result of {@link EvaluateCanonMetricTriggersForGraph}. */
+export interface EvaluateCanonMetricTriggersResult {
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly EvaluatedCount: number;
+    readonly BreachedCount: number;
+    readonly RecoveredCount: number;
+    readonly ErrorCount: number;
+    readonly Outcomes: readonly MetricTriggerEvaluationOutcome[];
+}
+
+function parseQueryParameters(raw: string | null | undefined): Record<string, unknown> {
+    if (!raw || !raw.trim()) {
+        return {};
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+        }
+    } catch {
+        // Fall through to empty params
+    }
+    return {};
+}
+
+function extractNumericField(row: Record<string, unknown>, fieldName: string): number | null {
+    if (fieldName in row) {
+        const val = row[fieldName];
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim().length > 0) {
+            const num = Number(val);
+            if (Number.isFinite(num)) return num;
+        }
+    }
+    const lower = fieldName.toLowerCase();
+    for (const [k, val] of Object.entries(row)) {
+        if (k.toLowerCase() === lower) {
+            if (typeof val === 'number' && Number.isFinite(val)) return val;
+            if (typeof val === 'string' && val.trim().length > 0) {
+                const num = Number(val);
+                if (Number.isFinite(num)) return num;
+            }
+        }
+    }
+    return null;
+}
+
+async function resolveMeasuringQueryId(
+    trigger: MJGraphMetricTriggerEntity,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (trigger.QueryID && trigger.QueryID.trim().length > 0) {
+        return trigger.QueryID.trim();
+    }
+    const measuresType = GraphEngine.Instance.EdgeTypes.find(
+        (et) => et.Name.trim().toLowerCase() === 'measures',
+    );
+    const queriesEntity = provider.EntityByName(QUERIES_ENTITY);
+    if (!measuresType || !queriesEntity) {
+        return null;
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ SourceRecordID: string }>(
+        {
+            EntityName: GRAPH_EDGES_ENTITY,
+            ExtraFilter:
+                `[GraphID] = '${EscapeSQLString(trigger.GraphID)}' ` +
+                `AND [EdgeTypeID] = '${EscapeSQLString(measuresType.ID)}' ` +
+                `AND [SourceEntityID] = '${EscapeSQLString(queriesEntity.ID)}' ` +
+                `AND [TargetRecordID] = '${EscapeSQLString(trigger.GraphConceptID)}' ` +
+                `AND [Status] = 'Approved'`,
+            Fields: ['SourceRecordID'],
+            OrderBy: 'Weight DESC, __mj_CreatedAt ASC',
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        sysUser,
+    );
+    const first = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
+    return first?.SourceRecordID ?? null;
+}
+
+async function resolveRunAsUser(runAsUserId: string, provider: IMetadataProvider): Promise<UserInfo | null> {
+    const cached = UserCache.Users.find((u) => UUIDsEqual(u.ID, runAsUserId));
+    if (cached) {
+        return cached;
+    }
+    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (sysUser && UUIDsEqual(sysUser.ID, runAsUserId)) {
+        return sysUser;
+    }
+    return null;
+}
+
+async function defaultQueryExecutor(params: {
+    readonly QueryID: string;
+    readonly Parameters: Record<string, unknown>;
+    readonly RunAsUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }> {
+    const rq = new RunQuery();
+    const res = await rq.RunQuery(
+        {
+            QueryID: params.QueryID,
+            Parameters: params.Parameters,
+        },
+        params.RunAsUser,
+    );
+    return {
+        Success: res.Success,
+        Results: Array.isArray(res.Results) ? (res.Results as Record<string, unknown>[]) : [],
+        ErrorMessage: res.ErrorMessage,
+    };
+}
+
+async function persistTriggerEvent(
+    params: {
+        readonly Trigger: MJGraphMetricTriggerEntity;
+        readonly QueryID: string | null;
+        readonly ScheduledJobRunID: string | null;
+        readonly EventType: MJGraphMetricTriggerEventEntity['EventType'];
+        readonly MeasuredValue: number | null;
+        readonly Status: MJGraphMetricTriggerEventEntity['Status'];
+        readonly Details: Record<string, unknown>;
+        readonly ResolveOpenBreachEventID?: string | null;
+    },
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string> {
+    return ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
+            allowedEntities: [GRAPH_METRIC_TRIGGER_EVENTS_ENTITY],
+            source: 'ServerEngine',
+            userId: sysUser.ID,
+        },
+        async () => {
+            return RunInEntityTransaction(provider instanceof DatabaseProviderBase ? provider : undefined, async () => {
+                const ev = await provider.GetEntityObject<MJGraphMetricTriggerEventEntity>(
+                    GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                    sysUser,
+                );
+                ev.NewRecord();
+                ev.MetricTriggerID = params.Trigger.ID;
+                ev.GraphID = params.Trigger.GraphID;
+                ev.QueryID = params.QueryID;
+                ev.ScheduledJobRunID = params.ScheduledJobRunID;
+                ev.EventType = params.EventType;
+                ev.MeasuredValue = params.MeasuredValue;
+                ev.ThresholdValue = params.Trigger.ThresholdValue;
+                ev.UpperThresholdValue = params.Trigger.UpperThresholdValue ?? null;
+                ev.ComparisonOperator = params.Trigger.ComparisonOperator;
+                ev.Severity = params.Trigger.Severity;
+                ev.Status = params.EventType === 'Breached' ? params.Status : 'Resolved'; // S13/S19
+                ev.Details = JSON.stringify(params.Details);
+                ev.TriggeredAt = new Date();
+
+                if (!(await ev.Save())) {
+                    const msg = ev.LatestResult?.CompleteMessage ?? 'Failed to persist metric trigger event.';
+                    LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+                    throw new Error(msg);
+                }
+
+                if (params.ResolveOpenBreachEventID) {
+                    const prior = await provider.GetEntityObject<MJGraphMetricTriggerEventEntity>(
+                        GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                        sysUser,
+                    );
+                    if (await prior.Load(params.ResolveOpenBreachEventID)) {
+                        prior.Status = 'Resolved';
+                        await prior.Save();
+                    }
+                }
+                return ev.ID;
+            });
+        },
+    );
+}
+
+/**
+ * Evaluates all active `MJ: Graph Metric Triggers` (or a single `TriggerID`) in a Canon graph.
+ * Caller must hold `Approve` (or Owner/System) on the graph to invoke sweeps.
+ */
+export async function EvaluateCanonMetricTriggersForGraph(
+    input: EvaluateCanonMetricTriggersInput,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<EvaluateCanonMetricTriggersResult> {
+    await GraphEngine.Instance.Config(false, contextUser, provider);
+    const graph = await GraphEngine.Instance.GetGraphForUser(input.GraphID, contextUser, undefined, provider, 'Read');
+    if (!graph) {
+        throw new Error(`Graph '${input.GraphID}' does not exist or caller lacks access.`);
+    }
+    const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
+    const isSystemOrOwner =
+        UUIDsEqual(sysUser.ID, contextUser.ID) ||
+        contextUser.Type?.trim().toLowerCase() === 'owner' ||
+        (await GraphEngine.Instance.CanUserApproveGraph(contextUser, graph.ID, provider));
+    if (!isSystemOrOwner) {
+        throw new Error(`Access denied: evaluating metric triggers on graph '${graph.Name}' requires Approve or Owner.`);
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const triggerFilter = input.TriggerID
+        ? `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [ID] = '${EscapeSQLString(input.TriggerID)}' AND [IsActive] = 1`
+        : `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [IsActive] = 1`;
+
+    const triggersRes = await rv.RunView<MJGraphMetricTriggerEntity>(
+        {
+            EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
+            ExtraFilter: triggerFilter,
+            ResultType: 'entity_object',
+            IgnoreMaxRows: true,
+        },
+        sysUser,
+    );
+    const triggers = triggersRes.Success && Array.isArray(triggersRes.Results) ? triggersRes.Results : [];
+    const executeQuery = input.QueryExecutor ?? defaultQueryExecutor;
+
+    const outcomes: MetricTriggerEvaluationOutcome[] = [];
+    let breachedCount = 0;
+    let recoveredCount = 0;
+    let errorCount = 0;
+
+    for (const trigger of triggers) {
+        const queryId = await resolveMeasuringQueryId(trigger, sysUser, provider);
+        if (!queryId) {
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: null,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Error',
+                    MeasuredValue: null,
+                    Status: 'Resolved',
+                    Details: { error: 'No explicit QueryID or approved Measures edge query found for this metric concept.' },
+                },
+                sysUser,
+                provider,
+            );
+            errorCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: null,
+                MeasuredValue: null,
+                Outcome: 'Error',
+                EventID: eventId,
+                Message: 'No measuring query resolved.',
+            });
+            continue;
+        }
+
+        const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, provider);
+        if (!runAsUser) {
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Error',
+                    MeasuredValue: null,
+                    Status: 'Resolved',
+                    Details: { error: `Configured RunAsUserID '${trigger.RunAsUserID}' could not be resolved (Decision S10).` },
+                },
+                sysUser,
+                provider,
+            );
+            errorCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: null,
+                Outcome: 'Error',
+                EventID: eventId,
+                Message: 'RunAsUser could not be resolved.',
+            });
+            continue;
+        }
+
+        const qRes = await executeQuery({
+            QueryID: queryId,
+            Parameters: parseQueryParameters(trigger.QueryParameters),
+            RunAsUser: runAsUser,
+            Provider: provider,
+        });
+        if (!qRes.Success || !qRes.Results || qRes.Results.length === 0) {
+            const errMsg = qRes.ErrorMessage || 'Measuring query returned no rows.';
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Error',
+                    MeasuredValue: null,
+                    Status: 'Resolved',
+                    Details: { error: errMsg, runAsUserId: runAsUser.ID },
+                },
+                sysUser,
+                provider,
+            );
+            errorCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: null,
+                Outcome: 'Error',
+                EventID: eventId,
+                Message: errMsg,
+            });
+            continue;
+        }
+
+        const measuredValue = extractNumericField(qRes.Results[0], trigger.ValueFieldName);
+        if (measuredValue === null) {
+            const errMsg = `Field '${trigger.ValueFieldName}' missing or non-numeric in measuring query result.`;
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Error',
+                    MeasuredValue: null,
+                    Status: 'Resolved',
+                    Details: { error: errMsg, valueFieldName: trigger.ValueFieldName },
+                },
+                sysUser,
+                provider,
+            );
+            errorCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: null,
+                Outcome: 'Error',
+                EventID: eventId,
+                Message: errMsg,
+            });
+            continue;
+        }
+
+        // Check latest open/recent breach event for cooldown & recovery tracking
+        const latestBreachRes = await rv.RunView<{
+            ID: string;
+            Status: MJGraphMetricTriggerEventEntity['Status'];
+            TriggeredAt: Date | string;
+        }>(
+            {
+                EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                ExtraFilter: `[MetricTriggerID] = '${EscapeSQLString(trigger.ID)}' AND [EventType] = 'Breached'`,
+                Fields: ['ID', 'Status', 'TriggeredAt'],
+                OrderBy: 'TriggeredAt DESC',
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            sysUser,
+        );
+        const latestBreach = latestBreachRes.Success && Array.isArray(latestBreachRes.Results)
+            ? latestBreachRes.Results[0]
+            : undefined;
+        const hasOpenBreach = Boolean(latestBreach && latestBreach.Status !== 'Resolved');
+
+        const isBreached = EvaluateMetricThreshold(
+            measuredValue,
+            trigger.ComparisonOperator,
+            trigger.ThresholdValue,
+            trigger.UpperThresholdValue,
+        );
+
+        if (isBreached) {
+            const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
+            const lastMs = latestBreach ? new Date(latestBreach.TriggeredAt).getTime() : 0;
+            if (hasOpenBreach && cooldownMs > 0 && Date.now() - lastMs < cooldownMs) {
+                outcomes.push({
+                    TriggerID: trigger.ID,
+                    TriggerName: trigger.Name,
+                    GraphConceptID: trigger.GraphConceptID,
+                    QueryID: queryId,
+                    MeasuredValue: measuredValue,
+                    Outcome: 'CooldownSuppressed',
+                    EventID: null,
+                    Message: `Breach suppressed by ${trigger.CooldownMinutes}m cooldown window.`,
+                });
+                continue;
+            }
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Breached',
+                    MeasuredValue: measuredValue,
+                    Status: 'Open',
+                    Details: {
+                        valueFieldName: trigger.ValueFieldName,
+                        runAsUserId: runAsUser.ID,
+                        measuredValue,
+                    },
+                },
+                sysUser,
+                provider,
+            );
+            breachedCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: measuredValue,
+                Outcome: 'Breached',
+                EventID: eventId,
+                Message: `Threshold breached (${measuredValue} ${trigger.ComparisonOperator} ${trigger.ThresholdValue}).`,
+            });
+        } else if (hasOpenBreach && latestBreach) {
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: trigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Recovered',
+                    MeasuredValue: measuredValue,
+                    Status: 'Resolved',
+                    Details: {
+                        valueFieldName: trigger.ValueFieldName,
+                        recoveredFromEventId: latestBreach.ID,
+                        measuredValue,
+                    },
+                    ResolveOpenBreachEventID: latestBreach.ID,
+                },
+                sysUser,
+                provider,
+            );
+            recoveredCount += 1;
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: measuredValue,
+                Outcome: 'Recovered',
+                EventID: eventId,
+                Message: `Metric returned within bounds (${measuredValue}); open breach resolved.`,
+            });
+        } else {
+            outcomes.push({
+                TriggerID: trigger.ID,
+                TriggerName: trigger.Name,
+                GraphConceptID: trigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: measuredValue,
+                Outcome: 'WithinThreshold',
+                EventID: null,
+                Message: `Measured value ${measuredValue} within bounds.`,
+            });
+        }
+    }
+
+    return {
+        GraphID: graph.ID,
+        GraphName: graph.Name,
+        EvaluatedCount: triggers.length,
+        BreachedCount: breachedCount,
+        RecoveredCount: recoveredCount,
+        ErrorCount: errorCount,
+        Outcomes: outcomes,
+    };
+}
