@@ -934,7 +934,7 @@ Extend existing suites: `rls-isolation.checks.ts`, `scope-enforcement.checks.ts`
 | **3** | WS3: `GetEffectiveRowFilterWhereClause` + **all** call-site migrations + `APIKeyActingContext` + token resolution + `context.ts` wiring + rule-save validation. | Both tiers green, INV-1/INV-2 asserted. |
 | **4** | Docs: package README trust-boundary section, `guides/UNIFIED_PERMISSIONS_GUIDE.md` update placing the key layer in the permission model. | — |
 
-Migration authoring follows [`migrations/CLAUDE.md`](../migrations/CLAUDE.md). Two notes specific to this one:
+Migration authoring follows [`migrations/CLAUDE.md`](../../migrations/CLAUDE.md). Two notes specific to this one:
 
 - **The `mj sync push` → `mj codegen` ordering hazard does not apply here.** That rule exists because CodeGen reads JSONType
   definitions from the database. v2 eliminated the `FilterParameters` JSON column (§5.2 replaced it with the registered token
@@ -944,7 +944,7 @@ Migration authoring follows [`migrations/CLAUDE.md`](../migrations/CLAUDE.md). T
   leave two competing indexes on the same column (`migrations/CLAUDE.md:239`).
 
 Adding nullable columns with FKs is additive and consistent with
-[`PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md).
+[`PUBLISH_NO_BREAK_POLICY.md`](../../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md).
 
 ---
 

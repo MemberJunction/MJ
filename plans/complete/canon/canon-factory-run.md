@@ -73,7 +73,7 @@ The pull request's author is `AN-BC`, so GitHub will not record an approval from
 
 **Out, and why:**
 
-- **Living Canon's connectors, directory sync, screening and delegated agents** ([`living-canon-continuous-ingest.md`](living-canon-continuous-ingest.md), workstreams A to E). They need Slack, Teams and mail credentials the factory's builders do not hold, and they cannot be tested without a live workspace. Its graduated autonomy (workstream F) is in, as part of Rule 6.
+- **Living Canon's connectors, directory sync, screening and delegated agents** ([`living-canon-continuous-ingest.md`](../../living-canon-continuous-ingest.md), workstreams A to E). They need Slack, Teams and mail credentials the factory's builders do not hold, and they cannot be tested without a live workspace. Its graduated autonomy (workstream F) is in, as part of Rule 6.
 - **Canon over MCP** ([MJ 7036](https://github.com/MemberJunction/MJ/issues/7036)). It waits on MJ's MCP hosting work, which is not merged.
 - **Export to Apache Ossie** ([MJ 7034](https://github.com/MemberJunction/MJ/issues/7034)). An exported file leaves MJ's permission system, and the mapping from a Canon metric to an Ossie metric is lossy; both need a ruling first.
 - **Starting from a host's existing assets** ([MJ 7035](https://github.com/MemberJunction/MJ/issues/7035)): proposals mined from dashboards and views, approved queries chosen by similarity, literal value lookup. The last puts row-level data in a prompt and needs a security ruling.
@@ -364,10 +364,10 @@ These are written into the frozen plans for waves 3 to 5. The factory may add te
 
 ## References
 
-- [`canon-master-plan.md`](canon-master-plan.md), [`canon-unification.md`](canon-unification.md), [`living-canon-continuous-ingest.md`](living-canon-continuous-ingest.md)
+- [`canon-master-plan.md`](canon-master-plan.md), [`canon-unification.md`](canon-unification.md), [`living-canon-continuous-ingest.md`](../../living-canon-continuous-ingest.md)
 - [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213): memory, learning cycles, the evidence ladder and Canon precedence
 - [`MemberJunction/bizapps-software-factory`](https://github.com/MemberJunction/bizapps-software-factory): how it works, configuration, and its protected-path and exception rules
-- [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)
+- [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)
 - [Apache Ossie (incubating)](https://ossie.apache.org/), the semantic model format formerly called Open Semantic Interchange (D48)
 - [Snowflake: best practices for modeling semantic views](https://docs.snowflake.com/en/user-guide/views-semantic/best-practices-modeling), the source of the synonyms question (D47)
 

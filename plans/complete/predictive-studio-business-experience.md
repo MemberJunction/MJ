@@ -1,6 +1,6 @@
 # Predictive Studio — The Business-User Experience (the conversational north-star, made real)
 
-> **Companion to [predictive-studio.md](./predictive-studio.md).** That doc specs the *platform* (Phase 1) and the *model-as-primitive reach* (Phase 2, shipped + integration-proven). **This** doc plans the **experience layer**: turning the north-star into something a *non-technical business user* can actually do, see, and trust — and demo end to end.
+> **Companion to [predictive-studio.md](../predictive-studio.md).** That doc specs the *platform* (Phase 1) and the *model-as-primitive reach* (Phase 2, shipped + integration-proven). **This** doc plans the **experience layer**: turning the north-star into something a *non-technical business user* can actually do, see, and trust — and demo end to end.
 >
 > Status: **DONE — shipped, committed, and integration-proven** (completed 2026-06-28; authored same day, grounded in the live audit of the agent + UX layers below). Every workstream WS0–WS5 is merged with a targeted commit (refs per §3); WS6 stays local/throwaway by design. The §1 journey runs end-to-end — see the [Demo run-through](#demo-run-through) below — and the core data flow is proven by `ps-inproc-scheduled-scoring.ts`.
 

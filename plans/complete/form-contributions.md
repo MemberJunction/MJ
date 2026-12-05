@@ -3,7 +3,7 @@
 **Status:** implemented on `an-form-contributions`  
 **Package:** `@memberjunction/ng-base-forms`  
 **Migration:** none  
-**How-to + domain examples:** [Forms Architecture Guide §7c](../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen)
+**How-to + domain examples:** [Forms Architecture Guide §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen)
 
 A form is a list of **contributions**. Installed OpenApps register `BaseFormPanel`s via `@RegisterClassEx` + a metadata bag; ClassFactory discovery is “what is installed.”
 

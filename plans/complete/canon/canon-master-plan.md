@@ -38,7 +38,7 @@ Canon is the organization's ratified, machine-readable ground truth: how it defi
 - Workflow promotion discovery and workflow health scoring in `@memberjunction/ai-core-plus`. Both are pure functions that nothing calls yet outside tests.
 - The Knowledge Hub "Graphs & Canon" explorer.
 
-The reference for all of it is [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md). **The shipped schema is the source of truth.** Where a plan or pull request disagrees with it, the plan or pull request changes.
+The reference for all of it is [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md). **The shipped schema is the source of truth.** Where a plan or pull request disagrees with it, the plan or pull request changes.
 
 ## Open work
 
@@ -222,7 +222,7 @@ December 1 closes the *coordination* problem. It does not mean the v6.3 learning
 
 1. **Ideas are issues, not pull requests.** Use the "Canon idea" issue template, which applies the `canon` label.
 2. **A Canon pull request links what it implements**: an accepted `canon` issue or a section of this plan. One without a link is converted to an issue.
-3. **What counts as Canon** is the path list under the Canon heading in [`.github/CODEOWNERS`](../.github/CODEOWNERS). Changes there need a Canon owner's review.
+3. **What counts as Canon** is the path list under the Canon heading in [`.github/CODEOWNERS`](../../../.github/CODEOWNERS). Changes there need a Canon owner's review.
 4. **Monthly review.** On the 3rd of each month the open `canon` issues are gathered into a short proposal of what to take on next, and a group meets to decide. The group is everyone who authored, reviewed or commented on a Canon pull request or issue in the period.
 5. **Schema is deliberate.** New concept types, statuses, tiers, edge types or `__mj.Graph*` columns are decided at the monthly review, or by the sponsor's written ruling between reviews, never inside a feature pull request.
 

@@ -452,7 +452,7 @@ async function resolveSystemUserForIndex(provider: IMetadataProvider): Promise<U
 type MetadataNodeKindName = 'MJ: Entities' | 'MJ: Entity Fields' | 'MJ: Entity Alternate Base Views' | 'MJ: Queries';
 
 /**
- * Semantic Graph Engine (`WS-4.2` / `plans/canon-semantic-graph.md`).
+ * Semantic Graph Engine (`WS-4.2` / `plans/complete/canon/canon-semantic-graph.md`).
  *
  * Caches graph metadata (graphs, edge types, endpoints, providers, concepts, lookup tables) and,
  * for `Preload` graphs only, their approved stored edges, loaded per graph on its first traversal
