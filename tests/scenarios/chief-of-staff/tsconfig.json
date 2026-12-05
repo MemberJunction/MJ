@@ -2,9 +2,9 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
-    "moduleResolution": "bundler",
+    "moduleResolution": "node",
     "lib": ["ES2022", "DOM"],
-    "types": ["node"],
+    "types": ["node", "mssql"],
     "typeRoots": [
       "../../../node_modules/@types",
       "../../../packages/SQLServerDataProvider/node_modules/@types"
@@ -17,7 +17,6 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "mssql": ["../../../packages/SQLServerDataProvider/node_modules/@types/mssql/index.d.ts"],
       "@memberjunction/core": ["../../../packages/MJCore/dist/index"],
       "@memberjunction/core-entities": ["../../../packages/MJCoreEntities/dist/index"],
       "@memberjunction/core-entities-server": ["../../../packages/MJCoreEntitiesServer/dist/index"],

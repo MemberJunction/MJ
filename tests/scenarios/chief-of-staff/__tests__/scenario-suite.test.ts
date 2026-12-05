@@ -153,8 +153,9 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
         expect(proposeDecision.reason).toBe('policy_mode_propose');
 
         const proposalCard = FormatResearchProposalMessage(budgetQuestion!, proposeDecision);
-        expect(proposalCard).toContain('Proactive Research Proposal');
-        expect(proposalCard).toContain('untrusted_external_data');
+        expect(proposalCard).toContain('### Proactive Research Proposal');
+        expect(proposalCard).not.toContain('<untrusted_external_data');
+        expect(proposalCard).toContain('Observed external summary — sanitized passive content');
     });
 
     it('detects High-severity Strategic Plan Divergence across the 21-day execution arc', () => {

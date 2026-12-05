@@ -1,7 +1,7 @@
+import './load-env';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
 import sql from 'mssql';
 import { Metadata, SetProvider } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -13,12 +13,7 @@ import { RunChiefOfStaffCeoScenario } from './scenario-runner';
 import type { ScenarioRunConfig } from './types';
 
 async function main(): Promise<void> {
-    const initialArgs = ParseScenarioCliArgs(process.argv.slice(2));
-    const envFile = initialArgs.envPath ?? path.resolve(process.cwd(), '.env');
-    if (fs.existsSync(envFile)) {
-        dotenv.config({ path: envFile, override: Boolean(initialArgs.envPath) });
-    }
-    // Re-parse after loading --env file so COS_SCENARIO_* defaults from the specified env file apply
+    // Environment variables (including --env overrides) are already loaded by `./load-env` above
     const cli = ParseScenarioCliArgs(process.argv.slice(2));
 
     if (!cli.ceoEmail) {

@@ -7,7 +7,6 @@ import { CEO_PERSONAL_COS_INSTANCE } from '../fixtures/world-model';
 interface WalkthroughCliOptions {
     baseUrl: string;
     outputDir: string;
-    profileDir: string;
     envPath: string | null;
     summaryJsonPath: string | null;
 }
@@ -19,9 +18,6 @@ function parseWalkthroughArgs(argv: readonly string[]): WalkthroughCliOptions {
         outputDir:
             process.env['COS_SCENARIO_SCREENSHOT_DIR'] ??
             path.join(rootDir, '.playwright-cli', 'cos-ceo-scenario'),
-        profileDir:
-            process.env['PW_PROFILE_DIR'] ??
-            path.join(rootDir, '.playwright-cli', 'cos-ceo-profile'),
         envPath: null,
         summaryJsonPath: process.env['COS_SCENARIO_REPORT_JSON'] ?? null,
     };
@@ -34,9 +30,6 @@ function parseWalkthroughArgs(argv: readonly string[]): WalkthroughCliOptions {
             i++;
         } else if (arg === '--out-dir' && next) {
             opts.outputDir = next;
-            i++;
-        } else if (arg === '--profile-dir' && next) {
-            opts.profileDir = next;
             i++;
         } else if (arg === '--env' && next) {
             opts.envPath = next;
@@ -66,11 +59,12 @@ async function waitForAppSettle(page: Page, extraMs = 2500): Promise<void> {
 
 async function ensureSignedIn(
     page: Page,
+    targetUrl: string,
     baseUrl: string,
     email: string,
     password: string
 ): Promise<void> {
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(4000);
 
     const inAppLogin = page
@@ -125,108 +119,84 @@ async function captureViewportShot(page: Page, outputDir: string, fileName: stri
     return outPath;
 }
 
-async function expandAllShowMoreButtons(page: Page): Promise<void> {
-    const buttons = page.locator('button:has-text("Show more")');
-    const count = await buttons.count();
-    for (let i = 0; i < count; i++) {
-        await buttons.nth(0).click();
-        await page.waitForTimeout(400);
-    }
-}
-
-async function scrollMessageToTopOrThrow(page: Page, needle: string): Promise<void> {
-    const found = await page.evaluate((search: string) => {
-        const lower = search.toLowerCase();
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let node: Node | null = walker.nextNode();
-        while (node) {
-            const text = node.textContent ?? '';
-            if (text.toLowerCase().includes(lower) && node.parentElement) {
-                node.parentElement.scrollIntoView({ behavior: 'instant', block: 'start' });
-                return true;
+async function scrollMessageBubbleToTopOrThrow(page: Page, needle: string): Promise<void> {
+    const findAndAlign = async (): Promise<boolean> =>
+        page.evaluate((search: string) => {
+            const lower = search.toLowerCase();
+            const items = Array.from(document.querySelectorAll<HTMLElement>('.message-item'));
+            const target = items.find((el) => (el.innerText ?? '').toLowerCase().includes(lower));
+            if (!target) {
+                return false;
             }
-            node = walker.nextNode();
+            const scroller = document.querySelector<HTMLElement>('.chat-messages-container');
+            if (scroller) {
+                const scrollerRect = scroller.getBoundingClientRect();
+                const targetRect = target.getBoundingClientRect();
+                scroller.scrollTop += targetRect.top - scrollerRect.top - 14;
+            } else {
+                target.scrollIntoView({ behavior: 'instant', block: 'start' });
+            }
+            return true;
+        }, needle);
+
+    let found = await findAndAlign();
+    if (!found) {
+        // Scan from top of the virtualized/paginated message container down in increments
+        await page.evaluate(() => {
+            const scroller = document.querySelector<HTMLElement>('.chat-messages-container');
+            if (scroller) {
+                scroller.scrollTop = 0;
+            }
+        });
+        await page.waitForTimeout(1400);
+        found = await findAndAlign();
+
+        for (let step = 0; !found && step < 25; step++) {
+            const atBottom = await page.evaluate(() => {
+                const scroller = document.querySelector<HTMLElement>('.chat-messages-container');
+                if (!scroller) {
+                    return true;
+                }
+                const prev = scroller.scrollTop;
+                const delta = Math.max(360, Math.floor(scroller.clientHeight * 0.6));
+                scroller.scrollTop = Math.min(scroller.scrollHeight, prev + delta);
+                return scroller.scrollTop === prev;
+            });
+            await page.waitForTimeout(450);
+            found = await findAndAlign();
+            if (atBottom) {
+                break;
+            }
         }
-        return false;
-    }, needle);
+    }
+
     if (!found) {
         throw new Error(`Expected Home Thread content containing "${needle}" was not rendered on the page.`);
     }
-    await page.waitForTimeout(1000);
-}
 
-async function scrollChatToTop(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const candidates = Array.from(document.querySelectorAll<HTMLElement>('div, section, main'));
-        for (const el of candidates) {
-            if (el.scrollHeight > el.clientHeight + 200) {
-                const style = window.getComputedStyle(el);
-                if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
-                    el.scrollTop = 0;
-                }
+    // Expand any "Show more" toggle strictly inside the matched message bubble (and its immediate reply)
+    // so clicking unrelated toggles further down the thread cannot jump scroll position away from the target.
+    await page.evaluate((search: string) => {
+        const lower = search.toLowerCase();
+        const items = Array.from(document.querySelectorAll<HTMLElement>('.message-item'));
+        const idx = items.findIndex((el) => (el.innerText ?? '').toLowerCase().includes(lower));
+        if (idx < 0) {
+            return;
+        }
+        for (const item of items.slice(idx, idx + 2)) {
+            const buttons = Array.from(item.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
+                /show more/i.test(b.innerText ?? '')
+            );
+            for (const btn of buttons) {
+                btn.click();
             }
         }
-        window.scrollTo(0, 0);
-    });
-    await page.waitForTimeout(1200);
-}
+    }, needle);
+    await page.waitForTimeout(450);
 
-async function openEntityInDataExplorer(page: Page, baseUrl: string, entityName: string): Promise<boolean> {
-    await page.goto(`${baseUrl}/app/Data%20Explorer/Data`, { waitUntil: 'domcontentloaded' });
-    await waitForAppSettle(page, 3500);
-
-    if (!page.url().toLowerCase().includes('data')) {
-        const card = page.locator('text=Data Explorer').first();
-        if ((await card.count()) > 0) {
-            await card.click();
-            await waitForAppSettle(page, 4000);
-        }
-    }
-
-    const gotItBtn = page.locator('button:has-text("Got it")').first();
-    if ((await gotItBtn.count()) > 0) {
-        await gotItBtn.click();
-        await page.waitForTimeout(300);
-    }
-
-    const displayName = entityName.replace(/^MJ:\s*/i, '').replace(/^MJ_BizApps_Tasks:\s*/i, '');
-
-    const searchInput = page
-        .locator(
-            'input[placeholder*="Search your data" i], input[placeholder*="Search entities" i], input[placeholder*="Filter" i]'
-        )
-        .first();
-    if ((await searchInput.count()) === 0) {
-        throw new Error(`Data Explorer search bar was not rendered when locating "${entityName}".`);
-    }
-    await searchInput.click();
-    await searchInput.fill('');
-    await searchInput.fill(entityName);
-    await page.waitForTimeout(1800);
-
-    // Match exact DisplayName or full EntityName — NEVER fall back to an arbitrary unrelated entity card
-    const displayCard = page.getByText(displayName, { exact: true }).first();
-    if ((await displayCard.count()) > 0) {
-        await displayCard.click();
-        await waitForAppSettle(page, 5000);
-        return true;
-    }
-
-    const fullCard = page.getByText(entityName, { exact: true }).first();
-    if ((await fullCard.count()) > 0) {
-        await fullCard.click();
-        await waitForAppSettle(page, 5000);
-        return true;
-    }
-
-    return false;
-}
-
-async function openEntityInDataExplorerOrThrow(page: Page, baseUrl: string, entityName: string): Promise<void> {
-    const opened = await openEntityInDataExplorer(page, baseUrl, entityName);
-    if (!opened) {
-        throw new Error(`Failed to open expected entity "${entityName}" in MJ Explorer Data Explorer.`);
-    }
+    // Re-align matched message bubble cleanly at the top of the scroll viewport
+    await findAndAlign();
+    await page.waitForTimeout(700);
 }
 
 async function main(): Promise<void> {
@@ -237,6 +207,7 @@ async function main(): Promise<void> {
     }
     // Re-parse after loading env file so MJ_EXPLORER_URL / COS_SCENARIO_* defaults from --env take effect
     const opts = parseWalkthroughArgs(process.argv.slice(2));
+
     const email = process.env['MJ_TEST_USER'] ?? process.env['HEADLESS_AUTH0_TEST_UID'] ?? '';
     const password = process.env['MJ_TEST_PWD'] ?? process.env['HEADLESS_AUTH0_TEST_PWD'] ?? '';
     if (!email || !password) {
@@ -244,9 +215,6 @@ async function main(): Promise<void> {
             'Missing Auth0 test credentials. Set HEADLESS_AUTH0_TEST_UID and HEADLESS_AUTH0_TEST_PWD in .env.'
         );
     }
-
-    const nonCeoEmail = process.env['COS_SCENARIO_NON_CEO_EMAIL'] ?? '';
-    const nonCeoPassword = process.env['COS_SCENARIO_NON_CEO_PWD'] ?? '';
 
     let homeConversationId: string | null = null;
     if (opts.summaryJsonPath && fs.existsSync(opts.summaryJsonPath)) {
@@ -257,117 +225,108 @@ async function main(): Promise<void> {
     }
 
     fs.mkdirSync(opts.outputDir, { recursive: true });
-    fs.mkdirSync(opts.profileDir, { recursive: true });
 
-    const context = await chromium.launchPersistentContext(opts.profileDir, {
-        headless: true,
+    const browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({
         viewport: { width: 1520, height: 960 },
     });
-    const page = context.pages()[0] ?? (await context.newPage());
+    const page = await context.newPage();
     page.setDefaultTimeout(30000);
 
     try {
-        console.log(`\n=== Playwright MJ Explorer Walkthrough (${opts.baseUrl}) ===`);
-        await ensureSignedIn(page, opts.baseUrl, email, password);
-
-        // 1. Open CEO Home Thread in Conversations workspace
+        console.log(`\n=== Playwright End-User MJ Explorer Walkthrough (${opts.baseUrl}) ===`);
         const chatUrl = homeConversationId
             ? `${opts.baseUrl}/app/Chat/Conversations?conversationId=${encodeURIComponent(homeConversationId)}`
             : `${opts.baseUrl}/app/Chat/Conversations`;
-        await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
-        await waitForAppSettle(page, 5000);
+        await ensureSignedIn(page, chatUrl, opts.baseUrl, email, password);
 
-        const homeItem = page
-            .getByText(`${CEO_PERSONAL_COS_INSTANCE.instanceName} Home Thread`, { exact: false })
-            .or(page.getByText('Alex Mercer — Chief of Staff Home Thread', { exact: false }))
-            .first();
-        if ((await homeItem.count()) > 0) {
-            await homeItem.click();
-            await waitForAppSettle(page, 3500);
+        // 1. Capture Morgan's durable CEO Home Thread turns first (before switching to My Agents)
+        if (!page.url().toLowerCase().includes('/chat/conversations')) {
+            await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
+            await waitForAppSettle(page, 4500);
         }
 
-        // Expand any truncated cards so executive briefs & alerts display in full
-        await expandAllShowMoreButtons(page);
-
-        // Screenshot 01: Day 1 Morning Briefing + CEO Airport SMS Wake-Up (top of durable Home Thread)
-        await scrollChatToTop(page);
-        await captureViewportShot(page, opts.outputDir, '01-ceo-home-thread-briefing-and-sms-wake.png');
-
-        // Screenshot 02: Proactive Research Agent US Association Market Brief + Propose-mode card
-        await scrollMessageToTopOrThrow(page, 'Executive Research Brief');
-        await captureViewportShot(
-            page,
-            opts.outputDir,
-            '02-proactive-research-agent-report-and-proposal.png'
-        );
-
-        // Screenshot 06: Multi-week Strategic Plan Divergence Alert + Executive Recovery Memo
-        await scrollMessageToTopOrThrow(page, 'Strategic Plan Divergence Alert');
-        await captureViewportShot(page, opts.outputDir, '06-strategic-plan-divergence-alert.png');
-
-        // 2. Data Explorer -> MJ: Work Activities (Summary-only observed Email/Calendar/Teams/Slack)
-        await openEntityInDataExplorerOrThrow(page, opts.baseUrl, 'MJ: Work Activities');
-        await captureViewportShot(page, opts.outputDir, '03-work-activities-summary-only.png');
-
-        // 3. Data Explorer -> MJ: Transcripts (5 ingested multi-speaker transcripts, Private & Shared)
-        await openEntityInDataExplorerOrThrow(page, opts.baseUrl, 'MJ: Transcripts');
-        await captureViewportShot(page, opts.outputDir, '04-meeting-transcripts.png');
-
-        // 4. Data Explorer -> MJ: Field Suggestions (Evidence-bound Task updates + Undo lineage)
-        await openEntityInDataExplorerOrThrow(page, opts.baseUrl, 'MJ: Field Suggestions');
-        await captureViewportShot(page, opts.outputDir, '05-field-suggestions.png');
-
-        // 5. Screenshot 07: True non-CEO browser session when second-user credentials are provided;
-        //    otherwise honestly capture whichever view actually opened without mislabelling.
-        if (nonCeoEmail && nonCeoPassword) {
-            const nonCeoBrowser = await chromium.launch({ headless: true });
-            try {
-                const nonCeoContext = await nonCeoBrowser.newContext({
-                    viewport: { width: 1520, height: 960 },
-                });
-                const nonCeoPage = await nonCeoContext.newPage();
-                nonCeoPage.setDefaultTimeout(30000);
-                await ensureSignedIn(nonCeoPage, opts.baseUrl, nonCeoEmail, nonCeoPassword);
-                await openEntityInDataExplorerOrThrow(nonCeoPage, opts.baseUrl, 'MJ: Work Activities');
-                await captureViewportShot(nonCeoPage, opts.outputDir, '07-rls-isolation-non-ceo-view.png');
-            } finally {
-                await nonCeoBrowser.close();
-            }
-        } else {
-            const openedNotes = await openEntityInDataExplorer(
-                page,
-                opts.baseUrl,
-                'MJ_BizApps_Tasks: Meeting Notes'
-            );
-            if (openedNotes) {
-                await captureViewportShot(page, opts.outputDir, '07-private-vs-shared-meeting-notes.png');
-            } else {
-                await openEntityInDataExplorerOrThrow(page, opts.baseUrl, 'MJ: Row Level Security Filters');
-                await captureViewportShot(page, opts.outputDir, '07-row-level-security-filters.png');
+        const firstMsg = page.locator('.message-item').first();
+        if ((await firstMsg.count()) === 0) {
+            const homeItem = page
+                .getByText(`${CEO_PERSONAL_COS_INSTANCE.instanceName} Home Thread`, { exact: false })
+                .or(page.getByText('Alex Mercer — Chief of Staff Home Thread', { exact: false }))
+                .first();
+            if ((await homeItem.count()) > 0) {
+                await homeItem.click();
+                await waitForAppSettle(page, 3500);
             }
         }
+        await firstMsg.waitFor({ state: 'visible', timeout: 25000 });
+        await page.waitForTimeout(1500);
 
-        // 6. My Agents -> Agents -> Morgan (Alex Mercer's personalized Chief of Staff instance) -> Governance Policy
+        // Collapse left sidebar if open so executive cards and Markdown tables render at full reading width
+        const collapseBtn = page.locator('button[title*="sidebar" i], button[aria-label*="sidebar" i]').first();
+        if ((await collapseBtn.count()) > 0 && (await page.locator('.sidebar-panel, .conversations-sidebar').isVisible().catch(() => false))) {
+            await collapseBtn.click().catch(() => undefined);
+            await page.waitForTimeout(500);
+        }
+
+        // Trigger scroll-to-top so earlier turns in the paginated message list load
+        for (let pass = 0; pass < 3; pass++) {
+            await page.evaluate(() => {
+                const scroller = document.querySelector<HTMLElement>('.chat-messages-container');
+                if (scroller) {
+                    scroller.scrollTop = 0;
+                    scroller.dispatchEvent(new Event('scroll'));
+                }
+            });
+            await page.waitForTimeout(1200);
+        }
+
+        // Screenshot 02: Day 1 Airport SMS wake-up + Morgan's crisp 3-bullet morning briefing
+        await scrollMessageBubbleToTopOrThrow(page, 'Running to the airport');
+        await captureViewportShot(page, opts.outputDir, '02-home-thread-morning-briefing-sms.png');
+
+        // Screenshot 03: Day 1 Executive Research Brief (US Association Market Size & Headcount)
+        await scrollMessageBubbleToTopOrThrow(page, 'Executive Research Brief');
+        await captureViewportShot(page, opts.outputDir, '03-home-thread-research-brief.png');
+
+        // Screenshot 04: Day 1 Propose-mode 1-click Research Proposal Card
+        await scrollMessageBubbleToTopOrThrow(page, 'Proactive Research Proposal');
+        await captureViewportShot(page, opts.outputDir, '04-home-thread-research-proposal.png');
+
+        // Screenshot 05: Day 7 Email Draft Only Triage & Team Pulse follow-up
+        await scrollMessageBubbleToTopOrThrow(page, 'association pricing deck');
+        await captureViewportShot(page, opts.outputDir, '05-home-thread-email-triage-and-signals.png');
+
+        // Screenshot 06: Day 21 Strategic Plan Divergence Alert (Target vs. Actual Markdown table)
+        await scrollMessageBubbleToTopOrThrow(page, 'Strategic Plan Divergence Alert');
+        await captureViewportShot(page, opts.outputDir, '06-home-thread-strategic-divergence.png');
+
+        // 2. Navigate to My Agents -> Morgan (Alex Mercer's Chief of Staff) Persona & Governance
         await page.goto(`${opts.baseUrl}/app/My%20Agents/Agents`, { waitUntil: 'domcontentloaded' });
-        await waitForAppSettle(page, 4000);
-        const morganRow = page.getByText('Morgan', { exact: false }).first();
-        const cosRow =
-            (await morganRow.count()) > 0
-                ? morganRow
-                : page.getByText('Chief of Staff', { exact: false }).first();
-        await cosRow.waitFor({ state: 'visible', timeout: 15000 });
-        await cosRow.click();
+        await waitForAppSettle(page, 4500);
+        const morganRow = page
+            .getByText(CEO_PERSONAL_COS_INSTANCE.instanceName, { exact: false })
+            .or(page.getByText(CEO_PERSONAL_COS_INSTANCE.personaName, { exact: false }))
+            .first();
+        await morganRow.waitFor({ state: 'visible', timeout: 15000 });
+        await morganRow.click();
         await waitForAppSettle(page, 2500);
-        const govTab = page.getByText('Governance Policy', { exact: false }).first();
-        if ((await govTab.count()) > 0) {
-            await govTab.click();
-            await waitForAppSettle(page, 3000);
-        }
-        await captureViewportShot(page, opts.outputDir, '08-chief-of-staff-governance-policy.png');
 
-        console.log('=== Playwright MJ Explorer Walkthrough Complete ===\n');
+        const personaTab = page.getByText('Persona & Instructions', { exact: false }).first();
+        await personaTab.waitFor({ state: 'visible', timeout: 15000 });
+        await personaTab.click();
+        await waitForAppSettle(page, 2500);
+        await captureViewportShot(page, opts.outputDir, '01-morgan-my-agents-overview.png');
+
+        // Screenshot 07: Governance Policy / Ancestor Policy Ceiling & Channel Guardrails
+        const govTab = page.getByText('Governance Policy', { exact: false }).first();
+        await govTab.waitFor({ state: 'visible', timeout: 15000 });
+        await govTab.click();
+        await waitForAppSettle(page, 2500);
+        await captureViewportShot(page, opts.outputDir, '07-end-user-tasks-or-approvals.png');
+
+        console.log('=== Playwright End-User MJ Explorer Walkthrough Complete ===\n');
     } finally {
-        await context.close();
+        await context.close().catch(() => undefined);
+        await browser.close();
     }
 }
 
