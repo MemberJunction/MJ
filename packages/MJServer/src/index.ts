@@ -2978,6 +2978,26 @@ export const GetServerStartupSummary = () => StartupLogger.GetLastStartupSnapsho
 export type { StartupSummarySnapshot } from './logging/StartupLogger.js';
 export { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 export type { CommsActivityWorkPayload, CommsWebhookHandlerOptions } from './rest/CommsWebhookHandler.js';
+export {
+    COMMS_INBOUND_TOPIC,
+    ComputeClientStateHash,
+    CreateCommsInboundHandler,
+    VerifyInboundNotificationAuthentication,
+} from './rest/CommsInboundHandler.js';
+export type {
+    CommsInboundHandlerOptions,
+    InboundCredentialSecrets,
+    ResolvedInboundIngressContext,
+} from './rest/CommsInboundHandler.js';
+export { CommunicationSubscriptionRenewalDriver } from './services/CommunicationSubscriptionRenewalDriver.js';
+export type { CommunicationSubscriptionRenewalConfig } from './services/CommunicationSubscriptionRenewalDriver.js';
+export {
+    CommsActivityWorkHandler,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
+    COMMS_INBOUND_HANDLER_KEY,
+} from './services/CommsWorkQueueHandlers.js';
 export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
 export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 

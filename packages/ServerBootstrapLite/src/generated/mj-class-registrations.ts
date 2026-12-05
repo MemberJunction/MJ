@@ -1336,7 +1336,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (138 classes)
+// @memberjunction/core-entities-server (140 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1363,6 +1363,7 @@ import {
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -1388,6 +1389,7 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1478,7 +1480,7 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (227 classes)
+// @memberjunction/core-actions (228 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1654,6 +1656,7 @@ import {
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -2878,6 +2881,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -2903,6 +2907,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3034,12 +3039,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
-    CreateSVGWordCloudAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CreateSVGSketchDiagramAction,
+    CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
     Create_Conversation_Record_Action,
     DataMapperAction,
@@ -3169,6 +3174,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -3237,13 +3243,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
-    DraftPredictionUnitAction,
-    MLModelInferenceProcessor,
-    MLModelScoreEnricher,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DraftPredictionUnitAction,
+    MLModelInferenceProcessor,
+    MLModelScoreEnricher,
     PredictiveStudioAgentEvalDriver,
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
@@ -3314,7 +3320,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1452;
+export const CLASS_REGISTRATIONS_COUNT = 1455;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

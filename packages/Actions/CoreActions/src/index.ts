@@ -159,6 +159,7 @@ export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
 export * from './custom/ai/field-suggestion.action';
 export * from './custom/ai/agent-channel.action';
 export * from './custom/ai/manage-my-agent-instance.action';
+export * from './custom/ai/reply-to-inbound-message.action';
 
 // User Management Actions
 export * from './custom/user-management/check-user-permission.action';

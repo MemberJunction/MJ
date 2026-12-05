@@ -1637,7 +1637,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (138 classes)
+// @memberjunction/core-entities-server (140 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1664,6 +1664,7 @@ import {
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -1689,6 +1690,7 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1884,7 +1886,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (227 classes)
+// @memberjunction/core-actions (228 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2060,6 +2062,7 @@ import {
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -2139,18 +2142,23 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (19 classes)
+// @memberjunction/server (24 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
@@ -3398,6 +3406,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -3418,15 +3427,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
-    MJBrandKitEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointPrincipalEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3621,12 +3631,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateListAction,
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
-    CreateRecordAction,
-    CreateRuntimeActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateRecordAction,
+    CreateRuntimeActionAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
@@ -3762,6 +3772,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
+    ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -3824,13 +3835,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
     MJWorkQueueTransportEntityServer,
-    WorkQueueDiscardDeliveryServerOperation,
-    WorkQueueGetBacklogServerOperation,
-    WorkQueueGetSubscriptionStatsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    WorkQueueDiscardDeliveryServerOperation,
+    WorkQueueGetBacklogServerOperation,
+    WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
@@ -3839,12 +3850,17 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     AzureWebPubSubBroadcastProvider,
+    CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
@@ -3889,7 +3905,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1639;
+export const CLASS_REGISTRATIONS_COUNT = 1647;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

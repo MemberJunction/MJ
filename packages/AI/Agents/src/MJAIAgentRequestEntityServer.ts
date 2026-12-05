@@ -157,6 +157,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
                 ValidationErrorType.Failure
             ));
         }
+        const storedReq = this.GetFieldByName('Request')?.OldValue ?? this.Request;
+        if (this.IsSaved && typeof storedReq === 'string' && storedReq.includes('[reply-binding:') && (this.GetFieldByName('Request')?.Dirty || this.GetFieldByName('Comments')?.Dirty)) {
+            result.Errors.push(new ValidationErrorInfo('Comments', 'Reply-bound approval requests cannot alter Request or Comments after creation.', this.Comments, ValidationErrorType.Failure));
+        }
     }
 
     /**

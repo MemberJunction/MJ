@@ -78,6 +78,7 @@ export * from './attachment-blob-store';
 export * from './realtime-recording-shard-format';
 export * from './AgentUserPolicyEngine';
 export * from './FieldSuggestionAutoApplyPolicy';
+export * from './AgentUserPolicyChannelResolver';
 export * from './TypedActionPolicyGuard';
 export * from './limits-diagnostics';
 export * from './runaway-governance';
