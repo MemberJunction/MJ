@@ -147,9 +147,10 @@ import {
     InceptionLLM,
 } from '@memberjunction/ai-inception';
 
-// @memberjunction/ai-llamacpp (1 classes)
+// @memberjunction/ai-llamacpp (2 classes)
 import {
     LlamaCppLLM,
+    LocalWhisperSpeechToText,
 } from '@memberjunction/ai-llamacpp';
 
 // @memberjunction/ai-minimax (1 classes)
@@ -1196,7 +1197,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (60 classes)
+// @memberjunction/ai-agents (61 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1251,6 +1252,7 @@ import {
     SkillStepHandler,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
@@ -1321,7 +1323,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (11 classes)
+// @memberjunction/scheduling-engine (12 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1331,12 +1333,13 @@ import {
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (138 classes)
+// @memberjunction/core-entities-server (139 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1475,6 +1478,7 @@ import {
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
     MJVectorIndexEntityServer,
+    NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
@@ -1855,6 +1859,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     InceptionDecision,
     InceptionLLM,
     LlamaCppLLM,
+    LocalWhisperSpeechToText,
     MiniMaxLLM,
     OpenRouterDecision,
     OpenRouterLLM,
@@ -2009,11 +2014,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
-    MJAPIScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
@@ -2213,11 +2218,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
-    MJFeatureValueEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFeatureValueEntity,
     MJFieldSuggestionEntity,
     MJFileCategoryEntity,
     MJFileEntity,
@@ -2417,11 +2422,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTemplateEntityExtended,
     MJTemplateParamEntity,
     MJTestEntity,
-    MJTestRubricEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTestRubricEntity,
     MJTestRunEntity,
     MJTestRunFeedbackEntity,
     MJTestRunOutputEntity,
@@ -2621,11 +2626,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInGetOrganizationPostsAction,
     LinkedInGetPersonalPostsAction,
     LinkedInGetPostAnalyticsAction,
-    LinkedInSchedulePostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInSchedulePostAction,
     LinkedInSearchPostsAction,
     SearchVideosAction,
     TwitterCreateThreadAction,
@@ -2784,6 +2789,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SkillStepHandler,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
@@ -2824,12 +2830,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TaskGraphPauseServerOperation,
     TaskGraphResumeServerOperation,
     TaskGraphRetryTaskServerOperation,
-    TaskGraphSetBreakpointsServerOperation,
-    TaskGraphSkipTaskServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TaskGraphSetBreakpointsServerOperation,
+    TaskGraphSkipTaskServerOperation,
     TaskGraphStepServerOperation,
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
@@ -2844,6 +2850,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
@@ -2984,6 +2991,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
     MJVectorIndexEntityServer,
+    NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -3026,14 +3034,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
-    CreateSVGWordCloudAction,
-    CreateUserAction_core_actions,
-    Create_Conversation_Record_Action,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CreateSVGSketchDiagramAction,
+    CreateSVGWordCloudAction,
+    CreateUserAction_core_actions,
+    Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -3230,14 +3238,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MLModelScoreEnricher,
     PredictiveStudioAgentEvalDriver,
     PredictiveStudioAgentNoteSweepJobDriver,
-    PredictiveStudioControlExperimentSessionServerOperation,
-    PredictiveStudioCreateScoringProcessServerOperation,
-    PredictiveStudioGetModelEvidenceServerOperation,
-    PredictiveStudioMigratePipelinesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioControlExperimentSessionServerOperation,
+    PredictiveStudioCreateScoringProcessServerOperation,
+    PredictiveStudioGetModelEvidenceServerOperation,
+    PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
     PredictiveStudioModelDevAgent,
     PredictiveStudioModelMonitoringJobDriver,
@@ -3302,7 +3310,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1446;
+export const CLASS_REGISTRATIONS_COUNT = 1450;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
