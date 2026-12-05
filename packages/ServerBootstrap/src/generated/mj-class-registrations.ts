@@ -249,6 +249,7 @@ import {
 } from '@memberjunction/auth-providers';
 
 // @memberjunction/core-entities (597 classes)
+// @memberjunction/core-entities (593 classes)
 import {
     AccessControlRuleProvider,
     ActionCanonMemberAdapter,
@@ -835,7 +836,9 @@ import {
     MJWorkQueueTransportEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2612,6 +2615,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphMetricTriggerEventEntity,
     MJGraphScorecardMeasureEntity,
     MJGraphScorecardRunEntity,
+    NoteLineageEdgeProvider,
+    ProposalLineageEdgeProvider,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
@@ -3836,6 +3841,7 @@ export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
 export const CLASS_REGISTRATIONS_COUNT = 1612;
+export const CLASS_REGISTRATIONS_COUNT = 1608;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
