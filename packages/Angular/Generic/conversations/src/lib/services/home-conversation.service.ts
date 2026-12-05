@@ -64,7 +64,10 @@ export class HomeConversationService {
         loadPromise = (async () => {
             try {
                 const provider = this.Provider ?? Metadata.Provider;
-                const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+                if (!provider) {
+                    return;
+                }
+                const rv = RunView.FromMetadataProvider(provider);
                 const res = await rv.RunView<PolicyHomePointerRow>({
                     EntityName: 'MJ: AI Agent User Policies',
                     ExtraFilter: `UserID='${currentUser.ID}' AND HomeConversationID IS NOT NULL`,

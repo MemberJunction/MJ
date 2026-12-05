@@ -2821,16 +2821,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /** @deprecated Use {@link MessageClasses}. */
+  public get messageClasses(): string {
+    return this.MessageClasses;
+  }
+
   /**
    * Returns turn-origin provenance metadata (`Routine`, `Wake`, `Email`, `SMS`, `Phone`, etc.)
    * when this message carries a non-null `SourceTypeID`, or `null` for direct user chat.
    */
   public get SourceProvenanceBadge(): MessageSourceBadge | null {
     return this.message ? ResolveMessageSourceBadge(this.message) : null;
-  }
-
-  public get messageClasses(): string {
-    return this.MessageClasses;
   }
 
   private buildMessageClasses(): string {

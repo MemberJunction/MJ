@@ -79,6 +79,7 @@ export * from './ActionLifecycleResolver';
 export * from './ActionResultSpilloverManager';
 export * from './ConversationCompactionManager';
 export * from './HomeConversationService';
+export * from './turn-source-provenance';
 export * from './ConversationToolManager';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';
