@@ -1,5 +1,136 @@
 # Canon & Semantic Graphs Guide
 
+> **Turn scattered policies, KPI definitions, and institutional know-how into one governed source of truth that both people and AI agents can trust.**
+>
+> *New to Canon and Semantic Graphs? Start with the plain-English overview below. Building, integrating, or administering MemberJunction? Jump straight to [Start Here — Navigate This Guide by Role](#start-here--navigate-this-guide-by-role) or the [Technical Reference](#technical-reference-packages--companion-guides).*
+
+---
+
+## Executive & Business Analyst Overview
+
+### Why This Exists: The Organizational Knowledge Problem
+
+Every growing organization runs on shared agreements:
+
+- *What exactly qualifies someone as an "Active Member"?*
+- *Which formula do we report for "Net Retention" at the board meeting?*
+- *What approval threshold applies to vendor contracts over \$50,000?*
+- *Which operational procedure governs a refund exception — and which committee owns updates to it?*
+
+In most companies, the answers live everywhere and nowhere at once: buried across wikis, slide decks, spreadsheets, PDF handbooks, email threads, long-tenured employees' heads, and one-off AI prompts. When someone asks a question — or asks an AI assistant to draft a report or take action — traditional keyword search and standard AI document retrieval can only find *similar-sounding paragraphs*.
+
+Finding similar text is not the same as knowing organizational truth. Standard document search cannot reliably tell:
+
+- **What is official** versus a brainstorming memo, rough draft, or local team workaround.
+- **What is current** versus a policy that was quietly replaced six months ago.
+- **What takes precedence** when an informal department manual conflicts with board-approved bylaws.
+- **Who approved it** and which real-world data, query, or source document backs it up.
+- **Who is allowed to see it** when sensitive HR, legal, financial, or board materials sit alongside everyday reference guides.
+
+When that context is missing, teams report conflicting KPIs in the same meeting, new hires follow outdated procedures, and AI assistants sound polished while citing superseded rules or guessing at business definitions.
+
+---
+
+### Semantic Graphs in Plain English
+
+A **Semantic Graph** is a living map of how your business actually works — not just a folder of files, and not just rows in a database.
+
+On this map, the landmarks are the core concepts your teams talk about every day:
+
+- **Policies** — governing rules, bylaws, compliance mandates, approval thresholds, and eligibility criteria.
+- **Metrics** — official KPIs, financial calculations, retention formulas, and operational benchmarks.
+- **Processes** — repeatable operating procedures and multi-step business workflows.
+- **Roles** — committees, stewards, owners, and decision-making authorities.
+- **Domains** — functional umbrellas (such as Finance, Membership, or Operations) that organize related concepts.
+- **Terms** — shared vocabulary and canonical customer, member, or account definitions.
+
+The paths connecting those landmarks are **meaningful relationships** that explain how your business fits together: a policy *governs* an action, an approved query *measures* a metric, a cohort view *defines* a term, a newer rule *supersedes* an older one, one process *depends on* another, a concept is *sourced from* an official manual, or two statements are flagged because one *contradicts* the other.
+
+What makes a MemberJunction Semantic Graph especially practical is that it is **anchored directly to your live system** — your real entities, governed views, approved queries, automated actions, AI skills, and workflows — and supports **effective dates** (*effective from* and *effective to*), so everyone knows what applied last quarter versus what governs today.
+
+---
+
+### Canon in Plain English: Your Governed Source of Truth
+
+While a Semantic Graph gives you a connected map of concepts (useful on its own for organizing documents, team notes, or entity networks), **Canon** adds the discipline required for institutional trust: **governance, authority, and accountability**.
+
+Canon separates durable, organization-wide truth from everyday tactical notes and unverified AI guesses. Every piece of canonical knowledge moves through a clear, auditable lifecycle:
+
+1. **Capture & Propose (Draft / Proposed):** Candidate knowledge enters Canon from policy manuals and SOPs ingested through the Content Pipeline (MemberJunction's document ingestion engine), imported industry taxonomies, or patterns surfaced by AI agents. (By contrast, team documents in MJ Docs — MemberJunction's built-in markdown documents — feed a separate non-Canon knowledge graph by default and only enter Canon when a source is explicitly configured to propose into a Canon graph.) Inside Canon, nothing silently overwrites official truth; new discoveries arrive as **Draft** or **Proposed** candidates linked directly to their source documents.
+2. **Gather Real Evidence:** Candidates accumulate verifiable backing before anyone ratifies them: clickable citations to source excerpts, explicit **authority tiers** (so *Bylaws* and *Board Policy* outrank *Executive SOP*, *Department Practice*, *Reference*, and *Inferred* notes), real-world usage signals, and optional before-and-after answer tests that check whether a proposed definition measurably improves answers.
+3. **Independent Review & Human Stewardship:**
+   - **Safe-by-default guardrails:** Every autonomous or background Canon capability — as well as automatic AI context injection — ships turned off until an administrator intentionally enables it. High-stakes changes — **Policies**, **Processes**, anything that **contradicts or supersedes** approved knowledge, and anything derived from **untrusted external sources** — always require human approval.
+   - **Independent AI triage with blind-sample auditing:** When enabled, an independent AI reviewer (designed to use a different model from the one that proposed the change whenever both models are recorded) helps triage routine items. To measure how closely AI and human judgment align without anchoring reviewers, a blind sample of proposals (10% by default) keeps the AI's recommendation hidden until the human steward makes a decision.
+   - **Time-boxed Provisional adoption:** When an organization needs to use an emerging definition right away, stewards can mark it **Provisional** (explicitly labeled as unratified) with a review deadline; once the scheduled expiry check is enabled, overdue items return to the review queue to approve, extend, or retire.
+4. **Graduate to Official Canon (Approved):** Once ratified, a concept becomes **Approved Canon** — trusted, citable, ranked by authority, and ready for employees and AI alike. Unanswered or ambiguous questions immediately log gap alerts for stewards, and once scheduled governance checks are enabled, Canon regularly checks for contradictions, staleness, and metric threshold breaches. When rules evolve later, older definitions are cleanly **Deprecated** rather than deleted, preserving institutional memory.
+
+---
+
+### How It Works Together in MemberJunction
+
+```mermaid
+flowchart LR
+    subgraph S1["Step 1: Knowledge & Signals"]
+        direction TB
+        K1["Policies, Bylaws & SOPs"]
+        K2["Imported Taxonomies & Manuals"]
+        K3["AI Observations & Usage"]
+    end
+
+    subgraph S2["Step 2: Evidence & Stewardship"]
+        direction TB
+        E1["Draft & Proposed Queue"]
+        E2["Source Citations & Answer Tests"]
+        E3["Independent AI Triage + Human Approval"]
+        E1 --> E2 --> E3
+    end
+
+    subgraph S3["Step 3: Governed Canon & Graphs"]
+        direction TB
+        C1["Approved Concepts & Relationships"]
+        C2["Authority Tiers & Effective Dates"]
+        C3["Live Links to Data, Queries & Workflows"]
+    end
+
+    subgraph S4["Step 4: Trusted Outcomes"]
+        direction TB
+        O1["Grounded AI Agents & Skip Analytics"]
+        O2["Consistent KPIs & Analytics"]
+        O3["Proactive Alerts for Stewards"]
+    end
+
+    S1 --> S2 --> S3 --> S4
+
+    GUARD["Protected End-to-End: Role-Based Graph Access, Source-Based Access Control & Safe-by-Default Guardrails"]
+    S2 -.-> GUARD
+    S3 -.-> GUARD
+    S4 -.-> GUARD
+```
+
+#### Real-World Business Scenarios
+
+- **Consistent KPIs Across Teams and AI:** Finance, Marketing, and Operations no longer debate what counts as an "Active Member" or "Net Retention." The canonical concept is defined once and linked directly to the governed cohort view and approved query that compute it. Analysts running governed reports, Skip (MemberJunction's AI analytics assistant), and AI agents (once Canon context routing is enabled) all draw from the same definition — and when a question matches two similarly named concepts, Canon asks for clarification instead of guessing.
+- **Catching Policy Contradictions Before They Spread:** When leadership updates a refund policy in a new executive manual while an older handbook still quotes the previous refund window, Canon's authority tiers establish clear precedence. Once the scheduled contradiction sweep is enabled (or run on demand), Canon scans related approved concepts and flags conflicting statements for a human steward to resolve before employees or agents act on stale guidance.
+- **Time-Traveling Policy Answers with Effective Dates:** An auditor asking *"Which contract approval threshold applied on November 15 of last year?"* and a manager asking *"What threshold applies today?"* both get accurate, defensible answers — because concepts carry effective-date windows evaluated against the requested date.
+- **Keeping Sensitive Board, HR, and Financial Knowledge Scoped:** Executive committees, Legal, and HR teams place confidential policies in their own restricted Canon graph — every new graph is locked down by default until access is explicitly granted. When a human steward approves a policy in that restricted graph, it becomes visible only to authorized readers of that graph. For unapproved drafts or automated discoveries, Canon also checks who can read the underlying source documents across both the person asking and every participant in a shared conversation, automatically hiding or redacting details whenever anyone in the room lacks access.
+
+---
+
+## Start Here — Navigate This Guide by Role
+
+Use this map to jump directly to the technical sections most relevant to your role:
+
+| Your Role | Recommended Sections |
+|---|---|
+| **Business Analysts & Knowledge Stewards** | [Core Canon Substrate & Agent Notes Comparison](#1-overview-canon--the-semantic-graph-substrate) · [Concept & Edge Approval Gates](#4-concept--edge-approval-gate) · [Proposal Governance & Promotion Pipeline](#7-proposal-governance--promotion-pipeline) · [Provisional Status & Expiry Ratification](#provisional-status--expiry-ratification) · [Concept Profiles & Usage Retrospectives](#8-concept-profiles-learning-cycles-policy-hooks--usage-grounding) · [Health Scorecards & Workflow Health](#per-graph-health-scorecards--workflow-health) · [Taxonomy Import & Bundle Export](#taxonomy--semantic-model-importers) · [Optional Demonstration Dataset](#optional-demonstration-dataset) |
+| **AI & Agent Builders** | [Content Ingestion & MJ Docs Indexing](#5-content-ingestion-graphstage--mj-docs-indexing) · [Context Resolution, Ambiguity & Markdown Rendering](#6-graph-resolution-path-finding-search--markdown-rendering) · [Independent AI Reviewer & Blind Holdout](#independent-ai-reviewer--server-only-blind-holdout-store) · [Counterfactual Replay Verification](#counterfactual-replay-verification) · [Post-Approval Contradiction Sweep](#post-approval-contradiction-sweep) · [Offline Learning Cycles & Governing Policy Hooks](#8-concept-profiles-learning-cycles-policy-hooks--usage-grounding) · [Executable Canon: Workflow Promotion & Drift](#9-evaluation-health-scorecards--executable-canon-telemetry) · [Skip Context Bridge](#skip-client--skip-brain-context-bridge) |
+| **Application Developers & Architects** | [Packages & Companion Guides](#technical-reference-packages--companion-guides) · [Schema, Entities, Edge Contracts & Graph Links](#2-schema-entities--edge-contracts) · [Content Pipeline & MJ Docs Indexing](#5-content-ingestion-graphstage--mj-docs-indexing) · [Path Finding & Search Scope Lanes](#6-graph-resolution-path-finding-search--markdown-rendering) · [Lazy Per-Graph Loading & Scale](#lazy-per-graph-loading--scale-architecture) · [Metric Threshold Triggers & Importers](#10-taxonomy-importers-metric-threshold-triggers--skip-context-bridge) · [Automated Test Coverage](#12-automated-test-coverage) |
+| **Security & Database Administrators** | [Access Control, Visibility & Provenance Redaction](#3-access-control-visibility--redaction) · [Concept & Edge Approval Gates](#4-concept--edge-approval-gate) · [Proposal Ledger & Server-Only Field Guards](#proposal-ledger--server-only-field-guards) · [Dual-Database Parity (SQL Server & PostgreSQL 16+)](#dual-database-parity-sql-server--postgresql-16) · [Safe-by-Default Configuration Reference](#safe-by-default-configuration-reference) · [Recommended Host Rollout Sequence](#recommended-host-rollout-sequence) |
+
+---
+
+## Technical Reference: Packages & Companion Guides
+
 **Read this before modeling Semantic Graphs (`MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`), configuring Content Pipeline Graph Overlays (`GraphStage`), operating Canon promotion and governance workflows, or working with Executable Canon workflow intelligence.**
 
 - **Packages**:
