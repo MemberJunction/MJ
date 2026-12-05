@@ -198,9 +198,14 @@ export * from './custom/search/search-query.util';
 // Governed Artifact Actions
 export * from './custom/artifacts';
 
+// Canon Wave 8 Importers, Bundles & Metric Triggers
+export * from './custom/data/export-canon-bundle.action';
+export * from './custom/data/import-canon-taxonomy.action';
+export * from './custom/data/canon-metric-trigger.service';
+export * from './custom/data/evaluate-canon-metric-triggers.action';
+
 // Meeting Transcript Sources & Actions
 export * from './custom/meetings';
-
 
 
 

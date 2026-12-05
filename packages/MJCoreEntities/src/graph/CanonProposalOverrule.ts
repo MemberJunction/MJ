@@ -130,6 +130,10 @@ export const RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE: MJAIAgentLearningCyclePropos
 export const PROVISIONAL_EXPIRY_SAMPLER_STRATEGY: MJAIAgentLearningCycleProposalEntity['SamplerStrategy'] =
     'Provisional Expiry';
 
+/** Dedicated server-only `SamplerStrategy` for Wave 8 taxonomy/bundle/Ossie imports (ADV-13 / D48 / MJ#6811). */
+export const TAXONOMY_IMPORT_SAMPLER_STRATEGY: MJAIAgentLearningCycleProposalEntity['SamplerStrategy'] =
+    'Taxonomy Import';
+
 /** Human settlement decision applied to a Canon proposal. */
 export type CanonHumanDecisionOutcome = 'Approved' | 'Provisional' | 'Rejected';
 

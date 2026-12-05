@@ -163,6 +163,7 @@ import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instan
 import { CanonWave5BatchReplaySweepChecks, CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
 import { CanonWave6TrainingLearningChecks } from '../checks/canon-wave6-training-learning.checks';
 import { CanonWave7HealthAndScaleChecks } from '../checks/canon-wave7-health-and-scale.checks';
+import { CanonWave8ImportersTriggersSkipChecks } from '../checks/canon-wave8-importers-triggers-skip.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
@@ -401,6 +402,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
         ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
         ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
+        ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -518,6 +520,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave5-replay-live': 1,
         'canon-wave6-training-learning': 3,
         'canon-wave7-health-and-scale': 3,
+        'canon-wave8-importers-triggers-skip': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -810,7 +813,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(339);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(340);
     });
 });
 

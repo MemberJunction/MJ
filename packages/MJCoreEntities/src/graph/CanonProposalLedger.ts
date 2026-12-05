@@ -127,6 +127,12 @@ export const GRAPH_PROPOSAL_DETACH_TARGET_OPERATION = 'Canon.LearningCyclePropos
 export const GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION = 'Canon.LearningCycleProposal.ProvisionalExpiryCreate';
 
 /**
+ * Server-only operation key authorizing creation of `'Taxonomy Import'` proposals by
+ * `RunCanonTaxonomyImport` (Wave 8 ADV-13 / D48 / MJ#6811). Client callers cannot forge this strategy.
+ */
+export const GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION = 'Canon.LearningCycleProposal.TaxonomyImportCreate';
+
+/**
  * Server-only operation key authorizing server-engine reads/writes against the D41 blind-sample
  * holdout entity `MJ: AI Agent Proposal Blind Reviews` (Decision A50 / Finding 752).
  */
@@ -754,6 +760,7 @@ export async function RecordCanonProposal(
         SourceKind: facts.SourceKind,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d61: InitialProposalOfferingDecision = {
         effectiveStatus: d61Policy.EligibleForApprovalOffering ? validated.initialStatus : 'Draft',
