@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (597 classes)
+// @memberjunction/core-entities (599 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -812,7 +812,9 @@ import {
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2464,7 +2466,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2611,12 +2615,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInGetPersonalPostsAction,
     LinkedInGetPostAnalyticsAction,
     LinkedInSchedulePostAction,
-    LinkedInSearchPostsAction,
-    SearchVideosAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInSearchPostsAction,
+    SearchVideosAction,
     TwitterCreateThreadAction,
     TwitterCreateTweetAction,
     TwitterDeleteTweetAction,
@@ -2815,12 +2819,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TaskGraphRetryTaskServerOperation,
     TaskGraphSetBreakpointsServerOperation,
     TaskGraphSkipTaskServerOperation,
-    TaskGraphStepServerOperation,
-    TaskGraphSubmitServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TaskGraphStepServerOperation,
+    TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
     WorkflowDraftServerOperation,
     WorkflowSaveServerOperation,
@@ -3019,12 +3023,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
-    DirectoryExistsAction,
-    DownloadSignedDocumentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    DirectoryExistsAction,
+    DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
@@ -3223,12 +3227,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
-    PredictiveStudioRegistryCheckJobDriver,
-    PredictiveStudioRunExperimentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioRegistryCheckJobDriver,
+    PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
     PredictiveStudioRunModelMonitoringServerOperation,
     PredictiveStudioScheduleModelScoringAction,
@@ -3284,7 +3288,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1437;
+export const CLASS_REGISTRATIONS_COUNT = 1439;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

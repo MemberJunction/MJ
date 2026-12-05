@@ -47,6 +47,7 @@ export * from './providers/QueryMetadataEdgeProvider';
 export * from './providers/AlternateBaseViewEdgeProvider';
 export * from './providers/SharedConceptEdgeProvider';
 export * from './providers/u2Providers';
+export * from './providers/LineageEdgeProviders';
 
 import { LoadForeignKeyEdgeProvider } from './providers/ForeignKeyEdgeProvider';
 import { LoadJoinEntityEdgeProvider } from './providers/JoinEntityEdgeProvider';
@@ -57,6 +58,7 @@ import { LoadQueryMetadataEdgeProvider } from './providers/QueryMetadataEdgeProv
 import { LoadAlternateBaseViewEdgeProvider } from './providers/AlternateBaseViewEdgeProvider';
 import { LoadSharedConceptEdgeProvider } from './providers/SharedConceptEdgeProvider';
 import { LoadU2GraphEdgeProviders } from './providers/u2Providers';
+import { LoadLineageGraphEdgeProviders } from './providers/LineageEdgeProviders';
 import { LoadProvenanceAccessPolicies } from './policies/ProvenanceAccessPolicies';
 import { LoadCoreVisibilityRules } from './policies/CoreVisibilityRules';
 import { LoadCoreCanonMemberAdapters } from './canon-members';
@@ -77,5 +79,6 @@ export function LoadGraphEdgeProviders(): void {
     LoadAlternateBaseViewEdgeProvider();
     LoadSharedConceptEdgeProvider();
     LoadU2GraphEdgeProviders();
+    LoadLineageGraphEdgeProviders();
     LoadProvenanceAccessPolicies();
 }

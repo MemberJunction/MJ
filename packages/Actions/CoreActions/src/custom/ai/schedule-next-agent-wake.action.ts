@@ -263,6 +263,10 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
             if (conversationId) {
                 routine.ConversationID = conversationId;
             }
+            // When ConversationID is omitted, routine.ConversationID stays null so
+            // UserRoutineDispatcherDriver.EnsureRoutineConversation dynamically resolves the
+            // effective agent instance's current home conversation at dispatch time (redirecting
+            // automatically if the user changes their home conversation before the wake fires).
 
             const saved = await routine.Save();
             if (!saved) {

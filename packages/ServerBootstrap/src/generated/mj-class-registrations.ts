@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (597 classes)
+// @memberjunction/core-entities (599 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -835,7 +835,9 @@ import {
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2857,7 +2859,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2993,12 +2997,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteCreateScheduledPostAction,
     HootSuiteDeleteScheduledPostAction,
     HootSuiteGetAnalyticsAction,
-    HootSuiteGetScheduledPostsAction,
-    HootSuiteGetSocialProfilesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HootSuiteGetScheduledPostsAction,
+    HootSuiteGetSocialProfilesAction,
     HootSuiteSearchPostsAction,
     HootSuiteUpdateScheduledPostAction,
     InstagramCreatePostAction,
@@ -3197,12 +3201,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ScopeDimensionResolver,
     SearchScopePermissionResolver,
     StorageSearchProvider,
-    TagSearchProvider,
-    TypesenseSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TagSearchProvider,
+    TypesenseSearchProvider,
     VectorSearchProvider,
     VoyageReRanker,
     AISkillExportMarkdownServerOperation,
@@ -3401,12 +3405,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJArtifactWorkingStateEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
-    MJCollectionEntityServer,
-    MJCollectionPermissionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJCollectionEntityServer,
+    MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
@@ -3605,12 +3609,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
-    Create_Conversation_Record_Action,
-    DataMapperAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    Create_Conversation_Record_Action,
+    DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
@@ -3809,12 +3813,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CommsRevokeSuppressionServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsVerifySendingDomainServerOperation,
-    CreateGuestShareLinkServerOperation,
-    GCPPubSubBroadcastProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    CreateGuestShareLinkServerOperation,
+    GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     RateLimitMiddleware,
@@ -3857,7 +3861,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1623;
+export const CLASS_REGISTRATIONS_COUNT = 1625;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -236,6 +236,7 @@ const CLASS_GUARDED: Record<string, string[]> = {
     'FetchEntityVectorsResolver.ts': ['FetchEntityVectorsResolver'],
     'GenerateSeedTaxonomyResolver.ts': ['GenerateSeedTaxonomyResolver'],
     'GetDataContextDataResolver.ts': ['GetDataContextDataResolver'],
+    'HomeConversationResolver.ts': ['HomeConversationResolver'],
     'IntegrationDiscoveryResolver.ts': ['IntegrationDiscoveryResolver'],
     'MCPResolver.ts': ['MCPResolver'],
     'MeetingResolver.ts': ['MeetingResolver'],

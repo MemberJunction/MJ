@@ -761,17 +761,36 @@ export async function RecordCanonProposal(
         promotionRoute: d61Policy.DefaultPromotionRoute,
     };
 
+    const derivedMaxAllowedStatus =
+        facts.DerivedSourceTrustCeiling === 'Untrusted External' ? 'Provisional' : 'Approved';
+    const payloadWithDerivedCeiling: ProposalJsonObject = {
+        ...payloadWithProposer,
+        sourceTrustCeiling: facts.DerivedSourceTrustCeiling,
+        maxAllowedStatus: derivedMaxAllowedStatus,
+    };
+    const effectiveReviewRequestWithCeiling = d61.effectiveReviewRequest
+        ? {
+              ...d61.effectiveReviewRequest,
+              RequestText: d61.effectiveReviewRequest.RequestText.includes('SourceTrustCeiling:')
+                  ? d61.effectiveReviewRequest.RequestText
+                  : `${d61.effectiveReviewRequest.RequestText} [SourceTrustCeiling: ${facts.DerivedSourceTrustCeiling}; maxStatus: ${derivedMaxAllowedStatus}]`,
+          }
+        : undefined;
+
     return persistProposalAndSourcesInTx({
         input,
         validated,
         claimHash,
         trustCeiling: facts.DerivedSourceTrustCeiling,
         derivedTrustTierBySourceIndex: facts.DerivedTrustTierByPendingIndex,
-        payloadWithProposer,
+        payloadWithProposer: payloadWithDerivedCeiling,
         scope,
         effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
         scoringInput,
-        d61,
+        d61: {
+            ...d61,
+            effectiveReviewRequest: effectiveReviewRequestWithCeiling,
+        },
         sources,
         contextUser,
         provider,
@@ -1649,7 +1668,7 @@ const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
 export interface ResolvedProposalTargetGraphs {
     readonly GraphIDs: readonly string[];
     readonly RequiresGlobalApproverIfNoGraph: boolean;
-    readonly ScopeKind: 'graph' | 'note' | 'skill';
+    readonly ScopeKind: 'graph' | 'note' | 'skill' | 'agent';
 }
 
 /**
@@ -1733,6 +1752,23 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
             throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
         }
         return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'skill' };
+    }
+
+    if (proposal.ProposalType === 'Supersede Notes') {
+        if (proposal.AppliedNoteID) {
+            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, readUser);
+            if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: single PK ID
+                throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
+            }
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'note' };
+    }
+
+    if (proposal.ProposalType === 'Prompt Revision') {
+        if (!proposal.TargetAgentID?.trim()) {
+            throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'agent' };
     }
 
     if (!SUPPORTED_GRAPH_PROPOSAL_TYPES.has(proposal.ProposalType)) {
