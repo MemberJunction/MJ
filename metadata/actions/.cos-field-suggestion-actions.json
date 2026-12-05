@@ -1,0 +1,775 @@
+[
+  {
+    "fields": {
+      "Name": "Suggest Field Change",
+      "Description": "Creates a governed MJ: Field Suggestions proposal on a target record field as the calling user. Supports SuggestionGroupID grouping on the same record, polymorphic evidence references (EvidenceEntityID/EvidenceRecordID/EvidencePassageRef), AIPromptRunID provenance, and fail-closed own-task auto-apply evaluation via MJ: AI Agent User Policies.",
+      "DriverClass": "Suggest Field Change",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-wand-magic-sparkles"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target entity name (for example 'MJ: Tasks'). Optional if EntityID is provided.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0101"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target entity ID (MJ: Entities.ID). Optional if EntityName is provided.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0102"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target record primary key value (scalar or composite key string).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0103"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FieldName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Exact EntityField.Name on the target entity to suggest a change for.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0104"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestedValue",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Proposed field value serialized as text, or null/omitted to propose clearing the field.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0105"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Confidence",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional confidence score between 0.0 and 1.0.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0106"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Rationale",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable explanation posted as the opening message on the suggestion thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0107"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional short title for the suggestion thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0108"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionGroupID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional UUID grouping multiple field suggestions targeting the same record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0109"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvidenceEntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional entity name of the evidence record (for example 'MJ: Transcript Segments').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0110"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvidenceEntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Entities.ID of the evidence record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0111"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvidenceRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional primary key of the evidence record referenced by EvidenceEntityName/EvidenceEntityID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0112"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvidencePassageRef",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional single-line opaque passage reference within the evidence record (never quoted prose).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0113"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIPromptRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Prompt Runs.ID provenance link (must belong to the calling user or active agent run).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0114"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChangeType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional semantic change type (Status, DueDate, Complete, Priority, Description, Assignee) evaluated against the user's auto-apply policy.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0115"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsOwnTask",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional boolean hint; set false to force pending review. Auto-apply always verifies target record ownership server-side.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0116"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Agent ID used to resolve the effective user policy when evaluating auto-apply.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0117"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the newly created MJ: Field Suggestions record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0118"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resulting suggestion outcome ('Pending' or 'Auto Applied').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0119"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoApplied",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the suggestion satisfied the user's auto-apply policy and was applied immediately.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0120"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Pending field suggestion created successfully."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0191"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AUTO_APPLIED",
+            "IsSuccess": true,
+            "Description": "Field suggestion satisfied own-task auto-apply policy and was applied transactionally."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0192"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Field suggestion failed server validation, permissions, or persistence."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0193"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0100"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Accept Field Suggestion",
+      "Description": "Accepts a pending MJ: Field Suggestions record as the calling user, applying SuggestedValue to the target record and snapshotting PreviousValue transactionally.",
+      "DriverClass": "Accept Field Suggestion",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-check"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the pending MJ: Field Suggestions record to accept.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0201"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated suggestion outcome ('Accepted').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0202"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PreviousValue",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Serialized target field value captured prior to applying the suggestion.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0203"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AppliedAt",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 timestamp when the suggestion was applied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0204"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Field suggestion accepted and applied to target record."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0291"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCEPT_FAILED",
+            "IsSuccess": false,
+            "Description": "Accept failed permission, FLS, RLS, or validation checks."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0292"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0200"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Reject Field Suggestion",
+      "Description": "Rejects a pending MJ: Field Suggestions record as the calling user after verifying update permissions on the target record and field.",
+      "DriverClass": "Reject Field Suggestion",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-xmark"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the pending MJ: Field Suggestions record to reject.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0301"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated suggestion outcome ('Rejected').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0302"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Field suggestion rejected."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0391"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "REJECT_FAILED",
+            "IsSuccess": false,
+            "Description": "Reject failed permission, FLS, RLS, or state checks."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0392"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0300"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Undo Field Suggestion",
+      "Description": "Undoes an Accepted or Auto Applied MJ: Field Suggestions record as the calling user, restoring PreviousValue onto the target record in a single transaction.",
+      "DriverClass": "Undo Field Suggestion",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-rotate-left"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the Accepted or Auto Applied MJ: Field Suggestions record to undo.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0401"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated suggestion outcome ('Undone').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0402"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RestoredValue",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "PreviousValue restored onto the target field.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0403"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UndoneAt",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 timestamp when the suggestion was undone.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0404"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Field suggestion undone and PreviousValue restored."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0491"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNDO_FAILED",
+            "IsSuccess": false,
+            "Description": "Undo failed permission, FLS, RLS, nullability, or state checks."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0492"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0400"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Accept Suggestion Group",
+      "Description": "Atomically accepts all pending MJ: Field Suggestions sharing a SuggestionGroupID in a single transaction as the calling user; rolls back and refuses the entire group if any member is refused.",
+      "DriverClass": "Accept Suggestion Group",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-check-double"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionGroupID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the suggestion group whose pending members will be accepted atomically.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0501"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AcceptedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of field suggestions accepted in the group.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0502"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AcceptedSuggestionIDs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of accepted MJ: Field Suggestions IDs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0503"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "All pending suggestions in the group were accepted atomically."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0591"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GROUP_ACCEPT_REFUSED",
+            "IsSuccess": false,
+            "Description": "One or more group members failed; the entire transaction was rolled back."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0592"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0500"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Reject Suggestion Group",
+      "Description": "Atomically rejects all pending MJ: Field Suggestions sharing a SuggestionGroupID in a single transaction as the calling user.",
+      "DriverClass": "Reject Suggestion Group",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-ban"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SuggestionGroupID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the suggestion group whose pending members will be rejected atomically.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0601"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RejectedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of field suggestions rejected in the group.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0602"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RejectedSuggestionIDs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of rejected MJ: Field Suggestions IDs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0603"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "All pending suggestions in the group were rejected atomically."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0691"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "GROUP_REJECT_REFUSED",
+            "IsSuccess": false,
+            "Description": "One or more group members failed; the entire transaction was rolled back."
+          },
+          "primaryKey": {
+            "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0692"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B27E4F10-8C3A-4D29-A105-204E9B3D0600"
+    }
+  }
+]

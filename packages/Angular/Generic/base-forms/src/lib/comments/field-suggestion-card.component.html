@@ -3,8 +3,10 @@
         class="mj-field-suggestion-card"
         [class.mj-field-suggestion-card--pending]="IsPending"
         [class.mj-field-suggestion-card--accepted]="Outcome === 'Accepted'"
+        [class.mj-field-suggestion-card--auto-applied]="Outcome === 'Auto Applied'"
         [class.mj-field-suggestion-card--rejected]="Outcome === 'Rejected'"
-        [class.mj-field-suggestion-card--superseded]="Outcome === 'Superseded'">
+        [class.mj-field-suggestion-card--superseded]="Outcome === 'Superseded'"
+        [class.mj-field-suggestion-card--undone]="Outcome === 'Undone'">
         <div class="mj-field-suggestion-card__meta-row">
             <div class="mj-field-suggestion-card__provenance">
                 <span class="mj-field-suggestion-card__kind-chip">
@@ -18,6 +20,17 @@
                         <span class="mj-field-suggestion-card__confidence">{{ FormattedConfidence }}</span>
                     }
                 </span>
+                @if (CoalescedGroup) {
+                    <span
+                        class="mj-field-suggestion-card__coalesce-chip"
+                        [title]="CoalescedGroup.TotalPendingCount + ' pending suggestions target this field'">
+                        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                        <span>{{ CoalescedGroup.TotalPendingCount }} suggestions</span>
+                        @if (CorroboratingCount > 0) {
+                            <span class="mj-field-suggestion-card__corroborating">+{{ CorroboratingCount }} matching</span>
+                        }
+                    </span>
+                }
             </div>
 
             <span
@@ -26,6 +39,36 @@
                 {{ OutcomeBadgeLabel }}
             </span>
         </div>
+
+        @if (CoalescedGroup?.HasCompetingValues) {
+            <div class="mj-field-suggestion-card__switcher" role="tablist" aria-label="Competing field suggestions">
+                @for (option of CoalescedGroup!.Options; track option.NormalizedValueKey; let idx = $index) {
+                    <button
+                        type="button"
+                        role="tab"
+                        class="mj-field-suggestion-card__switcher-pill"
+                        [class.mj-field-suggestion-card__switcher-pill--active]="idx === SelectedOptionIndex"
+                        [attr.aria-selected]="idx === SelectedOptionIndex"
+                        (click)="SelectCoalescedOption(idx)">
+                        <span class="mj-field-suggestion-card__switcher-value">{{ FormatOptionValue(option) }}</span>
+                        @if (option.SupportingSuggestions.length > 1) {
+                            <span class="mj-field-suggestion-card__switcher-count">&times;{{ option.SupportingSuggestions.length }}</span>
+                        }
+                    </button>
+                }
+            </div>
+        }
+
+        @if (ShowEvidenceChip && ResolvedEvidence) {
+            <div class="mj-field-suggestion-card__evidence-chip" [title]="'Source evidence: ' + ResolvedEvidence.EntityDisplayName">
+                <i class="fa-solid fa-link" aria-hidden="true"></i>
+                <span class="mj-field-suggestion-card__evidence-entity">{{ ResolvedEvidence.EntityDisplayName }}</span>
+                <span class="mj-field-suggestion-card__evidence-label">{{ ResolvedEvidence.RecordLabel }}</span>
+                @if (ResolvedEvidence.PassageRef) {
+                    <code class="mj-field-suggestion-card__evidence-ref">{{ ResolvedEvidence.PassageRef }}</code>
+                }
+            </div>
+        }
 
         <div class="mj-field-suggestion-card__diff" role="group" aria-label="Proposed field change">
             <div class="mj-field-suggestion-card__value-box mj-field-suggestion-card__value-box--current">
@@ -99,6 +142,26 @@
                         <span>Discuss</span>
                     </button>
                 }
+            </div>
+        } @else if (CanUserUndo) {
+            <div class="mj-field-suggestion-card__actions">
+                <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    class="mj-field-suggestion-card__btn--undo"
+                    [disabled]="ActiveAction !== null"
+                    title="Restore the previous value for this field"
+                    (click)="OnUndo()">
+                    @if (ActiveAction === 'undo') {
+                        <mj-loading [showText]="false" size="small"></mj-loading>
+                        <span>Undoing...</span>
+                    } @else {
+                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                        <span>Undo</span>
+                    }
+                </button>
             </div>
         }
     </div>

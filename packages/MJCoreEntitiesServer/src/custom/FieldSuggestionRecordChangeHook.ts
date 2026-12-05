@@ -23,6 +23,7 @@ import {
     FieldSuggestionCommentDriver,
     IsSuggestionAcceptInFlight,
     IsSuggestionSupersedeInFlight,
+    IsSuggestionUndoInFlight,
 } from './ConversationAndCommentDrivers';
 
 const CONVERSATION_FAMILY_ENTITY_NAMES = new Set<string>([
@@ -153,7 +154,12 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
 
         const eligible = res.Results.filter((s) => {
             const normId = s.ID ? NormalizeUUID(s.ID) : '';
-            if (!normId || IsSuggestionAcceptInFlight(normId) || IsSuggestionSupersedeInFlight(normId)) {
+            if (
+                !normId ||
+                IsSuggestionAcceptInFlight(normId) ||
+                IsSuggestionSupersedeInFlight(normId) ||
+                IsSuggestionUndoInFlight(normId)
+            ) {
                 return false;
             }
             const keyLower = (s.AnchorKey ?? '').trim().toLowerCase();

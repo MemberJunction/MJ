@@ -363,6 +363,17 @@ export interface CreateAnchoredConversationParams {
 }
 
 /**
+ * Permission-checked display metadata for a polymorphic field-suggestion evidence reference.
+ * When `Readable` is `false`, no entity name, record label, or passage reference is populated.
+ */
+export interface ResolvedEvidenceSummary {
+    readonly Readable: boolean;
+    readonly EntityDisplayName: string;
+    readonly RecordLabel: string;
+    readonly PassageRef: string | null;
+}
+
+/**
  * Parameters for creating a new `MJ: Field Suggestions` comment thread on a record field
  * via {@link ConversationEngine.CreateFieldSuggestion}.
  */
@@ -381,6 +392,14 @@ export interface CreateFieldSuggestionParams {
     confidence?: number | null;
     /** Optional `MJ: AI Prompt Runs.ID` provenance link. */
     aiPromptRunId?: string | null;
+    /** Optional `SuggestionGroupID` linking multi-field suggestions on the same record. */
+    suggestionGroupId?: string | null;
+    /** Optional polymorphic evidence entity ID (`MJ: Entities.ID`). */
+    evidenceEntityId?: string | null;
+    /** Optional polymorphic evidence record ID. */
+    evidenceRecordId?: string | null;
+    /** Optional opaque passage reference within the evidence record (never quoted text). */
+    evidencePassageRef?: string | null;
     /** Optional thread title. */
     name?: string;
     /** Optional environment ID. */
@@ -3186,6 +3205,18 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         suggestion.Source = params.source ?? 'Agent';
         suggestion.Confidence = params.confidence ?? null;
         suggestion.AIPromptRunID = params.aiPromptRunId ?? null;
+        if (params.suggestionGroupId !== undefined) {
+            suggestion.SuggestionGroupID = params.suggestionGroupId;
+        }
+        if (params.evidenceEntityId !== undefined) {
+            suggestion.EvidenceEntityID = params.evidenceEntityId;
+        }
+        if (params.evidenceRecordId !== undefined) {
+            suggestion.EvidenceRecordID = params.evidenceRecordId;
+        }
+        if (params.evidencePassageRef !== undefined) {
+            suggestion.EvidencePassageRef = params.evidencePassageRef;
+        }
         suggestion.Outcome = null;
 
         this._selfMutating = true;
@@ -3253,9 +3284,109 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         return this.transitionFieldSuggestionOutcome(suggestionId, 'Rejected', contextUser, provider);
     }
 
+    /**
+     * Undoes a previously accepted or auto-applied `MJ: Field Suggestions` row as `contextUser`.
+     * Server-side `FieldSuggestionCommentDriver.OnUndo` verifies update rights and restores
+     * `PreviousValue` onto the target record in a single transaction, then stamps `Outcome = 'Undone'`,
+     * `UndoneAt`, and `UndoneByUserID`.
+     */
+    public async UndoFieldSuggestion(
+        suggestionId: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<MJFieldSuggestionEntity> {
+        return this.transitionFieldSuggestionOutcome(suggestionId, 'Undone', contextUser, provider);
+    }
+
+    /**
+     * Resolves safe display metadata for a field suggestion's polymorphic evidence reference
+     * strictly under `contextUser`'s entity permissions and Row-Level Security. Returns
+     * `{ Readable: false, ... }` whenever the entity or record is inaccessible so callers
+     * never leak existence or content of restricted evidence records.
+     */
+    public async ResolveReadableEvidenceSummary(
+        evidenceEntityId: string | null | undefined,
+        evidenceRecordId: string | null | undefined,
+        passageRef: string | null | undefined,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<ResolvedEvidenceSummary> {
+        const unreadable: ResolvedEvidenceSummary = {
+            Readable: false,
+            EntityDisplayName: '',
+            RecordLabel: '',
+            PassageRef: null,
+        };
+        const cleanEntityId = evidenceEntityId?.trim();
+        const cleanRecordId = evidenceRecordId?.trim();
+        if (!cleanEntityId || !cleanRecordId || !contextUser) {
+            return unreadable;
+        }
+
+        const md = provider ?? this.ProviderToUse;
+        if (!md) {
+            return unreadable;
+        }
+        const entityInfo =
+            (typeof md.EntityByID === 'function' ? md.EntityByID(cleanEntityId) : undefined) ??
+            md.Entities?.find((e) => UUIDsEqual(e.ID, cleanEntityId)) ??
+            null;
+        if (!entityInfo) {
+            return unreadable;
+        }
+        if (typeof entityInfo.GetUserPermisions === 'function') {
+            const perms = entityInfo.GetUserPermisions(contextUser);
+            if (!perms?.CanRead) {
+                return unreadable;
+            }
+        }
+
+        const pkFields = entityInfo.PrimaryKeys ?? [];
+        if (pkFields.length !== 1) {
+            return unreadable;
+        }
+        const pkName = pkFields[0].Name;
+        const prefix = `${pkName}|`;
+        const scalarId = cleanRecordId.startsWith(prefix) ? cleanRecordId.slice(prefix.length) : cleanRecordId;
+        if (!scalarId) {
+            return unreadable;
+        }
+
+        const rv = RunView.FromMetadataProvider(md);
+        const safeId = EscapeSQLString(scalarId);
+        const res = await rv.RunView<Record<string, string | number | boolean | null | undefined>>(
+            {
+                EntityName: entityInfo.Name,
+                ExtraFilter: `${pkName}='${safeId}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+            return unreadable;
+        }
+
+        const row = res.Results[0];
+        const nameField = entityInfo.NameField?.Name;
+        const rawLabel =
+            (nameField && row[nameField] != null ? String(row[nameField]).trim() : '') ||
+            (row['Name'] != null ? String(row['Name']).trim() : '') ||
+            (row['Title'] != null ? String(row['Title']).trim() : '') ||
+            (row['SpeakerName'] != null ? String(row['SpeakerName']).trim() : '') ||
+            scalarId.slice(0, 8);
+
+        return {
+            Readable: true,
+            EntityDisplayName: entityInfo.DisplayNameOrName,
+            RecordLabel: rawLabel,
+            PassageRef: passageRef?.trim() ? passageRef.trim() : null,
+        };
+    }
+
     private async transitionFieldSuggestionOutcome(
         suggestionId: string,
-        outcome: 'Accepted' | 'Rejected',
+        outcome: 'Accepted' | 'Rejected' | 'Undone',
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<MJFieldSuggestionEntity> {
