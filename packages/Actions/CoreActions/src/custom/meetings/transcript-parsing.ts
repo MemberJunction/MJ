@@ -75,8 +75,90 @@ interface JsonTranscriptPayload {
 const VTT_SINGLE_TIMESTAMP = /^(?:(\d{1,3}):)?(\d{2}):(\d{2})\.(\d{3})$/;
 const SRT_SINGLE_TIMESTAMP = /^(\d{1,3}):(\d{2}):(\d{2}),(\d{3})$/;
 const VTT_INLINE_TAG_NAMES = new Set(['v', 'c', 'i', 'b', 'u', 'lang', 'ruby', 'rt']);
-const SPEAKER_PREFIX = /^([A-Za-z][A-Za-z0-9 .,'()-]{0,60}):[ \t]+(.+)$/;
+/** Matches the max speaker prefix length previously bounded by `{0,60}` plus leading letter. */
+const MAX_SPEAKER_PREFIX_LENGTH = 61;
 const DECISION_KEYWORD_PREFIXES = ['decision:', 'decided:', 'agreed:', 'resolution:'];
+
+function isSpeakerNameChar(ch: string): boolean {
+    return (
+        (ch >= 'a' && ch <= 'z') ||
+        (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9') ||
+        ch === ' ' ||
+        ch === '.' ||
+        ch === ',' ||
+        ch === "'" ||
+        ch === '(' ||
+        ch === ')' ||
+        ch === '-'
+    );
+}
+
+/**
+ * Linear-time speaker prefix parser (e.g. `Alice Chen: Hello`).
+ * Avoids regex backtracking on repeated whitespace after `:`.
+ */
+function parseSpeakerPrefix(line: string): { speaker: string; text: string } | null {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx < 1 || colonIdx > MAX_SPEAKER_PREFIX_LENGTH) {
+        return null;
+    }
+    const nextChar = line[colonIdx + 1];
+    if (nextChar !== ' ' && nextChar !== '\t') {
+        return null;
+    }
+    const first = line[0];
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) {
+        return null;
+    }
+    for (let i = 1; i < colonIdx; i++) {
+        if (!isSpeakerNameChar(line[i])) {
+            return null;
+        }
+    }
+    const speaker = line.slice(0, colonIdx).trim();
+    const text = line.slice(colonIdx + 1).trim();
+    if (!speaker || !text) {
+        return null;
+    }
+    return { speaker, text };
+}
+
+/**
+ * Linear-time sentence splitter on `.`, `!`, `?`, `;` followed by ASCII horizontal whitespace.
+ */
+function splitSentencesOnPunctuation(input: string): string[] {
+    const parts: string[] = [];
+    let start = 0;
+    let i = 0;
+    while (i < input.length) {
+        const ch = input[i];
+        if (ch === '.' || ch === '!' || ch === '?' || ch === ';') {
+            let punctEnd = i + 1;
+            while (
+                punctEnd < input.length &&
+                (input[punctEnd] === '.' || input[punctEnd] === '!' || input[punctEnd] === '?' || input[punctEnd] === ';')
+            ) {
+                punctEnd += 1;
+            }
+            let wsEnd = punctEnd;
+            while (wsEnd < input.length && (input[wsEnd] === ' ' || input[wsEnd] === '\t')) {
+                wsEnd += 1;
+            }
+            if (wsEnd > punctEnd) {
+                parts.push(input.slice(start, i));
+                start = wsEnd;
+                i = wsEnd;
+                continue;
+            }
+            i = punctEnd;
+            continue;
+        }
+        i += 1;
+    }
+    parts.push(input.slice(start));
+    return parts;
+}
 
 /**
  * Linear-time WebVTT inline cue tag stripper (removes `<v ...>`, `</v>`, `<c>`, `<i>`, `<b>`, `<u>`, `<lang>`, `<ruby>`, `<rt>`).
@@ -182,7 +264,7 @@ function parseProtobufDurationMs(duration: string | null | undefined): number | 
     if (!duration) {
         return null;
     }
-    const match = /^\s*(-?\d+(?:\.\d+)?)s\s*$/i.exec(duration);
+    const match = /^(-?\d+(?:\.\d+)?)s$/i.exec(duration.trim());
     if (!match) {
         return null;
     }
@@ -295,16 +377,16 @@ function extractSpeakerAndText(line: string): { speaker: string | null; text: st
     }
 
     const cleaned = stripInlineTags(trimmed);
-    const prefixMatch = SPEAKER_PREFIX.exec(cleaned);
+    const prefixMatch = parseSpeakerPrefix(cleaned);
     if (prefixMatch) {
-        const candidateSpeaker = prefixMatch[1].trim();
+        const candidateSpeaker = prefixMatch.speaker;
         // Avoid treating directives like ACTION:, TODO:, DECISION:, NOTE: as speaker names.
         if (
             !/^(?:ACTION(?:\s+ITEM)?|TODO|FOLLOW[- ]UP|DECISION|DECIDED|AGREED|NOTE|SUMMARY|TOPIC)$/i.test(
                 candidateSpeaker
             )
         ) {
-            return { speaker: candidateSpeaker, text: prefixMatch[2].trim() };
+            return { speaker: candidateSpeaker, text: prefixMatch.text };
         }
     }
 
@@ -766,15 +848,15 @@ export function ExtractDecisionsFromText(text: string): string[] {
             addDecision(directDecision);
             continue;
         }
-        const speakerMatch = SPEAKER_PREFIX.exec(trimmedLine);
-        const stripped = speakerMatch ? speakerMatch[2].trim() : trimmedLine;
+        const speakerMatch = parseSpeakerPrefix(trimmedLine);
+        const stripped = speakerMatch ? speakerMatch.text : trimmedLine;
         const lineDecision = extractDecisionAfterKeyword(stripped);
         if (lineDecision) {
             addDecision(lineDecision);
             continue;
         }
         // Check inline decision markers following sentence boundaries (e.g., "Intro. AGREED: Ship Friday.")
-        const sentenceParts = stripped.split(/[.!?;]+[ \t]+/);
+        const sentenceParts = splitSentencesOnPunctuation(stripped);
         for (let i = 1; i < sentenceParts.length; i++) {
             const inlineDecision = extractDecisionAfterKeyword(sentenceParts[i]);
             if (inlineDecision) {
