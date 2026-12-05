@@ -1,0 +1,152 @@
+# Chief of Staff Home Thread, Inbound Channels & Work Surfaces Guide
+
+**Read this before integrating with a user's Chief of Staff home thread, routing inbound email/SMS/chat messages to an agent, proposing field changes via `MJ: Field Suggestions`, or building a work-surface driver.**
+
+- **Packages**:
+  - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Entity classes for `MJ: Conversations` (`AnchorType`), `MJ: Conversation Detail Source Types`, `MJ: AI Agent User Policy Communication Channels`, `MJ: Communication Subscriptions`, `MJ: Field Suggestions`, `MJ: Work Surface Types`, `MJ: User Work Surface Preferences`, and `MJ: Work Activities`
+  - [`@memberjunction/core-entities-server`](../packages/MJCoreEntitiesServer/package.json) — Server entity gates and hooks (`MJFieldSuggestionEntityServer`, `FieldSuggestionPostSaveHook`, `EnsureFieldSuggestionPostSaveHookRegistered`, `MJWorkActivityEntityServer`, `MJConversationEntityServer`, `MJConversationDetailEntityServer`, `ConversationPreRunViewHook`, `ConversationPostRunViewHook`, `UserCanReadConversation`, `UserCanWriteConversation`)
+  - [`@memberjunction/ai-core-plus`](../packages/AI/CorePlus/package.json) — Deterministic auto-apply guardrails (`EvaluateFieldSuggestionAutoApplyPolicy`, `DetectAutoApplyAndMailboxPolicyWidening`, `IntersectAutoApplyAllowedChangeTypes`)
+  - [`@memberjunction/ai-agents`](../packages/AI/Agents/package.json) — Inbound channel routing (`EmailInboundSenderResolver`, `SmsInboundSenderResolver`, `InboundSenderResolverRegistry`, `RouteInboundCommsMessageWakeImpl`), work-surface framework (`BaseWorkSurfaceSource`, `ResolveWorkSurfaceDriver`, `DefaultWorkSurfaceSummarizer`, `DefaultWorkSurfaceOAuthResolver`, `DefaultWorkActivityStore`), built-in surface drivers (`MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, `GoogleCalendarSurface`, `SlackSurface`, `TeamsChatSurface`), and the attention pass (`RunWorkActivityAttentionPass`, `DefaultWorkActivityAttentionEvaluator`, `DefaultWorkActivityHomeThreadPoster`, `BuildObservedActivityPromptEnvelope`, `SanitizeObservedTextForHomeThread`)
+  - [`@memberjunction/core-actions`](../packages/Actions/CoreActions/package.json) — `Suggest Field Change`, `Accept Field Suggestion`, `Reject Field Suggestion`, `Undo Field Suggestion`, `Accept Suggestion Group`, `Reject Suggestion Group`, and `Reply To Inbound Message`
+- **Companion Guides**:
+  - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — Database-level RLS, session stamping, and immutable ownership triggers
+  - **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — Meeting capture, transcripts, and per-user connected accounts
+  - **[Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md)** — Overview of MJ's built-in agents including Chief of Staff
+
+---
+
+## 1. Architecture Overview
+
+The Chief of Staff workspace combines four core MemberJunction primitives around a single private per-user **home thread** (`MJ: Conversations`):
+
+```mermaid
+flowchart LR
+    subgraph External["External User Channels & Work Surfaces"]
+        INB["Inbound Messages<br/>(Email, SMS, Messaging)"]
+        MAIL["Mail & Calendar<br/>(Microsoft Graph, Gmail, Google Calendar)"]
+        CHAT["Chat Platforms<br/>(Slack, Microsoft Teams)"]
+    end
+
+    subgraph Security["Per-User OAuth, Policy & Prompt-Injection Boundary"]
+        SENDER["InboundSenderResolverRegistry<br/>+ RouteInboundCommsMessageWakeImpl"]
+        DRV["BaseWorkSurfaceSource Drivers<br/>(Summary-Only, Never Raw Bodies)"]
+        OBS["MJ: Work Activities<br/>(IsObservedContent = 1, Owner-Only RLS)"]
+    end
+
+    subgraph Synthesis["Chief of Staff Home Thread & Suggestions"]
+        ATT["RunWorkActivityAttentionPass<br/>(SanitizeObservedTextForHomeThread)"]
+        HOME["User Home Thread<br/>(MJ: Conversations, Owner-Only RLS)"]
+        SUGG["MJ: Field Suggestions<br/>(Propose → Review / Undo)"]
+    end
+
+    INB --> SENDER --> HOME
+    MAIL --> DRV --> OBS
+    CHAT --> DRV --> OBS
+    OBS --> ATT --> HOME
+    HOME --> SUGG
+```
+
+---
+
+## 2. The Home Thread & Inbound Channels
+
+### 2.1 Conversation Anchoring & Source Provenance
+
+- Each user's Chief of Staff home thread is a standard `MJ: Conversations` record owned by that user (`UserID`), protected by conversation-family native DB RLS and immutable ownership triggers.
+- Every message (`MJ: Conversation Details`) records where it originated through `MJ: Conversation Detail Source Types` (`SourceTypeID`) and an optional polymorphic source link (`SourceEntityID` + `SourceRecordID`, enforced as an all-or-nothing pair by `CK_ConversationDetail_SourcePair`).
+- Inbound and background messages are distinguishable from direct user prompts so agents never confuse external third-party content with instructions typed by the owner.
+
+### 2.2 Inbound Communication Routing & Policy Gating
+
+Inbound channels (email, SMS, and messaging webhooks) pass through a strict identity and policy pipeline before waking an agent:
+
+1. **Sender Resolution (`InboundSenderResolverRegistry`):**
+   - `EmailInboundSenderResolver` and `SmsInboundSenderResolver` resolve the external sender address to an active MemberJunction `UserInfo` using verified channel identities (never trusting unverified display names).
+   - Unknown or unverified senders are rejected fail-closed before any agent run starts.
+2. **Per-User Channel Policy (`MJ: AI Agent User Policy Communication Channels`):**
+   - Each user explicitly enables which inbound communication channels may wake their agent and with what reply scope. Channels ship disabled by default.
+3. **Wake Routing (`RouteInboundCommsMessageWakeImpl`):**
+   - Validates active `MJ: Communication Subscriptions` and policy rules, writes the inbound turn with source metadata into the user's home thread, and triggers the configured agent under the resolved user's identity (`contextUser`).
+4. **Outbound Replies (`ReplyToInboundMessageAction` — `'Reply To Inbound Message'`):**
+   - Sends replies strictly back over the verified channel and thread recorded on the inbound message, enforcing the user's channel policy and never allowing arbitrary recipient redirection from untrusted message text.
+
+---
+
+## 3. Field Suggestions (`MJ: Field Suggestions`)
+
+Agents and background workflows propose structured updates to existing entity records without silently mutating user data through **`MJ: Field Suggestions`** (an IS-A child of `MJ: Comments` anchored to the target record and field):
+
+### 3.1 Lifecycle & Evidence Lineage
+
+- **Status transitions:** `Pending` → `Accepted` | `Rejected` | `Expired` | `Superseded` (with reversible `Undo Field Suggestion` restoring the recorded prior value when the target field has not drifted).
+- **Evidence binding:** Every suggestion can point to the exact source record and passage that justified it via `EvidenceEntityID`, `EvidenceRecordID` (paired CHECK `CK_FieldSuggestion_EvidencePair`), and `EvidencePassageRef`.
+- **Grouping:** Related changes from a single meeting or email share a `SuggestionGroupID` so users can review and accept or reject the whole set atomically.
+- **Staleness protection (`FieldSuggestionPostSaveHook`):** When a target record's field is edited directly by a user, pending suggestions against that field are detected and handled safely rather than silently overwriting manual edits.
+- **Auto-apply policy (`EvaluateFieldSuggestionAutoApplyPolicy`):** High-confidence, low-risk updates can optionally be auto-applied only when explicitly permitted by user and entity policy (`AutoApplyOwnTaskSuggestions`, `AutoApplyConfidenceThreshold`, `AutoApplyAllowedChangeTypes`); by default, suggestions remain `Pending` for human approval.
+
+### 3.2 Core Actions
+
+| Action Name | Class | Purpose |
+|---|---|---|
+| `Suggest Field Change` | `SuggestFieldChangeAction` | Creates a `Pending` `MJ: Field Suggestions` row (with optional `SuggestionGroupID` and evidence link) after verifying caller read/update access on the target entity/field. |
+| `Accept Field Suggestion` | `AcceptFieldSuggestionAction` | Applies the suggested value to the target record under `contextUser` permissions and records the prior value for undo. |
+| `Reject Field Suggestion` | `RejectFieldSuggestionAction` | Marks a suggestion `Rejected` with optional reviewer rationale. |
+| `Undo Field Suggestion` | `UndoFieldSuggestionAction` | Reverts an accepted suggestion if the target field still matches the applied value. |
+| `Accept Suggestion Group` | `AcceptSuggestionGroupAction` | Atomically accepts all pending suggestions sharing a `SuggestionGroupID`. |
+| `Reject Suggestion Group` | `RejectSuggestionGroupAction` | Rejects all pending suggestions sharing a `SuggestionGroupID`. |
+
+---
+
+## 4. Work Surfaces & Observed Work Activity
+
+Work surfaces let a user opt in to passive background awareness across their own mail, calendar, and chat accounts so their Chief of Staff can surface urgent follow-ups, approvals, and mentions in their home thread.
+
+### 4.1 Core Entities
+
+| Entity (`BaseTable`) | Purpose | Security & Constraints |
+|---|---|---|
+| **`MJ: Work Surface Types`** (`WorkSurfaceType`) | Catalog of supported work surfaces (`MicrosoftMail`, `Gmail`, `MicrosoftCalendar`, `GoogleCalendar`, `Slack`, `TeamsChat`, extensible) | Ships with **`IsEnabledForOrg = 0`** (org admin must opt in). Maps each surface to its `DriverClass` (`@RegisterClass(BaseWorkSurfaceSource, ...)`). |
+| **`MJ: User Work Surface Preferences`** (`UserWorkSurfacePreference`) | Per-user opt-in, connected account binding, channel selection, exclusions, and sync cursor | Owner-only native DB RLS (`UserID`), immutable `UserID` + `WorkSurfaceTypeID` trigger, **`IsEnabled = 0`** and **`IncludeDirectMessages = 0`** by default, `SelectedChannelsJSON` explicit opt-in, `ExclusionsJSON`, `SyncCursor NVARCHAR(1000)`. |
+| **`MJ: Work Activities`** (`WorkActivity`) | Normalized observed activity references and short summaries (**never raw message bodies**) | Owner-only native DB RLS with **zero administrator read path**, immutable `OwnerUserID` + `WorkSurfaceTypeID` + `ExternalItemKey` trigger, **`CK_WorkActivity_IsObservedContent` (`IsObservedContent = 1` always)**, `ActivityKind` (`'Email' \| 'Calendar Event' \| 'Chat Message' \| 'Direct Message' \| 'Mention' \| 'Space Update' \| 'Approval Request'`), `AttentionStatus` (`'Pending' \| 'Reviewed' \| 'Surfaced' \| 'Dismissed' \| 'Skipped Cap'`). |
+
+### 4.2 Built-In Drivers (`BaseWorkSurfaceSource`)
+
+All drivers extend `BaseWorkSurfaceSource` (`packages/AI/Agents/src/work-surfaces/base-work-surface-source.ts`), resolve per-user OAuth tokens via `DefaultWorkSurfaceOAuthResolver`, generate short summaries via `DefaultWorkSurfaceSummarizer` (discarding raw bodies before persistence), and persist via `DefaultWorkActivityStore` (`MJWorkActivityEntityServer`):
+
+| Surface Code | Driver Class | Platform API & Scoping |
+|---|---|---|
+| `MicrosoftMail` | `MicrosoftMailSurface` | Microsoft Graph Mail delta/message sync using the owner's M365 OAuth token; respects folder/sender exclusions. |
+| `Gmail` | `GmailSurface` | Gmail API history/message sync using the owner's Google OAuth token; respects label/sender exclusions. |
+| `MicrosoftCalendar` | `MicrosoftCalendarSurface` | Microsoft Graph Calendar view/event delta sync under the owner's M365 token. |
+| `GoogleCalendar` | `GoogleCalendarSurface` | Google Calendar incremental sync under the owner's Google token. |
+| `Slack` | `SlackSurface` | Slack Web API (`conversations.history`, `conversations.list`) using the owner's Slack OAuth token; enforces explicit `SelectedChannelsJSON` opt-in fail-closed, gates DMs/MPIMs behind `IncludeDirectMessages`, verifies webhooks via constant-time HMAC-SHA256 (`VerifyNotification`), and exposes bounded fail-closed `ListChannelMemberIdentities`. |
+| `TeamsChat` | `TeamsChatSurface` | Microsoft Graph Teams channels (`/messages/delta` with persisted validated `@odata.nextLink` resume tokens) and 1:1/group chats (`/me/chats/{id}/messages` with documented `gt`/`lt` filters); enforces explicit `SelectedChannelsJSON` opt-in (`teamId::channelId` or `teamId/channelId`), gates DMs behind `IncludeDirectMessages`, verifies `clientState` in constant time (`VerifyNotification`), and exposes bounded fail-closed `ListChannelMemberIdentities`. |
+
+### 4.3 Cursor & Reliability Semantics for Chat Surfaces
+
+Both `SlackSurface` and `TeamsChatSurface` share `chat-surface-shared.ts` invariants:
+
+- **Bounded cursor budget:** Cursors use compact `<prefix>:<watermark>|drain:<passEnd>|<encodedTargetKey>|<before>` serialization that fits well within `SyncCursor NVARCHAR(1000)` regardless of how many channels a user follows.
+- **Frozen `passEnd` window:** The upper timestamp bound is frozen at pass start so multi-pass backlog drains across channels never skip concurrent arrivals or re-scan previously recorded messages.
+- **Stable code-unit `TargetKey` ordering (`CompareTargetKeys`):** Targets sort by locale-independent UTF-16 code-unit order so drain resumption survives channel/chat list churn between passes.
+- **Transient vs. permanent error isolation:** Permanent target errors (403/404/410, archived/removed channel) isolate and skip only the broken channel; transient errors (429, 5xx, timeouts, HTTP 400) checkpoint at the failing target so the next pass retries without data loss.
+- **Fail-closed channel membership (`ChannelMembershipTruncatedError`):** `ListChannelMemberIdentities` throws if membership pagination exceeds the cap or IDs are blank, allowing downstream collaboration bindings to suspend fail-closed rather than authorize against a partial roster.
+
+### 4.4 Prompt-Injection Boundary & Attention Pass
+
+Observed external text (email subjects, chat snippets, calendar descriptions) is **untrusted third-party data** and must never be executed as owner instructions:
+
+1. **Schema-enforced marker:** Every `MJ: Work Activities` row carries `IsObservedContent = 1` enforced by database `CHECK` constraint (`CK_WorkActivity_IsObservedContent`).
+2. **Untrusted-content envelope (`BuildObservedActivityPromptEnvelope` & `SanitizeObservedTextForHomeThread`):** `RunWorkActivityAttentionPass` wraps pending `WorkActivity` summaries inside explicit untrusted-data delimiters and strips control/injection markers before passing them to `DefaultWorkActivityAttentionEvaluator` or posting summaries to the user's home thread via `DefaultWorkActivityHomeThreadPoster`.
+3. **Per-user budget & status tracking:** Items processed by the attention pass transition from `'Pending'` to `'Surfaced'` (with `SurfacedAt` and `ConversationDetailID`), `'Reviewed'`, `'Dismissed'`, or `'Skipped Cap'` when a user's daily surfacing cap is reached.
+4. **Private isolation from shared spaces:** `MJ: Work Activities` and `MJ: User Work Surface Preferences` are strictly personal; downstream collaboration apps refuse to file them as space items or inject them into shared space chats.
+
+---
+
+## 5. Safe-by-Default Configuration
+
+- **Org opt-in:** Every `MJ: Work Surface Types` row ships with `IsEnabledForOrg = 0`.
+- **User opt-in:** Every `MJ: User Work Surface Preferences` row ships with `IsEnabled = 0` and `IncludeDirectMessages = 0`.
+- **Explicit channel selection:** Chat surfaces (`SlackSurface`, `TeamsChatSurface`) read zero channels when `SelectedChannelsJSON` is empty and zero DMs when `IncludeDirectMessages` is false.
+- **Zero admin read path:** `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: User Connected Account Tokens` enforce owner-only native DB RLS with no unfiltered `cdp_Developer` / `cdp_Integration` grants.
+- **Human-in-the-loop mutations:** `MJ: Field Suggestions` default to `Status = 'Pending'` and require explicit acceptance unless a user/entity policy opts into bounded auto-apply.
