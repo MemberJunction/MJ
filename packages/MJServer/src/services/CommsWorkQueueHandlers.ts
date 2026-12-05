@@ -13,9 +13,12 @@
  */
 import crypto from 'node:crypto';
 import { RegisterClass } from '@memberjunction/global';
+import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import {
     CommsActivityWorker,
     CommunicationEngine,
+    InboundCommsProcessor,
+    type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
@@ -52,6 +55,11 @@ export const COMMS_DISPATCH_HANDLER_KEY = 'comms.dispatch';
 export const COMMS_RENDER_HANDLER_KEY = 'comms.render';
 /** Handler key (and topic name) for delivery and engagement activity. */
 export const COMMS_ACTIVITY_HANDLER_KEY = 'comms.activity';
+/** Handler key (and topic name) for verified inbound communication notifications. */
+export const COMMS_INBOUND_HANDLER_KEY = 'comms.inbound';
+
+/** Caps inbound message body preview stored inside the wake routine resumeState JSON. */
+const MAX_INBOUND_BODY_PREVIEW_CHARS = 2000;
 
 /**
  * A {@link SendingEnvelope} as it arrives off the queue: the payload went through JSON, so a
@@ -142,6 +150,46 @@ export function ConfigureCommsV2WorkQueue(
     TemplatedCommunicationService.Instance.Configure({
         EnqueueWork: enqueueWork,
         ResolveUser: (userID) => UserCache.Instance.UserByID(userID),
+    });
+
+    InboundCommsProcessor.Instance.RegisterRouter(async (message) => {
+        if (message.Channel !== 'Email' && message.Channel !== 'SMS' && message.Channel !== 'Phone') {
+            return {
+                Routed: false,
+                ReasonCode: 'UNSUPPORTED_CHANNEL',
+                Message: `Inbound channel '${message.Channel}' is not routed through AgentWakeTriggerService.`,
+            };
+        }
+        const systemUser =
+            typeof UserCache.Instance.GetSystemUser === 'function'
+                ? UserCache.Instance.GetSystemUser()
+                : undefined;
+        if (!systemUser) {
+            return {
+                Routed: false,
+                ReasonCode: 'SYSTEM_USER_UNAVAILABLE',
+                Message: 'System user is not available in UserCache for inbound comms routing.',
+            };
+        }
+        const wakeResult = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
+            channel: message.Channel,
+            baseMessageTypeID: message.BaseMessageTypeID,
+            communicationProviderID: message.CommunicationProviderID,
+            fromAddress: message.From,
+            toAddress: message.To,
+            subject: message.Subject ?? undefined,
+            bodyPreview: message.Body.slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
+            messageID: message.ProviderMessageID,
+            communicationLogID: message.CommunicationLogID ?? undefined,
+            receivedAtISO: message.ReceivedAtISO,
+            allowUntrustedRouting: true,
+            systemContextUser: systemUser,
+        });
+        return {
+            Routed: wakeResult.triggered,
+            ReasonCode: wakeResult.resultCode,
+            Message: wakeResult.reason,
+        };
     });
 }
 
@@ -329,5 +377,37 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
                 IsMachineEvent: false,
             },
         ];
+    }
+}
+
+/**
+ * Processes verified `comms.inbound` notifications produced by `/comms/inbound/:providerKey/:credentialId`
+ * through {@link InboundCommsProcessor}: deduplicates, fetches pointer messages, persists
+ * `MJ: Communication Logs` (`Direction = 'Receiving'`), enforces SMS STOP/HELP/START compliance,
+ * and hands off to the registered inbound wake router.
+ */
+@RegisterClass(BaseWorkHandler, COMMS_INBOUND_HANDLER_KEY)
+export class CommsInboundWorkHandler extends BaseWorkHandler<CommsInboundWorkPayload & WorkJson> {
+    public async Handle(
+        message: WorkMessage<CommsInboundWorkPayload & WorkJson>,
+        _context: WorkContext,
+    ): Promise<WorkOutcome> {
+        const payload = message.Payload;
+        if (!payload?.CommunicationProviderID || !payload?.Notification) {
+            return Outcome.DeadLetter('Invalid comms.inbound payload: missing CommunicationProviderID or Notification');
+        }
+        try {
+            const result = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+                payload,
+                this.ContextUser,
+                { provider: this.Provider }
+            );
+            if (!result.Success) {
+                return Outcome.Retry(result.ErrorMessage ?? 'Failed to process inbound communication notification');
+            }
+            return Outcome.Complete();
+        } catch (err) {
+            return Outcome.Retry(err instanceof Error ? err.message : String(err));
+        }
     }
 }

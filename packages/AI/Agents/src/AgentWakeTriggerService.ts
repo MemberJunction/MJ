@@ -33,9 +33,17 @@ import {
     MJUserRoutineEntity,
     MJUserRoutineEntity_IRoutineWakeConfiguration,
 } from '@memberjunction/core-entities';
-import { AgentUserPolicyEngine, ResolveAgentRunLimits } from '@memberjunction/ai-core-plus';
+import {
+    AgentUserPolicyEngine,
+    COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
+    ResolveAgentRunLimits,
+} from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    type InboundCommsMessageWakeInput,
+    RouteInboundCommsMessageWakeImpl,
+} from './InboundCommsWakeRouter';
 import {
     LookupActiveRhythmTemplateForWorkstream,
     ResolveRoutineSeededAgentConfigurationID,
@@ -526,139 +534,40 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
     public async RouteInboundUtilityMailboxWake(
         input: InboundUtilityMailboxEmailInput
     ): Promise<AgentWakeTriggerResult> {
-        const now = input.now ?? new Date();
-        const md: IMetadataProvider = input.metadataProvider ?? Metadata.Provider;
-        const normalizedTo = (input.toAddress ?? '').trim().toLowerCase();
-        const normalizedFrom = (input.fromAddress ?? '').trim().toLowerCase();
-
-        if (!normalizedTo || !normalizedFrom) {
-            return this.notTriggered('IDENTITY_NOT_FOUND', 'Both toAddress and fromAddress are required.');
-        }
-
-        const parsedReceivedAt = input.receivedAtISO ? new Date(input.receivedAtISO) : now;
-        const emailTimestamp = Number.isNaN(parsedReceivedAt.getTime()) ? now : parsedReceivedAt;
-        const startupEval = WakeStartupGuard.Instance.EvaluateEventWakeTrigger({
-            EventTimestamp: emailTimestamp,
-            Source: 'InboundUtilityMailboxEmail',
-        });
-        if (!startupEval.Allowed) {
-            return this.notTriggered('SKIPPED_STARTUP_GUARD', startupEval.Reason);
-        }
-
-        // 1. Resolve active Email bridge identity matching toAddress
-        const identity = await this.resolveEmailBridgeIdentity(
-            normalizedTo,
-            input.providerID,
-            input.identities,
-            input.systemContextUser,
-            md
-        );
-        if (!identity) {
-            return this.notTriggered(
-                'IDENTITY_NOT_FOUND',
-                `No active Email bridge identity found for utility mailbox "${input.toAddress}".`
-            );
-        }
-
-        // 2. Verify sender is an active internal MJ User (sender === user.Email)
-        const senderUser = await this.resolveVerifiedInternalSender(
-            normalizedFrom,
-            input.users,
-            input.systemContextUser
-        );
-        if (!senderUser) {
-            LogStatus(
-                `[AgentWakeTriggerService] Rejected inbound utility mailbox email to ${input.toAddress} from unverified/external sender "${input.fromAddress}".`
-            );
-            return this.notTriggered(
-                'UNVERIFIED_EXTERNAL_SENDER',
-                `Sender "${input.fromAddress}" does not match an active internal MJ user.`
-            );
-        }
-
-        // 3. Enforce per-user bridge identity ownership and optional Configuration constraints
-        if (identity.UserID && !UUIDsEqual(identity.UserID, senderUser.ID)) {
-            return this.notTriggered(
-                'SENDER_NOT_AUTHORIZED_FOR_IDENTITY',
-                `Sender user ${senderUser.ID} is not authorized for user-owned bridge identity ${identity.ID}.`
-            );
-        }
-        const identityConfig = identity.Configuration
-            ? SafeJSONParse<UtilityMailboxIdentityConfiguration>(identity.Configuration)
-            : null;
-        if (identityConfig?.allowedUserID && !UUIDsEqual(identityConfig.allowedUserID, senderUser.ID)) {
-            return this.notTriggered(
-                'SENDER_NOT_AUTHORIZED_FOR_IDENTITY',
-                `Sender user ${senderUser.ID} is not authorized for pinned bridge identity ${identity.ID}.`
-            );
-        }
-        if (Array.isArray(identityConfig?.allowedEmailDomains) && identityConfig.allowedEmailDomains.length > 0) {
-            const senderDomain = normalizedFrom.split('@')[1] ?? '';
-            const domainAllowed = identityConfig.allowedEmailDomains.some(
-                (d) => d.trim().toLowerCase() === senderDomain
-            );
-            if (!domainAllowed) {
-                return this.notTriggered(
-                    'SENDER_NOT_AUTHORIZED_FOR_IDENTITY',
-                    `Sender domain "${senderDomain}" is not in allowedEmailDomains for identity ${identity.ID}.`
-                );
-            }
-        }
-
-        // 4. Resolve user's primary derived agent instance (e.g., Chief of Staff -> Alice's Pepper)
-        // and enforce user's Agent policy in senderUser's context
-        const resolvedMailboxTarget = await this.resolvePrimaryUserAgentForTarget(
-            identity.AgentID,
-            senderUser.ID,
-            senderUser,
-            md
-        );
-        const policyEval = await CheckActivePolicyForAgentAndUser(
-            resolvedMailboxTarget.ID,
-            senderUser.ID,
-            senderUser,
-            { provider: md, preferCache: true }
-        );
-        if (!policyEval.Allowed || !policyEval.Policy) {
-            return this.notTriggered('POLICY_DENIED', policyEval.Reason);
-        }
-        const policy = policyEval.Policy;
-        if (policy.EmailChannelMode === 'Disabled') {
-            return this.notTriggered(
-                'POLICY_DENIED',
-                `User ${senderUser.Email} has EmailChannelMode="Disabled" for agent ${resolvedMailboxTarget.ID}.`
-            );
-        }
-
-        // 5. Schedule immediate AgentWake routine in senderUser's contextUser scope
-        const workstreamKey =
-            input.workstreamKey?.trim() ||
-            identityConfig?.defaultWorkstreamKey?.trim() ||
-            'inbound-utility-mailbox';
-        const wakeReason = `Inbound utility mailbox email from ${senderUser.Email}: "${input.subject}"`;
-        const resumeState: AgentWakeResumeState = {
-            triggerType: 'InboundUtilityMailboxEmail',
-            identityID: identity.ID,
-            utilityMailboxAddress: identity.IdentityValue,
-            senderUserID: senderUser.ID,
-            senderEmail: senderUser.Email,
-            messageID: input.messageID ?? null,
+        return this.RouteInboundCommsMessageWake({
+            channel: 'Email',
+            baseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+            toAddress: input.toAddress,
+            fromAddress: input.fromAddress,
             subject: input.subject,
-            bodyPreview: input.bodyPreview ?? '',
-            receivedAt: input.receivedAtISO ?? now.toISOString(),
-            workstreamKey,
-        };
+            bodyPreview: input.bodyPreview,
+            messageID: input.messageID,
+            receivedAtISO: input.receivedAtISO,
+            providerID: input.providerID,
+            workstreamKey: input.workstreamKey,
+            allowUntrustedRouting: false,
+            systemContextUser: input.systemContextUser,
+            metadataProvider: input.metadataProvider,
+            identities: input.identities,
+            users: input.users,
+            now: input.now,
+        });
+    }
 
-        return this.upsertImmediateWakeRoutine({
-            targetUserID: senderUser.ID,
-            targetAgentID: resolvedMailboxTarget.ID,
-            targetAgentName: resolvedMailboxTarget.Name ?? policy?.Agent ?? null,
-            workstreamKey,
-            wakeReason,
-            resumeState,
-            contextUser: senderUser,
-            metadataProvider: md,
-            now,
+    /**
+     * Unified channel-neutral inbound communication router (§6.3).
+     * Delegates to {@link RouteInboundCommsMessageWakeImpl} for bridge-identity lookup,
+     * pluggable sender verification, normalized channel-policy enforcement, home-thread
+     * resolution, and `ConversationDetail` provenance stamping.
+     */
+    public async RouteInboundCommsMessageWake(
+        input: InboundCommsMessageWakeInput
+    ): Promise<AgentWakeTriggerResult> {
+        return RouteInboundCommsMessageWakeImpl(input, {
+            resolvePrimaryUserAgentForTarget: (baseAgentId, targetUserId, saveUser, md) =>
+                this.resolvePrimaryUserAgentForTarget(baseAgentId, targetUserId, saveUser, md),
+            upsertImmediateWakeRoutine: (params) => this.upsertImmediateWakeRoutine(params),
+            notTriggered: (code, reason) => this.notTriggered(code, reason),
         });
     }
 

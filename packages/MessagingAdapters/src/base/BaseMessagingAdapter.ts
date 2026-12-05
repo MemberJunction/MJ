@@ -11,7 +11,16 @@
 
 import { AgentRunner, ResolveHandoffTarget, ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
-import { ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentUserPolicyEngine,
+    COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
+    ExecuteAgentParams,
+    ExecuteAgentResult,
+    FileOutputRef,
+    LoadAndResolveEffectiveChannelPolicy,
+    MAX_HANDOFF_HOPS,
+    MJAIAgentEntityExtended,
+} from '@memberjunction/ai-core-plus';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
 import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, MJArtifactEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
@@ -239,6 +248,14 @@ export abstract class BaseMessagingAdapter {
 
         // 6. Determine which agent to use (uses thread history for agent affinity)
         const { agent, multiAgentNote } = await this.resolveAgent(message, contextUser, threadHistory);
+
+        // 6b. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
+        const messagingPolicyDenial = await this.checkMessagingChannelPolicy(agent, contextUser);
+        if (messagingPolicyDenial) {
+            const denialResponse = await this.formatResponse(null, agent, messagingPolicyDenial);
+            await this.sendFinalMessage(message, denialResponse);
+            return;
+        }
 
         // 7. Build conversation messages from thread history
         const conversationMessages = this.buildConversationMessages(threadHistory, message);
@@ -1634,6 +1651,58 @@ export abstract class BaseMessagingAdapter {
         }
 
         this.fallbackContextUser = user;
+    }
+
+    /**
+     * Enforces normalized `MJ: AI Agent User Policy Communication Channels` (with legacy
+     * `MessagingChannelMode` fallback) for mapped MJ users before running an agent via Slack/Teams.
+     * Returns a user-facing denial message when disabled, or `null` when permitted.
+     */
+    private async checkMessagingChannelPolicy(
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo
+    ): Promise<string | null> {
+        const isFallbackServiceAccount =
+            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+        if (isFallbackServiceAccount || !contextUser.ID || !agent.ID) {
+            return null;
+        }
+        try {
+            const lookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                agent.ID,
+                contextUser.ID,
+                contextUser
+            );
+            if (lookup.status === 'error') {
+                return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+            }
+            if (lookup.status === 'none' || !lookup.policy) {
+                return null;
+            }
+            if (lookup.policy.Status !== 'Active') {
+                return `Your ${agent.Name} policy is currently ${lookup.policy.Status}; messaging replies are disabled.`;
+            }
+            const channelPolicy = await LoadAndResolveEffectiveChannelPolicy(
+                lookup.policy,
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING,
+                null,
+                contextUser
+            );
+            if (channelPolicy.Mode === 'Disabled') {
+                return `Messaging channel access is disabled in your ${agent.Name} policy.`;
+            }
+            if (channelPolicy.Mode !== 'Reply Autonomous') {
+                return `Your ${agent.Name} messaging channel mode is "${channelPolicy.Mode}"; interactive messaging replies require "Reply Autonomous".`;
+            }
+            return null;
+        } catch (err) {
+            LogError(
+                `${this.PlatformName}: failed to evaluate Messaging channel policy for agent '${agent.ID}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+        }
     }
 
     // ─── Home-thread routing & thread conversation map fallback ────────
