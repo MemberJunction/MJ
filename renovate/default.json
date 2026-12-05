@@ -1,0 +1,172 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Shared Renovate policy for MemberJunction and every BizApps / Open App repository.",
+    "A repository adopts it with one line in its own renovate.json: \"extends\": [\"local>MemberJunction/MJ//renovate/default\"].",
+    "Policy, tiers and the adoption checklist: guides/DEPENDENCY_SECURITY_GUIDE.md. Change the policy here, once, for every repository."
+  ],
+  "extends": ["config:recommended"],
+  "timezone": "America/Chicago",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 6,
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  "platformAutomerge": false,
+  "postUpdateOptions": ["pnpmDedupe"],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "Security fixes skip the weekly schedule and the release-age wait, open at once, and raise the declared floor so a consumer cannot keep resolving the vulnerable version. Tier 1: a person approves.",
+    "enabled": true,
+    "labels": ["dependencies", "security", "deps:tier-1"],
+    "schedule": ["at any time"],
+    "minimumReleaseAge": null,
+    "rangeStrategy": "bump",
+    "automerge": false
+  },
+  "lockFileMaintenance": {
+    "description": "Tier 0. A weekly refresh of every resolution inside the ranges the repository already declares. Nothing a consumer installs changes. Merges itself when every check, including the Dependency PR gate, is green.",
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "automerge": true,
+    "labels": ["dependencies", "deps:tier-0"],
+    "prBodyNotes": [
+      "**Tier 0: lockfile refresh.** Renovate merges this once every check is green. The Dependency PR gate holds it for a person when a governed package moved or a new package name appeared."
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "A declared floor moves only when the new version falls outside it; otherwise only the lockfile changes. Security fixes override this and raise the floor (vulnerabilityAlerts.rangeStrategy).",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies", "optionalDependencies", "devDependencies"],
+      "rangeStrategy": "update-lockfile"
+    },
+    {
+      "description": "Tier 1. Runtime dependencies, non-major: one grouped pull request a week, approved by a person. A runtime change in a published package needs a patch changeset.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies", "optionalDependencies"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "runtime dependencies (non-major)",
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-1"],
+      "prBodyNotes": [
+        "**Tier 1: runtime dependencies.** A person approves this. Read the Dependency PR gate summary first. If a published package's `dependencies` changed, add a patch changeset."
+      ]
+    },
+    {
+      "description": "Tier 0. Development dependencies, non-major: nothing a consumer installs changes, so it merges itself once every check is green.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "dev dependencies (non-major)",
+      "automerge": true,
+      "labels": ["dependencies", "deps:tier-0"],
+      "prBodyNotes": [
+        "**Tier 0: development dependencies.** Renovate merges this once every check is green."
+      ]
+    },
+    {
+      "description": "Tier 0. GitHub Actions digests, pins and non-major versions, grouped.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest", "minor", "patch"],
+      "groupName": "GitHub Actions",
+      "automerge": true,
+      "labels": ["dependencies", "deps:tier-0"]
+    },
+    {
+      "description": "Tier 1. Container base images, non-major: these ship inside the published images, so a person approves.",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "matchUpdateTypes": ["digest", "minor", "patch"],
+      "groupName": "container base images",
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-1"]
+    },
+    {
+      "description": "Tier 2. Major versions never open a pull request on their own: a person ticks the box on the Dependency Dashboard when the team decides to take one.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-2"]
+    },
+    {
+      "description": "Tier 2. Security-sensitive packages (identity, crypto, SQL drivers, the sandbox, the HTTP and GraphQL servers) never merge themselves, at any version, in any dependency type.",
+      "matchPackageNames": [
+        "jsonwebtoken",
+        "jwks-rsa",
+        "jose",
+        "openid-client",
+        "passport",
+        "passport-*",
+        "@azure/msal-*",
+        "@auth0/**",
+        "auth0",
+        "node-forge",
+        "bcrypt",
+        "bcryptjs",
+        "argon2",
+        "mssql",
+        "tedious",
+        "pg",
+        "mysql2",
+        "isolated-vm",
+        "express",
+        "helmet",
+        "cors",
+        "express-rate-limit",
+        "graphql",
+        "graphql-ws",
+        "@apollo/server",
+        "type-graphql",
+        "ws"
+      ],
+      "groupName": "security-sensitive dependencies",
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-2"],
+      "prBodyNotes": [
+        "**Tier 2: security-sensitive.** These packages sit on identity, crypto, SQL or the request path. Read the changelog, not just the diff."
+      ]
+    },
+    {
+      "description": "Tier 2. Platform versions (Node, the package manager, TypeScript) move with an MJ major, never in a weekly batch.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["engines", "packageManager", "volta"],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-2"]
+    },
+    {
+      "description": "Tier 2. Node and TypeScript versions, wherever they are declared.",
+      "matchPackageNames": ["node", "typescript"],
+      "matchManagers": ["npm", "nvm", "nodenv"],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "labels": ["dependencies", "deps:tier-2"]
+    },
+    {
+      "description": "Peer ranges are compatibility claims (the floor the code needs), not install instructions. Renovate never touches them.",
+      "matchDepTypes": ["peerDependencies"],
+      "enabled": false
+    },
+    {
+      "description": "Overrides and resolutions record deliberate decisions: the single-copy rule, the Angular binding pin. Renovate never touches them.",
+      "matchDepTypes": ["overrides", "pnpm.overrides", "resolutions"],
+      "enabled": false
+    },
+    {
+      "description": "Governed packages: their versions move through each repository's pinning model (bump-pins, the mj-upgrade skill, the Angular platform pin, changesets), never through Renovate. The weekly report still lists their advisories. Keep this list equal to GOVERNED_PACKAGES in .github/scripts/dependency-security.mjs; a test checks it.",
+      "matchPackageNames": [
+        "@memberjunction/**",
+        "@mj-biz-apps/**",
+        "@bluecypress/**",
+        "@askskip/**",
+        "@angular/**",
+        "@angular-devkit/**",
+        "@schematics/angular",
+        "rxjs",
+        "zone.js"
+      ],
+      "enabled": false
+    }
+  ]
+}
