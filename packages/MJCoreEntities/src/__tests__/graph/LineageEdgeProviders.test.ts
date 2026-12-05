@@ -3,11 +3,10 @@ import {
     FormatVisibilityNodeKey,
     ResolveVisibility,
     RunView,
-    type IMetadataProvider,
-    type IRunViewProvider,
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
+import type { GraphDataProvider } from '../../graph/BaseGraphEdgeProvider';
 import type { MJGraphEntity } from '../../generated/entity_subclasses';
 import {
     ComputeBoundedEMAEdgeWeight,
@@ -52,10 +51,13 @@ const provider = {
     },
     RunView: vi.fn(),
     RunViews: vi.fn(),
+    RunQuery: vi.fn(),
+    RunQueries: vi.fn(),
+    ExecuteQueryFromSpec: vi.fn(),
     FullTextSearch: vi.fn(),
     SearchEntity: vi.fn(),
     SearchEntities: vi.fn(),
-} as unknown as IMetadataProvider & IRunViewProvider;
+} as unknown as GraphDataProvider;
 
 describe('LineageEdgeProviders & ComputeBoundedEMAEdgeWeight (Wave 6 / Slice 6.3)', () => {
     beforeEach(() => {
