@@ -36,7 +36,8 @@ export class MJAIPromptRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false },
             { sectionKey: 'mJAgentDecisionLogs', sectionName: 'Agent Decision Logs', isExpanded: false },
             { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false },
-            { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false }
+            { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
+            { sectionKey: 'mJGraphExtractionEvaluationItems', sectionName: 'Graph Extraction Evaluation Items', isExpanded: false }
         ]);
     }
 }

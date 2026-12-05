@@ -177,7 +177,10 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
             { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
             { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
-            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false }
+            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersRunAsUserID', sectionName: 'Graph Metric Triggers (Run As User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersNotifyUserID', sectionName: 'Graph Metric Triggers (Notify User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false }
         ]);
     }
 }
