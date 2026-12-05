@@ -39,6 +39,7 @@ import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
 import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
+import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   AgentAccentVar,
@@ -2820,6 +2821,14 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /** @deprecated Use {@link MessageClasses}. */
+  /**
+   * Returns turn-origin provenance metadata (`Routine`, `Wake`, `Email`, `SMS`, `Phone`, etc.)
+   * when this message carries a non-null `SourceTypeID`, or `null` for direct user chat.
+   */
+  public get SourceProvenanceBadge(): MessageSourceBadge | null {
+    return this.message ? ResolveMessageSourceBadge(this.message) : null;
+  }
+
   public get messageClasses(): string {
     return this.MessageClasses;
   }

@@ -78,6 +78,7 @@ export * from './ArtifactToolManager';
 export * from './ActionLifecycleResolver';
 export * from './ActionResultSpilloverManager';
 export * from './ConversationCompactionManager';
+export * from './HomeConversationService';
 export * from './ConversationToolManager';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';

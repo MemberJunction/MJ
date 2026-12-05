@@ -249,8 +249,11 @@ vi.mock('../engines/artifacts', () => ({
 // Import the module under test AFTER mocks
 // ---------------------------------------------------------------------------
 import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     ConversationEngine,
     ConversationWindowFields,
+    GetBuiltInConversationDetailSourceTypeMeta,
+    IsProactiveConversationDetailSource,
     BuildProjectVisibilityFilter,
     ExplainProjectDeleteFailure,
     ShouldReplaceDetailAgentRun,
@@ -2308,6 +2311,65 @@ describe('ConversationEngine', () => {
         it('does not query branches for the trunk', async () => {
             await ConversationEngine.LoadWindowRowsFresh('conv-1', contextUser, undefined, undefined, null);
             expect(runViewParamsLog).toHaveLength(1);
+        });
+    });
+
+    describe('LoadWindowRowsFromLatestBoundaryFresh & Home Thread Context', () => {
+        it('probes the latest summary boundary and reads only rows at or after that Sequence', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 42 }] });
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-home', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[0].MaxRows).toBe(1);
+            expect(runViewParamsLog[0].OrderBy).toBe('Sequence DESC');
+            expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
+            expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
+            expect(runViewParamsLog[1].Fields).toEqual(expect.arrayContaining(['SourceTypeID', 'SourceType', 'SourceEntityID', 'SourceRecordID']));
+        });
+
+        it('falls back to loading all live rows when no summary boundary exists yet', async () => {
+            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-fresh', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[1].ExtraFilter).toBe(`[ConversationID]='conv-fresh' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL`);
+        });
+
+        it('caps the post-boundary tail when capTailAfterBoundary is true while preserving the summary message', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'old', SummaryOfEarlierConversation: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'b2', SummaryOfEarlierConversation: 'Prior summary' },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'a3', SummaryOfEarlierConversation: null },
+                { ID: 'd4', Sequence: 4, Role: 'User', Message: 'u4', SummaryOfEarlierConversation: null },
+                { ID: 'd5', Sequence: 5, Role: 'AI', Message: 'a5', SummaryOfEarlierConversation: null },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows, {
+                maxTailMessages: 2,
+                capTailAfterBoundary: true,
+            });
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled.slice(1).map((m) => m.content)).toEqual(['u4', 'a5']);
+        });
+
+        it('stamps [Source: <Name>] prefix on non-chat user turns while leaving direct chat turns untouched', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'Hello directly', SummaryOfEarlierConversation: null, SourceTypeID: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'Check overdue tasks', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'Checked!', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].content).toBe('Hello directly');
+            expect(assembled[1].content).toBe('[Source: Wake] Check overdue tasks');
+            expect(assembled[1].metadata?.sourceTypeName).toBe('Wake');
+            expect(assembled[1].metadata?.rawContent).toBe('Check overdue tasks');
+            expect(assembled[2].content).toBe('Checked!');
+            expect(IsProactiveConversationDetailSource(null)).toBe(false);
+            expect(IsProactiveConversationDetailSource(BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL)).toBe(true);
+            expect(GetBuiltInConversationDetailSourceTypeMeta('SMS')?.IconClass).toBe('fa-solid fa-comment-sms');
         });
     });
 

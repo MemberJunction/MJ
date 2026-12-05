@@ -31,7 +31,8 @@ import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolv
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
-    MJEnvironmentEntityExtended, ArtifactMetadataEngine, ArtifactPermissionEngine, ConversationEngine, ExtractBase64FromDataUrl, DecideInlineStorage
+    MJEnvironmentEntityExtended, ArtifactMetadataEngine, ArtifactPermissionEngine, ConversationEngine, ExtractBase64FromDataUrl, DecideInlineStorage,
+    GetBuiltInConversationDetailSourceTypeMeta
 } from '@memberjunction/core-entities';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -423,6 +424,12 @@ export class AgentRunner {
         provider?: IMetadataProvider;
         message?: string;
         status?: MJConversationDetailEntity['Status'];
+        /** Optional `MJ: Conversation Detail Source Types.ID` stamping where this turn originated. */
+        sourceTypeId?: string | null;
+        /** Optional polymorphic `Entity.ID` of the triggering source record. */
+        sourceEntityId?: string | null;
+        /** Optional polymorphic record ID of the triggering source record. */
+        sourceRecordId?: string | null;
     }): Promise<MJConversationDetailEntityExtended> {
         const md = args.provider || this._provider;
         const reply = await md.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', args.contextUser);
@@ -439,6 +446,15 @@ export class AgentRunner {
         }
         if (args.testRunId) {
             reply.TestRunID = args.testRunId; // test execution traceability
+        }
+        if (args.sourceTypeId) {
+            reply.SourceTypeID = args.sourceTypeId;
+        }
+        if (args.sourceEntityId) {
+            reply.SourceEntityID = args.sourceEntityId;
+        }
+        if (args.sourceRecordId) {
+            reply.SourceRecordID = args.sourceRecordId;
         }
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
@@ -505,6 +521,12 @@ export class AgentRunner {
              * (run, steps, prompt runs, artifacts) are still written as `params.contextUser`.
              */
             ConversationWriter?: UserInfo;
+            /** Optional `MJ: Conversation Detail Source Types.ID` stamping where this turn originated (null for direct user chat). */
+            sourceTypeId?: string | null;
+            /** Optional polymorphic `Entity.ID` of the triggering source record. */
+            sourceEntityId?: string | null;
+            /** Optional polymorphic record ID of the triggering source record. */
+            sourceRecordId?: string | null;
         }
     ): Promise<{
         /** The agent execution result */
@@ -666,6 +688,16 @@ export class AgentRunner {
                 if (options.testRunId) {
                     userMessageDetail.TestRunID = options.testRunId;
                 }
+                // Stamp turn provenance when originated from a routine, wake, or external channel
+                if (options.sourceTypeId) {
+                    userMessageDetail.SourceTypeID = options.sourceTypeId;
+                }
+                if (options.sourceEntityId) {
+                    userMessageDetail.SourceEntityID = options.sourceEntityId;
+                }
+                if (options.sourceRecordId) {
+                    userMessageDetail.SourceRecordID = options.sourceRecordId;
+                }
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
@@ -681,8 +713,12 @@ export class AgentRunner {
                     branchId: params.ConversationBranchID ?? null,
                     agentId: params.agent.ID,
                     contextUser: conversationWriter,
+                    parentId: userMessageDetailId,
                     testRunId: options.testRunId,
-                    provider: md
+                    provider: md,
+                    sourceTypeId: options.sourceTypeId,
+                    sourceEntityId: options.sourceEntityId,
+                    sourceRecordId: options.sourceRecordId,
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -760,8 +796,32 @@ export class AgentRunner {
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const resolvedTurnSourceName = options.sourceTypeId
+                ? (ConversationEngine.Instance.SourceTypeByID(options.sourceTypeId)?.Name ??
+                    GetBuiltInConversationDetailSourceTypeMeta(options.sourceTypeId)?.Name ??
+                    'System')
+                : null;
+            const attributedMessages =
+                options.sourceTypeId && resolvedTurnSourceName && params.conversationMessages.length > 0
+                    ? params.conversationMessages.map((msg, idx) => {
+                          if (
+                              idx === params.conversationMessages.length - 1 &&
+                              msg.role === 'user' &&
+                              typeof msg.content === 'string' &&
+                              !msg.content.startsWith('[Source:')
+                          ) {
+                              return {
+                                  ...msg,
+                                  content: `[Source: ${resolvedTurnSourceName}] ${msg.content}`,
+                              };
+                          }
+                          return msg;
+                      })
+                    : params.conversationMessages;
+
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                conversationMessages: attributedMessages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.
                 // data.conversationId stays populated as well — prompt templates and agent
@@ -770,6 +830,14 @@ export class AgentRunner {
                 data: {
                     ...params.data,
                     conversationId,
+                    ...(options.sourceTypeId
+                        ? {
+                              turnSourceTypeId: options.sourceTypeId,
+                              turnSourceTypeName: resolvedTurnSourceName,
+                              ...(options.sourceEntityId ? { turnSourceEntityId: options.sourceEntityId } : {}),
+                              ...(options.sourceRecordId ? { turnSourceRecordId: options.sourceRecordId } : {}),
+                          }
+                        : {}),
                 },
                 // Always set — an EMPTY array records "this conversation was scanned and has none",
                 // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.

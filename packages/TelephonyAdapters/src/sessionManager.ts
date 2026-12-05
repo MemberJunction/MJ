@@ -1,5 +1,6 @@
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJAIAgentSessionEntity, MJConversationEntity } from '@memberjunction/core-entities';
+import { ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 
 /**
  * Parameters for creating an agent session.
@@ -34,6 +35,19 @@ export class DefaultAgentSessionManager implements IAgentSessionManager {
         provider: IMetadataProvider
     ): Promise<MJAIAgentSessionEntity> {
         let conversationID = input.conversationID;
+        if (!conversationID && input.userID && input.agentID && !contextUser.IsMagicLinkAnonymous) {
+            try {
+                const resolved = await ResolveOrCreateHomeConversation({
+                    userId: input.userID,
+                    agentId: input.agentID,
+                    contextUser,
+                    provider,
+                });
+                conversationID = resolved.conversationId;
+            } catch {
+                // Fall back to creating a fresh session conversation when policy/home-thread resolution is unavailable.
+            }
+        }
         if (!conversationID) {
             const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
             conversation.NewRecord();

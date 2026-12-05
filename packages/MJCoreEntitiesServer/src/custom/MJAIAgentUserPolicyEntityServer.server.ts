@@ -8,7 +8,7 @@ import {
     ValidationResult,
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
-import { MJAIAgentEntity, MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
+import { MJAIAgentEntity, MJAIAgentUserPolicyEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { IsMetadataProvider } from './MJAIAgentEntityServer.server';
 import {
     AgentPolicyBaselineSnapshot,
@@ -70,9 +70,71 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         this.validateOwnership(result);
+        await this.validateHomeConversationAsync(result);
         await this.validateAgentContextNonWideningAsync(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    /**
+     * Ensures `HomeConversationID`, when set or changed, points to an existing, non-archived
+     * `MJ: Conversations` record owned by this policy's user. Prevents pointing a user's
+     * home thread at another user's conversation or an archived/missing thread.
+     */
+    private async validateHomeConversationAsync(result: ValidationResult): Promise<void> {
+        const homeConversationId = this.HomeConversationID?.trim() || null;
+        if (!homeConversationId) {
+            return;
+        }
+        const homeField = this.GetFieldByName('HomeConversationID');
+        const isUnchangedOnExistingRow = this.IsSaved && homeField && !homeField.Dirty;
+        if (isUnchangedOnExistingRow) {
+            return;
+        }
+        if (!IsMetadataProvider(this.ProviderToUse)) {
+            return;
+        }
+        const effectiveOwnerId = this.UserID ?? this.ContextCurrentUser?.ID;
+        if (!effectiveOwnerId) {
+            return;
+        }
+        const conversation = await this.ProviderToUse.GetEntityObject<MJConversationEntity>(
+            'MJ: Conversations',
+            this.ContextCurrentUser
+        );
+        const loaded = await conversation.Load(homeConversationId);
+        if (!loaded) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'HomeConversationID',
+                    `Home conversation "${homeConversationId}" was not found or is not accessible.`,
+                    this.HomeConversationID,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+        if (!conversation.UserID || !UUIDsEqual(conversation.UserID, effectiveOwnerId)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'HomeConversationID',
+                    'Home conversation must belong to the policy owner.',
+                    this.HomeConversationID,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+        if (conversation.IsArchived) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'HomeConversationID',
+                    'An archived conversation cannot be set as a home conversation.',
+                    this.HomeConversationID,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     private validateOwnership(result: ValidationResult): void {

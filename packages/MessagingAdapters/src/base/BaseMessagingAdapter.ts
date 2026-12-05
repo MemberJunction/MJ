@@ -9,12 +9,12 @@
  * platform-specific operations like sending messages and fetching threads.
  */
 
-import { AgentRunner, ResolveHandoffTarget } from '@memberjunction/ai-agents';
+import { AgentRunner, ResolveHandoffTarget, ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
 import { ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
-import { MJArtifactEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, MJArtifactEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     MessagingAdapterSettings,
@@ -744,11 +744,15 @@ export abstract class BaseMessagingAdapter {
         conversationMessages: ChatMessage[],
         multiAgentNote: string | null
     ): Promise<void> {
-        // Look up the MJ Conversation for this thread. HandleMessage serializes same-thread turns,
-        // so by the time a follow-up message gets here the earlier turn has finished and stored
-        // the id below; RunAgentInConversation creates the conversation when there is none yet.
+        // Master Plan §6.2: route mapped users' messaging turns (Slack, Teams, etc.) into
+        // their durable home conversation instead of relying on the ephemeral in-memory thread map.
+        // Fall back to the thread map for unmapped fallback-service-account turns or if resolution fails.
         const threadKey = this.getThreadKey(message);
-        const existingConversationId = this.getThreadConversationId(threadKey);
+        const existingConversationId = await this.resolveConversationIdForMessage(
+            threadKey,
+            agent,
+            contextUser
+        );
 
         let agentResult: ConversationAgentResult;
         try {
@@ -1032,11 +1036,13 @@ export abstract class BaseMessagingAdapter {
         const userMessageText = this.stripBotMention(message.Text);
 
         try {
+            const sourceTypeId = this.resolvePlatformSourceTypeId();
             const conversationResult = await runner.RunAgentInConversation(params, {
                 conversationId,
                 userMessage: userMessageText,
                 createArtifacts: true,
                 conversationName: `${this.PlatformName}: ${userMessageText.substring(0, 80)}`,
+                sourceTypeId,
             });
 
             // Only link an artifact the user is meant to see. MJ marks an artifact
@@ -1630,7 +1636,61 @@ export abstract class BaseMessagingAdapter {
         this.fallbackContextUser = user;
     }
 
-    // ─── Thread conversation map with TTL ──────────────────────────────
+    // ─── Home-thread routing & thread conversation map fallback ────────
+
+    /**
+     * Resolves the MJ Conversation ID for an incoming messaging turn.
+     *
+     * Mapped MJ users route into their durable per-(user, agent) home conversation via
+     * `ResolveOrCreateHomeConversation` so Slack/Teams turns survive restarts and unify
+     * with Explorer, routines, and wakes (Master Plan §6.2). Unmapped fallback-service-account
+     * turns (or environments where home-thread resolution is unavailable) fall back to the
+     * per-thread map.
+     */
+    private async resolveConversationIdForMessage(
+        threadKey: string,
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo
+    ): Promise<string | undefined> {
+        const isFallbackServiceAccount =
+            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+        if (!isFallbackServiceAccount && contextUser.ID && agent.ID) {
+            try {
+                const resolved = await ResolveOrCreateHomeConversation({
+                    userId: contextUser.ID,
+                    agentId: agent.ID,
+                    contextUser,
+                });
+                if (resolved.conversationId) {
+                    return resolved.conversationId;
+                }
+            } catch (err) {
+                LogError(
+                    `${this.PlatformName}: ResolveOrCreateHomeConversation failed for user ${contextUser.ID} / agent ${agent.ID}: ${
+                        err instanceof Error ? err.message : String(err)
+                    } — falling back to thread map`
+                );
+            }
+        }
+        return this.getThreadConversationId(threadKey);
+    }
+
+    /**
+     * Maps the adapter's `PlatformName` to the corresponding seeded `MJ: Conversation Detail Source Types.ID`.
+     */
+    private resolvePlatformSourceTypeId(): string {
+        const normalized = (this.PlatformName ?? '').trim().toLowerCase();
+        if (normalized.includes('slack')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.SLACK;
+        }
+        if (normalized.includes('teams')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.TEAMS;
+        }
+        if (normalized.includes('whatsapp')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WHATSAPP;
+        }
+        return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WEBHOOK;
+    }
 
     /**
      * Get a conversation ID from the thread map, respecting TTL.
