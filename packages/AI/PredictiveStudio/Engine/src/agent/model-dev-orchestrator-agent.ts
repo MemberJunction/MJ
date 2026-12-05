@@ -135,7 +135,12 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const halted = await this.haltOnRunGuardrail<P>(params, previousDecision);
     if (halted !== null) return halted;
     if (this.codeSteps.has(previousDecision)) return this.executeCodeStep<P>(params, config, previousDecision, stepCount);
-    if (previousDecision.step === 'Retry') return this.decisionTurn<P>(params, config, previousDecision, stepCount);
+    // AgentRelatedSubAgentAndTaskGraphHelper returns { step: 'Success', terminate: false } for a non-terminating
+    // sub-agent (continued via ExecutePromptStep by SuccessStepHandler); route it through decisionTurn like Retry so
+    // the control path and settlePromptTurn/noteStep always inspect the prompt's terminal response.
+    if (previousDecision.step === 'Retry' || (previousDecision.step === 'Success' && !previousDecision.terminate)) {
+      return this.decisionTurn<P>(params, config, previousDecision, stepCount);
+    }
     return this.executePromptDecision<P>(params, config, previousDecision, stepCount);
   }
 
