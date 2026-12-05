@@ -79,7 +79,17 @@ export function ClassifySmsComplianceKeyword(body: string | null | undefined): S
     if (!body) {
         return null;
     }
-    const cleaned = body.trim().replace(/[.!?]+$/, '').trim().toLowerCase();
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    const cleaned = trimmed.slice(0, end).trim().toLowerCase();
     if (!cleaned || /\s/.test(cleaned)) {
         return null;
     }
@@ -182,7 +192,7 @@ function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; resu
 
 function extractClausePropertyValue(clause: string, propName: string): string | null {
     // Matches `propName=value` terminated by whitespace, ';', '(', ')', or end of clause.
-    const escaped = propName.replace(/\./g, '\\.');
+    const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`(?:^|[\\s;])${escaped}=([a-z0-9@._-]+)(?=$|[\\s;()])`, 'i');
     const match = regex.exec(clause);
     if (!match) {

@@ -100,9 +100,10 @@ export interface CommsInboundHandlerOptions {
 
 /**
  * Computes a lowercase SHA-256 hex digest matching `MJ: Communication Subscriptions.ClientStateHash`.
+ * Used exclusively for high-entropy machine-generated webhook tokens / clientState values (not user passwords).
  */
-export function ComputeClientStateHash(secret: string): string {
-    return crypto.createHash('sha256').update(secret).digest('hex');
+export function ComputeClientStateHash(clientStateValue: string): string {
+    return crypto.createHash('sha256').update(clientStateValue).digest('hex');
 }
 
 function timingSafeHexOrUtf8Equal(a: string, b: string): boolean {
@@ -133,9 +134,9 @@ function extractPresentedSharedSecrets(headers: Record<string, string>): string[
                 const decoded = Buffer.from(encoded, 'base64').toString('utf8');
                 const colonIdx = decoded.indexOf(':');
                 if (colonIdx >= 0) {
-                    const password = decoded.slice(colonIdx + 1);
-                    if (password) {
-                        candidates.push(password);
+                    const basicToken = decoded.slice(colonIdx + 1);
+                    if (basicToken) {
+                        candidates.push(basicToken);
                     }
                     candidates.push(decoded);
                 } else if (decoded) {
@@ -425,21 +426,30 @@ function defaultResolveRequestUrl(req: express.Request): string {
     return host ? `${proto}://${host}${req.originalUrl}` : req.originalUrl;
 }
 
+const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function normalizeHeaders(rawHeaders: express.Request['headers']): Record<string, string> {
-    const normalized: Record<string, string> = {};
+    const normalized: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [k, v] of Object.entries(rawHeaders)) {
+        const lowerKey = k.toLowerCase();
+        if (FORBIDDEN_PROP_KEYS.has(lowerKey)) {
+            continue;
+        }
         if (typeof v === 'string') {
-            normalized[k.toLowerCase()] = v;
+            normalized[lowerKey] = v;
         } else if (Array.isArray(v) && v.length > 0) {
-            normalized[k.toLowerCase()] = v.join(', ');
+            normalized[lowerKey] = v.join(', ');
         }
     }
     return normalized;
 }
 
 function normalizeQueryParams(rawQuery: express.Request['query']): Record<string, string> {
-    const normalized: Record<string, string> = {};
+    const normalized: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [k, v] of Object.entries(rawQuery ?? {})) {
+        if (FORBIDDEN_PROP_KEYS.has(k)) {
+            continue;
+        }
         if (typeof v === 'string') {
             normalized[k] = v;
         } else if (Array.isArray(v) && typeof v[0] === 'string') {

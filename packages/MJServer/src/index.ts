@@ -2991,7 +2991,13 @@ export type {
 } from './rest/CommsInboundHandler.js';
 export { CommunicationSubscriptionRenewalDriver } from './services/CommunicationSubscriptionRenewalDriver.js';
 export type { CommunicationSubscriptionRenewalConfig } from './services/CommunicationSubscriptionRenewalDriver.js';
-export { CommsInboundWorkHandler, COMMS_INBOUND_HANDLER_KEY } from './services/CommsWorkQueueHandlers.js';
+export {
+    CommsActivityWorkHandler,
+    CommsDispatchWorkHandler,
+    CommsInboundWorkHandler,
+    CommsRenderWorkHandler,
+    COMMS_INBOUND_HANDLER_KEY,
+} from './services/CommsWorkQueueHandlers.js';
 export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
 export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 
