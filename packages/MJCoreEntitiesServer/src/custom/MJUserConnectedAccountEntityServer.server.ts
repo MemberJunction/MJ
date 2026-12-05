@@ -27,6 +27,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { PurgeWorkSurfacesForConnectedAccount } from './MJUserWorkSurfacePreferenceEntityServer.server';
 
 /**
  * OAuth lifecycle and identity metadata fields on `MJ: User Connected Accounts` managed strictly
@@ -322,12 +323,13 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         if (transitioningToDisconnected) {
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
-                    `MJUserConnectedAccountEntityServer failed closed purging tokens on disconnect for account ${this.ID}: ${msg}`
+                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on disconnect for account ${this.ID}: ${msg}`
                 );
-                this.recordDenied('Unable to purge connected account tokens during disconnect.', 'update');
+                this.recordDenied('Unable to purge connected account tokens and followed surface data during disconnect.', 'update');
                 return false;
             }
             if (!this.DisconnectedAt) {
@@ -356,12 +358,13 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         if (this.IsSaved && this.ID) {
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
-                    `MJUserConnectedAccountEntityServer failed closed purging tokens on delete for account ${this.ID}: ${msg}`
+                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on delete for account ${this.ID}: ${msg}`
                 );
-                this.recordDenied('Unable to purge connected account tokens before deletion.', 'delete');
+                this.recordDenied('Unable to purge connected account tokens and followed surface data before deletion.', 'delete');
                 return false;
             }
         }

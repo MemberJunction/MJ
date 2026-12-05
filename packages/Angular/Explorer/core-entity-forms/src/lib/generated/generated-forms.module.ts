@@ -522,6 +522,7 @@ import { MJUserViewCategoryFormComponent } from "./Entities/MJUserViewCategory/m
 import { MJUserViewFormComponent } from "./Entities/MJUserView/mjuserview.form.component";
 import { MJUserViewRunDetailFormComponent } from "./Entities/MJUserViewRunDetail/mjuserviewrundetail.form.component";
 import { MJUserViewRunFormComponent } from "./Entities/MJUserViewRun/mjuserviewrun.form.component";
+import { MJUserWorkSurfacePreferenceFormComponent } from "./Entities/MJUserWorkSurfacePreference/mjuserworksurfacepreference.form.component";
 import { MJVectorDatabaseFormComponent } from "./Entities/MJVectorDatabase/mjvectordatabase.form.component";
 import { MJVectorIndexFormComponent } from "./Entities/MJVectorIndex/mjvectorindex.form.component";
 import { MJVersionInstallationFormComponent } from "./Entities/MJVersionInstallation/mjversioninstallation.form.component";
@@ -531,12 +532,14 @@ import { MJVersionLabelRestoreFormComponent } from "./Entities/MJVersionLabelRes
 import { MJVideoArchetypeFormComponent } from "./Entities/MJVideoArchetype/mjvideoarchetype.form.component";
 import { MJViewTypeFormComponent } from "./Entities/MJViewType/mjviewtype.form.component";
 import { MJWebSearchProviderFormComponent } from "./Entities/MJWebSearchProvider/mjwebsearchprovider.form.component";
+import { MJWorkActivityFormComponent } from "./Entities/MJWorkActivity/mjworkactivity.form.component";
 import { MJWorkQueueDeduplicationFormComponent } from "./Entities/MJWorkQueueDeduplication/mjworkqueuededuplication.form.component";
 import { MJWorkQueueDeliveryFormComponent } from "./Entities/MJWorkQueueDelivery/mjworkqueuedelivery.form.component";
 import { MJWorkQueueMessageFormComponent } from "./Entities/MJWorkQueueMessage/mjworkqueuemessage.form.component";
 import { MJWorkQueueSubscriptionFormComponent } from "./Entities/MJWorkQueueSubscription/mjworkqueuesubscription.form.component";
 import { MJWorkQueueTopicFormComponent } from "./Entities/MJWorkQueueTopic/mjworkqueuetopic.form.component";
 import { MJWorkQueueTransportFormComponent } from "./Entities/MJWorkQueueTransport/mjworkqueuetransport.form.component";
+import { MJWorkSurfaceTypeFormComponent } from "./Entities/MJWorkSurfaceType/mjworksurfacetype.form.component";
 import { MJWorkspaceFormComponent } from "./Entities/MJWorkspace/mjworkspace.form.component";
 import { MJWorkspaceItemFormComponent } from "./Entities/MJWorkspaceItem/mjworkspaceitem.form.component";
 import { MJvwLatestFeatureValuesFormComponent } from "./Entities/MJvwLatestFeatureValues/mjvwlatestfeaturevalues.form.component";
@@ -656,7 +659,8 @@ declarations: [
     MJRubricCriterionFormComponent,
     MJSearchScopeFormComponent,
     MJSearchScopeStorageAccountFormComponent,
-    MJUserNotificationTypeFormComponent
+    MJUserNotificationTypeFormComponent,
+    MJUserWorkSurfacePreferenceFormComponent
 ],
 imports: [
     CommonModule,
@@ -1181,6 +1185,7 @@ declarations: [
     MJUserNotificationFormComponent,
     MJVersionInstallationFormComponent,
     MJVersionLabelRestoreFormComponent,
+    MJWorkActivityFormComponent,
     MJWorkQueueDeliveryFormComponent
 ],
 imports: [
@@ -1596,7 +1601,8 @@ declarations: [
     MJQuerySQLFormComponent,
     MJRecommendationRunFormComponent,
     MJResourceLinkFormComponent,
-    MJTagFormComponent
+    MJTagFormComponent,
+    MJWorkSurfaceTypeFormComponent
 ],
 imports: [
     CommonModule,

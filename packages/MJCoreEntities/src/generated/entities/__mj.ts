@@ -509,6 +509,7 @@ import type {
   MJUserViewRunDetailEntityType,
   MJUserViewRunEntityType,
   MJUserViewEntityType,
+  MJUserWorkSurfacePreferenceEntityType,
   MJUserEntityType,
   MJVectorDatabaseEntityType,
   MJVectorIndexEntityType,
@@ -519,12 +520,14 @@ import type {
   MJVideoArchetypeEntityType,
   MJViewTypeEntityType,
   MJWebSearchProviderEntityType,
+  MJWorkActivityEntityType,
   MJWorkQueueDeduplicationEntityType,
   MJWorkQueueDeliveryEntityType,
   MJWorkQueueMessageEntityType,
   MJWorkQueueSubscriptionEntityType,
   MJWorkQueueTopicEntityType,
   MJWorkQueueTransportEntityType,
+  MJWorkSurfaceTypeEntityType,
   MJWorkspaceItemEntityType,
   MJWorkspaceEntityType
 } from '../schemas/__mj.js';
@@ -142452,6 +142455,279 @@ export class MJUserViewEntity extends BaseEntity<MJUserViewEntityType> {
 
 
 /**
+ * MJ: User Work Surface Preferences - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserWorkSurfacePreference
+ * * Base View: vwUserWorkSurfacePreferences
+ * * @description Per-user opt-in preferences, channel selection, exclusions, sync cursor, subscription pointer, and daily cost cap for each work surface. Protected by owner-only Native DB RLS; administrators cannot enable following for another user.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Work Surface Preferences')
+export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurfacePreferenceEntityType> {
+    /**
+    * Loads the MJ: User Work Surface Preferences record from the database
+    * @param ID: string - primary key value to load the MJ: User Work Surface Preferences record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserWorkSurfacePreferenceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Owning MemberJunction user (immutable after creation).
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: WorkSurfaceTypeID
+    * * Display Name: Work Surface Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+    * * Description: Work surface type configured by this preference row (immutable after creation).
+    */
+    get WorkSurfaceTypeID(): string {
+        return this.Get('WorkSurfaceTypeID');
+    }
+    set WorkSurfaceTypeID(value: string) {
+        this.Set('WorkSurfaceTypeID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Optional UserConnectedAccount owned by UserID backing this surface.
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the user has opted in to background following on this surface (always starts 0 / off). Turning off deletes subscriptions and recorded activity rows.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: IncludeDirectMessages
+    * * Display Name: Include Direct Messages
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Separate opt-in toggle for direct messages on chat surfaces (always starts 0 / off).
+    */
+    get IncludeDirectMessages(): boolean {
+        return this.Get('IncludeDirectMessages');
+    }
+    set IncludeDirectMessages(value: boolean) {
+        this.Set('IncludeDirectMessages', value);
+    }
+
+    /**
+    * * Field Name: SelectedChannelsJSON
+    * * Display Name: Selected Channels JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of user-selected channels ({id, name}) for chat surfaces.
+    */
+    get SelectedChannelsJSON(): string | null {
+        return this.Get('SelectedChannelsJSON');
+    }
+    set SelectedChannelsJSON(value: string | null) {
+        this.Set('SelectedChannelsJSON', value);
+    }
+
+    /**
+    * * Field Name: ExclusionsJSON
+    * * Display Name: Exclusions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON exclusion rules (senders, domains, channels, folders, labels, sensitivityLabels, excludePrivateEvents) honored strictly before any WorkActivity row is written.
+    */
+    get ExclusionsJSON(): string | null {
+        return this.Get('ExclusionsJSON');
+    }
+    set ExclusionsJSON(value: string | null) {
+        this.Set('ExclusionsJSON', value);
+    }
+
+    /**
+    * * Field Name: DailyCostCapUSD
+    * * Display Name: Daily Cost Cap USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 1.0000
+    * * Description: Per-user daily USD spend ceiling for background summarization and attention passes on this surface.
+    */
+    get DailyCostCapUSD(): number {
+        return this.Get('DailyCostCapUSD');
+    }
+    set DailyCostCapUSD(value: number) {
+        this.Set('DailyCostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: DailySpendUSD
+    * * Display Name: Daily Spend USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 0.0000
+    * * Description: Server-managed USD spend accumulated on DailySpendDate.
+    */
+    get DailySpendUSD(): number {
+        return this.Get('DailySpendUSD');
+    }
+    set DailySpendUSD(value: number) {
+        this.Set('DailySpendUSD', value);
+    }
+
+    /**
+    * * Field Name: DailySpendDate
+    * * Display Name: Daily Spend Date
+    * * SQL Data Type: date
+    * * Description: Server-managed UTC calendar date corresponding to DailySpendUSD.
+    */
+    get DailySpendDate(): Date | null {
+        return this.Get('DailySpendDate');
+    }
+    set DailySpendDate(value: Date | null) {
+        this.Set('DailySpendDate', value);
+    }
+
+    /**
+    * * Field Name: SyncCursor
+    * * Display Name: Sync Cursor
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Server-managed delta token, history ID, or timestamp cursor for incremental change sync.
+    */
+    get SyncCursor(): string | null {
+        return this.Get('SyncCursor');
+    }
+    set SyncCursor(value: string | null) {
+        this.Set('SyncCursor', value);
+    }
+
+    /**
+    * * Field Name: SubscriptionID
+    * * Display Name: Subscription ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Subscriptions (vwCommunicationSubscriptions.ID)
+    * * Description: Server-managed CommunicationSubscription record for push change notifications.
+    */
+    get SubscriptionID(): string | null {
+        return this.Get('SubscriptionID');
+    }
+    set SubscriptionID(value: string | null) {
+        this.Set('SubscriptionID', value);
+    }
+
+    /**
+    * * Field Name: LastSyncedAt
+    * * Display Name: Last Synced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed timestamp of the most recent completed sync pass.
+    */
+    get LastSyncedAt(): Date | null {
+        return this.Get('LastSyncedAt');
+    }
+    set LastSyncedAt(value: Date | null) {
+        this.Set('LastSyncedAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Server-managed non-secret error message from the most recent failed sync attempt.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: WorkSurfaceType
+    * * Display Name: Work Surface Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get WorkSurfaceType(): string | null {
+        return this.Get('WorkSurfaceType');
+    }
+}
+
+
+/**
  * MJ: Users - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: User
@@ -144778,6 +145054,377 @@ export class MJWebSearchProviderEntity extends BaseEntity<MJWebSearchProviderEnt
 
 
 /**
+ * MJ: Work Activities - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: WorkActivity
+ * * Base View: vwWorkActivities
+ * * @description Observed work-surface activity references and short model summaries only (never stores raw message bodies). Protected by owner-only Native DB RLS with zero administrator read path and zero unfiltered role grants.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Work Activities')
+export class MJWorkActivityEntity extends BaseEntity<MJWorkActivityEntityType> {
+    /**
+    * Loads the MJ: Work Activities record from the database
+    * @param ID: string - primary key value to load the MJ: Work Activities record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJWorkActivityEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Owning MemberJunction user (strictly owner-only read; immutable after creation).
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: WorkSurfaceTypeID
+    * * Display Name: Work Surface Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+    * * Description: WorkSurfaceType that produced this activity row (immutable after creation).
+    */
+    get WorkSurfaceTypeID(): string {
+        return this.Get('WorkSurfaceTypeID');
+    }
+    set WorkSurfaceTypeID(value: string) {
+        this.Set('WorkSurfaceTypeID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Optional UserConnectedAccount through which this item was observed (deleted on account disconnect).
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: ActivityKind
+    * * Display Name: Activity Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approval Request
+    *   * Calendar Event
+    *   * Chat Message
+    *   * Direct Message
+    *   * Email
+    *   * Mention
+    *   * Space Update
+    * * Description: Category of observed activity (Email, Calendar Event, Chat Message, Direct Message, Mention, Space Update, or Approval Request).
+    */
+    get ActivityKind(): 'Approval Request' | 'Calendar Event' | 'Chat Message' | 'Direct Message' | 'Email' | 'Mention' | 'Space Update' {
+        return this.Get('ActivityKind');
+    }
+    set ActivityKind(value: 'Approval Request' | 'Calendar Event' | 'Chat Message' | 'Direct Message' | 'Email' | 'Mention' | 'Space Update') {
+        this.Set('ActivityKind', value);
+    }
+
+    /**
+    * * Field Name: ExternalItemKey
+    * * Display Name: External Item Key
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Provider-unique item identifier used for idempotent deduplication (immutable after creation).
+    */
+    get ExternalItemKey(): string {
+        return this.Get('ExternalItemKey');
+    }
+    set ExternalItemKey(value: string) {
+        this.Set('ExternalItemKey', value);
+    }
+
+    /**
+    * * Field Name: ExternalThreadKey
+    * * Display Name: External Thread Key
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional provider conversation or thread key grouping related activity items.
+    */
+    get ExternalThreadKey(): string | null {
+        return this.Get('ExternalThreadKey');
+    }
+    set ExternalThreadKey(value: string | null) {
+        this.Set('ExternalThreadKey', value);
+    }
+
+    /**
+    * * Field Name: ChannelOrFolderKey
+    * * Display Name: Channel Or Folder Key
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional channel, folder, calendar, or label key where this item originated.
+    */
+    get ChannelOrFolderKey(): string | null {
+        return this.Get('ChannelOrFolderKey');
+    }
+    set ChannelOrFolderKey(value: string | null) {
+        this.Set('ChannelOrFolderKey', value);
+    }
+
+    /**
+    * * Field Name: SubjectOrTitle
+    * * Display Name: Subject Or Title
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Subject line, calendar event title, or short headline of the observed item.
+    */
+    get SubjectOrTitle(): string | null {
+        return this.Get('SubjectOrTitle');
+    }
+    set SubjectOrTitle(value: string | null) {
+        this.Set('SubjectOrTitle', value);
+    }
+
+    /**
+    * * Field Name: Summary
+    * * Display Name: Summary
+    * * SQL Data Type: nvarchar(2000)
+    * * Description: Short model-written summary of the observed item (raw message bodies are never stored).
+    */
+    get Summary(): string | null {
+        return this.Get('Summary');
+    }
+    set Summary(value: string | null) {
+        this.Set('Summary', value);
+    }
+
+    /**
+    * * Field Name: ParticipantsJSON
+    * * Display Name: Participants JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of participant objects ({name, address, role}) associated with the observed item.
+    */
+    get ParticipantsJSON(): string | null {
+        return this.Get('ParticipantsJSON');
+    }
+    set ParticipantsJSON(value: string | null) {
+        this.Set('ParticipantsJSON', value);
+    }
+
+    /**
+    * * Field Name: OccurredAt
+    * * Display Name: Occurred At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the observed item occurred on the source surface.
+    */
+    get OccurredAt(): Date {
+        return this.Get('OccurredAt');
+    }
+    set OccurredAt(value: Date) {
+        this.Set('OccurredAt', value);
+    }
+
+    /**
+    * * Field Name: DeepLinkURL
+    * * Display Name: Deep Link URL
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: HTTPS deep link back to the source item on the external platform.
+    */
+    get DeepLinkURL(): string | null {
+        return this.Get('DeepLinkURL');
+    }
+    set DeepLinkURL(value: string | null) {
+        this.Set('DeepLinkURL', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Optional polymorphic source Entity ID when the activity references an internal MJ record.
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordID
+    * * Display Name: Source Record ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional polymorphic source record primary key string paired with SourceEntityID.
+    */
+    get SourceRecordID(): string | null {
+        return this.Get('SourceRecordID');
+    }
+    set SourceRecordID(value: string | null) {
+        this.Set('SourceRecordID', value);
+    }
+
+    /**
+    * * Field Name: SensitivityLabel
+    * * Display Name: Sensitivity Label
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional sensitivity or confidentiality label reported by the source platform.
+    */
+    get SensitivityLabel(): string | null {
+        return this.Get('SensitivityLabel');
+    }
+    set SensitivityLabel(value: string | null) {
+        this.Set('SensitivityLabel', value);
+    }
+
+    /**
+    * * Field Name: IsObservedContent
+    * * Display Name: Is Observed Content
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Always 1 (enforced by CHECK constraint): marks this row as observed untrusted content, never an instruction from the owner.
+    */
+    get IsObservedContent(): boolean {
+        return this.Get('IsObservedContent');
+    }
+    set IsObservedContent(value: boolean) {
+        this.Set('IsObservedContent', value);
+    }
+
+    /**
+    * * Field Name: AttentionStatus
+    * * Display Name: Attention Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Dismissed
+    *   * Pending
+    *   * Reviewed
+    *   * Skipped Cap
+    *   * Surfaced
+    * * Description: Attention-pass processing state (Pending, Reviewed, Surfaced, Dismissed, or Skipped Cap).
+    */
+    get AttentionStatus(): 'Dismissed' | 'Pending' | 'Reviewed' | 'Skipped Cap' | 'Surfaced' {
+        return this.Get('AttentionStatus');
+    }
+    set AttentionStatus(value: 'Dismissed' | 'Pending' | 'Reviewed' | 'Skipped Cap' | 'Surfaced') {
+        this.Set('AttentionStatus', value);
+    }
+
+    /**
+    * * Field Name: SurfacedAt
+    * * Display Name: Surfaced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the attention pass surfaced this item in the owner's home thread.
+    */
+    get SurfacedAt(): Date | null {
+        return this.Get('SurfacedAt');
+    }
+    set SurfacedAt(value: Date | null) {
+        this.Set('SurfacedAt', value);
+    }
+
+    /**
+    * * Field Name: ConversationDetailID
+    * * Display Name: Conversation Detail ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+    * * Description: Optional home-thread ConversationDetail row posted when this activity was surfaced.
+    */
+    get ConversationDetailID(): string | null {
+        return this.Get('ConversationDetailID');
+    }
+    set ConversationDetailID(value: string | null) {
+        this.Set('ConversationDetailID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: WorkSurfaceType
+    * * Display Name: Work Surface Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get WorkSurfaceType(): string | null {
+        return this.Get('WorkSurfaceType');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
+    }
+
+    /**
+    * * Field Name: ConversationDetail
+    * * Display Name: Conversation Detail
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ConversationDetail(): string | null {
+        return this.Get('ConversationDetail');
+    }
+}
+
+
+/**
  * MJ: Work Queue Deduplications - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: WorkQueueDeduplication
@@ -146412,6 +147059,258 @@ export class MJWorkQueueTransportEntity extends BaseEntity<MJWorkQueueTransportE
     */
     get Credential(): string | null {
         return this.Get('Credential');
+    }
+}
+
+
+/**
+ * MJ: Work Surface Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: WorkSurfaceType
+ * * Base View: vwWorkSurfaceTypes
+ * * @description Registry of work surfaces that a user may opt in to follow for Chief of Staff background awareness (Microsoft Mail, Gmail, Microsoft Calendar, Google Calendar, Slack, Teams Chat, and extensible spaces). Ships with IsEnabledForOrg = 0.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Work Surface Types')
+export class MJWorkSurfaceTypeEntity extends BaseEntity<MJWorkSurfaceTypeEntityType> {
+    /**
+    * Loads the MJ: Work Surface Types record from the database
+    * @param ID: string - primary key value to load the MJ: Work Surface Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJWorkSurfaceTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Stable code identifying the work surface (for example MicrosoftMail, Gmail, MicrosoftCalendar, GoogleCalendar, Slack, TeamsChat).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Human-readable display name of the work surface.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Chat
+    *   * Mail
+    *   * Space
+    * * Description: Broad category of the work surface (Mail, Calendar, Chat, or Space).
+    */
+    get Category(): 'Calendar' | 'Chat' | 'Mail' | 'Space' {
+        return this.Get('Category');
+    }
+    set Category(value: 'Calendar' | 'Chat' | 'Mail' | 'Space') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: ConnectedAccountProvider
+    * * Display Name: Connected Account Provider
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+    * * Description: Matching Provider value in UserConnectedAccount required for this surface (NULL for internal surfaces such as collaboration spaces).
+    */
+    get ConnectedAccountProvider(): 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' | null {
+        return this.Get('ConnectedAccountProvider');
+    }
+    set ConnectedAccountProvider(value: 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' | null) {
+        this.Set('ConnectedAccountProvider', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: ClassFactory key registered under BaseWorkSurfaceSource implementing change listing, item fetch, and webhook verification.
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: SupportsChannelSelection
+    * * Display Name: Supports Channel Selection
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether users choose specific channels to follow on this surface (true for Slack and Teams Chat).
+    */
+    get SupportsChannelSelection(): boolean {
+        return this.Get('SupportsChannelSelection');
+    }
+    set SupportsChannelSelection(value: boolean) {
+        this.Set('SupportsChannelSelection', value);
+    }
+
+    /**
+    * * Field Name: SupportsDirectMessages
+    * * Display Name: Supports Direct Messages
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this surface offers a separate opt-in toggle for direct messages.
+    */
+    get SupportsDirectMessages(): boolean {
+        return this.Get('SupportsDirectMessages');
+    }
+    set SupportsDirectMessages(value: boolean) {
+        this.Set('SupportsDirectMessages', value);
+    }
+
+    /**
+    * * Field Name: SupportsPushNotifications
+    * * Display Name: Supports Push Notifications
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this surface supports push change notifications through the inbound communication ingress route.
+    */
+    get SupportsPushNotifications(): boolean {
+        return this.Get('SupportsPushNotifications');
+    }
+    set SupportsPushNotifications(value: boolean) {
+        this.Set('SupportsPushNotifications', value);
+    }
+
+    /**
+    * * Field Name: IsEnabledForOrg
+    * * Display Name: Is Enabled For Org
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Administrator availability gate for the organization (default 0 / off). Turning this on makes the surface available for individual opt-in; administrators cannot switch following on for another user.
+    */
+    get IsEnabledForOrg(): boolean {
+        return this.Get('IsEnabledForOrg');
+    }
+    set IsEnabledForOrg(value: boolean) {
+        this.Set('IsEnabledForOrg', value);
+    }
+
+    /**
+    * * Field Name: DefaultDailyCostCapUSD
+    * * Display Name: Default Daily Cost Cap USD
+    * * SQL Data Type: decimal(10, 4)
+    * * Default Value: 1.0000
+    * * Description: Default per-user daily USD cost cap applied when a user opts in to this surface.
+    */
+    get DefaultDailyCostCapUSD(): number {
+        return this.Get('DefaultDailyCostCapUSD');
+    }
+    set DefaultDailyCostCapUSD(value: number) {
+        this.Set('DefaultDailyCostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Font Awesome icon class displayed in UI surfaces.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of what this work surface observes and its privacy guarantees.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this work surface definition is active in the registry.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
     }
 }
 

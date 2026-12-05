@@ -7,7 +7,7 @@ assignees: ''
 
 ---
 
-Canon ideas are raised as issues, not pull requests. Open `canon` issues are reviewed on the 3rd of each month. See `plans/canon-master-plan.md`, "Governance after December 1".
+Canon ideas are raised as issues, not pull requests. Open `canon` issues are reviewed on the 3rd of each month. See `plans/complete/canon/canon-master-plan.md`, "Governance after December 1".
 
 **What should Canon do that it does not do today?**
 One or two sentences.
