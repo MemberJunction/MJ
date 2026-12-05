@@ -164,3 +164,19 @@ function isBotPath(value: unknown): value is string | null {
 function isBotStateValue(value: unknown): value is MessagingBotsBotState['State'] {
     return typeof value === 'string' && BOT_STATE_VALUES.has(value);
 }
+
+/** An extension that can load its bot records again on request. */
+interface RefreshableBotExtension {
+    RefreshBots(): Promise<void>;
+}
+
+function isRefreshableBotExtension(extension: object): extension is RefreshableBotExtension {
+    return typeof (extension as Partial<RefreshableBotExtension>).RefreshBots === 'function';
+}
+
+/** Waits for the extension to load its bot records again. Does nothing when the extension is missing or cannot do this. */
+export async function RefreshExtensionBots(extension: object | undefined): Promise<void> {
+    if (extension && isRefreshableBotExtension(extension)) {
+        await extension.RefreshBots();
+    }
+}

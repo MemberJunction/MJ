@@ -193,6 +193,36 @@ describe('MessagingBots.Save', () => {
     });
 });
 
+describe('MessagingBots.Save Teams refresh', () => {
+    function configureRefresh(refresh: () => Promise<void>): void {
+        MessagingBotServerContext.Instance.Configure({
+            GetTeamsExtension: () => FindTeamsExtension(state.extensions, {}),
+            EndpointURL: (subpath) => `https://api.example.org/api${subpath}`,
+            GetTeamsHealth: async () => state.health,
+            RefreshTeamsBots: refresh,
+        });
+    }
+
+    it('waits for the Teams bots to load the saved bot before it returns', async () => {
+        let refreshed = false;
+        configureRefresh(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            refreshed = true;
+        });
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput(), context());
+        expect(result.Output?.Success).toBe(true);
+        expect(refreshed).toBe(true);
+    });
+
+    it('returns the saved bot when the refresh fails', async () => {
+        const refresh = vi.fn(async () => { throw new Error('host down'); });
+        configureRefresh(refresh);
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput(), context());
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(result.Output).toMatchObject({ Success: true, BotID: 'NEW-BOT-ID' });
+    });
+});
+
 describe('MessagingBots.CheckLogin', () => {
     it('uses the stored tenant and secret of a bot when the input leaves them empty', async () => {
         const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));

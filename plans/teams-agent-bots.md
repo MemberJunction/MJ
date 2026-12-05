@@ -224,7 +224,7 @@ The operations are declared in `metadata/remote-operations/`, with types in `met
 |---|---|---|---|
 | `MessagingBots.GetSetupInfo` | none | `TeamsEnabled`, `EndpointBaseURL`, `PublisherDetails`, `BotStates` | Finds the Teams extension's `RootPath` in the server extensions and builds the URL with `ApiRoute(rootPath, { absolute: true })`. `BotStates` has the path, state and reason of each bot (see "Status") |
 | `MessagingBots.CheckLogin` | `BotID`, or `AppID` + `TenantID` + `ClientSecret` | `Success`, `Message` | Asks `login.microsoftonline.com/<tenant>/oauth2/v2.0/token` for a token with the scope `https://api.botframework.com/.default`. On failure, returns Microsoft's error text |
-| `MessagingBots.Save` | `BotID` (empty = new), `AgentID` (empty = main bot), `Name`, `AppID`, `TenantID`, `ClientSecret` (empty on update = keep), `AppSettings` | `BotID`, `Path`, `EndpointURL` | Checks the input, makes the path, and saves the credential and the bot in one transaction |
+| `MessagingBots.Save` | `BotID` (empty = new), `AgentID` (empty = main bot), `Name`, `AppID`, `TenantID`, `ClientSecret` (empty on update = keep), `AppSettings` | `BotID`, `Path`, `EndpointURL` | Checks the input, makes the path, and saves the credential and the bot in one transaction. Save returns after the Teams extension has loaded the saved bot. |
 | `MessagingBots.BuildAppPackage` | `BotID` | `FileName`, `ZipBase64`, `AppVersion` | Runs the shared package step |
 | `MessagingBots.Delete` | `BotID` | `Deleted` | Deletes the bot and its credential in one transaction |
 | `MessagingBots.GetIcon` | `AgentID` (empty = the MJ icon) | `PngBase64`, `Source` (`Logo`, `FontAwesome` or `MJ`) | Makes the agent's 192×192 color icon with the icon function (see "Bot icons") |

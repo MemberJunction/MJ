@@ -7,6 +7,7 @@ import {
     FindTeamsExtension,
     HasMessagingBotsAccess,
     ReadBotStates,
+    RefreshExtensionBots,
     ValidDomainsFromURL,
 } from '../operations/messaging-bot-operation-helpers.js';
 
@@ -117,5 +118,18 @@ describe('ReadBotStates', () => {
         expect(ReadBotStates({ bots: [{ Path: 3, State: 'Running' }, { Path: 'x', State: 'Sleeping' }, 'text'] })).toEqual([]);
         expect(ReadBotStates({ bots: 'none' })).toEqual([]);
         expect(ReadBotStates(undefined)).toEqual([]);
+    });
+});
+
+describe('RefreshExtensionBots', () => {
+    it('waits for the RefreshBots method of the extension', async () => {
+        let refreshed = false;
+        const extension = { RefreshBots: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); refreshed = true; } };
+        await RefreshExtensionBots(extension);
+        expect(refreshed).toBe(true);
+    });
+    it('does nothing for a missing extension or one with no RefreshBots method', async () => {
+        await expect(RefreshExtensionBots(undefined)).resolves.toBeUndefined();
+        await expect(RefreshExtensionBots({})).resolves.toBeUndefined();
     });
 });

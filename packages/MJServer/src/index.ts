@@ -362,7 +362,7 @@ import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadNotificationOperations } from './operations/NotificationOperations.js';
 import { LoadMessagingBotOperations } from './operations/MessagingBotOperations.js';
 import { MessagingBotServerContext } from './operations/messaging-bot-server-context.js';
-import { FindTeamsExtension, TEAMS_EXTENSION_DRIVER_CLASS } from './operations/messaging-bot-operation-helpers.js';
+import { FindTeamsExtension, RefreshExtensionBots, TEAMS_EXTENSION_DRIVER_CLASS } from './operations/messaging-bot-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
@@ -376,6 +376,10 @@ MessagingBotServerContext.Instance.Configure({
   GetTeamsHealth: async () => {
     const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
     return teams ? teams.Instance.HealthCheck() : null;
+  },
+  RefreshTeamsBots: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionBots(teams?.Instance);
   },
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';

@@ -178,6 +178,7 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
     const path = existing ? existing.Path : agent ? MakeBotPath(agent.Name ?? '', takenPaths) : null;
     try {
       const bot = await SaveMessagingBotWithCredential(botWrite(input, path), provider, user);
+      await refreshTeamsBots();
       return { Success: true, Errors: [], BotID: bot.ID, Path: bot.Path, EndpointURL: endpointURL(teamsExtension(), bot.Path) };
     } catch (error) {
       if (error instanceof MessagingBotWriteError) {
@@ -185,6 +186,15 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
       }
       throw error;
     }
+  }
+}
+
+/** Makes the Teams extension load the saved bot. A failure is logged and does not fail the save. */
+async function refreshTeamsBots(): Promise<void> {
+  try {
+    await MessagingBotServerContext.Instance.RefreshTeamsBots();
+  } catch (error) {
+    LogError(`MessagingBots.Save: the Teams bots did not load the saved bot: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

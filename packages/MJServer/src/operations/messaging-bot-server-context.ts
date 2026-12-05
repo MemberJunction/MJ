@@ -14,6 +14,8 @@ export interface MessagingBotServerSettings {
     EndpointURL: (subpath: string) => string | null;
     /** The health check of the running Teams extension, or null when it is not running. */
     GetTeamsHealth?: () => Promise<TeamsHealth | null>;
+    /** Makes the running Teams extension load the current bot records. Resolves when it is done. */
+    RefreshTeamsBots?: () => Promise<void>;
 }
 
 /**
@@ -50,5 +52,12 @@ export class MessagingBotServerContext extends BaseSingleton<MessagingBotServerC
     /** The health check of the running Teams extension, or null. */
     public async GetTeamsHealth(): Promise<TeamsHealth | null> {
         return this.settings.GetTeamsHealth ? this.settings.GetTeamsHealth() : null;
+    }
+
+    /** Makes the running Teams extension load the current bot records. Does nothing when the extension is off. */
+    public async RefreshTeamsBots(): Promise<void> {
+        if (this.settings.RefreshTeamsBots) {
+            await this.settings.RefreshTeamsBots();
+        }
     }
 }
