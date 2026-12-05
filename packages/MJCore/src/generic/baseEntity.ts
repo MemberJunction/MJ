@@ -5419,10 +5419,23 @@ export abstract class BaseEntity<T = unknown> {
                 return { ...parentData, ...obj };
             }
             else {
-                // For CURRENT values: parent wins. The parent entity is the authoritative
-                // source for its owned fields — child mirrors may be stale if Set() was called
-                // directly on the parent (e.g. editing a root field on a 3-level chain).
-                return { ...obj, ...parentData };
+                // For CURRENT values: parent wins for the fields it owns (the routed
+                // `_parentEntityFieldNames`). The parent entity is the authoritative source for
+                // those — child mirrors may be stale if Set() was called directly on the parent
+                // (e.g. editing a root field on a 3-level chain). A field the child owns keeps the
+                // child's value even when the parent has a VIRTUAL field of the same name (a view
+                // column, never routed): the parent's copy is a stale read-only mirror, and letting
+                // it win hid the child's change from the Record Change diff.
+                const merged: Record<string, unknown> = { ...obj, ...parentData };
+                const routed = this._parentEntityFieldNames;
+                if (routed) {
+                    for (const key of Object.keys(obj)) {
+                        if (!routed.has(key)) {
+                            merged[key] = obj[key];
+                        }
+                    }
+                }
+                return merged;
             }
         }
 
