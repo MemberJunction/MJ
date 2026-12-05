@@ -1652,6 +1652,18 @@ Before Predictive Studio can train a model or let the Model Development Agent dr
 
 ---
 
+### Known issues
+
+- **Training snapshot files are readable by any user who can read `MJ: Files`.** A training run saves its snapshot
+  (`matrix.jsonl`, the training rows with their feature values) as an `MJ: Files` row, and MJ grants the `UI` role read
+  on `MJ: Files` with no row filter, so such a user can download it even when they cannot read the source fields.
+  Until Predictive Studio keeps snapshots under its own permissions, restrict who holds read on `MJ: Files` on hosts
+  where training data is sensitive.
+- **Least-privilege database logins (#6407).** Predictive Studio's row locks read its base tables directly. A server
+  login holding only MJ's data roles (without `db_datareader`, which MJ's installer grants) makes the Feature Pipeline
+  Version Steward job and other locked operations fail with `SELECT permission denied`. Grant `db_datareader` to the
+  MJAPI login, as the installer does.
+
 ## 19. Getting started — train and score a model
 
 ### 19.1 One-time setup
