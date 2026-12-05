@@ -296,6 +296,21 @@ export interface ComputerUseTestConfig {
      * Unset (default) ⇒ the tier is decided per build/goal/heal-rate.
      */
     forceTier?: ReplayTier;
+
+    /**
+     * Optional Playwright `storageState` JSON file path for single-login mode.
+     * Falls back to `--var authStateFile=...` / `MJ_TEST_VAR_authStateFile` and
+     * `MJ_TEST_AUTH_STATE_FILE`. When the file does not exist yet, the first
+     * authenticated run captures and persists it atomically for subsequent tests.
+     */
+    authStateFile?: string;
+
+    /**
+     * Optional MJAPI healthcheck URL override for pre-flight diagnostics.
+     * Set to `'off'` / `'none'` / `'disabled'` to skip the MJAPI healthcheck
+     * (e.g. when testing a non-MJ external web app).
+     */
+    healthcheckUrl?: string;
 }
 
 // ─── Input Definition (TestEntity.InputDefinition JSON) ───────────

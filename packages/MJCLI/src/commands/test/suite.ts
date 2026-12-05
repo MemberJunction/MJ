@@ -79,6 +79,10 @@ export default class TestSuite extends Command {
       description: 'Run only this suite test, by exact name. Repeat the flag to run more than one.',
       multiple: true,
     }),
+    var: Flags.string({
+      description: 'Variable override in name=value format for all tests in the suite (repeatable, e.g. --var baseUrl=http://localhost:4201)',
+      multiple: true,
+    }),
   };
 
   async run(): Promise<void> {
@@ -110,6 +114,7 @@ export default class TestSuite extends Command {
         shard: flags.shard,
         transport: flags.transport as 'server' | 'client' | 'all' | undefined,
         test: flags.test,
+        var: flags.var,
       });
 
     } catch (error) {

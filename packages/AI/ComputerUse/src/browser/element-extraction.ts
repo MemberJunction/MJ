@@ -96,6 +96,46 @@ export async function extractInteractiveElements(
     return ExtractInteractiveElements(page, timeoutMs);
 }
 
+/**
+ * Resolve the meaningful interactive or clickable DOM element under viewport
+ * coordinates `(x, y)`. Used as a live-DOM grounding fallback right before
+ * executing an ungrounded coordinate click so valid clicks on real UI controls
+ * (such as custom clickable nav/tree/list items) still capture a durable
+ * selector, role, name, and scope for replay recording.
+ *
+ * Bounded by `timeoutMs` (same `page.evaluate()` hang protection as
+ * {@link ExtractInteractiveElements}). Never throws — returns `null` on miss,
+ * empty background click, absent page, or timeout.
+ */
+export async function ExtractElementAtPoint(
+    page: Page | null,
+    x: number,
+    y: number,
+    timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS
+): Promise<InteractiveElement | null> {
+    if (!page || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const expiry = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), timeoutMs);
+        });
+        const raw = await Promise.race([
+            page.evaluate(ELEMENTATPOINTPROBE, { x, y }),
+            expiry,
+        ]);
+        if (!raw) {
+            return null;
+        }
+        return toInteractiveElement(raw, -1);
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Map one raw probe record + its assigned index to the typed element. */
 function toInteractiveElement(r: RawInteractiveElement, index: number): InteractiveElement {
     const el = new InteractiveElement();
@@ -261,8 +301,10 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
     const INTERACTIVE_SELECTOR = [
         'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
         '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="radio"]',
-        '[role="tab"]', '[role="menuitem"]', '[role="switch"]', '[role="combobox"]',
-        '[role="option"]', '[role="textbox"]', '[contenteditable=""]', '[contenteditable="true"]',
+        '[role="tab"]', '[role="menuitem"]', '[role="menuitemcheckbox"]', '[role="menuitemradio"]',
+        '[role="switch"]', '[role="combobox"]', '[role="option"]', '[role="textbox"]',
+        '[role="searchbox"]', '[role="treeitem"]', '[role="spinbutton"]', '[role="slider"]',
+        '[contenteditable=""]', '[contenteditable="true"]',
         // Splitters/resize handles. Draggable but not clickable, so they carry no
         // role="button" and no tabindex — without this they were invisible to
         // grounding, and a goal like "drag the handle to resize the panel" left the
@@ -458,3 +500,220 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
 
 /** @deprecated Use {@link INTERACTIVITYPROBE}. */
 export const INTERACTIVITY_PROBE = INTERACTIVITYPROBE;
+
+/**
+ * Self-contained in-page probe that resolves the nearest meaningful interactive
+ * or clickable DOM element under viewport coordinates `(x, y)`.
+ *
+ * Pass 1 walks up from `document.elementFromPoint(x, y)` for a standard
+ * interactive tag / WAI-ARIA widget role / `[onclick]` / focusable `[tabindex]`.
+ * Pass 2 falls back to a clickable ancestor (`cursor: pointer` or `data-testid`)
+ * with visible text/label that is NOT a full-page backdrop/container, so clicks
+ * on framework-bound clickable items (`<div (click)="...">`) still record a
+ * durable selector + role + name + scope while clicks on empty background still
+ * return `null` and get refused by `IsRecordableRun`.
+ */
+export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInteractiveElement | null => {
+    const INTERACTIVE_SELECTOR = [
+        'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
+        '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="radio"]',
+        '[role="tab"]', '[role="menuitem"]', '[role="menuitemcheckbox"]', '[role="menuitemradio"]',
+        '[role="switch"]', '[role="combobox"]', '[role="option"]', '[role="textbox"]',
+        '[role="searchbox"]', '[role="treeitem"]', '[role="spinbutton"]', '[role="slider"]',
+        '[contenteditable=""]', '[contenteditable="true"]',
+        '[role="separator"]',
+        '[onclick]', '[tabindex]',
+    ].join(',');
+
+    const INTERACTIVE_WITHOUT_TABINDEX = INTERACTIVE_SELECTOR
+        .split(',')
+        .filter(sel => sel !== '[tabindex]' && sel !== '[onclick]')
+        .join(',');
+
+    const hit = document.elementFromPoint(point.x, point.y);
+    if (!hit || hit === document.body || hit === document.documentElement) {
+        return null;
+    }
+
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+
+    const isVisibleElement = (el: HTMLElement): boolean => {
+        const style = window.getComputedStyle(el);
+        if (typeof el.checkVisibility === 'function') {
+            if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) {
+                return false;
+            }
+        } else if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+            return false;
+        }
+        if (style.pointerEvents === 'none') {
+            return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    };
+
+    const nameOf = (el: Element): string => {
+        const aria = el.getAttribute('aria-label');
+        if (aria) return aria.trim();
+        const labelledby = el.getAttribute('aria-labelledby');
+        if (labelledby) {
+            const ref = document.getElementById(labelledby);
+            if (ref?.textContent) return ref.textContent.trim();
+        }
+        if (el.id) {
+            const label = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+            if (label?.textContent) return label.textContent.trim();
+        }
+        const placeholder = el.getAttribute('placeholder');
+        if (placeholder) return placeholder.trim();
+        const title = el.getAttribute('title');
+        if (title) return title.trim();
+        const text = (el as HTMLElement).innerText || el.textContent || '';
+        return text.trim().slice(0, 120);
+    };
+
+    const xpathOf = (node: Element): string => {
+        const segments: string[] = [];
+        let el: Element | null = node;
+        while (el && el.nodeType === 1 && el !== document.documentElement) {
+            let index = 1;
+            let sib = el.previousElementSibling;
+            while (sib) {
+                if (sib.tagName === el.tagName) index++;
+                sib = sib.previousElementSibling;
+            }
+            segments.unshift(`${el.tagName.toLowerCase()}[${index}]`);
+            el = el.parentElement;
+        }
+        return `/html/${segments.join('/')}`;
+    };
+
+    const roleOf = (el: Element): string => {
+        const explicit = el.getAttribute('role');
+        if (explicit) return explicit;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'a') return 'link';
+        if (tag === 'button' || tag === 'summary') return 'button';
+        if (tag === 'select') return 'combobox';
+        if (tag === 'textarea') return 'textbox';
+        if (tag === 'input') {
+            const t = (el.getAttribute('type') || 'text').toLowerCase();
+            if (t === 'checkbox') return 'checkbox';
+            if (t === 'radio') return 'radio';
+            if (t === 'button' || t === 'submit' || t === 'reset') return 'button';
+            return 'textbox';
+        }
+        return tag;
+    };
+
+    const SCOPE_ROLES = new Set([
+        'group', 'region', 'dialog', 'alertdialog', 'navigation', 'main', 'form',
+        'table', 'grid', 'list', 'listbox', 'tabpanel', 'menu', 'toolbar',
+        'banner', 'complementary', 'contentinfo', 'search', 'article',
+    ]);
+    const IMPLICIT_SCOPE_ROLE: Record<string, string> = {
+        NAV: 'navigation', MAIN: 'main', FORM: 'form', DIALOG: 'dialog',
+        TABLE: 'table', SECTION: 'region', ASIDE: 'complementary',
+        HEADER: 'banner', FOOTER: 'contentinfo', UL: 'list', OL: 'list',
+        ARTICLE: 'article', SEARCH: 'search',
+    };
+    const regionName = (node: Element): string => {
+        const label = node.getAttribute('aria-label');
+        if (label && label.trim()) return label.trim();
+        const labelledBy = node.getAttribute('aria-labelledby');
+        if (!labelledBy) return '';
+        return labelledBy
+            .split(/\s+/)
+            .map(id => document.getElementById(id))
+            .map(n => (n?.textContent ?? '').trim())
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+    };
+    const scopeOf = (el: Element): string => {
+        let node: Element | null = el.parentElement;
+        while (node && node !== document.body) {
+            const role = (node.getAttribute('role') || IMPLICIT_SCOPE_ROLE[node.tagName] || '').trim().toLowerCase();
+            if (role && SCOPE_ROLES.has(role)) {
+                const name = regionName(node);
+                if (name) return `${role}:${name}`;
+            }
+            node = node.parentElement;
+        }
+        return '';
+    };
+
+    // Pass 1: nearest standard interactive element ancestor (including self).
+    let candidate: HTMLElement | null = null;
+    let cur: Element | null = hit;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur instanceof HTMLElement && cur.matches(INTERACTIVE_SELECTOR)) {
+            const isTabIndexOnlyNegative = cur.getAttribute('tabindex') === '-1'
+                && !cur.hasAttribute('onclick')
+                && !cur.matches(INTERACTIVE_WITHOUT_TABINDEX);
+            if (!isTabIndexOnlyNegative && isVisibleElement(cur)) {
+                candidate = cur;
+                break;
+            }
+        }
+        cur = cur.parentElement;
+    }
+
+    // Pass 2: fallback for custom framework-clickable elements (e.g. `<div class="nav-item" (click)="...">`)
+    // styled with `cursor: pointer` or carrying `data-testid`. Rejects full-viewport containers so
+    // clicks on empty background still return null.
+    if (!candidate) {
+        const MAX_VIEWPORT_FRACTION = 0.9;
+        const INLINE_DECORATION_TAGS = new Set(['SPAN', 'I', 'EM', 'STRONG', 'B', 'SMALL', 'SVG', 'PATH', 'USE', 'IMG']);
+        cur = hit;
+        let inlineFallback: HTMLElement | null = null;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+            if (cur instanceof HTMLElement && isVisibleElement(cur)) {
+                const style = window.getComputedStyle(cur);
+                const rect = cur.getBoundingClientRect();
+                const isFullPageContainer = rect.width >= vw * MAX_VIEWPORT_FRACTION && rect.height >= vh * MAX_VIEWPORT_FRACTION;
+                const hasClickAffordance = style.cursor === 'pointer' || cur.hasAttribute('data-testid');
+                if (!isFullPageContainer && hasClickAffordance && nameOf(cur).length > 0) {
+                    if (!INLINE_DECORATION_TAGS.has(cur.tagName)) {
+                        candidate = cur;
+                        break;
+                    }
+                    if (!inlineFallback) {
+                        inlineFallback = cur;
+                    }
+                }
+            }
+            cur = cur.parentElement;
+        }
+        if (!candidate && inlineFallback) {
+            candidate = inlineFallback;
+        }
+    }
+
+    if (!candidate) {
+        return null;
+    }
+
+    const rect = candidate.getBoundingClientRect();
+    const style = window.getComputedStyle(candidate);
+    const disabled = (candidate as HTMLInputElement).disabled === true || candidate.getAttribute('aria-disabled') === 'true';
+    const isFormValue = candidate instanceof HTMLInputElement || candidate instanceof HTMLTextAreaElement || candidate instanceof HTMLSelectElement;
+    const scrollable = (candidate.scrollHeight > candidate.clientHeight + 4) &&
+        (style.overflowY === 'auto' || style.overflowY === 'scroll');
+
+    return {
+        role: roleOf(candidate),
+        name: nameOf(candidate),
+        xpath: xpathOf(candidate),
+        scope: scopeOf(candidate),
+        value: isFormValue ? String((candidate as HTMLInputElement).value ?? '') : null,
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        scrollable,
+        disabled,
+    };
+};

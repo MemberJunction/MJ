@@ -84,14 +84,24 @@ import {
     RunCheckpoint,
     GoalPostcondition,
     TraceTarget,
+    HeadlessBrowserEngine,
 } from '@memberjunction/computer-use';
 import type { AuthMethod, ComputerUseResult, BrowserDiagnosticEvent, ReplayTier, ReplayInfo } from '@memberjunction/computer-use';
-import { BaseBrowserAdapter } from '@memberjunction/computer-use';
+import { BaseBrowserAdapter, SharedContextBrowserAdapter } from '@memberjunction/computer-use';
 
 import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
 import { MJRunComputerUseParams, PromptEntityRef, ActionRef } from '../types/mj-params.js';
 import { parseJudgeFrequency } from '../utils/judge-frequency-parser.js';
-import { BuildVariableValuesFromContext, SubstituteVariables, ComposeApplicationContext, FindUnresolvedPlaceholders, FindUnresolvedAuthPlaceholders, UnescapeLiteralBraces } from '../utils/variable-substitution.js';
+import {
+    BuildVariableValuesFromContext,
+    SubstituteVariables,
+    ComposeApplicationContext,
+    FindUnresolvedPlaceholders,
+    FindUnresolvedAuthPlaceholders,
+    UnescapeLiteralBraces,
+    ApplyBaseUrlOverride,
+    ApplyBaseUrlOverrideToTrace,
+} from '../utils/variable-substitution.js';
 
 import type {
     ComputerUseTestConfig,
@@ -118,6 +128,7 @@ import {
     UsesElementGrounding,
     RecordsReplayScript,
     ResolveReplayHeal,
+    ResolveMjapiHealthcheckUrl,
     type ConsoleLogLevel,
     type FailureSignals,
     type ArtifactRetentionPolicy,
@@ -129,7 +140,7 @@ import { UrlMatchOracle } from './oracles/UrlMatchOracle.js';
 import { StepCountOracle } from './oracles/StepCountOracle.js';
 import { NoConsoleErrorsOracle } from './oracles/NoConsoleErrorsOracle.js';
 import { DomAssertOracle } from './oracles/DomAssertOracle.js';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -294,6 +305,15 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             input = UnescapeLiteralBraces(input);
             expected = UnescapeLiteralBraces(expected);
 
+            // 1b-2. When `--var baseUrl=...` or `MJ_TEST_VAR_baseUrl` is supplied, also
+            // rewrite any hardcoded `http://localhost:4200` default origin in startUrl,
+            // finalUrlPattern, url-match oracles, and domain allowlists so legacy tests
+            // run cleanly against an alternate local port (e.g. :4201) or host.
+            const overridden = ApplyBaseUrlOverride(input, expected, config, variableValues.baseUrl);
+            input = overridden.input;
+            expected = overridden.expected;
+            config = overridden.config;
+
             // 1c. Resolve application context (suite-level + per-test). Suite context
             // comes from TestSuite.Configuration.applicationContext; the test can
             // append per-test notes via InputDefinition.applicationContext. Variable
@@ -354,7 +374,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             const effectiveTimeout = this.getEffectiveTimeout(context.test, config);
             runParams.MaxExecutionTimeMs = effectiveTimeout;
             const { result, timedOut, browserDiagnostics, tier, replayInfo, fellBackToLlm } =
-                await this.executeWithTimeout(runParams, effectiveTimeout, context, config);
+                await this.executeWithTimeout(runParams, effectiveTimeout, context, config, variableValues);
 
             // 4. Build actual output with execution configuration
             const actualOutput = this.buildActualOutput(result);
@@ -473,6 +493,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 inputData: input,
                 expectedOutput: expected,
                 actualOutput,
+                totalCost: result.TotalCost || 0,
                 durationMs: result.TotalDurationMs,
                 outputs,
                 failureClass,
@@ -773,15 +794,19 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         params: MJRunComputerUseParams,
         timeoutMs: number,
         context: DriverExecutionContext,
-        config: ComputerUseTestConfig
+        config: ComputerUseTestConfig,
+        variableValues: Record<string, unknown> = {}
     ): Promise<{ result: ComputerUseResult; timedOut: boolean; browserDiagnostics: BrowserDiagnosticEvent[]; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const engine = new MJComputerUseEngine();
+
+        const authStateFile = this.resolveAuthStateFile(config, variableValues);
+        const workerKey = `worker-${context.workerIndex ?? 'sequential'}`;
 
         // Resolve browser session strategy. For the default "new" strategy,
         // `resolveBrowserAdapter` returns an isolated adapter from
         // HeadlessBrowserEngine; we MUST call ReleaseIsolated below so the
         // captured storageState gets cached for the next test in this worker.
-        const adapter = await this.resolveBrowserAdapter(config, context);
+        const adapter = await this.resolveBrowserAdapter(config, context, authStateFile, workerKey);
         if (adapter) {
             engine.SetBrowserAdapter(adapter);
         }
@@ -795,10 +820,18 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         const strategy = config.browserSession ?? 'new';
         params.EphemeralContext = strategy === 'new' || strategy === 'new-clean';
 
-        // Pre-flight: probe MJAPI health before starting the test
-        const preflightHealth = await this.probeMjapiHealth();
-        if (!preflightHealth.ok) {
-            this.logToTestRun(context, 'warn', `MJAPI pre-flight unhealthy: ${preflightHealth.error}`);
+        // Pre-flight: probe MJAPI health before starting the test (skipped when explicitly disabled).
+        const healthcheckUrl = ResolveMjapiHealthcheckUrl({
+            ConfigHealthcheckUrl: config.healthcheckUrl,
+            VariableValues: variableValues,
+            Env: process.env,
+            InDocker: this.isRunningInDocker(),
+        });
+        if (healthcheckUrl) {
+            const preflightHealth = await this.probeMjapiHealth(healthcheckUrl);
+            if (!preflightHealth.ok) {
+                this.logToTestRun(context, 'warn', `MJAPI pre-flight unhealthy (${healthcheckUrl}): ${preflightHealth.error ?? `HTTP ${preflightHealth.status}`}`);
+            }
         }
 
         let timedOut = false;
@@ -862,7 +895,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // context. No-op if the adapter wasn't produced by GetIsolated
             // (e.g., shared:* legacy modes or "new-clean").
             if (adapter) {
-                await this.releaseIsolatedIfApplicable(adapter, context);
+                await this.releaseIsolatedIfApplicable(adapter, context, workerKey, authStateFile);
             }
         }
     }
@@ -883,7 +916,8 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         context: DriverExecutionContext,
         onLlmRestart?: () => void
     ): Promise<{ result: ComputerUseResult; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
-        const trace = LoadScript(context.test);
+        const rawTrace = LoadScript(context.test);
+        const trace = rawTrace ? ApplyBaseUrlOverrideToTrace(rawTrace, params.VariableValues?.baseUrl) : null;
         const appBuildHash = process.env.APP_BUILD_HASH ?? '';
         const decision = config.forceTier
             ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
@@ -914,6 +948,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 `restarting clean on the LLM tier and re-recording it`);
             onLlmRestart?.();
             const llmResult = await engine.Run(params);
+            // Sum LLM costs across both the diverged replay leg (e.g. heal/judge calls)
+            // and the fallback LLM leg so total test cost is never under-reported.
+            llmResult.TotalCost = (replayResult.TotalCost || 0) + (llmResult.TotalCost || 0);
             return { result: llmResult, tier: 'llm', replayInfo: replayResult.Replay, fellBackToLlm: true };
         }
 
@@ -1017,32 +1054,75 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     /**
      * Best-effort cleanup for an isolated adapter — invokes
      * `HeadlessBrowserEngine.ReleaseIsolated`, swallowing errors so a release
-     * failure doesn't mask the test's actual result.
+     * failure doesn't mask the test's actual result. When `authStateFile` was
+     * requested and no shared seed was loaded yet (first local login), persists
+     * the captured authenticated state atomically so remaining workers and
+     * subsequent local CLI invocations reuse it without re-logging in.
      */
     private async releaseIsolatedIfApplicable(
         adapter: BaseBrowserAdapter,
-        context: DriverExecutionContext
+        context: DriverExecutionContext,
+        workerKey: string,
+        authStateFile?: string
     ): Promise<void> {
         try {
-            const { HeadlessBrowserEngine } = await import('@memberjunction/computer-use');
             const engine = HeadlessBrowserEngine.Instance;
+            const hadSharedSeedBefore = engine.HasSharedStorageState;
             // ReleaseIsolated is a no-op for adapters that weren't produced
             // by GetIsolated, so it's safe to always call.
-            await engine.ReleaseIsolated(adapter as unknown as Parameters<typeof engine.ReleaseIsolated>[0]);
+            if (adapter instanceof SharedContextBrowserAdapter) {
+                await engine.ReleaseIsolated(adapter);
+            }
+            if (authStateFile && !hadSharedSeedBefore && !engine.HasSharedStorageState) {
+                const persisted = await engine.SaveWorkerStorageStateToFile(workerKey, authStateFile);
+                if (persisted) {
+                    this.logToTestRun(context, 'info', `[auth] persisted authenticated storageState to ${authStateFile} for shared session reuse`);
+                }
+            }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             this.logToTestRun(context, 'warn', `Failed to release isolated browser adapter: ${msg}`);
         }
     }
 
+    /** Resolve the configured Playwright `storageState` file path, if any. */
+    private resolveAuthStateFile(
+        config: ComputerUseTestConfig,
+        variableValues: Record<string, unknown>
+    ): string | undefined {
+        const fromConfig = config.authStateFile?.trim();
+        if (fromConfig) {
+            return fromConfig;
+        }
+        const fromVar = typeof variableValues.authStateFile === 'string' ? variableValues.authStateFile.trim() : '';
+        if (fromVar) {
+            return fromVar;
+        }
+        const fromEnv = process.env.MJ_TEST_AUTH_STATE_FILE?.trim();
+        return fromEnv || undefined;
+    }
+
+    /** True when executing inside a Docker container (cached per process). */
+    private isRunningInDocker(): boolean {
+        if (ComputerUseTestDriver._inDockerCache === undefined) {
+            ComputerUseTestDriver._inDockerCache =
+                process.env.MJ_RUNNING_IN_DOCKER === 'true' ||
+                process.env.MJ_RUNNING_IN_DOCKER === '1' ||
+                existsSync('/.dockerenv');
+        }
+        return ComputerUseTestDriver._inDockerCache;
+    }
+    private static _inDockerCache: boolean | undefined;
+
     /**
-     * Quick MJAPI health probe. Returns { ok, error? } — never throws.
+     * Quick MJAPI health probe against the resolved healthcheck URL.
+     * Returns { ok, status?, error? } — never throws.
      */
-    private async probeMjapiHealth(): Promise<{ ok: boolean; status?: number; error?: string }> {
+    private async probeMjapiHealth(url: string): Promise<{ ok: boolean; status?: number; error?: string }> {
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 5000);
-            const resp = await fetch('http://mjapi:4000/healthcheck', { signal: controller.signal });
+            const resp = await fetch(url, { signal: controller.signal });
             clearTimeout(timeout);
             return { ok: resp.ok, status: resp.status };
         } catch (err) {
@@ -1089,7 +1169,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
      */
     private async resolveBrowserAdapter(
         config: ComputerUseTestConfig,
-        context: DriverExecutionContext
+        context: DriverExecutionContext,
+        authStateFile?: string,
+        workerKey: string = `worker-${context.workerIndex ?? 'sequential'}`
     ): Promise<BaseBrowserAdapter | null> {
         const strategy = config.browserSession ?? 'new';
 
@@ -1097,7 +1179,6 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // (no engine-pool involvement, no state replay).
         if (strategy === 'new-clean') return null;
 
-        const { HeadlessBrowserEngine, BrowserConfig: BConfig } = await import('@memberjunction/computer-use');
         const browserEngine = HeadlessBrowserEngine.Instance;
 
         // If the test config requests attach mode, initialize the engine in
@@ -1112,28 +1193,27 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         }
 
         // Build a BrowserConfig from test config
-        const browserConfig = new BConfig();
+        const browserConfig = new BrowserConfig();
         browserConfig.Headless = config.headless ?? true;
         browserConfig.ViewportWidth = config.viewportWidth ?? 1280;
         browserConfig.ViewportHeight = config.viewportHeight ?? 720;
 
         // "new" (default) — isolated context with per-worker auth replay
         if (strategy === 'new') {
-            // Single-login mode: when MJ_TEST_AUTH_STATE_FILE points at a captured
+            // Single-login mode: when authStateFile points at a captured
             // storageState (one up-front login for the whole suite), seed EVERY
             // worker's context from it instead of forcing a per-worker login.
-            // Missing/unreadable file degrades gracefully to per-worker login.
-            const authStateFile = process.env.MJ_TEST_AUTH_STATE_FILE;
+            // Missing/unreadable file degrades gracefully to per-worker login
+            // (and is persisted once the first run authenticates).
             if (authStateFile && !browserEngine.HasSharedStorageState) {
                 const ok = await browserEngine.EnsureSharedStorageStateFromFile(authStateFile);
                 if (!ComputerUseTestDriver._sharedAuthLogged) {
                     ComputerUseTestDriver._sharedAuthLogged = true;
-                    this.logToTestRun(context, ok ? 'info' : 'warn', ok
+                    this.logToTestRun(context, 'info', ok
                         ? `[auth] single-login mode active — seeding all browser contexts from ${authStateFile}`
-                        : `[auth] MJ_TEST_AUTH_STATE_FILE not loadable (${authStateFile}); using per-worker login`);
+                        : `[auth] storageState file not yet present (${authStateFile}); will seed after first login`);
                 }
             }
-            const workerKey = `worker-${context.workerIndex ?? 'sequential'}`;
             return browserEngine.GetIsolated(workerKey, browserConfig);
         }
 
@@ -1458,6 +1538,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             inputData: input,
             expectedOutput: expected,
             actualOutput,
+            totalCost: result.TotalCost || 0,
             durationMs: result.TotalDurationMs,
             errorMessage: `Test execution timed out after ${timeoutMs}ms`,
             outputs,
@@ -1499,6 +1580,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             inputData: input,
             expectedOutput: expected,
             actualOutput,
+            totalCost: result.TotalCost || 0,
             durationMs: result.TotalDurationMs,
             errorMessage: `Test execution was cancelled after ${result.TotalSteps} step(s)`,
             outputs,

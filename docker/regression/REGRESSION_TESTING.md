@@ -112,6 +112,34 @@ mj test regression build test-runner
 mj test regression build --skip-gen-forms
 ```
 
+### Local Execution (No Docker) & Integration-World-Model UI Suites
+
+You can also run Computer Use tests and DOM-replay suites directly against a local MJAPI + MJExplorer checkout without Docker:
+
+```bash
+# Run a single test against a local Explorer on port 4201 with shared auth-state caching
+MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json \
+  mj test run "T006 - Session Persistence Reload Page" \
+    --var baseUrl=http://localhost:4201 \
+    --format json
+
+# Run a repo-scoped UI regression suite directly on top of local integration fixtures
+MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json \
+  mj test suite --name "My App UI Regression Suite" \
+    --var baseUrl=http://localhost:4201 \
+    --parallel --max-parallel 2 \
+    --format json
+```
+
+Local ergonomics built into `@memberjunction/testing-cli` and `@memberjunction/computer-use-engine`:
+
+- **Auto-registered driver:** `mj test run`, `mj test suite`, and `mj test scripts` statically register `ComputerUseTestDriver` — no `NODE_OPTIONS="--import ..."` wrapper is required.
+- **Configurable MJAPI healthcheck:** Pre-flight resolves `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` outside Docker (and `http://mjapi:4000/healthcheck` inside Docker). Set `MJAPI_HEALTHCHECK_URL=off` to disable for non-MJ web apps.
+- **Local credential env fallback:** When `MJ_TEST_VAR_authUsername` / `MJ_TEST_VAR_authPassword` are unset, the driver falls back automatically to `HEADLESS_AUTH0_TEST_UID` / `HEADLESS_AUTH0_TEST_PWD`, then `TEST_UID` / `TEST_PWD`.
+- **`--var baseUrl=...` parameterization:** Rewrites both `{{baseUrl}}` placeholders and hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracle patterns, and loaded replay scripts.
+- **Shared `storageState` seeding:** Setting `MJ_TEST_AUTH_STATE_FILE` (or `--var authStateFile=...`) seeds every browser context from that Playwright `storageState` file; when the file does not exist yet, the first authenticated run atomically persists it for all subsequent tests and invocations.
+- **Integration-World-Model UI Regression pattern:** Keep app-specific UI tests (e.g., MoreCheese, AssociationDB, or custom OpenApps) in their own owning repos rather than MJ core. Run that repo's deterministic integration tests first so deterministic fixture rows remain in the DB, then run the repo's UI DOM-replay suite atop that world model and commit the promoted `ReplayScript` JSONs inside that repo. See [`packages/AI/ComputerUse/docs/DOM_SELECTION_AND_REPLAY.md`](../../packages/AI/ComputerUse/docs/DOM_SELECTION_AND_REPLAY.md) for details.
+
 ## Running Against Remote Targets (Mode B/C/D)
 
 The same test definitions can run against a remote URL by loading a **target profile**:
@@ -859,7 +887,7 @@ The `metadata/` and `metadata-optional/` directories are mounted from the host i
 
 ### Why the bootstrap uses `--import`
 
-The `ComputerUseTestDriver` class uses `@RegisterClass` to register itself in the ClassFactory. The test-runner entrypoint sets `NODE_OPTIONS="--import /app/bootstrap.mjs"` so the decorator fires before the MJ CLI starts, making the driver discoverable.
+`@memberjunction/testing-cli` now statically imports `@memberjunction/computer-use-engine` so `ComputerUseTestDriver` registers automatically in `ClassFactory` on every `mj test` command. The Docker entrypoint still keeps `NODE_OPTIONS="--import /app/bootstrap.mjs"` for backward compatibility with older runner images.
 
 ### Why socat instead of Docker networking
 
@@ -919,7 +947,7 @@ Test metadata must be synced to the database. The entrypoint handles this automa
 
 ### ComputerUseTestDriver not found
 
-The bootstrap import isn't loading. Check that `NODE_OPTIONS` is set in the entrypoint and that `@memberjunction/computer-use-engine` built successfully in the test-runner image. Look for build errors in `docker compose logs test-runner`.
+Check that `@memberjunction/computer-use-engine` and `@memberjunction/testing-cli` built cleanly (for Docker runs, inspect `docker compose logs test-runner`). Both `mj test run` and `mj test suite` statically register `ComputerUseTestDriver` via `@memberjunction/testing-cli`.
 
 ### Screenshots not saved
 

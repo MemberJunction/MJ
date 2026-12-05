@@ -68,9 +68,11 @@ export class VariableResolver {
     const testConfig = this.ParseTestConfig(testVariablesJson);
     const suiteConfig = this.ParseSuiteConfig(suiteVariablesJson);
 
-    // If no type schema, return empty resolved variables
+    // When a TestType defines no VariablesSchema (e.g. Computer Use), still preserve
+    // ad-hoc variables passed via test/suite config or CLI `--var` flags so drivers
+    // that consume `resolvedVariables` (such as `{{baseUrl}}`) receive them directly.
     if (!typeSchema || typeSchema.variables.length === 0) {
-      return { values: {}, sources: {} };
+      return this.resolveUnschematizedVariables(testConfig, suiteConfig, runOptions);
     }
 
     const values: Record<string, TestVariableValue> = {};
@@ -98,6 +100,48 @@ export class VariableResolver {
           varDef.name,
           'missing_required'
         );
+      }
+    }
+
+    return { values, sources };
+  }
+
+  /**
+   * Resolve ad-hoc variables when a TestType has no VariablesSchema.
+   * Priority (highest to lowest): runOptions.variables → suiteConfig.variables → testConfig.variables.
+   */
+  private resolveUnschematizedVariables(
+    testConfig: TestVariablesConfig | null,
+    suiteConfig: TestSuiteVariablesConfig | null,
+    runOptions: TestRunOptions
+  ): ResolvedTestVariables {
+    const values: Record<string, TestVariableValue> = {};
+    const sources: Record<string, 'run' | 'suite' | 'test' | 'type'> = {};
+
+    if (testConfig?.variables) {
+      for (const [name, override] of Object.entries(testConfig.variables)) {
+        if (override && override.exposed !== false && override.defaultValue !== undefined) {
+          values[name] = override.defaultValue as TestVariableValue;
+          sources[name] = 'test';
+        }
+      }
+    }
+
+    if (suiteConfig?.variables) {
+      for (const [name, value] of Object.entries(suiteConfig.variables)) {
+        if (value !== undefined) {
+          values[name] = value as TestVariableValue;
+          sources[name] = 'suite';
+        }
+      }
+    }
+
+    if (runOptions.variables) {
+      for (const [name, value] of Object.entries(runOptions.variables)) {
+        if (value !== undefined) {
+          values[name] = value as TestVariableValue;
+          sources[name] = 'run';
+        }
       }
     }
 

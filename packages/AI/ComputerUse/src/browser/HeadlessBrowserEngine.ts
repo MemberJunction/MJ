@@ -397,8 +397,46 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
             // never eagerly binds Node built-ins at module top level.
             const { readFile } = await import('node:fs/promises');
             const raw = await readFile(path, 'utf8');
-            this._sharedSeedState = JSON.parse(raw) as StorageState;
+            const parsed = JSON.parse(raw) as StorageState;
+            if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.cookies) && !Array.isArray(parsed.origins))) {
+                return false;
+            }
+            this._sharedSeedState = parsed;
             this._sharedSeedLoadedFrom = path;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Persist a worker's captured authenticated `storageState` to `filePath` (atomically
+     * via temp-file + rename) and promote it to the process-wide shared seed so remaining
+     * workers and subsequent local CLI invocations reuse the same authenticated session
+     * without re-running login.
+     *
+     * Only writes when the worker has non-empty state (at least one cookie or localStorage
+     * entry). Best-effort — returns `false` on any I/O error rather than throwing.
+     */
+    public async SaveWorkerStorageStateToFile(workerKey: string, filePath: string): Promise<boolean> {
+        const state = this._workerStorageState.get(workerKey);
+        if (!state) {
+            return false;
+        }
+        const hasCookies = Array.isArray(state.cookies) && state.cookies.length > 0;
+        const hasOrigins = Array.isArray(state.origins) && state.origins.some(o => Array.isArray(o.localStorage) && o.localStorage.length > 0);
+        if (!hasCookies && !hasOrigins) {
+            return false;
+        }
+        try {
+            const { mkdir, writeFile, rename } = await import('node:fs/promises');
+            const pathMod = await import('node:path');
+            await mkdir(pathMod.dirname(filePath), { recursive: true });
+            const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+            await writeFile(tmpPath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
+            await rename(tmpPath, filePath);
+            this._sharedSeedState = state;
+            this._sharedSeedLoadedFrom = filePath;
             return true;
         } catch {
             return false;

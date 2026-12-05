@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { writeFileSync, rmSync } from 'node:fs';
+import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -145,5 +145,35 @@ describe('HeadlessBrowserEngine shared seed (single-login mode)', () => {
         await engine.ReleaseIsolated(adapter);
 
         expect(ctx.storageState).toHaveBeenCalled();
+    });
+
+    it('SaveWorkerStorageStateToFile writes captured worker state atomically and promotes it to shared seed', async () => {
+        const outFile = join(tmpdir(), `mj-saved-seed-${Date.now()}.json`);
+        try {
+            const engine = HeadlessBrowserEngine.Instance;
+            const adapter = await engine.GetIsolated('worker-0');
+            createdContexts[0].storageState.mockResolvedValueOnce(SEED);
+            await engine.ReleaseIsolated(adapter);
+
+            expect(await engine.SaveWorkerStorageStateToFile('worker-0', outFile)).toBe(true);
+            expect(engine.HasSharedStorageState).toBe(true);
+            expect(JSON.parse(readFileSync(outFile, 'utf8'))).toEqual(SEED);
+
+            // Subsequent workers inherit the promoted shared seed automatically.
+            await engine.GetIsolated('worker-1');
+            expect(newContextCalls[1].storageState).toEqual(SEED);
+        } finally {
+            try { rmSync(outFile); } catch { /* ignore */ }
+        }
+    });
+
+    it('SaveWorkerStorageStateToFile returns false when captured state is empty', async () => {
+        const outFile = join(tmpdir(), `mj-empty-seed-${Date.now()}.json`);
+        const engine = HeadlessBrowserEngine.Instance;
+        const adapter = await engine.GetIsolated('worker-0');
+        await engine.ReleaseIsolated(adapter); // returns { cookies: [], origins: [] }
+
+        expect(await engine.SaveWorkerStorageStateToFile('worker-0', outFile)).toBe(false);
+        expect(engine.HasSharedStorageState).toBe(false);
     });
 });

@@ -109,6 +109,30 @@ export function pickHighestPowerVisionLLM(
     return PickHighestPowerVisionLLM(models, supportsImageInput);
 }
 
+/** Shape of one executed prompt run for cost aggregation. */
+export interface PromptRunCostEntry {
+    promptRun?: { TotalCost?: number | null; Cost?: number | null };
+    fallbackCost?: number | null;
+}
+
+/**
+ * Sum the USD cost across a list of executed prompt runs (controller, judge,
+ * and self-heal). Prefers `promptRun.TotalCost` (which includes descendant cost
+ * and server-computed pricing), falling back to `promptRun.Cost`, then to the
+ * raw model usage cost when no prompt run entity was saved. Ignores null/NaN/
+ * negative entries so missing pricing never produces NaN.
+ */
+export function SumPromptRunCosts(entries: readonly PromptRunCostEntry[]): number {
+    let total = 0;
+    for (const entry of entries) {
+        const candidate = entry.promptRun?.TotalCost ?? entry.promptRun?.Cost ?? entry.fallbackCost;
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+            total += candidate;
+        }
+    }
+    return total;
+}
+
 export class MJComputerUseEngine extends ComputerUseEngine {
     private promptRunner: AIPromptRunner;
     private contextUser: UserInfo | undefined;
@@ -118,6 +142,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private credentialScope: AICredentialScope | undefined;
     private lastPromptRunId: string | undefined;
     private lastJudgePromptRunId: string | undefined;
+    /** Prompt runs executed during the active Run()/Replay() invocation, for total cost aggregation. */
+    private executedPromptRuns: PromptRunCostEntry[] = [];
     private _provider: IMetadataProvider | null = null;
 
     /**
@@ -172,6 +198,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     public override async Replay(trace: ComputerUseTrace, params: MJRunComputerUseParams): Promise<ComputerUseResult> {
         this.contextUser = params.ContextUser;
         this.agentRunId = params.AgentRunId;
+        this.executedPromptRuns = [];
         this.CaptureRunCredentials(params);
         // Resolve the heal-disambiguation prompt (non-throwing; absent ⇒ deterministic-only heal).
         if (!this.healPromptEntity) {
@@ -184,7 +211,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         if (!this.judgePromptEntity && !params.JudgeModel) {
             this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
         }
-        return super.Replay(trace, params);
+        const result = await super.Replay(trace, params);
+        result.TotalCost = await this.collectAccumulatedCost();
+        return result;
     }
 
     /**
@@ -200,6 +229,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     public override async Run(params: MJRunComputerUseParams): Promise<ComputerUseResult> {
         this.contextUser = params.ContextUser;
         this.agentRunId = params.AgentRunId;
+        this.executedPromptRuns = [];
         this.CaptureRunCredentials(params);
         this.controllerGeneration = params.ControllerGeneration;   // per-test determinism knobs
         this.lastPromptRunId = undefined;
@@ -270,7 +300,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         }
 
         try {
-            return await super.Run(params);
+            const result = await super.Run(params);
+            result.TotalCost = await this.collectAccumulatedCost();
+            return result;
         } finally {
             // Flush the fire-and-forget child step saves now that the goal is done (no-op when untracked).
             await this.stepTracker?.Flush();
@@ -710,12 +742,33 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const step = this.stepTracker ? await this.stepTracker.BeginPromptStep(promptEntity) : null;
         try {
             const result = await this.promptRunner.ExecutePrompt(params);
+            this.executedPromptRuns.push({
+                promptRun: result.promptRun,
+                fallbackCost: result.chatResult?.data?.usage?.cost,
+            });
             this.stepTracker?.EndPromptStep(step, result.promptRun?.ID, result.success, result.errorMessage); // fire-and-forget
             return result;
         } catch (err) {
             this.stepTracker?.EndPromptStep(step, undefined, false, err instanceof Error ? err.message : String(err));
             throw err;
         }
+    }
+
+    /**
+     * Flush any pending fire-and-forget `AIPromptRun` saves so server-calculated
+     * `TotalCost`/`Cost` values are populated, then return the summed USD cost
+     * across all controller, judge, and heal prompt runs in this invocation.
+     */
+    private async collectAccumulatedCost(): Promise<number> {
+        if (this.executedPromptRuns.length === 0) {
+            return 0;
+        }
+        try {
+            await this.promptRunner.WaitForPendingPromptRunSaves();
+        } catch {
+            // Best-effort — fall back to whatever cost fields are already populated in memory.
+        }
+        return SumPromptRunCosts(this.executedPromptRuns);
     }
 
     /**

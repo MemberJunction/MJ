@@ -155,6 +155,41 @@ describe('VariableResolver', () => {
       expect(result).toEqual({ values: {}, sources: {} });
     });
 
+    it('should preserve ad-hoc run, suite, and test variables when type schema is null or empty', () => {
+      const testConfig: TestVariablesConfig = {
+        variables: {
+          baseUrl: { exposed: true, defaultValue: 'http://localhost:4200' },
+          hiddenVar: { exposed: false, defaultValue: 'secret' },
+          fromTest: { exposed: true, defaultValue: 'test-val' }
+        }
+      };
+      const suiteConfig: TestSuiteVariablesConfig = {
+        variables: {
+          baseUrl: 'http://suite:4200',
+          fromSuite: 'suite-val'
+        }
+      };
+      const result = resolver.resolveVariables(
+        null,
+        JSON.stringify(testConfig),
+        JSON.stringify(suiteConfig),
+        { variables: { baseUrl: 'http://localhost:4201', fromCli: 'cli-val' } }
+      );
+
+      expect(result.values).toEqual({
+        baseUrl: 'http://localhost:4201',
+        fromTest: 'test-val',
+        fromSuite: 'suite-val',
+        fromCli: 'cli-val'
+      });
+      expect(result.sources).toEqual({
+        baseUrl: 'run',
+        fromTest: 'test',
+        fromSuite: 'suite',
+        fromCli: 'run'
+      });
+    });
+
     it('should use type defaults when no overrides provided', () => {
       const result = resolver.resolveVariables(
         JSON.stringify(baseTypeSchema),

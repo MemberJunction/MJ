@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MJTestEntity, MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
 import { ComputerUseTrace, ComputerUseResult, ReplayInfo, hashGoal } from '@memberjunction/computer-use';
 import { ComputerUseTestDriver } from '../test-driver/ComputerUseTestDriver.js';
-import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
+import { MJComputerUseEngine, SumPromptRunCosts } from '../engine/MJComputerUseEngine.js';
 import type { DriverExecutionContext } from '@memberjunction/testing-engine';
 import { MJRunComputerUseParams } from '../types/mj-params.js';
 import { ComputerUseTestConfig, ComputerUseTestInput } from '../test-driver/types.js';
@@ -274,5 +274,29 @@ describe('maybeRecordScript gating', () => {
         const test = fakeTest(null);
         await driver.record(recordArgs(test, { config: { recordReplayScript: false } }));
         expect(test.ConfigurationObject?.ReplayScript).toBeUndefined();
+    });
+});
+
+describe('cost aggregation across prompt runs and replay fallback', () => {
+    it('SumPromptRunCosts sums TotalCost, falls back to Cost then fallbackCost, and ignores invalid entries', () => {
+        expect(SumPromptRunCosts([
+            { promptRun: { TotalCost: 0.0125, Cost: 0.01 } },
+            { promptRun: { TotalCost: null, Cost: 0.004 } },
+            { promptRun: undefined, fallbackCost: 0.0035 },
+            { promptRun: { TotalCost: Number.NaN, Cost: -1 }, fallbackCost: 0 },
+        ])).toBeCloseTo(0.02, 8);
+    });
+
+    it('dispatchRun sums TotalCost across a diverged replay leg and the LLM fallback leg', async () => {
+        const replayRes = result('Failed', { diverged: 1 });
+        replayRes.TotalCost = 0.00231;
+        const llmRes = result('Completed', { done: true });
+        llmRes.TotalCost = 0.03651;
+
+        const engine = new StubEngine(replayRes, llmRes);
+        const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, params(), {}, ctx(fakeTest(scriptJson())));
+
+        expect(out.fellBackToLlm).toBe(true);
+        expect(out.result.TotalCost).toBeCloseTo(0.03882, 8);
     });
 });

@@ -27,7 +27,9 @@ With grounding, the adapter walks the live DOM before each step and hands the mo
 
 The model then acts by index — *click element 1* — and the recorder can write down the element it actually chose: its role, its accessible name, and a selector. That's a durable identity, and it's what makes a script a script.
 
-The probe (`browser/element-extraction.ts`) is deliberately app-agnostic: standard interactive tags, ARIA roles, and click affordances only. No app-specific selectors. It skips hidden and zero-size elements and stays within (or near) the viewport.
+The probe (`browser/element-extraction.ts`) is deliberately app-agnostic: standard interactive tags, WAI-ARIA widget roles (including `treeitem`, `tab`, `option`, `menuitem*`, `searchbox`, `spinbutton`, and `slider`), and click affordances only. No app-specific selectors. It skips hidden and zero-size elements and stays within (or near) the viewport.
+
+If the controller still emits a raw coordinate click, the engine probes the live DOM at `(x, y)` right before clicking (`ExtractElementAtPoint`) to capture the underlying interactive/clickable element's selector, role, name, and scope — so valid clicks on real UI controls still record deterministically while clicks on empty background remain unrecordable.
 
 Grounding is **on by default** (`elementGrounding`, default `true`). It is the precondition for everything below: without an element list a recorded click has no durable identity, so `isRecordableRun` refuses the trace and the test never leaves the `llm` tier. Set it `false` only to fall back to coordinate/vision mode deliberately.
 
@@ -164,9 +166,43 @@ In the repo, a script is externalised to its own file — each test carries `"Re
 
 ## Part 6 — Variables: scripts hold no credentials
 
-Recording **tokenizes** variable values rather than storing them. A typed password becomes `%authPassword%` in the script, and replay substitutes a fresh value at execution time.
+Recording **tokenizes** variable values rather than storing them. A typed password becomes `%authPassword%` in the script, and replay substitutes a fresh value at execution time — including `%baseUrl%` inside step URL preconditions, postconditions, and goal postconditions so a script recorded on one port or host replays cleanly on another.
 
 Two consequences, both good: a script is safe to commit, and it stays valid when the value changes.
+
+---
+
+## Part 7 — Local Execution & the Integration-World-Model UI Pattern
+
+You do not need Docker or custom `NODE_OPTIONS` bootstrap shims to run Computer Use / DOM Replay tests locally:
+
+1. **Zero-boilerplate driver loading:** `mj test run`, `mj test suite`, and `mj test scripts` statically register `ComputerUseTestDriver` out of the box.
+2. **Environment resolution:**
+   - **MJAPI healthcheck:** resolved in order from `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` (or `http://mjapi:...` inside Docker). Set `MJAPI_HEALTHCHECK_URL=off` to skip for non-MJ targets.
+   - **Credentials:** `MJ_TEST_VAR_authUsername` / `MJ_TEST_VAR_authPassword` fall back cleanly to `HEADLESS_AUTH0_TEST_UID` / `HEADLESS_AUTH0_TEST_PWD`, then `TEST_UID` / `TEST_PWD`.
+   - **Alternate ports/hosts:** pass `--var baseUrl=http://localhost:4201` (or `MJ_TEST_VAR_baseUrl`) — rewrites both `{{baseUrl}}` placeholders and legacy hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, and loaded replay traces.
+   - **Single-login session seeding:** set `MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json` (or `--var authStateFile=...` / `Configuration.authStateFile`). If the file exists, every worker seeds from it; if it does not exist yet, the first authenticated run writes it atomically so remaining tests and subsequent runs skip login.
+
+### Integration-World-Model UI Regression Pattern
+
+For any MJ application or biz-app repository (e.g., MoreCheese, AssociationDB, or a customer OpenApp), keep app-specific UI tests **inside that owning repository** and layer them directly atop the repo's deterministic integration-test world model:
+
+```bash
+# 1. Run deterministic integration tests first, leaving known fixture rows in the local DB.
+pnpm test:integration
+
+# 2. Run the repo's own UI DOM-replay suite against local MJAPI + MJExplorer on that world model.
+MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json \
+  mj test suite --name "My App UI Regression Suite" \
+    --var baseUrl=http://localhost:4201 \
+    --format json
+
+# 3. Review/promote any updated ReplayScript diffs and commit them in the owning repo.
+mj test scripts
+mj test scripts --promote --yes
+```
+
+First runs on a new or modified screen compile deterministic `ReplayScript` JSONs; subsequent PR runs execute on the deterministic replay tier at Playwright speed with zero (or minimal) LLM cost.
 
 ---
 
