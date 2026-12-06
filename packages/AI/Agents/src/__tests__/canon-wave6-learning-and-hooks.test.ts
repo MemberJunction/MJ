@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     FormatVisibilityNodeKey,
+    LogError,
     ResolveVisibility,
     RunQuery,
     RunView,
@@ -51,6 +52,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
+        LogError: vi.fn(actual.LogError),
         ResolveVisibility: vi.fn(),
         RunView: {
             ...actual.RunView,
@@ -390,10 +392,124 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(scanLimited.SampleScanLimitHit).toBe(true);
         expect(scanLimited.MaxSampleScanRows).toBe(3);
         expect(scanLimited.CapsHit).toContain('maxDreamSampleScanRows');
+
+        // 5. Finding 1261: non-dry-run (DryRun=false) writes AgentSummary cap-stop text and checks both Save() results
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD]: '0.10',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows]: '3',
+        });
+
+        const cycleSummaries: Array<{ Status?: string; AgentSummary?: string | null }> = [];
+        let saveBehavior: 'succeed' | 'fail-completion' | 'fail-catch' = 'succeed';
+        const persistProvider = {
+            Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            GetEntityObject: vi.fn(async () => {
+                const record = {
+                    ID: 'cycle-persisted-1',
+                    Status: 'In-Progress',
+                    AgentSummary: null as string | null,
+                    LatestResult: null as { CompleteMessage: string } | null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async (): Promise<boolean> => {
+                        cycleSummaries.push({ Status: record.Status, AgentSummary: record.AgentSummary });
+                        if (record.Status === 'Complete' && saveBehavior === 'fail-completion') {
+                            record.LatestResult = { CompleteMessage: 'simulated completion save failure' };
+                            return false;
+                        }
+                        if (record.Status === 'Failed' && saveBehavior === 'fail-catch') {
+                            record.LatestResult = { CompleteMessage: 'simulated catch save failure' };
+                            return false;
+                        }
+                        return true;
+                    }),
+                };
+                return record;
+            }),
+        } as unknown as IMetadataProvider;
+
+        let persistedSynthCalls = 0;
+        const nonDryRunResult = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: false,
+                Synthesizer: async () => {
+                    persistedSynthCalls++;
+                    return { CostUSD: 0.12, Candidates: [] };
+                },
+            },
+            user,
+            persistProvider,
+        );
+        expect(persistedSynthCalls).toBe(1);
+        expect(nonDryRunResult.SampleScanLimitHit).toBe(true);
+        expect(nonDryRunResult.StoppedAtCostCap).toBe(true);
+        expect(cycleSummaries).toHaveLength(2);
+        expect(cycleSummaries[1].Status).toBe('Complete');
+        expect(cycleSummaries[1].AgentSummary).toContain('Stopped at MaxDreamCycleCostUSD cap ($0.1000).');
+        expect(cycleSummaries[1].AgentSummary).toContain(`Stopped DB sample scan at ${CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows} (3).`);
+
+        // Failed completion Save() logs CompleteMessage instead of silently dropping the cap report
+        vi.mocked(LogError).mockClear();
+        saveBehavior = 'fail-completion';
+        await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: false,
+                Samples: [samples[0]],
+                Synthesizer: async () => ({ CostUSD: 0.12, Candidates: [] }),
+            },
+            user,
+            persistProvider,
+        );
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated completion save failure'));
+
+        // Failed catch Save() logs CompleteMessage and still rethrows the original synthesizer error
+        vi.mocked(LogError).mockClear();
+        saveBehavior = 'fail-catch';
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    DryRun: false,
+                    Samples: [samples[0]],
+                    Synthesizer: async () => {
+                        throw new Error('synthesizer exploded');
+                    },
+                },
+                user,
+                persistProvider,
+            ),
+        ).rejects.toThrow('synthesizer exploded');
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated catch save failure'));
     });
 
     it('Slice 1 moved limit: MemoryToolManager and AgentPromptExecutionHelper stop at canon.memoryTools.maxCallsPerTurn and report the cap hit', async () => {
         mockSettings({ [CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn]: '2' });
+
+        // Finding 1263: explicit MaxCallsPerTurn=10 cannot raise cap above host setting (2)
+        const clampedMgr = new MemoryToolManager();
+        clampedMgr.Initialize({
+            Enabled: true,
+            AgentID: AGENT_ID,
+            ContextUser: user,
+            Provider: provider,
+            MaxCallsPerTurn: 10,
+        });
+        expect(await clampedMgr.ResolveMaxCallsPerTurn()).toBe(2);
+        expect(clampedMgr.GetMaxCallsPerTurn()).toBe(2);
+
+        // Lower explicit MaxCallsPerTurn=1 below host setting (2) IS honored
+        const lowerMgr = new MemoryToolManager();
+        lowerMgr.Initialize({
+            Enabled: true,
+            AgentID: AGENT_ID,
+            ContextUser: user,
+            Provider: provider,
+            MaxCallsPerTurn: 1,
+        });
+        expect(await lowerMgr.ResolveMaxCallsPerTurn()).toBe(1);
 
         const mgr = new MemoryToolManager();
         mgr.Initialize({ Enabled: true, AgentID: AGENT_ID, ContextUser: user, Provider: provider });

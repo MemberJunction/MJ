@@ -3,12 +3,22 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CANON_NEAR_DUPLICATE_SETTING_KEYS,
     FindNearDuplicateConcepts,
     FindNearDuplicateConceptsForGraph,
+    MIN_SHARED_TOKEN_SKIP_CONCEPTS,
+    ReadCanonNearDuplicateSettings,
 } from '../canon/CanonNearDuplicateConceptFinder';
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: vi.fn(actual.LogError),
+    };
+});
 
 describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
     afterEach(() => {
@@ -60,21 +70,36 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
         expect(report.Groups[0].ConceptIDs).toEqual(['e1', 'e2']);
     });
 
-    it('Slice 1 moved limits: reads maxDirectDbscanConcepts and maxSharedTokenFrequencyRatio from settings and reports when stopped/skipped at each limit', async () => {
+    it('Slice 1 moved limits: preserves the 50-concept floor on mid-sized graphs, skips tokens exceeding max(50, floor(n * ratio)), and reports caps', async () => {
         const user = { ID: 'u-1', Name: 'Steward' } as UserInfo;
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
 
+        // Build 60 concepts (> maxDirectDbscanConcepts=4):
+        // - 51 concepts share 'common' (> MIN_SHARED_TOKEN_SKIP_CONCEPTS=50), so 'common' is skipped even at ratio 0.25 (floor(60*0.25)=15 -> clamped to 50)
+        // - 6 concepts share 'medium' (> floor(60*0.05)=3, yet <= 50), proving the 50-concept floor preserves small/medium buckets
+        // - c1 & c2 form a genuine near-duplicate pair whose 'churn' token is preserved when 'common' is skipped
         const concepts = [
             { ID: 'c1', Name: 'Common Churn Rate', ConceptType: 'Metric', Status: 'Approved', Synonyms: '[]', Description: null },
             { ID: 'c2', Name: 'Common Churn Rates', ConceptType: 'Metric', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c3', Name: 'Common Alpha Widget', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c4', Name: 'Common Beta Invoice', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c5', Name: 'Common Gamma Ledger', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c6', Name: 'Common Delta Quota', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c7', Name: 'Unique Northwind Item', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c8', Name: 'Unique Southwind Item', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c9', Name: 'Distinct Zebra Policy', ConceptType: 'Policy', Status: 'Approved', Synonyms: '[]', Description: null },
-            { ID: 'c10', Name: 'Distinct Falcon Rule', ConceptType: 'Policy', Status: 'Approved', Synonyms: '[]', Description: null },
+            ...Array.from({ length: 49 }, (_v, idx) => ({
+                ID: `c-${idx + 3}`,
+                Name: `Common UniqToken${idx + 3} Alpha${idx + 3}`,
+                ConceptType: 'Term',
+                Status: 'Approved',
+                Synonyms: '[]',
+                Description: null,
+            })),
+            ...Array.from({ length: 6 }, (_v, idx) => ({
+                ID: `m-${idx + 1}`,
+                Name: `Medium SoloWord${idx + 1} Beta${idx + 1}`,
+                ConceptType: 'Term',
+                Status: 'Approved',
+                Synonyms: '[]',
+                Description: null,
+            })),
+            { ID: 'c58', Name: 'Solo Zebra Policy', ConceptType: 'Policy', Status: 'Approved', Synonyms: '[]', Description: null },
+            { ID: 'c59', Name: 'Isolated Falcon Rule', ConceptType: 'Policy', Status: 'Approved', Synonyms: '[]', Description: null },
+            { ID: 'c60', Name: 'Singular Glacier Term', ConceptType: 'Term', Status: 'Approved', Synonyms: '[]', Description: null },
         ];
 
         const provider = {
@@ -91,7 +116,7 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
                         Success: true,
                         Results: [
                             { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts, Value: '4' },
-                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio, Value: '0.25' },
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio, Value: '0.05' },
                         ],
                     };
                 }
@@ -104,15 +129,128 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
 
         const report = await FindNearDuplicateConceptsForGraph('graph-3', user, provider);
 
+        expect(MIN_SHARED_TOKEN_SKIP_CONCEPTS).toBe(50);
         expect(report.Parameters.MaxDirectDbscanConcepts).toBe(4);
-        expect(report.Parameters.MaxSharedTokenFrequencyRatio).toBe(0.25);
+        expect(report.Parameters.MaxSharedTokenFrequencyRatio).toBe(0.05);
         expect(report.PreBlockedToSharedTokens).toBe(true);
         expect(report.CapsHit).toContain('maxDirectDbscanConcepts');
         expect(report.CapsHit).toContain('maxSharedTokenFrequencyRatio');
         expect(report.SkippedHighFrequencyTokenCount).toBeGreaterThanOrEqual(1);
         expect(report.SkippedHighFrequencyTokens).toContain('common');
+        expect(report.SkippedHighFrequencyTokens).not.toContain('medium');
         expect(report.PreBlockedCandidateCount).toBeLessThan(concepts.length);
         // Skipping ubiquitous 'common' still preserves the legitimate 'churn' near-duplicate pair
         expect(report.Groups.some((g) => g.ConceptIDs.includes('c1') && g.ConceptIDs.includes('c2'))).toBe(true);
+    });
+
+    it('clamps code overrides downward only against Knowledge Hub settings and never allows raising caps (Finding 1263)', async () => {
+        const user = { ID: 'u-1', Name: 'Steward' } as UserInfo;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+
+        const concepts = [
+            { ConceptID: 'c1', Name: 'Churn Rate', ConceptType: 'Metric', Status: 'Approved' as const, Synonyms: ['Retention'] },
+            { ConceptID: 'c2', Name: 'Churn Rates', ConceptType: 'Metric', Status: 'Approved' as const, Synonyms: ['Retention'] },
+            { ConceptID: 'c3', Name: 'Alpha Policy', ConceptType: 'Policy', Status: 'Approved' as const, Synonyms: [] },
+            { ConceptID: 'c4', Name: 'Beta Policy', ConceptType: 'Policy', Status: 'Approved' as const, Synonyms: [] },
+            { ConceptID: 'c5', Name: 'Gamma Policy', ConceptType: 'Policy', Status: 'Approved' as const, Synonyms: [] },
+        ];
+
+        const provider = {
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Applications') {
+                    return { Success: true, Results: [{ ID: 'app-kh' }] };
+                }
+                if (params.EntityName === 'MJ: Application Settings') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts, Value: '4' },
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio, Value: '0.10' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: concepts.map((c) => ({
+                            ID: c.ConceptID,
+                            Name: c.Name,
+                            ConceptType: c.ConceptType,
+                            Status: c.Status,
+                            Synonyms: JSON.stringify(c.Synonyms),
+                            Description: null,
+                        })),
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        // Attempt to raise overrides above configured settings (4 / 0.10) -> clamped back down to settings
+        const raisedAttempt = await FindNearDuplicateConcepts('graph-raise', concepts, {
+            Provider: provider,
+            ContextUser: user,
+            MaxDirectDbscanConcepts: 9999,
+            MaxSharedTokenFrequencyRatio: 0.9,
+        });
+        expect(raisedAttempt.Parameters.MaxDirectDbscanConcepts).toBe(4);
+        expect(raisedAttempt.Parameters.MaxSharedTokenFrequencyRatio).toBe(0.1);
+        expect(raisedAttempt.PreBlockedToSharedTokens).toBe(true);
+
+        const graphRaisedAttempt = await FindNearDuplicateConceptsForGraph('graph-raise', user, provider, {
+            MaxDirectDbscanConcepts: 500,
+            MaxSharedTokenFrequencyRatio: 0.8,
+        });
+        expect(graphRaisedAttempt.Parameters.MaxDirectDbscanConcepts).toBe(4);
+        expect(graphRaisedAttempt.Parameters.MaxSharedTokenFrequencyRatio).toBe(0.1);
+
+        // Lowering overrides below configured settings is permitted
+        const lowered = await FindNearDuplicateConceptsForGraph('graph-lower', user, provider, {
+            MaxDirectDbscanConcepts: 2,
+            MaxSharedTokenFrequencyRatio: 0.02,
+        });
+        expect(lowered.Parameters.MaxDirectDbscanConcepts).toBe(2);
+        expect(lowered.Parameters.MaxSharedTokenFrequencyRatio).toBe(0.02);
+    });
+
+    it('deduplicates invalid-value error logs per (key, rawValue) in ReadCanonNearDuplicateSettings (Finding 1267)', async () => {
+        const user = { ID: 'u-1', Name: 'Steward' } as UserInfo;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+        vi.mocked(LogError).mockClear();
+
+        const provider = {
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Applications') {
+                    return { Success: true, Results: [{ ID: 'app-kh' }] };
+                }
+                if (params.EntityName === 'MJ: Application Settings') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts, Value: 'invalid-int-1267' },
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio, Value: '2.5-invalid-1267' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const first = await ReadCanonNearDuplicateSettings(user, provider);
+        const second = await ReadCanonNearDuplicateSettings(user, provider);
+
+        expect(first.MaxDirectDbscanConcepts).toBe(1000);
+        expect(first.MaxSharedTokenFrequencyRatio).toBe(0.05);
+        expect(second.MaxDirectDbscanConcepts).toBe(1000);
+        expect(second.MaxSharedTokenFrequencyRatio).toBe(0.05);
+        expect(vi.mocked(LogError)).toHaveBeenCalledTimes(2);
     });
 });

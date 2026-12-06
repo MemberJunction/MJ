@@ -757,7 +757,7 @@ An opt-in demonstration dataset lives outside core `metadata/` under [`metadata-
 
 ### Safe-by-Default Configuration Reference
 
-Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally:
+Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally. Knowledge Hub `MJ: Application Settings` rows apply host-wide (no per-user override exists); in the baseline entity permissions, `Developer` and `Integration` roles (including any Integration API key) hold full create/read/update/delete alongside `System`/`Owner` administrators, while the `UI` role is read-only:
 
 | Capability | Setting / Column / Job | Shipped Default | How to Enable Safely |
 |---|---|---|---|
@@ -769,12 +769,24 @@ Every autonomous, background, or prompt-modifying Canon capability ships **switc
 | **Pre-Action Governing Policies** | Knowledge Hub `canon.action.governingPoliciesEnabled` | `false` | Set `true` to inject visible approved `Policy` concepts linked by approved `Governs` edges before action execution (advisory only, never blocks). |
 | **Offline Dreaming Cycles** | Knowledge Hub `canon.learning.dreamingEnabled` / `canon.learning.maxDreamCycleCostUSD` / `canon.learning.maxDreamSampleScanRows` | `false` / `1.0` / `40` | Set `canon.learning.dreamingEnabled = true` with an explicit USD ceiling (`canon.learning.maxDreamCycleCostUSD`) and per-entity scan row limit (`canon.learning.maxDreamSampleScanRows`). |
 | **Harness Refiner Loop** | Knowledge Hub `canon.learning.harnessRefinerEnabled` | `false` | Set `true` to enable offline `Propose → Probe → Compose → Reflect` proposals (`'Awaiting Approval'`, or `'Draft'` when backing sources are missing — never auto-applied). |
-| **In-Flight Agent Memory Search** | `MJ: AI Agents` (`AllowInFlightMemorySearch`) / Knowledge Hub `canon.memoryTools.maxCallsPerTurn` | `false` / `4` | Enable selectively per agent record; `canon.memoryTools.maxCallsPerTurn` caps tool calls executed per turn and reports when stopped at the limit. |
+| **In-Flight Agent Memory Search** | `MJ: AI Agents` (`AllowInFlightMemorySearch`) / Knowledge Hub `canon.memoryTools.maxCallsPerTurn` | `false` / `4` | Enable selectively per agent record; `canon.memoryTools.maxCallsPerTurn` caps tool calls executed per turn (code overrides may tighten but never raise it) and reports when stopped at the limit. |
 | **Usage Retrospective Proposals** | Knowledge Hub `canon.retrospective.enabled` | `false` | Set `true` before running `Propose Canon Retrospectives`. |
-| **Steward Review Queue & Near-Duplicate Clustering** | Knowledge Hub `canon.reviewQueue.clusterEpsilon` / `canon.reviewQueue.clusterMinPoints` / `canon.reviewQueue.maxBatchSettleSize` / `canon.nearDuplicate.maxDirectDbscanConcepts` / `canon.nearDuplicate.maxSharedTokenFrequencyRatio` | `0.16` / `2` / `50` / `1000` / `0.05` | Controls review-queue batching and scorecard near-duplicate pre-blocking ([`CanonNearDuplicateConceptFinder.ts`](../packages/AI/Clustering/src/canon/CanonNearDuplicateConceptFinder.ts) reports cap hits when pre-blocking or ubiquitous-token skipping fires). |
+| **Steward Review Queue & Near-Duplicate Clustering** | Knowledge Hub `canon.reviewQueue.clusterEpsilon` / `canon.reviewQueue.clusterMinPoints` / `canon.reviewQueue.maxBatchSettleSize` / `canon.nearDuplicate.maxDirectDbscanConcepts` / `canon.nearDuplicate.maxSharedTokenFrequencyRatio` | `0.16` / `2` / `50` / `1000` / `0.05` | Controls review-queue batching and scorecard near-duplicate pre-blocking ([`CanonNearDuplicateConceptFinder.ts`](../packages/AI/Clustering/src/canon/CanonNearDuplicateConceptFinder.ts) keeps a fixed `50`-concept minimum bucket floor `max(minPoints, 50, floor(concepts * ratio))`, clamps code overrides downward only, and reports cap hits when pre-blocking or ubiquitous-token skipping fires). |
 | **Scheduled Background Jobs (6 jobs)** | `Canon Proposal AI Review`, `Canon Provisional Expiry Ratification`, `Canon Contradiction Sweep`, `Canon Scorecard`, `Canon Workflow Health`, `Canon Metric Triggers` | All `Status = 'Disabled'` | Verify cost caps (`canon.contradictionSweep.maxCostUSD`, `canon.contradictionSweep.maxTotalCostUSD`), embedding config, and `RunAsUserID` triggers, then set `Status = 'Active'` per job. |
 | **Taxonomy Importers & Domain Proposer** | `Import Canon Taxonomy` (`DryRun`), `Propose Canon Domains` (`DryRun`) | `DryRun = true` | Inspect dry-run report first, then run with `DryRun = false` to write `'Awaiting Approval'` ledger entries proposing `Proposed` concepts/edges. |
 | **Content Pipeline Graph Overlay** | `MJ: Content Sources` (`Configuration.GraphOverlay.Enabled`) | `false` (off) | Configure `canon.embedding.vectorIndexId` and an extraction `AIConfigurationID`, then enable per source (`"Enabled": true`) with `ConceptTaxonomyMode = 'propose-only'` and a `MaxCostPerRunUSD` ceiling. |
+
+### Retired `canon.autonomy.*` Key Migration
+
+The seven unused `canon.autonomy.*` keys in [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) are marked with `deleteRecord` tombstones. Any administrator migrating overrides from those keys should move them to the live runtime successor below:
+
+- `canon.autonomy.policyApprovalEnabled` → configure per-graph `MJ: Graph Decision Classes` (`Mode`, subject to D32 hard floors; there is no host-wide auto-approval setting).
+- `canon.autonomy.aiReviewerApprovalEnabled` → configure per-graph `MJ: Graph Decision Classes` (`Mode`) with AI reviewer calibration (`canon.autonomySuggestion.minDecisionCount`, `canon.autonomySuggestion.minAgreementRate`).
+- `canon.autonomy.randomHoldoutEnabled` → `canon.randomHoldout.enabled` (with `canon.randomHoldout.rate`).
+- `canon.autonomy.dreamingEnabled` → `canon.learning.dreamingEnabled` (with `canon.learning.maxDreamCycleCostUSD`, `canon.learning.maxDreamSampleScanRows`).
+- `canon.autonomy.harnessRefinerEnabled` → `canon.learning.harnessRefinerEnabled`.
+- `canon.autonomy.contextResolverEnabled` → `canon.contextResolver.enabled` (overridden only by `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED`).
+- `canon.autonomy.retrospectiveProposalsEnabled` → `canon.retrospective.enabled`.
 
 ### Recommended Host Rollout Sequence
 

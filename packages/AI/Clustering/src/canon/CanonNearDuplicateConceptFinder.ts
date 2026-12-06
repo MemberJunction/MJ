@@ -43,6 +43,10 @@ export const DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS = 1000; // Above this count, tok
 export const DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO = 0.05; // Skip ubiquitous stop-like domain tokens appearing in >5% of concepts during pre-blocking
 const MIN_DIRECT_DBSCAN_CONCEPTS = 2; // Lower bound for canon.nearDuplicate.maxDirectDbscanConcepts (DBSCAN requires >= 2 concepts)
 const MAX_SHARED_TOKEN_FREQUENCY_RATIO = 1; // Upper bound (100% of eligible concepts) for canon.nearDuplicate.maxSharedTokenFrequencyRatio
+/** Fixed 50-concept floor on the shared-token skip bucket so lowering the pre-blocking threshold on mid-sized graphs never drops small candidate buckets. */
+export const MIN_SHARED_TOKEN_SKIP_CONCEPTS = 50; // Preserves shared-token buckets with <= 50 concepts (Finding 1260)
+
+const warnedInvalidNearDuplicateSettings = new Set<string>();
 
 /** Resolved Knowledge Hub settings governing near-duplicate pre-blocking and ubiquitous-token skipping. */
 export interface CanonNearDuplicateSettings {
@@ -76,27 +80,38 @@ export async function ReadCanonNearDuplicateSettings(
     );
     let maxDirectDbscanConcepts = DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS;
     const rawMaxDirect = map.get(CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts);
-    if (rawMaxDirect !== undefined) {
-        const parsed = Number(rawMaxDirect);
+    if (typeof rawMaxDirect === 'string' && rawMaxDirect.trim().length > 0) {
+        const trimmedMaxDirect = rawMaxDirect.trim();
+        const parsed = Number(trimmedMaxDirect);
         if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= MIN_DIRECT_DBSCAN_CONCEPTS) {
             maxDirectDbscanConcepts = parsed;
         } else {
-            LogError(
-                `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts}' value '${rawMaxDirect}' (expected integer >= ${MIN_DIRECT_DBSCAN_CONCEPTS}); using default ${DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS}.`,
-            );
+            // Deduplicate invalid-setting error logs per (key, rawValue) pair so repeated runs do not spam logs (Finding 1267).
+            const warnKey = `${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts}\0${trimmedMaxDirect}`;
+            if (!warnedInvalidNearDuplicateSettings.has(warnKey)) {
+                warnedInvalidNearDuplicateSettings.add(warnKey);
+                LogError(
+                    `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts}' value '${trimmedMaxDirect}' (expected integer >= ${MIN_DIRECT_DBSCAN_CONCEPTS}); using default ${DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS}.`,
+                );
+            }
         }
     }
 
     let maxSharedTokenFrequencyRatio = DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO;
     const rawRatio = map.get(CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio);
-    if (rawRatio !== undefined) {
-        const parsed = Number(rawRatio);
+    if (typeof rawRatio === 'string' && rawRatio.trim().length > 0) {
+        const trimmedRatio = rawRatio.trim();
+        const parsed = Number(trimmedRatio);
         if (Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_SHARED_TOKEN_FREQUENCY_RATIO) {
             maxSharedTokenFrequencyRatio = parsed;
         } else {
-            LogError(
-                `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio}' value '${rawRatio}' (expected number in (0, 1]); using default ${DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO}.`,
-            );
+            const warnKey = `${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio}\0${trimmedRatio}`;
+            if (!warnedInvalidNearDuplicateSettings.has(warnKey)) {
+                warnedInvalidNearDuplicateSettings.add(warnKey);
+                LogError(
+                    `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio}' value '${trimmedRatio}' (expected number in (0, 1]); using default ${DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO}.`,
+                );
+            }
         }
     }
 
@@ -126,9 +141,9 @@ export interface FindNearDuplicateConceptsOptions {
     readonly MinPoints?: number;
     /** Include `Proposed` concepts alongside `Approved`/`Provisional` (default `true`; excludes `Deprecated`/`Rejected`). */
     readonly IncludeProposed?: boolean;
-    /** Optional override for `canon.nearDuplicate.maxDirectDbscanConcepts` (default `1000`). */
+    /** Optional tighter override for `canon.nearDuplicate.maxDirectDbscanConcepts` (may lower below the setting, never raise above it). */
     readonly MaxDirectDbscanConcepts?: number;
-    /** Optional override for `canon.nearDuplicate.maxSharedTokenFrequencyRatio` in `(0, 1]` (default `0.05`). */
+    /** Optional tighter override for `canon.nearDuplicate.maxSharedTokenFrequencyRatio` in `(0, 1]` (may lower below the setting, never raise above it). */
     readonly MaxSharedTokenFrequencyRatio?: number;
     /** Optional user context used with `Provider` when reading Knowledge Hub near-duplicate settings. */
     readonly ContextUser?: UserInfo;
@@ -317,17 +332,20 @@ export async function FindNearDuplicateConcepts(
         options.MaxSharedTokenFrequencyRatio > 0 &&
         options.MaxSharedTokenFrequencyRatio <= MAX_SHARED_TOKEN_FREQUENCY_RATIO;
 
-    const configuredSettings =
-        (!hasExplicitMaxDirect || !hasExplicitRatio) && options.Provider
-            ? await ReadCanonNearDuplicateSettings(options.ContextUser, options.Provider)
-            : null;
+    const configuredSettings = options.Provider
+        ? await ReadCanonNearDuplicateSettings(options.ContextUser, options.Provider)
+        : {
+              MaxDirectDbscanConcepts: DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS,
+              MaxSharedTokenFrequencyRatio: DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO,
+          };
 
+    // Caller overrides may tighten a limit below the host setting/default, never raise it (Finding 1263).
     const maxDirectDbscanConcepts = hasExplicitMaxDirect
-        ? Math.floor(options.MaxDirectDbscanConcepts!)
-        : configuredSettings?.MaxDirectDbscanConcepts ?? DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS;
+        ? Math.min(Math.floor(options.MaxDirectDbscanConcepts!), configuredSettings.MaxDirectDbscanConcepts)
+        : configuredSettings.MaxDirectDbscanConcepts;
     const maxSharedTokenFrequencyRatio = hasExplicitRatio
-        ? options.MaxSharedTokenFrequencyRatio!
-        : configuredSettings?.MaxSharedTokenFrequencyRatio ?? DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO;
+        ? Math.min(options.MaxSharedTokenFrequencyRatio!, configuredSettings.MaxSharedTokenFrequencyRatio)
+        : configuredSettings.MaxSharedTokenFrequencyRatio;
 
     const baseParameters = {
         Algorithm: 'dbscan' as const,
@@ -379,7 +397,12 @@ export async function FindNearDuplicateConcepts(
             }
             return list;
         });
-        const maxBucketSize = Math.max(minPoints, Math.floor(eligible.length * maxSharedTokenFrequencyRatio));
+        // Preserve the 50-concept floor (alongside minPoints) so lowering maxDirectDbscanConcepts/ratio never drops small buckets (Finding 1260).
+        const maxBucketSize = Math.max(
+            minPoints,
+            MIN_SHARED_TOKEN_SKIP_CONCEPTS,
+            Math.floor(eligible.length * maxSharedTokenFrequencyRatio),
+        );
         for (const [tok, count] of tokenCounts.entries()) {
             if (count > maxBucketSize) {
                 skippedHighFrequencyTokens.push(tok);
@@ -540,10 +563,24 @@ export async function FindNearDuplicateConceptsForGraph(
               }))
             : [];
 
+    const clampedMaxDirect =
+        typeof options.MaxDirectDbscanConcepts === 'number' &&
+        Number.isFinite(options.MaxDirectDbscanConcepts) &&
+        options.MaxDirectDbscanConcepts >= MIN_DIRECT_DBSCAN_CONCEPTS
+            ? Math.min(Math.floor(options.MaxDirectDbscanConcepts), settings.MaxDirectDbscanConcepts)
+            : settings.MaxDirectDbscanConcepts;
+    const clampedRatio =
+        typeof options.MaxSharedTokenFrequencyRatio === 'number' &&
+        Number.isFinite(options.MaxSharedTokenFrequencyRatio) &&
+        options.MaxSharedTokenFrequencyRatio > 0 &&
+        options.MaxSharedTokenFrequencyRatio <= MAX_SHARED_TOKEN_FREQUENCY_RATIO
+            ? Math.min(options.MaxSharedTokenFrequencyRatio, settings.MaxSharedTokenFrequencyRatio)
+            : settings.MaxSharedTokenFrequencyRatio;
+
     return FindNearDuplicateConcepts(graphId, concepts, {
         ...options,
-        MaxDirectDbscanConcepts: options.MaxDirectDbscanConcepts ?? settings.MaxDirectDbscanConcepts,
-        MaxSharedTokenFrequencyRatio: options.MaxSharedTokenFrequencyRatio ?? settings.MaxSharedTokenFrequencyRatio,
+        MaxDirectDbscanConcepts: clampedMaxDirect,
+        MaxSharedTokenFrequencyRatio: clampedRatio,
         ContextUser: options.ContextUser ?? contextUser,
         Provider: options.Provider ?? provider,
     });

@@ -31,6 +31,10 @@ interface ApplicationSettingSeedRow {
         readonly ID: string;
     };
     readonly sync?: unknown;
+    readonly deleteRecord?: {
+        readonly delete?: boolean;
+        readonly deletedAt?: string;
+    };
 }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +79,7 @@ function loadSeededCanonSettings(): Map<string, { readonly file: string; readonl
         if (!file.endsWith('.json') || file === '.mj-sync.json') continue;
         const rows = JSON.parse(readFileSync(path.join(SETTINGS_DIR, file), 'utf8')) as ApplicationSettingSeedRow[];
         for (const row of rows) {
+            if (row.deleteRecord?.delete === true) continue;
             const name = row.fields?.Name?.trim();
             if (!name || !name.startsWith('canon.')) continue;
             expect(map.has(name), `Duplicate seeded canon.* setting '${name}' in ${file}`).toBe(false);
@@ -84,6 +89,13 @@ function loadSeededCanonSettings(): Map<string, { readonly file: string; readonl
     return map;
 }
 
+/**
+ * Heuristic reader detector used alongside AST string-literal walking below (Finding 1265):
+ * any `canon.*` literal found in a production file containing one of these markers counts as "read",
+ * so a key mentioned only in a log string or unused constant inside such a file would match.
+ * Actual runtime behavior is covered by dedicated per-setting unit tests (and clustering/review-queue
+ * default constant parity is verified in `CanonClusteringSettingsParity.test.ts`).
+ */
 function isSettingsReaderSource(text: string): boolean {
     return (
         text.includes('ApplicationSettingEngine') ||
@@ -199,6 +211,7 @@ describe('Canon Settings Seed & Reader Parity (Slice 1)', () => {
 
         const rejected = tableKeys.filter((k) => !seeded.has(k) || !codeReadKeys.has(k));
         expect(rejected, `Guide switch table lists unaccepted keys: ${rejected.join(', ')}`).toEqual([]);
-        expect(guideText).not.toContain('canon.autonomy.');
+        expect(tableKeys.some((k) => k.startsWith('canon.autonomy.'))).toBe(false);
+        expect(guideText).toContain('### Retired `canon.autonomy.*` Key Migration');
     });
 });

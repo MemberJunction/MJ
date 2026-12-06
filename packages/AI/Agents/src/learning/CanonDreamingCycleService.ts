@@ -517,7 +517,11 @@ export class CanonDreamingCycleService {
                     : stoppedAtCostCap
                       ? `Stopped at MaxDreamCycleCostUSD cap ($${effectiveCap.toFixed(4)}).`
                       : `Completed ${samplesProcessed} sample(s), generated ${proposalsGenerated} proposal(s).`) + scanLimitSuffix;
-                await cycleEntity.Save();
+                if (!(await cycleEntity.Save())) {
+                    LogError(
+                        `CanonDreamingCycleService.RunCycle: failed saving completed cycle '${cycleEntity.ID}': ${cycleEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
             }
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -527,7 +531,11 @@ export class CanonDreamingCycleService {
                 cycleEntity.EndedAt = new Date();
                 cycleEntity.TotalCostUSD = totalCostUSD;
                 cycleEntity.AgentSummary = `Failed: ${msg}`;
-                await cycleEntity.Save();
+                if (!(await cycleEntity.Save())) {
+                    LogError(
+                        `CanonDreamingCycleService.RunCycle: failed saving failed cycle '${cycleEntity.ID}': ${cycleEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
             }
             throw err;
         }

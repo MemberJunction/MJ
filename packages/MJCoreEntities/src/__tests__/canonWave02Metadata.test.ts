@@ -79,6 +79,7 @@ interface ApplicationSettingSeed {
         Comments?: string;
     };
     primaryKey: { ID: string };
+    deleteRecord?: { delete: boolean; deletedAt?: string };
 }
 
 function readJson<T>(relativePath: string): T {
@@ -227,20 +228,28 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             .readdirSync(settingsDir)
             .filter((f) => f.endsWith('.json') && f !== '.mj-sync.json')
             .sort();
-        const settings = settingsFiles.flatMap((f) =>
+        const allSettings = settingsFiles.flatMap((f) =>
             readJson<ApplicationSettingSeed[]>(`metadata/application-settings/${f}`),
         );
+        const settings = allSettings.filter((s) => s.deleteRecord?.delete !== true);
         const byName = new Map(settings.map((s) => [s.fields.Name, s]));
 
-        it('removes .canon-autonomy-settings.json and excludes every unused canon.autonomy.* key (Q2)', () => {
-            expect(fs.existsSync(path.join(settingsDir, '.canon-autonomy-settings.json'))).toBe(false);
+        it('marks all 7 unused canon.autonomy.* settings for mj-sync deletion and excludes live canon.autonomy.* keys (Q2)', () => {
+            const retiredAutonomyRows = readJson<ApplicationSettingSeed[]>(
+                'metadata/application-settings/.canon-autonomy-settings.json',
+            );
+            expect(retiredAutonomyRows).toHaveLength(7);
+            for (const row of retiredAutonomyRows) {
+                expect(row.fields.Name.startsWith('canon.autonomy.')).toBe(true);
+                expect(row.deleteRecord?.delete).toBe(true);
+            }
             expect(byName.has('canon.autonomy.defaultMode')).toBe(false);
             expect(byName.has('canon.autonomy.classes')).toBe(false);
             expect(byName.has('canon.autonomy.publishNonHumanApprovals')).toBe(false);
             expect(byName.has('canon.memory.pendingNoteRoutingEnabled')).toBe(false);
 
             for (const s of settings) {
-                expect(s.fields.Name.startsWith('canon.autonomy.'), `Q2 forbids ${s.fields.Name} in Application Settings`).toBe(false);
+                expect(s.fields.Name.startsWith('canon.autonomy.'), `Q2 forbids live ${s.fields.Name} in Application Settings`).toBe(false);
             }
         });
 

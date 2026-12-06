@@ -206,18 +206,18 @@ export class MemoryToolManager {
 
     /** Returns the effective per-turn `memoryToolCalls` cap currently held by this manager. */
     public GetMaxCallsPerTurn(): number {
-        return this._explicitMaxCallsPerTurn ?? this._resolvedMaxCallsPerTurn;
+        return this._resolvedMaxCallsPerTurn;
     }
 
-    /** Resolves `canon.memoryTools.maxCallsPerTurn` from Knowledge Hub settings (unless explicitly overridden). */
+    /** Resolves `canon.memoryTools.maxCallsPerTurn` from Knowledge Hub settings, clamping any caller override with `Math.min` so an override can lower the cap but never raise it. */
     public async ResolveMaxCallsPerTurn(): Promise<number> {
-        if (this._explicitMaxCallsPerTurn !== undefined) {
-            this._resolvedMaxCallsPerTurn = this._explicitMaxCallsPerTurn;
-            return this._explicitMaxCallsPerTurn;
-        }
         const config = await ResolveCanonContextConfig(this._contextUser, this._provider);
-        this._resolvedMaxCallsPerTurn = config.MaxMemoryToolCallsPerTurn;
-        return config.MaxMemoryToolCallsPerTurn;
+        const effectiveMax =
+            this._explicitMaxCallsPerTurn !== undefined
+                ? Math.min(this._explicitMaxCallsPerTurn, config.MaxMemoryToolCallsPerTurn)
+                : config.MaxMemoryToolCallsPerTurn;
+        this._resolvedMaxCallsPerTurn = effectiveMax;
+        return effectiveMax;
     }
 
     /**
@@ -262,8 +262,11 @@ export class MemoryToolManager {
             typeof options.MaxCallsPerTurn === 'number' && Number.isFinite(options.MaxCallsPerTurn) && options.MaxCallsPerTurn >= 1
                 ? Math.floor(options.MaxCallsPerTurn)
                 : undefined;
+        // Pre-clamp synchronously against the code default until ResolveMaxCallsPerTurn() resolves the Knowledge Hub host setting.
         this._resolvedMaxCallsPerTurn =
-            this._explicitMaxCallsPerTurn ?? DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
+            this._explicitMaxCallsPerTurn !== undefined
+                ? Math.min(this._explicitMaxCallsPerTurn, DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn)
+                : DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
         this._lastTurnCapHit = null;
     }
 
