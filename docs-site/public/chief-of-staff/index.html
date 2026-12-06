@@ -1,0 +1,1320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Follow a CEO and their personalized MemberJunction Chief of Staff agent across 21 days connecting Strategic Planning, WBS/Gantt/Kanban execution, inbox awareness, and proactive SMS escalation." />
+  <meta property="og:title" content="MemberJunction Chief of Staff — End-to-End Executive Showcase" />
+  <meta property="og:image" content="images/morgan-my-agents-overview.png" />
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <title>MemberJunction Chief of Staff — End-to-End Executive Showcase</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-soft: #f1f5f9;
+      --ink: #0f172a;
+      --ink-secondary: #334155;
+      --ink-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --brand: #2563eb;
+      --brand-deep: #1e40af;
+      --brand-soft: #eff6ff;
+      --brand-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --rose-border: #fecaca;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 30px -10px rgba(15, 23, 42, 0.10), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 24px 54px -16px rgba(15, 23, 42, 0.18), 0 8px 20px -8px rgba(15, 23, 42, 0.08);
+      --radius: 16px;
+      --radius-sm: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(255, 255, 255, 0.90);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 13px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--ink);
+      text-decoration: none;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 60%, #0ea5e9 100%);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 12.5px;
+      box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+    }
+    .docs-back-link {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-decoration: none;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .docs-back-link:hover {
+      color: var(--brand);
+      border-color: var(--brand-border);
+      background: var(--brand-soft);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+    .nav-links a:hover { color: var(--brand); }
+    .btn-print {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-print:hover {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: var(--brand-soft);
+    }
+
+    /* Hero */
+    .hero {
+      background:
+        radial-gradient(circle at 12% 18%, rgba(56, 189, 248, 0.18), transparent 44%),
+        radial-gradient(circle at 86% 24%, rgba(99, 102, 241, 0.22), transparent 46%),
+        linear-gradient(155deg, #0b132b 0%, #102046 52%, #172554 100%);
+      color: #ffffff;
+      padding: 72px 24px 66px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .hero-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: #bae6fd;
+      margin-bottom: 20px;
+    }
+    .hero h1 {
+      margin: 0 0 18px;
+      font-size: clamp(32px, 4.4vw, 52px);
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      max-width: 920px;
+      font-weight: 800;
+    }
+    .hero-sub {
+      margin: 0 0 32px;
+      font-size: clamp(16px, 1.8vw, 19.5px);
+      line-height: 1.58;
+      color: #cbd5e1;
+      max-width: 820px;
+    }
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-top: 28px;
+    }
+    .metric-card {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      padding: 16px 18px;
+      backdrop-filter: blur(8px);
+    }
+    .metric-val {
+      font-size: 24px;
+      font-weight: 800;
+      color: #ffffff;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+    .metric-label {
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.4;
+    }
+
+    /* Main Container */
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 52px 24px 80px;
+    }
+
+    /* Section Headers */
+    .section {
+      margin-bottom: 72px;
+      scroll-margin-top: 78px;
+    }
+    .section-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: var(--brand-deep);
+      border: 1px solid var(--brand-border);
+      margin-bottom: 12px;
+    }
+    .section-tag.rose { background: var(--rose-soft); color: #991b1b; border-color: var(--rose-border); }
+    .section-tag.emerald { background: var(--emerald-soft); color: #065f46; border-color: var(--emerald-border); }
+    .section-tag.amber { background: var(--amber-soft); color: #92400e; border-color: var(--amber-border); }
+    .section-tag.violet { background: var(--violet-soft); color: #5b21b6; border-color: var(--violet-border); }
+
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.18;
+      letter-spacing: -0.022em;
+      font-weight: 800;
+      color: var(--ink);
+    }
+    .section-lead {
+      margin: 0 0 26px;
+      font-size: 16.5px;
+      color: var(--ink-secondary);
+      max-width: 840px;
+    }
+
+    /* Persona Banner */
+    .persona-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+      margin-bottom: 26px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .card p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-secondary);
+    }
+    .card ul {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+    .card li { margin-bottom: 5px; }
+
+    /* Value Flow Strip */
+    .flow-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 28px;
+      overflow-x: auto;
+    }
+
+    /* Interactive Tabs for Multi-View Showcases */
+    .view-tabs {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .view-tab {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 9px 15px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .view-tab:hover {
+      border-color: var(--brand);
+      color: var(--brand);
+    }
+    .view-tab.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #ffffff;
+      box-shadow: 0 6px 16px -6px rgba(37, 99, 235, 0.55);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; animation: fadeIn 0.2s ease; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Screenshot Frame */
+    .shot-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 22px;
+    }
+    .shot-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .shot-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #cbd5e1;
+    }
+    .dot.r { background: #fca5a5; }
+    .dot.y { background: #fcd34d; }
+    .dot.g { background: #6ee7b7; }
+    .shot-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      flex: 1;
+      margin-left: 8px;
+    }
+    .shot-zoom-hint {
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+    .shot-img-wrap {
+      background: #ffffff;
+      cursor: zoom-in;
+      position: relative;
+    }
+    .shot-img-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .shot-caption {
+      padding: 16px 20px;
+      border-top: 1px solid var(--border);
+      background: #ffffff;
+      font-size: 14.5px;
+      color: var(--ink-secondary);
+    }
+    .shot-caption strong { color: var(--ink); }
+
+    /* Two-column gallery */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 20px;
+    }
+
+    /* Compound Email-to-SMS Spotlight */
+    .sms-spotlight {
+      display: grid;
+      grid-template-columns: 1.25fr 0.85fr;
+      gap: 22px;
+      margin-bottom: 24px;
+      align-items: stretch;
+    }
+    @media (max-width: 900px) {
+      .sms-spotlight { grid-template-columns: 1fr; }
+      .two-col { grid-template-columns: 1fr; }
+    }
+    .timeline-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .email-step {
+      display: grid;
+      grid-template-columns: 84px 1fr;
+      gap: 14px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .email-step:last-child { border-bottom: none; padding-bottom: 0; }
+    .email-time {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--brand-deep);
+      background: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      border-radius: 8px;
+      padding: 4px 8px;
+      text-align: center;
+      height: fit-content;
+    }
+    .email-meta {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 3px;
+    }
+    .unread-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #991b1b;
+      background: var(--rose-soft);
+      border: 1px solid var(--rose-border);
+      border-radius: 999px;
+      padding: 1px 8px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .email-desc {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      margin: 0;
+    }
+
+    /* Realistic Phone SMS Preview */
+    .phone-frame {
+      background: linear-gradient(165deg, #0f172a 0%, #1e293b 100%);
+      border-radius: 28px;
+      padding: 16px;
+      color: #f8fafc;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border: 4px solid #334155;
+    }
+    .phone-notch {
+      width: 96px;
+      height: 16px;
+      background: #020617;
+      border-radius: 999px;
+      margin: 0 auto 14px;
+    }
+    .phone-header {
+      text-align: center;
+      padding-bottom: 12px;
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+      margin-bottom: 14px;
+    }
+    .phone-sender {
+      font-size: 14px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .phone-sub {
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+    .sms-bubble {
+      background: #2563eb;
+      color: #ffffff;
+      border-radius: 18px 18px 18px 4px;
+      padding: 14px 16px;
+      font-size: 13.8px;
+      line-height: 1.5;
+      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.32);
+    }
+    .sms-footer {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-top: 1px solid rgba(255,255,255,0.10);
+      padding-top: 10px;
+    }
+    .sms-badge {
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+
+    /* Callout Strip */
+    .callout {
+      border-radius: 14px;
+      padding: 18px 22px;
+      margin: 18px 0 24px;
+      border: 1px solid var(--brand-border);
+      background: var(--brand-soft);
+      font-size: 14.5px;
+      color: #1e3a8a;
+    }
+    .callout.emerald {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+      color: #064e3b;
+    }
+    .callout.amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: #78350f;
+    }
+    .callout strong { color: inherit; }
+
+    /* Guardrails Grid */
+    .guard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+    .guard-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .guard-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+      margin-bottom: 10px;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+    }
+    .guard-item h4 {
+      margin: 0 0 6px;
+      font-size: 15.5px;
+      color: var(--ink);
+    }
+    .guard-item p {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--ink-secondary);
+    }
+
+    /* Technical Appendix */
+    details.tech-appendix {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    details.tech-appendix summary {
+      cursor: pointer;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.tech-appendix summary::-webkit-details-marker { display: none; }
+    .tech-pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+    .tech-body {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+    .tech-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 13.5px;
+    }
+    .tech-table th, .tech-table td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .tech-table th {
+      background: var(--surface-soft);
+      color: var(--ink);
+      font-weight: 700;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #0f172a;
+    }
+
+    /* Lightbox Modal */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(15, 23, 42, 0.90);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-inner {
+      max-width: 96vw;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .lightbox img {
+      max-width: 94vw;
+      max-height: 82vh;
+      border-radius: 12px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+      background: #fff;
+    }
+    .lightbox-cap {
+      color: #e2e8f0;
+      font-size: 14px;
+      text-align: center;
+      max-width: 900px;
+    }
+
+    footer {
+      text-align: center;
+      padding: 28px 24px 56px;
+      color: var(--ink-muted);
+      font-size: 13px;
+    }
+    footer a {
+      color: var(--brand);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    footer a:hover { text-decoration: underline; }
+
+    @media print {
+      .topbar, .view-tabs, .shot-zoom-hint { display: none !important; }
+      .tab-panel { display: block !important; margin-bottom: 24px; }
+      .shot-card { break-inside: avoid; box-shadow: none; }
+      details.tech-appendix { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-group">
+      <a class="brand-lockup" href="#top">
+        <span class="brand-mark">MJ</span>
+        <span>MemberJunction Chief of Staff</span>
+      </a>
+      <a class="docs-back-link" href="../">&larr; Back to MJ Docs</a>
+    </div>
+    <div class="nav-links">
+      <a href="#meet-morgan">Meet Morgan</a>
+      <a href="#planning">Strategic Planning</a>
+      <a href="#briefings">Briefings &amp; Research</a>
+      <a href="#compound-sms">Multi-Email &rarr; SMS</a>
+      <a href="#tasks-execution">WBS, Gantt &amp; Kanban</a>
+      <a href="#drift">Drift Detection</a>
+      <a href="#governance">Security</a>
+      <a href="#appendix">Tech Appendix</a>
+    </div>
+    <button class="btn-print" onclick="window.print()">Print / Save PDF</button>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="hero-inner">
+    <div class="eyebrow">Executive Product Showcase &middot; Live MemberJunction Screenshots</div>
+    <h1>An AI Chief of Staff That Connects Strategy, Execution, Inbox &amp; SMS &mdash; Automatically.</h1>
+    <p class="hero-sub">
+      Follow <strong>Alex Mercer</strong>, CEO of <strong>Northstar Industrial</strong>, across 21 days with <strong>Morgan</strong> &mdash; a personalized Chief of Staff agent that reads the company&rsquo;s Strategic Plan, keeps WBS/Gantt schedules and Kanban boards up to date from meetings and emails, catches hidden cross-department risks across unread messages, and texts Alex before a Friday board crisis hits.
+    </p>
+    <div class="hero-metrics">
+      <div class="metric-card">
+        <div class="metric-val">1 Personal Partner</div>
+        <div class="metric-label">Personalized agent instance (Morgan) with Alex&rsquo;s voice, rules &amp; strict guardrails</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-val">Strategy &harr; Execution</div>
+        <div class="metric-label">Live sync between Planning OKRs, Critical Numbers, WBS/Gantt &amp; Kanban boards</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-val">15-Min Autonomous Pulse</div>
+        <div class="metric-label">Wakes on schedule or inbound mail to correlate unread emails &amp; text urgent risks</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-val">Safe by Default</div>
+        <div class="metric-label">Draft-only mail, reviewable suggestions, quiet hours, cost caps &amp; owner-only RLS</div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- END-TO-END FLOW -->
+  <section class="section">
+    <div class="section-tag">The Big Picture</div>
+    <h2>How Chief of Staff Turns Daily Noise Into Aligned Execution</h2>
+    <p class="section-lead">
+      Most executives drown in disconnected tools: strategic plans sit in slide decks, tasks fall stale after meetings, and critical warnings sit buried across three separate unread emails. MemberJunction Chief of Staff closes the loop continuously.
+    </p>
+    <div class="flow-card">
+      <svg viewBox="0 0 1080 210" width="100%" height="auto" role="img" aria-label="Chief of Staff End-to-End Flow">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+          </marker>
+        </defs>
+        <!-- Node 1 -->
+        <rect x="10" y="28" width="215" height="150" rx="14" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+        <text x="28" y="56" font-size="11" font-weight="700" fill="#1d4ed8" letter-spacing="0.06em">1. STRATEGIC GROUND TRUTH</text>
+        <text x="28" y="80" font-size="15" font-weight="800" fill="#0f172a">Planning &amp; OKRs</text>
+        <text x="28" y="103" font-size="12.5" fill="#334155">&bull; One-Page Strategic Plan</text>
+        <text x="28" y="122" font-size="12.5" fill="#334155">&bull; Quarterly Priorities &amp; KRs</text>
+        <text x="28" y="141" font-size="12.5" fill="#334155">&bull; Critical Numbers &amp; Seats</text>
+        <text x="28" y="160" font-size="12.5" fill="#334155">&bull; Target Effort Allocation</text>
+
+        <line x1="225" y1="103" x2="275" y2="103" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+        <!-- Node 2 -->
+        <rect x="282" y="28" width="225" height="150" rx="14" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+        <text x="300" y="56" font-size="11" font-weight="700" fill="#6d28d9" letter-spacing="0.06em">2. CONTINUOUS AWARENESS</text>
+        <text x="300" y="80" font-size="15" font-weight="800" fill="#0f172a">Morgan Wakes &amp; Reads</text>
+        <text x="300" y="103" font-size="12.5" fill="#334155">&bull; 15-min Attention Pass</text>
+        <text x="300" y="122" font-size="12.5" fill="#334155">&bull; Inbound Email / SMS wakes</text>
+        <text x="300" y="141" font-size="12.5" fill="#334155">&bull; Meeting transcripts &amp; notes</text>
+        <text x="300" y="160" font-size="12.5" fill="#334155">&bull; Self-scheduled follow-ups</text>
+
+        <line x1="507" y1="103" x2="557" y2="103" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+        <!-- Node 3 -->
+        <rect x="564" y="28" width="230" height="150" rx="14" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+        <text x="582" y="56" font-size="11" font-weight="700" fill="#b91c1c" letter-spacing="0.06em">3. JUDGMENT &amp; ESCALATION</text>
+        <text x="582" y="80" font-size="15" font-weight="800" fill="#0f172a">Synthesize &amp; Reach Out</text>
+        <text x="582" y="103" font-size="12.5" fill="#334155">&bull; Correlate unread emails</text>
+        <text x="582" y="122" font-size="12.5" fill="#334155">&bull; Proactive SMS when urgent</text>
+        <text x="582" y="141" font-size="12.5" fill="#334155">&bull; Bounded research briefs</text>
+        <text x="582" y="160" font-size="12.5" fill="#334155">&bull; Multi-week drift alerts</text>
+
+        <line x1="794" y1="103" x2="844" y2="103" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+        <!-- Node 4 -->
+        <rect x="851" y="28" width="218" height="150" rx="14" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+        <text x="869" y="56" font-size="11" font-weight="700" fill="#047857" letter-spacing="0.06em">4. GOVERNED ACTION</text>
+        <text x="869" y="80" font-size="15" font-weight="800" fill="#0f172a">Live Execution Updates</text>
+        <text x="869" y="103" font-size="12.5" fill="#334155">&bull; Auto-added WBS/Gantt tasks</text>
+        <text x="869" y="122" font-size="12.5" fill="#334155">&bull; Kanban status &amp; blockers</text>
+        <text x="869" y="141" font-size="12.5" fill="#334155">&bull; 1-click Field Suggestions</text>
+        <text x="869" y="160" font-size="12.5" fill="#334155">&bull; Planning Alerts &amp; Drafts</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- CHAPTER 1: MEET MORGAN -->
+  <section class="section" id="meet-morgan">
+    <div class="section-tag">Chapter 1 &middot; Personalization</div>
+    <h2>Meet Morgan &mdash; Alex&rsquo;s Personal Chief of Staff Instance</h2>
+    <p class="section-lead">
+      Executives don&rsquo;t talk to a generic, one-size-fits-all bot. Every leader creates their own personal Chief of Staff instance with a distinct name, communication style, operating rules, and approval boundaries.
+    </p>
+    <div class="persona-grid">
+      <div class="card">
+        <h3>Alex Mercer &mdash; CEO, Northstar Industrial</h3>
+        <p>Runs a 250-plant industrial cloud company heading into a critical Q4: migrating 25 enterprise tenants, closing SOC-2 Type II certification, and defending a $1.4M Apex Industrial renewal ahead of Friday&rsquo;s Board meeting.</p>
+      </div>
+      <div class="card">
+        <h3>Morgan &mdash; Alex&rsquo;s Personalized Chief of Staff</h3>
+        <ul>
+          <li><strong>Style:</strong> Bottom-line first, crisp bullets, never buries bad news.</li>
+          <li><strong>Guardrails:</strong> Drafts emails (never sends unapproved), proposes research before spending over cap, respects quiet hours.</li>
+          <li><strong>Memory:</strong> Lives in one durable Home Thread across web, email, meetings, and SMS.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="shot-card">
+      <div class="shot-bar">
+        <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+        <div class="shot-title">My Agents &rarr; Overview &mdash; Morgan&rsquo;s Command Center (Pending Approvals, Recent Briefings &amp; Coordination)</div>
+        <div class="shot-zoom-hint">Click image to enlarge</div>
+      </div>
+      <div class="shot-img-wrap" onclick="openLightbox(this)">
+        <img src="images/morgan-my-agents-overview.png" alt="My Agents Overview showing Morgan, Alex Mercer's Chief of Staff" />
+      </div>
+      <div class="shot-caption">
+        <strong>One home for executive oversight:</strong> From <em>My Agents</em>, Alex sees Morgan&rsquo;s active posture, pending approvals, recent wake briefings, and governance controls in one clean dashboard &mdash; with zero IT tickets needed to tune persona or approval rules.
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 2: STRATEGIC PLANNING -->
+  <section class="section" id="planning">
+    <div class="section-tag violet">Chapter 2 &middot; Strategic Alignment (bizapps-planning)</div>
+    <h2>Where Alignment Starts: Northstar&rsquo;s Live Strategic Plan</h2>
+    <p class="section-lead">
+      Chief of Staff isn&rsquo;t guessing what matters. It reads directly from <strong>MemberJunction Planning</strong> &mdash; Northstar&rsquo;s One-Page Strategic Plan (OPSP), Quarterly Priorities &amp; OKRs, Critical Numbers scorecard, Accountability Chart, and Planning Alerts &mdash; so every meeting note, email signal, and task is measured against company strategy.
+    </p>
+
+    <div class="view-tabs" data-tab-group="planning-tabs">
+      <button class="view-tab active" onclick="switchTab('planning-tabs', 'plan-opsp', this)">1. Strategic Plan (OPSP)</button>
+      <button class="view-tab" onclick="switchTab('planning-tabs', 'plan-okrs', this)">2. Priorities &amp; OKR Tree</button>
+      <button class="view-tab" onclick="switchTab('planning-tabs', 'plan-kpis', this)">3. Critical Numbers Scorecard</button>
+      <button class="view-tab" onclick="switchTab('planning-tabs', 'plan-alerts', this)">4. Executive Alerts Inbox</button>
+      <button class="view-tab" onclick="switchTab('planning-tabs', 'plan-org', this)">5. Accountability Chart</button>
+    </div>
+
+    <div class="tab-panel active" data-group="planning-tabs" id="plan-opsp">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Planning &rarr; Plan &amp; Align &rarr; Strategic Plan Summary (Northstar FY26 OPSP)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/planning-dashboard-plan-align.png" alt="Northstar Industrial FY26 Strategic Plan Summary (OPSP)" />
+        </div>
+        <div class="shot-caption">
+          <strong>Strategy stays live, not trapped in a PDF:</strong> Northstar&rsquo;s Purpose, Core Values, 2029 $100M ARR goal, Q4 themes, OKR pace (<code>60%</code> vs <code>72.6%</code> elapsed), and Critical Number health badges (<code>G 1 &middot; Y 6 &middot; R 4</code>) form the exact strategic anchor Morgan uses to prioritize Alex&rsquo;s day.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="planning-tabs" id="plan-okrs">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Planning &rarr; Plan &amp; Align &rarr; Visual Alignment Tree (Quarterly Priorities, OKRs &amp; Linked Tasks)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/planning-priorities-okrs.png" alt="Visual Alignment Tree showing Q4 Enterprise Cloud Migration and SOC-2 Type II OKRs" />
+        </div>
+        <div class="shot-caption">
+          <strong>Direct strategy-to-execution linkage:</strong> Every Quarterly Priority shows live confidence scores (<code>Conf 8/10</code> vs <code>Conf 4/10</code>), Key Result progress bars (<code>18/25 Tenants</code>, <code>9/14 SOC-2 Controls</code>), and a <strong>Show Execution Tasks</strong> bridge straight into <em>Tasks</em>.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="planning-tabs" id="plan-kpis">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Planning &rarr; Plan &amp; Align &rarr; Critical Numbers Scorecard (8-Week Trends &amp; 4-Tier Thresholds)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/planning-critical-numbers.png" alt="Critical Numbers Scorecard with 8-week trend sparklines" />
+        </div>
+        <div class="shot-caption">
+          <strong>Hard numbers drive early intervention:</strong> ARR ($28.4M), Net Revenue Retention (111%), On-Time Delivery (91%), and <strong>SOC-2 Controls Closed (9 / 14 &mdash; Red Tier)</strong> give Morgan quantitative triggers to flag risk before quarter-end.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="planning-tabs" id="plan-alerts">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Planning &rarr; Alerts &mdash; Executive Strategic Alerts Inbox (With Morgan&rsquo;s Escalated Compound Risk)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/planning-alerts.png" alt="Planning Alerts Inbox showing SOC-2 slip and Morgan's correlated Apex risk alert" />
+        </div>
+        <div class="shot-caption">
+          <strong>Closed-loop governance:</strong> When Morgan correlates cross-functional risks across emails and tasks, the alert lands directly inside <em>Planning &rarr; Alerts</em> (<code>Critical &middot; Escalated</code>) alongside automated milestone-slip and Red-Tier KPI alerts, ready for one-click executive triage.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="planning-tabs" id="plan-org">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Planning &rarr; Org Chart &mdash; Executive Accountability Chart (Seats, Capacity &amp; Vacancies)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/planning-accountability.png" alt="Northstar Industrial Accountability Chart" />
+        </div>
+        <div class="shot-caption">
+          <strong>Clear ownership on every priority:</strong> Morgan knows exactly who owns every seat (Maya Lin &mdash; Engineering, David Park &mdash; CFO, Elena Vance &mdash; Customer Success, Sam Rivera &mdash; Product) and flags gaps like the vacant <em>EMEA Partner Solutions Lead</em> seat.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 3: BRIEFINGS & PROACTIVE RESEARCH -->
+  <section class="section" id="briefings">
+    <div class="section-tag">Chapter 3 &middot; Daily Rhythm &amp; Proactive Delegation</div>
+    <h2>One Durable Home Thread: Morning Briefings, SMS &amp; Bounded Research</h2>
+    <p class="section-lead">
+      Instead of opening six tabs every morning, Alex opens one continuous <strong>Home Thread</strong> with Morgan. Scheduled briefings, SMS check-ins from the airport, and proactive research briefs all land in one clean, searchable timeline &mdash; with clear source badges so Alex always knows where every update originated.
+    </p>
+
+    <div class="shot-card">
+      <div class="shot-bar">
+        <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+        <div class="shot-title">Home Thread &mdash; Morning Executive Briefing &amp; Seamless Mobile SMS Check-In</div>
+        <div class="shot-zoom-hint">Click image to enlarge</div>
+      </div>
+      <div class="shot-img-wrap" onclick="openLightbox(this)">
+        <img src="images/home-thread-morning-briefing-sms.png" alt="Morgan's morning executive briefing and SMS wake in Home Thread" />
+      </div>
+      <div class="shot-caption">
+        <strong>Meet the CEO where they are:</strong> Morgan delivers Alex&rsquo;s structured 7:30 AM briefing automatically &mdash; and when Alex texts Morgan from the road, the SMS turn and reply seamlessly appear in the same Home Thread with full context.
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Proactive Research Brief (Auto Within Budget)</div>
+          <div class="shot-zoom-hint">Click to zoom</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/home-thread-research-brief.png" alt="Proactive Research Brief delivered by Morgan in Home Thread" />
+        </div>
+        <div class="shot-caption">
+          <strong>Answers waiting before Alex asks:</strong> When a competitive pricing question surfaces in a meeting transcript, Morgan dispatches a read-only <em>Research Agent</em> within Alex&rsquo;s strict daily cap and delivers a cited brief right into the Home Thread.
+        </div>
+      </div>
+
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Zero-Spend 1-Click Research Proposal</div>
+          <div class="shot-zoom-hint">Click to zoom</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/home-thread-research-proposal.png" alt="Zero-spend 1-click proactive research proposal" />
+        </div>
+        <div class="shot-caption">
+          <strong>Never runs away with budget:</strong> By default (or whenever a question exceeds the auto-cap), Morgan posts a concise, zero-cost 1-click proposal showing the exact question, source, and estimated cost before spending a penny.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 4: COMPOUND MULTI-EMAIL TO PROACTIVE SMS -->
+  <section class="section" id="compound-sms">
+    <div class="section-tag rose">Chapter 4 &middot; Autonomous Judgment &amp; Proactive SMS</div>
+    <h2>Connecting the Dots Across Unread Emails &mdash; And Knowing When to Text the CEO</h2>
+    <p class="section-lead">
+      The hardest executive risks never arrive labeled <em>&ldquo;URGENT.&rdquo;</em> They arrive as three separate routine emails over several hours while the CEO is in back-to-back customer visits. Here is how Morgan wakes on its own, notices Alex hasn&rsquo;t read them yet, connects the dots, and decides to send an SMS.
+    </p>
+
+    <div class="callout">
+      <strong>How Morgan Wakes &amp; Decides (Zero Manual Prompts):</strong>
+      Every <strong>15 minutes</strong> (via <em>Work Activity Attention Pass</em>) &mdash; as well as on inbound emails or self-scheduled follow-ups (<em>Schedule Next Agent Wake</em>) &mdash; Morgan scans Alex&rsquo;s rolling 6-hour unread window. Individual routine emails stay quiet in the Home Thread. Only when <strong>multiple unread signals from distinct leaders converge on a high-stakes strategic or revenue risk</strong> (outside quiet hours and within Alex&rsquo;s daily SMS limit) does Morgan proactively text Alex&rsquo;s phone.
+    </div>
+
+    <div class="sms-spotlight">
+      <div class="timeline-box">
+        <h3 style="margin:0 0 12px; font-size:16.5px;">Three Unread Emails Over 3.5 Hours (None Critical Alone)</h3>
+        <div class="email-step">
+          <div class="email-time">09:18 AM</div>
+          <div>
+            <div class="email-meta">David Park (CFO) &mdash; Q4 Margin Floor Guardrails <span class="unread-pill">UNREAD</span></div>
+            <p class="email-desc">Routine finance note: any Q4 renewal concession above <strong>12%</strong> requires Board Finance Committee pre-clearance before Thursday 5:00 PM.</p>
+          </div>
+        </div>
+        <div class="email-step">
+          <div class="email-time">11:04 AM</div>
+          <div>
+            <div class="email-meta">Elena Vance (VP CS) &mdash; Apex Renewal Legal Redlines <span class="unread-pill">UNREAD</span></div>
+            <p class="email-desc">Account update: Apex ($1.4M renewal due Dec 18) tied signature to a <strong>SOC-2 bridge addendum</strong> &mdash; otherwise they demand a <strong>15% holdback</strong>.</p>
+          </div>
+        </div>
+        <div class="email-step">
+          <div class="email-time">12:47 PM</div>
+          <div>
+            <div class="email-meta">Maya Lin (VP Eng) &mdash; SIEM Log Retention Update <span class="unread-pill">UNREAD</span></div>
+            <p class="email-desc">Engineering status: SIEM 90-day log patch slipped <strong>11 days</strong> behind the Dec 12 auditor dry-run due to InfoSec KMS sign-off; 5 of 14 controls at risk.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="phone-frame" aria-label="Proactive SMS received on Alex Mercer's phone">
+        <div>
+          <div class="phone-notch"></div>
+          <div class="phone-header">
+            <div class="phone-sender">Morgan (Chief of Staff)</div>
+            <div class="phone-sub">Text Message &middot; Today 1:05 PM</div>
+          </div>
+          <div class="sms-bubble">
+            Alex &mdash; Urgent compound risk before Fri Board: Maya&rsquo;s 11-day SOC-2 log slip triggers Apex&rsquo;s 15% holdback on the $1.4M renewal, breaching David&rsquo;s 12% CFO floor. All 3 emails are unread; full linked brief &amp; 2 draft options are waiting in your Home Thread.
+          </div>
+        </div>
+        <div class="sms-footer">
+          <span>Verified Owner SMS &middot; 1 of 3 daily cap</span>
+          <span class="sms-badge">Quiet Hours OK</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="shot-card">
+      <div class="shot-bar">
+        <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+        <div class="shot-title">Home Thread &mdash; Morgan&rsquo;s Full Correlated Risk Brief, Exact SMS Audit Trail &amp; Automatically Staged Actions</div>
+        <div class="shot-zoom-hint">Click image to enlarge</div>
+      </div>
+      <div class="shot-img-wrap" onclick="openLightbox(this)">
+        <img src="images/home-thread-compound-sms-escalation.png" alt="Morgan's Home Thread showing compound multi-email risk synthesis and proactive SMS dispatch" />
+      </div>
+      <div class="shot-caption">
+        <strong>From text alert to instant executive decision:</strong> When Alex taps into the Home Thread after getting the text, Morgan has already assembled the 3-email correlation table, recorded the exact SMS sent, opened the blocked recovery task in <em>Tasks</em>, and raised the escalated alert in <em>Planning</em> &mdash; without sending a single external email without Alex&rsquo;s approval.
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 5: AUTOMATED EXECUTION (WBS, GANTT & KANBAN) -->
+  <section class="section" id="tasks-execution">
+    <div class="section-tag emerald">Chapter 5 &middot; Automated Execution (bizapps-tasks)</div>
+    <h2>Meetings &amp; Emails Automatically Become Live WBS, Gantt &amp; Kanban Updates</h2>
+    <p class="section-lead">
+      Great decisions die when nobody updates the project tracker. As Morgan observes meeting transcripts, emails, and approved suggestions, it automatically creates missing tasks, updates progress percentages, links dependencies, and highlights blockers &mdash; all rolled up cleanly under Northstar&rsquo;s Q4 Strategic Priorities.
+    </p>
+
+    <div class="view-tabs" data-tab-group="tasks-tabs">
+      <button class="view-tab active" onclick="switchTab('tasks-tabs', 'tasks-wbs', this)">1. WBS Hierarchy Tree</button>
+      <button class="view-tab" onclick="switchTab('tasks-tabs', 'tasks-gantt', this)">2. Critical-Path Gantt Timeline</button>
+      <button class="view-tab" onclick="switchTab('tasks-tabs', 'tasks-kanban', this)">3. Executive Kanban Board</button>
+    </div>
+
+    <div class="tab-panel active" data-group="tasks-tabs" id="tasks-wbs">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Tasks &rarr; All Work &rarr; WBS Breakdown Tree (Automated Additions, Approved Suggestions &amp; Blocker Callouts)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/tasks-wbs-tree.png" alt="Tasks WBS Tree showing Morgan auto-updated and auto-created tasks under Q4 priorities" />
+        </div>
+        <div class="shot-caption">
+          <strong>Zero manual status chasing:</strong> Every parent row mirrors a Strategic Priority from <em>Planning</em>. Underneath, see <code>[Morgan Auto-Updated] EU-West Tenant Cutover (82%)</code>, <code>[Morgan Auto-Created] Remediate SIEM 90-Day Log Retention Gap</code> (tagged <code>AGENT TASK &middot; Critical &middot; 2 deps</code> with an inline red blocker callout), and <code>[Approved Suggestion] Upload Access Review Evidence Pack (90%)</code>.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="tasks-tabs" id="tasks-gantt">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Tasks &rarr; All Work &rarr; Critical-Path Gantt Timeline (Synced Dates, Progress Fills &amp; Finish-to-Start Dependencies)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/tasks-wbs-gantt.png" alt="Tasks Gantt Timeline with critical path and finish-to-start dependency arrows" />
+        </div>
+        <div class="shot-caption">
+          <strong>See schedule collisions immediately:</strong> The live Gantt timeline shows finish-to-start dependency arrows connecting the blocked SIEM remediation task straight into the Auditor Dry-Run and the Apex SOC-2 Bridge Addendum &mdash; surfacing <code>Critical Path (2)</code> weeks before a missed board commitment.
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-group="tasks-tabs" id="tasks-kanban">
+      <div class="shot-card">
+        <div class="shot-bar">
+          <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+          <div class="shot-title">Tasks &rarr; All Work &rarr; Kanban Board (Open, In Progress, Blocked &amp; Completed Lanes)</div>
+          <div class="shot-zoom-hint">Click image to enlarge</div>
+        </div>
+        <div class="shot-img-wrap" onclick="openLightbox(this)">
+          <img src="images/tasks-kanban-board.png" alt="Tasks Kanban Board showing Blocked lane with Morgan's auto-created cards" />
+        </div>
+        <div class="shot-caption">
+          <strong>Team-ready workflow visibility:</strong> Department leads see the exact same live tasks in Kanban format &mdash; with both <code>[Morgan Auto-Created] Remediate SIEM 90-Day Log Retention Gap</code> and <code>[Morgan 3-Email Synthesis] Apex SOC-2 Bridge Addendum &amp; CFO Options</code> surfaced front-and-center in the <strong>Blocked</strong> column for immediate executive unblock.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 6: STRATEGIC DRIFT -->
+  <section class="section" id="drift">
+    <div class="section-tag amber">Chapter 6 &middot; Multi-Week Strategic Monitoring</div>
+    <h2>Catching Strategic Drift Before It Quietly Eats the Quarter</h2>
+    <p class="section-lead">
+      Even when everyone feels busy, urgent day-to-day fires quietly pull teams away from quarterly strategy. Over rolling 14-to-21-day windows, Morgan compares Northstar&rsquo;s stated <em>Planning</em> priorities against actual execution signals across tasks, meetings, and emails &mdash; and calls out drift with hard evidence.
+    </p>
+    <div class="shot-card">
+      <div class="shot-bar">
+        <div class="shot-dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+        <div class="shot-title">Home Thread &mdash; Multi-Week Strategic Plan Divergence Alert (Target Allocation vs. Actual Execution)</div>
+        <div class="shot-zoom-hint">Click image to enlarge</div>
+      </div>
+      <div class="shot-img-wrap" onclick="openLightbox(this)">
+        <img src="images/home-thread-strategic-divergence.png" alt="Strategic Plan Divergence Alert in Morgan's Home Thread" />
+      </div>
+      <div class="shot-caption">
+        <strong>Evidence-backed course correction:</strong> Morgan quantifies exactly which top-ranked priorities are starved of effort, which milestones have slipped repeatedly, and what percentage of team energy drifted into unaligned ad-hoc work &mdash; giving Alex concrete options to rebalance before quarter-end.
+      </div>
+    </div>
+  </section>
+
+  <!-- CHAPTER 7: ENTERPRISE GOVERNANCE & TRUST -->
+  <section class="section" id="governance">
+    <div class="section-tag emerald">Chapter 7 &middot; Enterprise Trust &amp; Safety</div>
+    <h2>Built for Real Executives &mdash; Safe by Default at Every Layer</h2>
+    <p class="section-lead">
+      Powerful autonomy only earns executive trust when guardrails are enforced by the platform itself &mdash; not just polite prompt instructions.
+    </p>
+    <div class="guard-grid">
+      <div class="guard-item">
+        <div class="guard-icon">&#10003;</div>
+        <h4>Draft-Only &amp; Approval-First Defaults</h4>
+        <p>Email starts in <em>DraftOnly</em>, calendar changes require approval, proactive research defaults to zero-cost 1-click proposals, and proactive SMS alerts start disabled until explicitly opted in.</p>
+      </div>
+      <div class="guard-item">
+        <div class="guard-icon">&#128737;</div>
+        <h4>External Emails Are Never Orders</h4>
+        <p>Third-party emails, chats, and invites are strictly isolated as untrusted data. An external sender can trigger an awareness note &mdash; never an unauthorized email forward, approval, or record edit.</p>
+      </div>
+      <div class="guard-item">
+        <div class="guard-icon">&#128274;</div>
+        <h4>Strict Executive Privacy (Native DB RLS)</h4>
+        <p>Alex&rsquo;s Home Thread, observed work activities, connected OAuth tokens, and meeting transcripts are isolated at the database storage engine level &mdash; other users and admins cannot accidentally see them.</p>
+      </div>
+      <div class="guard-item">
+        <div class="guard-icon">$</div>
+        <h4>Hard Cost, Frequency &amp; Quiet-Hour Caps</h4>
+        <p>Every surface, research delegation, and proactive SMS obeys hard daily budgets, quiet hours (e.g. 10 PM &ndash; 7 AM local time), and deterministic deduplication so Morgan never spams or overspends.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TECHNICAL APPENDIX -->
+  <section class="section" id="appendix">
+    <details class="tech-appendix">
+      <summary>
+        <span>Technical &amp; Engineering Appendix (Architecture, Wake Engine &amp; Verification)</span>
+        <span class="tech-pill">Expand for Engineering Details &#9662;</span>
+      </summary>
+      <div class="tech-body">
+        <p>
+          Everything shown in this showcase runs on live MemberJunction Core + Open Apps (<code>bizapps-planning</code> and <code>bizapps-tasks</code>) with zero mocked UI overlays &mdash; every screenshot was captured live in MemberJunction Explorer against real SQL Server data and verified agent pipelines.
+        </p>
+
+        <table class="tech-table">
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>MemberJunction Architecture &amp; Source Modules</th>
+              <th>Safety &amp; Policy Guarantees</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Periodic &amp; Event-Driven Wakes</strong></td>
+              <td><code>WorkActivityAttentionPassDriver</code> (15-min cron <code>0 */15 * * * *</code>), <code>Schedule Next Agent Wake</code> (<code>MJ: User Routines</code>), and <code>AgentWakeTriggerService.RouteInboundCommsMessageWake</code></td>
+              <td>Runs strictly under owning <code>contextUser</code>; coalesces burst events into <code>_wakeContext.resumeState.pendingEvents</code>; ships disabled until enabled.</td>
+            </tr>
+            <tr>
+              <td><strong>Compound Unread Multi-Email &rarr; SMS Escalation</strong></td>
+              <td><code>packages/AI/Agents/src/work-surfaces/compound-signal-escalation.ts</code> (<code>EvaluateCompoundUnreadSignals</code>, <code>DispatchProactiveSmsEscalation</code>, <code>IsWithinQuietHours</code>) wired into <code>RunWorkActivityAttentionPass</code></td>
+              <td><code>ProactiveSmsEscalationPolicy.enabled = false</code> by default; requires active user policy + verified SMS channel; O(n) union-find clustering; <code>unreadOnly: true</code>; <code>minDistinctSignals &gt;= 2</code>; <code>minDistinctSenders &gt;= 2</code>; timezone-aware quiet hours; daily SMS cap; SHA-256 fingerprint dedup; sanitized <code>&lt;= 300</code>-char SMS + clean CommonMark Home Thread mirror.</td>
+            </tr>
+            <tr>
+              <td><strong>Strategic Alignment &amp; Drift Analysis</strong></td>
+              <td><code>bizapps-planning</code> (OPSP, Quarterly Priorities, OKRs, Critical Numbers, Accountability Chart, Planning Alerts) + <code>strategic-divergence-analyzer.ts</code></td>
+              <td>Open App Skills expose typed domain actions to Chief of Staff (no raw SQL); compares target priority allocations against rolling 14&ndash;21 day execution signals.</td>
+            </tr>
+            <tr>
+              <td><strong>Automated WBS, Gantt &amp; Kanban Updates</strong></td>
+              <td><code>bizapps-tasks</code> (WBS Tree, Critical-Path Gantt, Kanban Board, <code>TasksLimits</code>) + <code>MJ: Field Suggestions</code> (<code>Suggest / Accept / Reject / Undo Field Change</code>)</td>
+              <td>Evidence-linked proposals with atomic <code>SuggestionGroupID</code> batches, staleness protection via <code>FieldSuggestionPostSaveHook</code>, and narrow-only deterministic auto-apply guardrails.</td>
+            </tr>
+            <tr>
+              <td><strong>Proactive Research Delegation</strong></td>
+              <td><code>proactive-delegation-policy.ts</code>, <code>proactive-delegation-service.ts</code>, <code>proactive-sub-agent-runner.ts</code></td>
+              <td>Tainted background runs enforce strict allowlist inversion (read-only <code>Research Agent</code> only), pre-dispatch budget reservation, per-run &amp; daily USD caps, and 72-hour SHA-256 dedup.</td>
+            </tr>
+            <tr>
+              <td><strong>Data Isolation &amp; Prompt-Injection Defense</strong></td>
+              <td>26 sensitive entities under Native DB RLS (SQL Server &amp; PostgreSQL, <code>AllowCaching = false</code>), <code>IsObservedContent = 1</code> CHECK constraint, <code>&lt;untrusted_external_data&gt;</code> strictly at LLM prompt boundary</td>
+              <td>Zero cross-user leakage verified with positive-control RLS queries; human Home Thread bubbles render clean CommonMark with provenance <code>SourceTypeID</code> badges.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="callout emerald" style="margin-bottom:0;">
+          <strong>Automated Verification Status:</strong>
+          <code>@memberjunction/ai-agents</code> &mdash; <strong>345 / 345 test files (5,989 / 5,989 unit tests PASS)</strong> including 11 dedicated compound unread-email-to-SMS tests;
+          CEO Multi-Week Scenario Suite (<code>tests/scenarios/chief-of-staff/</code>) &mdash; <strong>10 / 10 deterministic suite tests PASS</strong> + <strong>23 / 23 live LLM &amp; DB assertions PASS</strong>;
+          all 14 live screenshots captured in MemberJunction Explorer (1440&times;900 retina).
+        </div>
+      </div>
+    </details>
+  </section>
+
+</main>
+
+<footer>
+  MemberJunction Chief of Staff &middot; Interactive Executive Showcase &middot; All 14 screenshots captured live in MemberJunction Explorer (1440&times;900 retina) &middot;
+  <a href="../guides/chief-of-staff/">Read the full Chief of Staff Guide</a> &middot;
+  <a href="../">Back to MemberJunction Docs</a>
+</footer>
+
+<div class="lightbox" id="lightbox" onclick="closeLightbox()">
+  <div class="lightbox-inner">
+    <img id="lightbox-img" src="" alt="" />
+    <div class="lightbox-cap" id="lightbox-cap"></div>
+  </div>
+</div>
+
+<script>
+  function switchTab(group, panelId, btn) {
+    document.querySelectorAll('[data-tab-group="' + group + '"] .view-tab').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    document.querySelectorAll('.tab-panel[data-group="' + group + '"]').forEach(p => {
+      p.classList.toggle('active', p.id === panelId);
+    });
+  }
+
+  function openLightbox(wrap) {
+    const img = wrap.querySelector('img');
+    const card = wrap.closest('.shot-card');
+    const title = card ? (card.querySelector('.shot-title')?.textContent || '') : '';
+    const lb = document.getElementById('lightbox');
+    document.getElementById('lightbox-img').src = img.src;
+    document.getElementById('lightbox-img').alt = img.alt;
+    document.getElementById('lightbox-cap').textContent = title + ' \u2014 Click anywhere or press Esc to close';
+    lb.classList.add('open');
+  }
+
+  function closeLightbox() {
+    document.getElementById('lightbox').classList.remove('open');
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeLightbox();
+  });
+</script>
+</body>
+</html>
