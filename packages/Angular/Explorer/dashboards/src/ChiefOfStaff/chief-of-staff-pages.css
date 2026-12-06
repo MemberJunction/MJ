@@ -2022,3 +2022,93 @@ mj-page-body {
         text-overflow: ellipsis;
     }
 }
+
+/* ========================================================================= */
+/* Followed Surfaces & Per-User Connected Account OAuth                      */
+/* ========================================================================= */
+
+.cos-section {
+    margin-bottom: 24px;
+}
+
+.cos-section__title {
+    margin: 0 0 8px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.cos-section__subtitle {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--mj-text-secondary);
+}
+
+.cos-connect-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.cos-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    gap: 14px;
+}
+
+.cos-card {
+    background-color: var(--mj-bg-surface-card);
+    border: 1px solid var(--mj-border-default);
+    border-radius: 10px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cos-card__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--mj-text-primary);
+}
+
+.cos-card__body {
+    margin: 0;
+    font-size: 13px;
+    color: var(--mj-text-secondary);
+    line-height: 1.45;
+}
+
+.cos-card__meta {
+    font-size: 12px;
+    color: var(--mj-text-muted);
+}
+
+.cos-card__error {
+    font-size: 12px;
+    color: var(--mj-status-error-text);
+    background-color: var(--mj-status-error-bg);
+    border: 1px solid var(--mj-status-error-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+
+.cos-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: auto;
+}
+
+.cos-empty-text {
+    margin: 0;
+    font-size: 13px;
+    color: var(--mj-text-muted);
+}
