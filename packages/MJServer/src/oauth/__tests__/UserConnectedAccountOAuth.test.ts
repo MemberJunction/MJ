@@ -16,6 +16,12 @@ import {
     type IUserConnectedAccountOAuthStore,
     type PersistedConnectedAccountTokenInput,
 } from '../UserConnectedAccountOAuthService.js';
+import {
+    OpenAndVerifySignedLaunchTicket,
+    OpenAndVerifySignedOAuthState,
+    SealSignedLaunchTicket,
+    SealSignedOAuthState,
+} from '../connectedAccountStateCrypto.js';
 import { CreateUserConnectedAccountOAuthRouters } from '../UserConnectedAccountOAuthRoutes.js';
 import { DefaultUserConnectedAccountOAuthStore } from '../UserConnectedAccountOAuthStore.js';
 
@@ -1421,5 +1427,83 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
         process.env['MJ_MULTI_INSTANCE'] = 'true';
         expect(() => ValidateConnectedAccountClusterConfiguration(false)).toThrow(/REDIS_URL/i);
         expect(ValidateConnectedAccountClusterConfiguration(true)).toEqual({ SingleInstanceOnly: false });
+    });
+
+    it('rejects truncated 4-byte AES-256-GCM auth tags across browser binding, PKCE box, and launch ticket', () => {
+        const truncateGcmTag = (box: string): string => {
+            const parts = box.split('.');
+            const truncatedTag = Buffer.from(parts[1], 'base64url').subarray(0, 4).toString('base64url');
+            return `${parts[0]}.${truncatedTag}.${parts[2]}`;
+        };
+        const deriveInfoKey = (info: string): Buffer =>
+            Buffer.from(crypto.hkdfSync('sha256', TEST_HMAC_SECRET, Buffer.alloc(0), info, 32));
+
+        // 1. Browser-binding sealed nonce box
+        const cbPair = GenerateBrowserBindingNonce(TEST_HMAC_SECRET);
+        expect(VerifyBrowserBindingNonce(cbPair.Nonce, truncateGcmTag(cbPair.Digest), TEST_HMAC_SECRET)).toBe(false);
+
+        // 2. PKCE verifier box inside signed state (even when re-signed with valid outer HMAC)
+        const pkce = GeneratePkcePair();
+        const nowMs = Date.now();
+        const state = SealSignedOAuthState({
+            HmacSecretOverride: TEST_HMAC_SECRET,
+            UserId: aliceUser.ID,
+            Provider: 'Google',
+            Slug: 'google',
+            Nonce: 'nonce-gcm-1',
+            ExpiresAtMs: nowMs + 60_000,
+            Origin: 'https://explorer.example.com',
+            PkceValue: pkce.CodeVerifier,
+            PkceChallenge: pkce.CodeChallenge,
+            BrowserBindingHash: cbPair.Digest,
+        });
+        const [encodedState] = state.split('.');
+        const parsedState = JSON.parse(Buffer.from(encodedState, 'base64url').toString('utf8')) as {
+            pkceBox: string;
+        };
+        parsedState.pkceBox = truncateGcmTag(parsedState.pkceBox);
+        const reencodedState = Buffer.from(JSON.stringify(parsedState), 'utf8').toString('base64url');
+        const resignedStateMac = crypto
+            .createHmac('sha256', deriveInfoKey('mj-connected-account-state-v1'))
+            .update(reencodedState, 'utf8')
+            .digest('base64url');
+        const openedState = OpenAndVerifySignedOAuthState({
+            HmacSecretOverride: TEST_HMAC_SECRET,
+            RawState: `${reencodedState}.${resignedStateMac}`,
+            ExpectedProvider: 'Google',
+            ExpectedSlug: 'google',
+            NowMs: nowMs,
+        });
+        expect(openedState.Ok).toBe(false);
+        expect(openedState.ErrorCode).toBe('invalid_state_signature');
+
+        // 3. Launch ticket cbBox (even when re-signed with valid outer HMAC)
+        const ticket = SealSignedLaunchTicket({
+            HmacSecretOverride: TEST_HMAC_SECRET,
+            UserId: aliceUser.ID,
+            Slug: 'google',
+            Nonce: 'launch-gcm-1',
+            ExpiresAtMs: nowMs + 60_000,
+            AuthorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc',
+            BrowserBindingValue: cbPair.Nonce,
+        });
+        const [encodedTicket] = ticket.split('.');
+        const parsedTicket = JSON.parse(Buffer.from(encodedTicket, 'base64url').toString('utf8')) as {
+            cbBox: string;
+        };
+        parsedTicket.cbBox = truncateGcmTag(parsedTicket.cbBox);
+        const reencodedTicket = Buffer.from(JSON.stringify(parsedTicket), 'utf8').toString('utf8');
+        const reencodedTicketB64 = Buffer.from(reencodedTicket, 'utf8').toString('base64url');
+        const resignedTicketMac = crypto
+            .createHmac('sha256', deriveInfoKey('mj-connected-account-launch-sig-v1'))
+            .update(reencodedTicketB64, 'utf8')
+            .digest('base64url');
+        const openedTicket = OpenAndVerifySignedLaunchTicket({
+            HmacSecretOverride: TEST_HMAC_SECRET,
+            RawTicket: `${reencodedTicketB64}.${resignedTicketMac}`,
+            ExpectedSlug: 'google',
+            NowMs: nowMs,
+        });
+        expect(openedTicket.Ok).toBe(false);
     });
 });

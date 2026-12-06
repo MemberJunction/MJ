@@ -20,6 +20,8 @@ export const STATE_NONCE_BYTE_LENGTH = 24;
 export const BROWSER_BINDING_BYTE_LENGTH = 24;
 /** 12-byte (96-bit) nonce size required by NIST SP 800-38D for AES-256-GCM. */
 const AES_GCM_IV_BYTE_LENGTH = 12;
+/** Full 16-byte (128-bit) GCM authentication tag size; reject Node's shorter default tags. */
+const AES_GCM_TAG_BYTE_LENGTH = 16;
 // ProtocolLimit: Minimum 256-bit (32-char) HMAC secret length for OAuth state signing.
 export const MIN_HMAC_SECRET_LENGTH = 32;
 // ProtocolLimit: 32-byte (256-bit) HKDF output length for HMAC-SHA256 signing and AES-256-GCM keys.
@@ -261,13 +263,7 @@ function encryptPkceBox(
     pkceValue: string,
     aad: Buffer
 ): string {
-    const key = deriveHkdfKey(masterKey, PKCE_BOX_HKDF_INFO);
-    const iv = crypto.randomBytes(AES_GCM_IV_BYTE_LENGTH);
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-    cipher.setAAD(aad);
-    const encrypted = Buffer.concat([cipher.update(pkceValue, 'utf8'), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+    return encryptAesGcmBox(masterKey, PKCE_BOX_HKDF_INFO, pkceValue, aad);
 }
 
 function decryptAndVerifyPkceBox(
@@ -276,32 +272,17 @@ function decryptAndVerifyPkceBox(
     expectedChallenge: string,
     aad: Buffer
 ): string | null {
-    const parts = box.split('.');
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    const pkcePlain = decryptAesGcmBox(masterKey, PKCE_BOX_HKDF_INFO, box, aad);
+    if (!pkcePlain) {
         return null;
     }
-    try {
-        const key = deriveHkdfKey(masterKey, PKCE_BOX_HKDF_INFO);
-        const iv = Buffer.from(parts[0], 'base64url');
-        const tag = Buffer.from(parts[1], 'base64url');
-        const ciphertext = Buffer.from(parts[2], 'base64url');
-        if (iv.length !== AES_GCM_IV_BYTE_LENGTH) {
-            return null;
-        }
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-        decipher.setAAD(aad);
-        decipher.setAuthTag(tag);
-        const pkcePlain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-        const actualChallenge = crypto.createHash('sha256').update(pkcePlain, 'utf8').digest('base64url');
-        const actualBuf = Buffer.from(actualChallenge, 'utf8');
-        const expectedBuf = Buffer.from(expectedChallenge, 'utf8');
-        if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
-            return null;
-        }
-        return pkcePlain;
-    } catch {
+    const actualChallenge = crypto.createHash('sha256').update(pkcePlain, 'utf8').digest('base64url');
+    const actualBuf = Buffer.from(actualChallenge, 'utf8');
+    const expectedBuf = Buffer.from(expectedChallenge, 'utf8');
+    if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
         return null;
     }
+    return pkcePlain;
 }
 
 /** Seals PKCE verifier with AES-256-GCM inside an HKDF/HMAC-SHA256 signed state token. */
@@ -470,10 +451,12 @@ function decryptAesGcmBox(masterKey: string, info: string, box: string, aad: Buf
         const iv = Buffer.from(parts[0], 'base64url');
         const tag = Buffer.from(parts[1], 'base64url');
         const ciphertext = Buffer.from(parts[2], 'base64url');
-        if (iv.length !== AES_GCM_IV_BYTE_LENGTH) {
+        if (iv.length !== AES_GCM_IV_BYTE_LENGTH || tag.length !== AES_GCM_TAG_BYTE_LENGTH) {
             return null;
         }
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, {
+            authTagLength: AES_GCM_TAG_BYTE_LENGTH,
+        });
         decipher.setAAD(aad);
         decipher.setAuthTag(tag);
         return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');

@@ -359,11 +359,14 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             previousStatus !== 'Disconnected';
 
         if (transitioningToDisconnected && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            await RevokeConnectedAccountTokensBestEffort(provider, [
+                { ID: this.ID, Provider: this.Provider },
+            ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
                 await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
+                const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
                     `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on disconnect for account ${this.ID}: ${msg}`
                 );
@@ -393,12 +396,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             }
         }
 
-        if (this.IsSaved && this.ID) {
+        if (this.IsSaved && this.ID && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            await RevokeConnectedAccountTokensBestEffort(provider, [
+                { ID: this.ID, Provider: this.Provider },
+            ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
                 await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
+                const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
                     `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on delete for account ${this.ID}: ${msg}`
                 );
@@ -427,6 +433,18 @@ export interface DisconnectUserConnectedAccountParams {
     readonly UserID?: string;
     readonly Provider?: MJUserConnectedAccountEntity['Provider'];
     readonly RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
+    /** Optional flag forwarded to downstream work-surface cleanup hooks (`#7264` integration). */
+    readonly DeleteHomeThreadNotes?: boolean;
+    /** Optional flag forwarded to downstream work-surface cleanup hooks (`#7264` integration). */
+    readonly MarkUserOptedOut?: boolean;
+    /** Optional in-transaction hook executed right after core token/surface purge for each disconnected account. */
+    readonly AfterPurgeInTransaction?: (ctx: {
+        Provider: IMetadataProvider;
+        SystemUser: UserInfo;
+        Account: MJUserConnectedAccountEntity;
+        ActingUser: UserInfo;
+        IsSystemCaller: boolean;
+    }) => Promise<void>;
 }
 
 /** Result returned by {@link DisconnectUserConnectedAccounts}. */
@@ -468,6 +486,11 @@ export async function LoadConnectedAccountTokensForRevocation(
         systemUser
     );
     if (!tokenRes.Success) {
+        LogError(
+            `Failed to load connected account tokens for revocation on account ${connectedAccountId}: ${redactSensitiveRevocationError(
+                tokenRes.ErrorMessage ?? 'unknown error'
+            )}`
+        );
         return [];
     }
     const tokens: ConnectedAccountRevocationToken[] = [];
@@ -495,6 +518,40 @@ function redactSensitiveRevocationError(raw: string): string {
             '$1[REDACTED]$2'
         )
         .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_JWT]');
+}
+
+/**
+ * Best-effort upstream provider token revocation shared by {@link DisconnectUserConnectedAccounts} and
+ * direct {@link MJUserConnectedAccountEntityServer} disconnect `Save()` / `Delete()` transitions.
+ * Never throws or blocks local vault/surface purging if the provider endpoint fails.
+ */
+export async function RevokeConnectedAccountTokensBestEffort(
+    provider: IMetadataProvider,
+    accounts: ReadonlyArray<Pick<MJUserConnectedAccountEntity, 'ID' | 'Provider'>>,
+    revokerOverride?: ConnectedAccountProviderRevoker | null
+): Promise<boolean> {
+    const revoker = revokerOverride ?? GetRegisteredConnectedAccountProviderRevoker();
+    if (!revoker || accounts.length === 0) {
+        return false;
+    }
+    let revocationAttempted = false;
+    for (const account of accounts) {
+        try {
+            const tokens = await LoadConnectedAccountTokensForRevocation(provider, account.ID);
+            if (tokens.length > 0) {
+                revocationAttempted = true;
+                await revoker({
+                    Provider: account.Provider,
+                    Tokens: tokens,
+                    MetadataProvider: provider,
+                });
+            }
+        } catch (error) {
+            const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
+            LogError(`Best-effort connected account revocation failed for ${account.Provider} (${account.ID}): ${msg}`);
+        }
+    }
+    return revocationAttempted;
 }
 
 /**
@@ -587,26 +644,11 @@ export async function DisconnectUserConnectedAccounts(
 
     // Best-effort upstream revocation runs BEFORE opening the database transaction so outbound
     // HTTP timeouts cannot hold database locks, and BEFORE tokens are deleted from the vault.
-    const revoker = params.RevokeAtProvider ?? GetRegisteredConnectedAccountProviderRevoker();
-    let revocationAttempted = false;
-    if (revoker) {
-        for (const account of accounts) {
-            try {
-                const tokens = await LoadConnectedAccountTokensForRevocation(provider, account.ID);
-                if (tokens.length > 0) {
-                    revocationAttempted = true;
-                    await revoker({
-                        Provider: account.Provider,
-                        Tokens: tokens,
-                        MetadataProvider: provider,
-                    });
-                }
-            } catch (error) {
-                const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
-                LogError(`Best-effort connected account revocation failed for ${account.Provider} (${account.ID}): ${msg}`);
-            }
-        }
-    }
+    const revocationAttempted = await RevokeConnectedAccountTokensBestEffort(
+        provider,
+        accounts,
+        params.RevokeAtProvider
+    );
 
     return await RunInEntityTransaction(
         provider as Parameters<typeof RunInEntityTransaction>[0],
@@ -623,6 +665,15 @@ export async function DisconnectUserConnectedAccounts(
                 disabledPreferences += surfacePurge.DisabledPreferences;
                 deletedActivities += surfacePurge.DeletedActivities;
                 subscriptionsRemoved += surfacePurge.SubscriptionsRemoved;
+                if (params.AfterPurgeInTransaction) {
+                    await params.AfterPurgeInTransaction({
+                        Provider: provider,
+                        SystemUser: systemUser,
+                        Account: account,
+                        ActingUser: actingUser,
+                        IsSystemCaller: isSystemCaller,
+                    });
+                }
 
                 if (account.Status !== 'Disconnected') {
                     account.Status = 'Disconnected';

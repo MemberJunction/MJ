@@ -12,9 +12,12 @@ import {
 } from '@memberjunction/core';
 import {
     MEETING_PROVIDER_IDS,
+    MJUserConnectedAccountEntity,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import * as mjCore from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     SERVER_MANAGED_TRANSCRIPT_FIELDS,
@@ -24,6 +27,8 @@ import {
 import {
     type ConnectedAccountFieldState,
     DisconnectUserConnectedAccounts,
+    LoadConnectedAccountTokensForRevocation,
+    MJUserConnectedAccountEntityServer,
     PurgeConnectedAccountTokens,
     RegisterConnectedAccountProviderRevoker,
     RegisterUserConnectedAccountReadSecurityHook,
@@ -479,5 +484,102 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
         expect(accountEntity.Status).toBe('Disconnected');
         expect(accountEntity.LastError).toBeNull();
         expect(callOrder).toEqual(['revoke:Google:1', 'delete_token', 'save_disconnected']);
+    });
+
+    it('invokes registered provider revoker BEFORE token purge on direct entity Save() disconnect and Delete(), and logs failed token reads', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const aliceUser = makeUser(USER_A_ID, 'User', ['UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            u => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Save').mockResolvedValue(true);
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Delete').mockResolvedValue(true);
+
+        let tokenDeleted = false;
+        const callOrder: string[] = [];
+        const makeTokenRow = () => ({
+            ID: '44444444-4444-4444-8444-444444444445',
+            UserConnectedAccountID: '33333333-3333-4333-8333-333333333334',
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'sl-access', refresh_token: 'sl-refresh' }),
+            Delete: vi.fn(async () => {
+                tokenDeleted = true;
+                callOrder.push('delete_token');
+                return true;
+            }),
+        });
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    const remaining = tokenDeleted ? [] : [makeTokenRow()];
+                    return { Success: true, TotalRowCount: remaining.length, Results: remaining };
+                }
+                if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        RegisterConnectedAccountProviderRevoker(async ({ Provider }) => {
+            callOrder.push(`revoke:${Provider}`);
+            expect(tokenDeleted).toBe(false);
+        });
+
+        const buildDirectAccount = (statusDirty: boolean): MJUserConnectedAccountEntityServer => {
+            const inst = Object.create(MJUserConnectedAccountEntityServer.prototype) as MJUserConnectedAccountEntityServer;
+            Object.defineProperties(inst, {
+                ProviderToUse: { value: provider, configurable: true },
+                ContextCurrentUser: { value: aliceUser, configurable: true },
+                IsSaved: { value: true, configurable: true },
+                ID: { value: '33333333-3333-4333-8333-333333333334', configurable: true },
+                UserID: { value: USER_A_ID, configurable: true },
+                Provider: { value: 'Slack', configurable: true },
+                Status: { value: 'Disconnected', configurable: true },
+                DisconnectedAt: { value: null, writable: true, configurable: true },
+            });
+            vi.spyOn(inst, 'GetFieldByName').mockImplementation((name: string) => {
+                type FieldReturn = ReturnType<MJUserConnectedAccountEntityServer['GetFieldByName']>;
+                if (name === 'Status') {
+                    return { Name: 'Status', Value: 'Disconnected', OldValue: 'Connected', Dirty: statusDirty } as unknown as FieldReturn;
+                }
+                if (name === 'UserID') {
+                    return { Name: 'UserID', Value: USER_A_ID, OldValue: USER_A_ID, Dirty: false } as unknown as FieldReturn;
+                }
+                if (name === 'Provider') {
+                    return { Name: 'Provider', Value: 'Slack', OldValue: 'Slack', Dirty: false } as unknown as FieldReturn;
+                }
+                return { Name: name, Value: null, Dirty: false } as unknown as FieldReturn;
+            });
+            return inst;
+        };
+
+        // 1. Direct entity Save() transitioning Status to 'Disconnected' MUST revoke before purging tokens
+        const saveAcct = buildDirectAccount(true);
+        expect(await saveAcct.Save()).toBe(true);
+        expect(callOrder).toEqual(['revoke:Slack', 'delete_token']);
+
+        // 2. Direct entity Delete() MUST revoke before purging tokens
+        tokenDeleted = false;
+        callOrder.length = 0;
+        const delAcct = buildDirectAccount(false);
+        expect(await delAcct.Delete()).toBe(true);
+        expect(callOrder).toEqual(['revoke:Slack', 'delete_token']);
+
+        // 3. LoadConnectedAccountTokensForRevocation MUST log redacted error when RunView fails
+        const failingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => ({
+                Success: false,
+                ErrorMessage: 'db fail refresh_token=rt_secret_9',
+                Results: [],
+            })),
+        } as unknown as IMetadataProvider;
+        const failedTokens = await LoadConnectedAccountTokensForRevocation(failingProvider, 'acct-err-1');
+        expect(failedTokens).toEqual([]);
+        expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('[REDACTED]'));
+        expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('rt_secret_9');
     });
 });
