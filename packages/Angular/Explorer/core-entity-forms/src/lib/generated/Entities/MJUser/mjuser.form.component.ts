@@ -182,7 +182,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphMetricTriggersNotifyUserID', sectionName: 'Graph Metric Triggers (Notify User ID)', isExpanded: false },
             { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
             { sectionKey: 'mJUserWorkSurfacePreferences', sectionName: 'User Work Surface Preferences', isExpanded: false },
-            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false }
+            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false }
         ]);
     }
 }

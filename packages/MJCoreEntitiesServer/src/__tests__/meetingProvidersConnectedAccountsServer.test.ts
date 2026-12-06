@@ -12,8 +12,10 @@ import {
 } from '@memberjunction/core';
 import {
     MEETING_PROVIDER_IDS,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TYPE_IDS,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -21,6 +23,10 @@ import {
     type ServerManagedFieldState,
     ValidateTranscriptServerManagedFields,
 } from '../custom/MJTranscriptEntityServer.server';
+import {
+    RegisterUserConnectedAccountBindingReadSecurityHook,
+    ValidateUserConnectedAccountBindingMutation,
+} from '../custom/MJUserConnectedAccountBindingEntityServer.server';
 import {
     type ConnectedAccountFieldState,
     PurgeConnectedAccountTokens,
@@ -155,7 +161,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: true,
+            typeIdDirty: true,
             status: 'Connected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
@@ -163,32 +169,32 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
         expect(refusal).toContain('OAuth');
     });
 
-    it('refuses non-System update of another user account or reassignment of UserID/Provider', () => {
+    it('refuses non-System update of another user account or reassignment of UserID/TypeID', () => {
         const otherUserRefusal = ValidateUserConnectedAccountClientMutation({
             isSaved: true,
             isSystemUser: false,
             contextUserId: USER_B_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Disconnected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
         });
         expect(otherUserRefusal).toContain('own connected accounts');
 
-        const providerChangeRefusal = ValidateUserConnectedAccountClientMutation({
+        const typeIdChangeRefusal = ValidateUserConnectedAccountClientMutation({
             isSaved: true,
             isSystemUser: false,
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: true,
+            typeIdDirty: true,
             status: 'Disconnected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
         });
-        expect(providerChangeRefusal).toContain('Provider');
+        expect(typeIdChangeRefusal).toContain('TypeID');
     });
 
     it('refuses non-System client forgery of OAuth metadata fields or non-Disconnected status transitions', () => {
@@ -198,7 +204,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Connected',
             statusDirty: false,
             serverManagedFieldStates: makeAccountStates({
@@ -213,7 +219,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Connected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
@@ -229,7 +235,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
                 contextUserId: USER_A_ID,
                 preSaveUserId: USER_A_ID,
                 currentUserId: USER_A_ID,
-                providerDirty: false,
+                typeIdDirty: false,
                 status: 'Disconnected',
                 statusDirty: true,
                 serverManagedFieldStates: makeAccountStates(),
@@ -243,7 +249,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
                 contextUserId: SYSTEM_USER_ID,
                 preSaveUserId: USER_A_ID,
                 currentUserId: USER_A_ID,
-                providerDirty: true,
+                typeIdDirty: true,
                 status: 'Connected',
                 statusDirty: true,
                 serverManagedFieldStates: makeAccountStates({
@@ -395,5 +401,121 @@ describe('ADV-1: Both SQL Server and PostgreSQL migrations revoke all non-System
         expect(pgSql).toContain(
             'REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";'
         );
+    });
+});
+
+describe('MJUserConnectedAccountBindingEntityServer owner-only mutation and RLS rules', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('exports deterministic built-in USER_CONNECTED_ACCOUNT_TYPE_IDS', () => {
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.MICROSOFT_365).toBe('48AB30EF-A276-4296-A6CB-2FDE7DADFA85');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.GOOGLE).toBe('152F51CD-B915-4F9A-8294-38B677A2BCBD');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK).toBe('5BD74A9F-AE6B-4B41-91C6-CEB34763F983');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.ZOOM).toBe('9AEDAB74-7EAD-4151-9057-54B126A7CE7D');
+    });
+
+    it('refuses creating or updating bindings for another user or with mismatched parent account owner', () => {
+        const crossUser = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_B_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(crossUser).toContain('own');
+
+        const parentMismatch = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_B_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(parentMismatch).toContain('owner UserID');
+    });
+
+    it('rejects immutable key reassignment on update and malformed AllowedScopesJSON', () => {
+        const immutableTarget = ValidateUserConnectedAccountBindingMutation({
+            isSaved: true,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: USER_A_ID,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: false,
+            targetEntityIdDirty: false,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(immutableTarget).toContain('immutable');
+
+        const badScopes = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: '{"not":"an-array"}',
+        });
+        expect(badScopes).toContain('AllowedScopesJSON');
+
+        expect(
+            ValidateUserConnectedAccountBindingMutation({
+                isSaved: false,
+                isSystemUser: false,
+                contextUserId: USER_A_ID,
+                preSaveUserId: null,
+                currentUserId: USER_A_ID,
+                parentAccountUserId: USER_A_ID,
+                accountIdDirty: true,
+                targetEntityIdDirty: true,
+                targetRecordIdDirty: true,
+                allowedScopesJson: '["Mail.ReadWrite","Calendars.ReadWrite"]',
+            })
+        ).toBeNull();
+    });
+
+    it('PreRunView hook scopes non-System binding queries to contextUser.ID and fails closed without user', () => {
+        RegisterUserConnectedAccountBindingReadSecurityHook();
+        const hooks = GetDataHooks<PreRunViewHook>('PreRunView');
+        const uiUser = makeUser(USER_A_ID, 'User', ['UI']);
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            u => u.ID.toUpperCase() === SYSTEM_USER_ID
+        );
+
+        let uiParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            uiParams = h(uiParams, uiUser) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(uiParams).some(p => p.includes(USER_A_ID))).toBe(true);
+
+        let anonParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            anonParams = h(anonParams, undefined) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(anonParams)).toContain('1 = 0');
+
+        let sysParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            sysParams = h(sysParams, systemUser) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(sysParams)).toHaveLength(0);
     });
 });

@@ -7,6 +7,7 @@ import {
     MJAIAgentUserPolicyEntity,
     MJAIBridgeAgentIdentityEntity,
     MJCommunicationProviderEntity,
+    ResolveRequiredScopesForCommunicationChannel,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -149,12 +150,30 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         }
     }
 
+    /**
+     * Extracts trusted runtime caller identity (`AgentID` / `ApplicationID`) exclusively from
+     * server-stamped `params.Context` — NEVER from LLM-supplied `params.Params`.
+     */
+    protected resolveTrustedCallerIdentity(params: RunActionParams): {
+        AgentId: string | null;
+        ApplicationId: string | null;
+    } {
+        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
+        const agentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
+        const appId =
+            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
+                ? ctx.ApplicationID.trim()
+                : null;
+        return { AgentId: agentId, ApplicationId: appId };
+    }
+
     protected async resolveAgentAndUserPolicy(
         params: RunActionParams,
         contextUser: UserInfo
     ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null }> {
         await AIEngine.Instance.Config(false, contextUser);
-        const rawAgentId = this.getStringParam(params, 'AgentID');
+        const trusted = this.resolveTrustedCallerIdentity(params);
+        const rawAgentId = trusted.AgentId ?? this.getStringParam(params, 'AgentID');
         const rawAgentName = this.getStringParam(params, 'AgentName') ?? 'Chief of Staff';
         const allAgents = AIEngine.Instance.Agents ?? [];
 
@@ -293,12 +312,25 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     protected async resolveDelegatedOAuthToken(
         providerName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        channel: 'Mail' | 'Calendar',
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
     ): Promise<UserDelegatedOAuthToken | null> {
+        const trustedAgentId = trustedCaller?.AgentId?.trim() || null;
+        const trustedAppId = trustedCaller?.ApplicationId?.trim() || null;
+        // Fail closed when no server-stamped caller identity is present: LLM tool inputs cannot choose a binding.
+        if (!trustedAgentId && !trustedAppId) {
+            return null;
+        }
         const resolver =
             BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
             new DefaultUserDelegatedOAuthTokenResolver();
-        return resolver.ResolveTokenForCommunicationProvider(providerName, contextUser, metadataProvider);
+        return resolver.ResolveTokenForCommunicationProvider(providerName, contextUser, metadataProvider, {
+            AgentId: trustedAgentId,
+            ApplicationId: trustedAppId,
+            RequiredScopes: ResolveRequiredScopesForCommunicationChannel(providerName, channel),
+            RequireExplicitBinding: true,
+        });
     }
 
     /** Strips sensitive delegated credentials before exposing a gate decision in action output reports. */
@@ -323,7 +355,8 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         channel: 'Mail' | 'Calendar',
         preferUtilityMailbox: boolean,
         agentId: string | null,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
     ): Promise<MailboxGateDecision> {
         const scopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'] =
             providerEntity.EnterpriseScopeMode ?? 'UtilityMailboxesOnly';
@@ -331,11 +364,14 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
 
         // User-token-first: check for the signed-in user's own active delegated connected account
         // BEFORE falling back to enterprise scope mode / utility mailbox gates.
+        // Strictly binds against server-stamped `trustedCaller` (never LLM-supplied params).
         if (!preferUtilityMailbox) {
             const delegated = await this.resolveDelegatedOAuthToken(
                 providerEntity.Name,
                 contextUser,
-                metadataProvider
+                channel,
+                metadataProvider,
+                trustedCaller
             );
             if (delegated) {
                 const targetMailbox = delegated.ExternalEmail?.trim().toLowerCase() || userEmail || 'me';
@@ -667,6 +703,7 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
         try {
             await CommunicationEngine.Instance.Config(false, contextUser);
             const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const trustedCaller = this.resolveTrustedCallerIdentity(params);
             const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId);
 
             const providerReports: Array<{
@@ -696,7 +733,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     'Mail',
                     policy?.EmailChannelMode === 'SendAsAgent',
                     agentId,
-                    params.Provider
+                    params.Provider,
+                    trustedCaller
                 );
 
                 const calendarGate = prov.SupportsCalendar
@@ -707,7 +745,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                           'Calendar',
                           false,
                           agentId,
-                          params.Provider
+                          params.Provider,
+                          trustedCaller
                       )
                     : null;
 
@@ -841,7 +880,8 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 'Calendar',
                 false,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {
@@ -1249,7 +1289,8 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 'Calendar',
                 false,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {
@@ -1651,7 +1692,8 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 'Mail',
                 preferUtility,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {

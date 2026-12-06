@@ -122,6 +122,7 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
     const originalFetch = globalThis.fetch;
 
     beforeEach(() => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-05T12:00:00Z'));
         fetchMock.mockReset();
         globalThis.fetch = fetchMock as typeof fetch;
     });
@@ -153,7 +154,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 ConnectedAccount: {
                     ID: ACCT_SLACK_ID,
                     UserID: ALICE_ID,
-                    Provider: 'Slack',
+                    TypeID: '5BD74A9F-AE6B-4B41-91C6-CEB34763F983',
+                    Type: 'Slack',
                     Status: 'Connected',
                     ExternalAccountID: 'U_ALICE',
                 } as MJUserConnectedAccountEntity,
@@ -193,7 +195,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 ConnectedAccount: {
                     ID: ACCT_SLACK_ID,
                     UserID: ALICE_ID,
-                    Provider: 'Slack',
+                    TypeID: '5BD74A9F-AE6B-4B41-91C6-CEB34763F983',
+                    Type: 'Slack',
                     Status: 'Connected',
                     ExternalAccountID: 'U_ALICE',
                 } as MJUserConnectedAccountEntity,
@@ -347,7 +350,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 ConnectedAccount: {
                     ID: ACCT_MS_ID,
                     UserID: ALICE_ID,
-                    Provider: 'Microsoft 365',
+                    TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                    Type: 'Microsoft 365',
                     Status: 'Connected',
                     ExternalAccountID: 'aad-alice',
                 } as MJUserConnectedAccountEntity,
@@ -787,7 +791,7 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
 
     it('resolves channel member identities for Slack and Teams (supporting Collaboration D6/U3 fail-closed channel binding)', async () => {
         const oauth = {
-            ConnectedAccount: { ID: ACCT_SLACK_ID, UserID: ALICE_ID, Provider: 'Slack', Status: 'Connected' } as MJUserConnectedAccountEntity,
+            ConnectedAccount: { ID: ACCT_SLACK_ID, UserID: ALICE_ID, TypeID: '5BD74A9F-AE6B-4B41-91C6-CEB34763F983', Type: 'Slack', Status: 'Connected' } as MJUserConnectedAccountEntity,
             AccessToken: 'tok',
         };
 

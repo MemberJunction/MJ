@@ -598,8 +598,8 @@ export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePr
         if (this.IsEnabled && acct.Status !== 'Connected') {
             return 'The linked connected account must be in Connected status before enabling this surface.';
         }
-        if (expectedProvider && acct.Provider !== expectedProvider) {
-            return `Connected account provider '${acct.Provider}' does not match required provider '${expectedProvider}'.`;
+        if (expectedProvider && acct.Type !== expectedProvider) {
+            return `Connected account type '${acct.Type ?? ''}' does not match required provider '${expectedProvider}'.`;
         }
         return null;
     }

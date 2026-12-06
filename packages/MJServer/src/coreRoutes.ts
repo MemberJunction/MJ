@@ -16,7 +16,10 @@ import type { ServerExtensionLoader } from '@memberjunction/server-extensions-co
 import { configInfo } from './config.js';
 import { ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
-import { CreateUserConnectedAccountOAuthRouters } from './oauth/UserConnectedAccountOAuthRoutes.js';
+import {
+    CreateOAuthCredentialedCorsMiddleware,
+    CreateUserConnectedAccountOAuthRouters,
+} from './oauth/UserConnectedAccountOAuthRoutes.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
@@ -130,6 +133,11 @@ function mountOAuthCallback(app: Application, publicUrl: string, log: RouteLog):
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
+    const oauthCors = CreateOAuthCredentialedCorsMiddleware(
+        allowedOrigins,
+        configInfo.cors?.maxAge,
+        configInfo.cors?.allowCredentials !== false
+    );
     const rateLimits = {
         Callback: configInfo.rateLimiting?.routes?.oauthCallback,
         Authenticated: configInfo.rateLimiting?.routes?.oauthAuthenticated,
@@ -157,10 +165,12 @@ function mountOAuthCallback(app: Application, publicUrl: string, log: RouteLog):
     combinedAuthenticatedRouter.use('/connected-accounts', connectedAccounts.AuthenticatedRouter);
 
     // The callback is unauthenticated (called by the external auth server).
-    app.use(ApiRoute('/oauth'), cors<cors.CorsRequest>(), combinedPublicRouter);
+    // Uses credentialed explicit-origin (or localhost-only) CORS so browser preflights for
+    // `/oauth/connected-accounts/:typeCode/start` receive `Access-Control-Allow-Credentials: true`.
+    app.use(ApiRoute('/oauth'), oauthCors, combinedPublicRouter);
     log.LogIf(
         'verbose',
-        `[OAuth] Callback routes registered at ${ApiRoute('/oauth')}/callback and ${ApiRoute('/oauth/connected-accounts')}/:provider/callback`
+        `[OAuth] Callback routes registered at ${ApiRoute('/oauth')}/callback and ${ApiRoute('/oauth/connected-accounts')}/:typeCode/callback`
     );
     return combinedAuthenticatedRouter;
 }
@@ -250,7 +260,12 @@ export function MountAuthCatalogRoute(app: Application, log: RouteLog): void {
 /** The routers {@link MountPublicCoreRoutes} returned, mounted AFTER the unified auth middleware. */
 export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuthenticatedRouters, log: RouteLog): void {
     if (routers.OAuth) {
-        app.use(ApiRoute('/oauth'), cors<cors.CorsRequest>(), BodyParser.json(), routers.OAuth);
+        const oauthCors = CreateOAuthCredentialedCorsMiddleware(
+            configInfo.cors?.allowedOrigins ?? ['*'],
+            configInfo.cors?.maxAge,
+            configInfo.cors?.allowCredentials !== false
+        );
+        app.use(ApiRoute('/oauth'), oauthCors, BodyParser.json(), routers.OAuth);
         log.LogIf('verbose', `[OAuth] Authenticated routes registered at ${ApiRoute('/oauth')}/status, /initiate and /exchange`);
     }
     if (routers.MagicLink) {

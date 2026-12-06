@@ -249,7 +249,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (604 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -800,8 +800,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1650,7 +1652,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (143 classes)
+// @memberjunction/core-entities-server (145 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1783,8 +1785,10 @@ import {
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -2864,8 +2868,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -3035,12 +3041,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetAccountAnalyticsAction,
     GetCommentsAction,
     GetTrendingHashtagsAction,
-    GetUserVideosAction,
-    GetVideoAnalyticsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetUserVideosAction,
+    GetVideoAnalyticsAction,
     HootSuiteBulkSchedulePostsAction,
     HootSuiteCreateScheduledPostAction,
     HootSuiteDeleteScheduledPostAction,
@@ -3239,12 +3245,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     EntitySearchProvider,
     FullTextSearchProvider,
     GraphSearchProvider,
-    NoopReRanker,
-    OpenAIReRanker,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    NoopReRanker,
+    OpenAIReRanker,
     OpenSearchSearchProvider,
     ScopeDimensionResolver,
     SearchScopePermissionResolver,
@@ -3443,12 +3449,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
-    MJAIPromptRunEntityServer,
-    MJAIRemoteBrowserProviderEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIPromptRunEntityServer,
+    MJAIRemoteBrowserProviderEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
@@ -3547,8 +3553,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -3645,14 +3653,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
     CSVParserAction,
-    CalculateExpressionAction,
-    CancelAgentWakeAction,
-    CensusDataLookupAction,
-    CheckUserPermissionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CalculateExpressionAction,
+    CancelAgentWakeAction,
+    CensusDataLookupAction,
+    CheckUserPermissionAction,
     CloneRecordAction,
     CloneRecordsAction,
     ColorConverterAction,
@@ -3849,14 +3857,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
-    UpdateListItemStatusAction,
-    UpdateRecordAction,
-    ValidateAddressAction,
-    ValidateEmailUniqueAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    UpdateListItemStatusAction,
+    UpdateRecordAction,
+    ValidateAddressAction,
+    ValidateEmailUniqueAction,
     VectorizeEntityAction,
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
@@ -3941,7 +3949,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1665;
+export const CLASS_REGISTRATIONS_COUNT = 1669;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

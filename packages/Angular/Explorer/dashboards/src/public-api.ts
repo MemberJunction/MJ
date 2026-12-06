@@ -308,6 +308,17 @@ export { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces
 export * from './ChiefOfStaff/chief-of-staff-agent-context';
 export * from './ChiefOfStaff/chief-of-staff-live-refresh';
 
+// My Connected Accounts app & agent-scoped connected accounts panel
+export {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource,
+} from './ConnectedAccounts/connected-accounts-resource.component';
+export {
+  AgentConnectedAccountsPanelComponent,
+  type AgentConnectedAccountRow,
+} from './ConnectedAccounts/agent-connected-accounts-panel.component';
+export * from './ConnectedAccounts/connected-accounts-helpers';
+
 // Health & Telemetry Observatory
 export * from './HealthObservatory';
 

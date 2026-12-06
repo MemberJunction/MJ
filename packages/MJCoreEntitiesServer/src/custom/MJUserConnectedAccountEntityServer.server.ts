@@ -19,9 +19,11 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     type MJUserViewEntity,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
 } from '@memberjunction/core-entities';
@@ -93,8 +95,8 @@ function quoteUserIdColumn(provider: DatabaseProviderBase | IMetadataProvider | 
  * Pure validation helper enforcing client mutation rules on `MJ: User Connected Accounts`:
  * - `System` callers may perform any lifecycle mutation.
  * - Non-`System` callers cannot forge OAuth connections on create (OAuth callback runs as `System`).
- * - Non-`System` callers updating their own row may only transition `Status` to `'Disconnected'`
- *   and may never reassign `UserID`, change `Provider`, or forge any OAuth metadata field.
+ * - Non-`System` callers updating their own row may only update `Label` or transition `Status`
+ *   to `'Disconnected'`, and may never reassign `UserID`, change `TypeID`, or forge any OAuth metadata field.
  */
 export function ValidateUserConnectedAccountClientMutation(params: {
     isSaved: boolean;
@@ -102,7 +104,7 @@ export function ValidateUserConnectedAccountClientMutation(params: {
     contextUserId: string | null | undefined;
     preSaveUserId: string | null | undefined;
     currentUserId: string | null | undefined;
-    providerDirty: boolean;
+    typeIdDirty: boolean;
     status: MJUserConnectedAccountEntity['Status'];
     statusDirty: boolean;
     serverManagedFieldStates: ReadonlyArray<ConnectedAccountFieldState>;
@@ -123,8 +125,8 @@ export function ValidateUserConnectedAccountClientMutation(params: {
     if (params.currentUserId && !UUIDsEqual(params.currentUserId, ownerId)) {
         return 'UserID on a connected account is immutable.';
     }
-    if (params.providerDirty) {
-        return 'Provider on a connected account is immutable.';
+    if (params.typeIdDirty) {
+        return 'TypeID on a connected account is immutable.';
     }
     for (const field of params.serverManagedFieldStates) {
         if (field.Dirty) {
@@ -137,6 +139,17 @@ export function ValidateUserConnectedAccountClientMutation(params: {
     return null;
 }
 
+async function resolveStrictSystemUser(provider: IMetadataProvider, contextLabel: string): Promise<UserInfo> {
+    const systemUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        null;
+    if (!systemUser || !isServerSystemUser(systemUser)) {
+        throw new Error(`Unable to resolve System user context to ${contextLabel}.`);
+    }
+    return systemUser;
+}
+
 /**
  * Unconditionally deletes all `MJ: User Connected Account Tokens` rows for a connected account
  * using strict `System` authority (never falling back to the calling user), and verifies
@@ -146,15 +159,10 @@ export async function PurgeConnectedAccountTokens(
     provider: IMetadataProvider,
     connectedAccountId: string
 ): Promise<number> {
-    const systemUser =
-        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
-        UserCache.Instance.GetSystemUser() ??
-        null;
-    if (!systemUser || !isServerSystemUser(systemUser)) {
-        throw new Error(
-            `Unable to resolve System user context to purge connected account tokens for account ${connectedAccountId}.`
-        );
-    }
+    const systemUser = await resolveStrictSystemUser(
+        provider,
+        `purge connected account tokens for account ${connectedAccountId}`
+    );
 
     const rv = RunView.FromMetadataProvider(provider);
     const filter = `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`;
@@ -250,6 +258,46 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
 }
 
 /**
+ * Purges all `MJ: User Connected Account Bindings` rows for a disconnected or identity-changed
+ * account under `System` authority so revoking/reconnecting never silently revives old grants.
+ */
+export async function PurgeBindingsForConnectedAccount(
+    provider: IMetadataProvider,
+    connectedAccountId: string
+): Promise<number> {
+    if (!connectedAccountId) {
+        return 0;
+    }
+    const systemUser = await resolveStrictSystemUser(
+        provider,
+        `purge bindings for connected account ${connectedAccountId}`
+    );
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJUserConnectedAccountBindingEntity>(
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(connectedAccountId)}'`,
+            ResultType: 'entity_object',
+        },
+        systemUser
+    );
+    if (!res.Success) {
+        throw new Error(`Failed to load bindings for connected account ${connectedAccountId}: ${res.ErrorMessage}`);
+    }
+    let purged = 0;
+    for (const binding of res.Results) {
+        const deleted = await binding.Delete();
+        if (!deleted) {
+            throw new Error(
+                `Failed to purge binding ${binding.ID} for connected account ${connectedAccountId}: ${binding.LatestResult?.CompleteMessage ?? 'unknown error'}`
+            );
+        }
+        purged++;
+    }
+    return purged;
+}
+
+/**
  * Server-side entity subclass for `MJ: User Connected Accounts`:
  * 1. Enforces owner-only read and write access (no admin read/write bypass; `System` only).
  * 2. Prevents client forgery of server-managed OAuth fields and status transitions.
@@ -286,7 +334,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         const user = this.ContextCurrentUser;
         const isSystemUser = isServerSystemUser(user);
         const userIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserID') : undefined;
-        const providerField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('Provider') : undefined;
+        const typeIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('TypeID') : undefined;
         const statusField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('Status') : undefined;
         const previousStatus = statusField?.OldValue as MJUserConnectedAccountEntity['Status'] | undefined;
         const managedStates: ConnectedAccountFieldState[] = SERVER_MANAGED_CONNECTED_ACCOUNT_FIELDS.map(name => {
@@ -304,7 +352,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             contextUserId: user?.ID,
             preSaveUserId: (userIdField?.OldValue as string | null | undefined) ?? this.UserID,
             currentUserId: this.UserID,
-            providerDirty: Boolean(providerField?.Dirty),
+            typeIdDirty: Boolean(typeIdField?.Dirty),
             status: this.Status,
             statusDirty: Boolean(statusField?.Dirty),
             serverManagedFieldStates: managedStates,
@@ -320,20 +368,38 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             Boolean(statusField?.Dirty) &&
             previousStatus !== 'Disconnected';
 
+        const extIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ExternalAccountID') : undefined;
+        const previousExtId = typeof extIdField?.OldValue === 'string' ? extIdField.OldValue.trim() : '';
+        const currentExtId = typeof this.ExternalAccountID === 'string' ? this.ExternalAccountID.trim() : '';
+        const externalIdentityChanged =
+            this.IsSaved && Boolean(extIdField?.Dirty) && previousExtId.length > 0 && previousExtId !== currentExtId;
+
         if (transitioningToDisconnected) {
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
                 await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeBindingsForConnectedAccount(provider, this.ID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
-                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on disconnect for account ${this.ID}: ${msg}`
+                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces/bindings on disconnect for account ${this.ID}: ${msg}`
                 );
-                this.recordDenied('Unable to purge connected account tokens and followed surface data during disconnect.', 'update');
+                this.recordDenied('Unable to purge connected account tokens, bindings, and followed surface data during disconnect.', 'update');
                 return false;
             }
             if (!this.DisconnectedAt) {
                 this.DisconnectedAt = new Date();
+            }
+        } else if (externalIdentityChanged) {
+            try {
+                await PurgeBindingsForConnectedAccount(provider, this.ID);
+            } catch (error) {
+                const msg = error instanceof Error ? error.message : String(error);
+                LogError(
+                    `MJUserConnectedAccountEntityServer failed closed purging stale bindings on identity change for account ${this.ID}: ${msg}`
+                );
+                this.recordDenied('Unable to purge stale account bindings during account identity change.', 'update');
+                return false;
             }
         }
 

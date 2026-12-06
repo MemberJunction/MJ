@@ -430,6 +430,13 @@ export function BuildSensitiveRLSFilterRecords() {
       `[OwnerUserID] = '{{UserID}}'`,
       `"OwnerUserID" = '{{UserID}}'`
     ),
+    makeRecord(
+      'dc53835a-6798-4d76-9bcb-1b16b393f49e',
+      'UI: User Connected Account Bindings - Owner Rows',
+      'Restricts UserConnectedAccountBinding rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
   ];
 }
 

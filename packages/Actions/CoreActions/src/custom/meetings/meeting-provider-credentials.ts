@@ -1,5 +1,6 @@
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, RunView, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
+    EvaluateConnectedAccountAccess,
     MJMeetingProviderEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
@@ -8,7 +9,7 @@ import {
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 
 /**
  * Non-logged server-only OAuth token payload decrypted from
@@ -49,6 +50,15 @@ export interface ResolvedMeetingCredential {
     OrgCredentialValues?: Readonly<Record<string, string>>;
 }
 
+/** Optional binding, scope, and provider context when resolving meeting credentials on behalf of an agent or application. */
+export interface MeetingCredentialResolveOptions {
+    AgentId?: string | null;
+    ApplicationId?: string | null;
+    RequiredScopes?: readonly string[];
+    RequireExplicitBinding?: boolean;
+    Provider?: IMetadataProvider;
+}
+
 /**
  * Seam for resolving per-user OAuth tokens (preferred) and org-wide credentials (fallback)
  * for a {@link MJMeetingProviderEntity}. Injectable for unit testing.
@@ -56,13 +66,13 @@ export interface ResolvedMeetingCredential {
 export interface IMeetingCredentialResolver {
     ResolveForProvider(
         provider: MJMeetingProviderEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: MeetingCredentialResolveOptions
     ): Promise<ResolvedMeetingCredential | null>;
 }
 
-function escapeSqlStringLiteral(value: string): string {
-    return value.replace(/'/g, "''");
-}
+/** Upper bound on connected accounts checked per user+type lookup. */
+const MAX_MEETING_CONNECTED_ACCOUNTS = 25;
 
 function extractAccessToken(payload: StoredUserOAuthTokenPayload | null): string | null {
     if (!payload) {
@@ -90,16 +100,25 @@ function isTokenExpired(
     return false;
 }
 
+type UserOAuthResolutionOutcome =
+    | { Status: 'resolved'; Credential: ResolvedMeetingCredential }
+    | { Status: 'denied' }
+    | { Status: 'no_account' };
+
 /**
- * Default credential resolver for {@link BaseTranscriptSource}:
+ * Default credential resolver for {@link BaseTranscriptSource} and {@link BaseMeetingProvider}:
  *
  * 1. **Per-user OAuth FIRST:** Queries `MJ: User Connected Accounts` for `contextUser.ID` +
- *    `provider.ConnectedAccountProvider` with `Status = 'Connected'` and loads the encrypted
- *    1:1 token vault row from `MJ: User Connected Account Tokens` strictly under `System`
- *    authority (the token vault has zero non-System permissions).
- * 2. **Org-wide fallback SECOND:** Only when no active, non-expired per-user token exists,
- *    resolves `provider.OrgCredentialID` via `CredentialEngine.Instance.GetCredential(...)`
- *    under `System` authority.
+ *    `provider.ConnectedAccountProvider` with `Status = 'Connected'`, enforces type enablement
+ *    and fail-closed polymorphic bindings via {@link EvaluateConnectedAccountAccess}, and loads
+ *    the encrypted 1:1 token vault row strictly under `System` authority.
+ * 2. **No silent escalation on explicit denial:** When the user HAS a connected account for the
+ *    provider but access was explicitly denied (unbound agent/app, disabled binding, disabled
+ *    account type, or insufficient scope), fails closed (`null`) instead of silently falling
+ *    back to the broader `OrgCredential`.
+ * 3. **Org-wide fallback SECOND:** Only when the user has no connected account (or no valid
+ *    unexpired token on an authorized account), resolves `provider.OrgCredentialID` via
+ *    `CredentialEngine.Instance.GetCredential(...)` under `System` authority.
  */
 export class DefaultMeetingCredentialResolver implements IMeetingCredentialResolver {
     private readonly subsystem: string;
@@ -110,9 +129,12 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
 
     public async ResolveForProvider(
         provider: MJMeetingProviderEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: MeetingCredentialResolveOptions
     ): Promise<ResolvedMeetingCredential | null> {
-        const systemUser = UserCache.Instance.GetSystemUser();
+        const systemUser =
+            (options?.Provider ? await WellKnownUserSource.Instance.GetSystemUser(options.Provider) : null) ??
+            UserCache.Instance.GetSystemUser();
         if (!systemUser) {
             throw new Error(
                 'Cannot resolve meeting provider credentials because System user is unavailable in UserCache.'
@@ -120,13 +142,17 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         }
 
         // 1. Per-user OAuth connection FIRST
-        const userCred = await this.tryResolveUserOAuth(provider, contextUser, systemUser);
-        if (userCred) {
-            return userCred;
+        const userOutcome = await this.tryResolveUserOAuth(provider, contextUser, systemUser, options);
+        if (userOutcome.Status === 'resolved') {
+            return userOutcome.Credential;
+        }
+        if (userOutcome.Status === 'denied') {
+            // Explicit binding/type/scope denial MUST NOT silently escalate to OrgCredential.
+            return null;
         }
 
-        // 2. Organization-wide credential FALLBACK
-        const orgCred = await this.tryResolveOrgCredential(provider, systemUser);
+        // 2. Organization-wide credential FALLBACK (only when no connected user account was denied)
+        const orgCred = await this.tryResolveOrgCredential(provider, systemUser, options?.Provider);
         if (orgCred) {
             return orgCred;
         }
@@ -137,78 +163,100 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
     private async tryResolveUserOAuth(
         provider: MJMeetingProviderEntity,
         contextUser: UserInfo,
-        systemUser: UserInfo
-    ): Promise<ResolvedMeetingCredential | null> {
+        systemUser: UserInfo,
+        options?: MeetingCredentialResolveOptions
+    ): Promise<UserOAuthResolutionOutcome> {
         const connectedProvider = provider.ConnectedAccountProvider;
         if (!connectedProvider || !contextUser.ID?.trim()) {
-            return null;
+            return { Status: 'no_account' };
         }
 
-        const rv = new RunView();
-        const accountFilter = `UserID = '${escapeSqlStringLiteral(contextUser.ID)}' AND Provider = '${escapeSqlStringLiteral(connectedProvider)}' AND Status = 'Connected'`;
+        const rv = options?.Provider ? RunView.FromMetadataProvider(options.Provider) : new RunView();
+        const accountFilter = `UserID = '${EscapeSQLString(contextUser.ID)}' AND Type = '${EscapeSQLString(connectedProvider)}' AND Status = 'Connected'`;
         const accountResult = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                 ExtraFilter: accountFilter,
-                MaxRows: 1,
+                MaxRows: MAX_MEETING_CONNECTED_ACCOUNTS,
                 ResultType: 'entity_object',
             },
             systemUser
         );
 
         if (!accountResult.Success || accountResult.Results.length === 0) {
-            return null;
+            return { Status: 'no_account' };
         }
 
-        const account = accountResult.Results[0];
-        if (!UUIDsEqual(account.UserID, contextUser.ID) || account.Status !== 'Connected') {
-            return null;
+        let anyAccessAllowed = false;
+        let anyAccessDenied = false;
+
+        for (const account of accountResult.Results) {
+            const access = await EvaluateConnectedAccountAccess({
+                Account: account,
+                OwnerUserId: contextUser.ID,
+                SystemUser: systemUser,
+                AgentId: options?.AgentId,
+                ApplicationId: options?.ApplicationId,
+                RequiredScopes: options?.RequiredScopes,
+                RequireExplicitBinding: options?.RequireExplicitBinding,
+                MetadataProvider: options?.Provider,
+            });
+            if (!access.Allowed) {
+                anyAccessDenied = true;
+                continue;
+            }
+            anyAccessAllowed = true;
+
+            const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(account.ID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+
+            if (!tokenResult.Success || tokenResult.Results.length === 0) {
+                continue;
+            }
+
+            const tokenRow = tokenResult.Results[0];
+            const parsedPayload = SafeJSONParse<StoredUserOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
+            const accessToken = extractAccessToken(parsedPayload);
+            if (!accessToken || isTokenExpired(account, parsedPayload)) {
+                continue;
+            }
+
+            return {
+                Status: 'resolved',
+                Credential: {
+                    Mode: 'UserOAuth',
+                    Provider: provider,
+                    ConnectedAccount: account,
+                    UserAccessToken: accessToken,
+                    UserTokenPayload: parsedPayload ?? undefined,
+                },
+            };
         }
 
-        const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID = '${escapeSqlStringLiteral(account.ID)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-
-        if (!tokenResult.Success || tokenResult.Results.length === 0) {
-            return null;
+        if (anyAccessDenied && !anyAccessAllowed) {
+            return { Status: 'denied' };
         }
-
-        const tokenRow = tokenResult.Results[0];
-        const parsedPayload = SafeJSONParse<StoredUserOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
-        const accessToken = extractAccessToken(parsedPayload);
-        if (!accessToken) {
-            return null;
-        }
-
-        if (isTokenExpired(account, parsedPayload)) {
-            return null;
-        }
-
-        return {
-            Mode: 'UserOAuth',
-            Provider: provider,
-            ConnectedAccount: account,
-            UserAccessToken: accessToken,
-            UserTokenPayload: parsedPayload ?? undefined,
-        };
+        return { Status: 'no_account' };
     }
 
     private async tryResolveOrgCredential(
         provider: MJMeetingProviderEntity,
-        systemUser: UserInfo
+        systemUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<ResolvedMeetingCredential | null> {
         const orgCredentialId = provider.OrgCredentialID?.trim();
         if (!orgCredentialId) {
             return null;
         }
 
-        await CredentialEngine.Instance.Config(false, systemUser);
+        await CredentialEngine.Instance.Config(false, systemUser, metadataProvider);
         const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>('', {
             credentialId: orgCredentialId,
             contextUser: systemUser,

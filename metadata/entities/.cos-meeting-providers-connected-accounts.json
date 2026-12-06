@@ -70,5 +70,31 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts"
     }
+  },
+  {
+    "_comments": [
+      "Connected Account Types registry is org-wide metadata (read-only for UI, cached for fast lookups)."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Types",
+      "AllowCaching": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types"
+    }
+  },
+  {
+    "_comments": [
+      "User Connected Account Bindings are owner-only sensitive RLS rows (no caching, no record-change snapshots)."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings",
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
   }
 ]

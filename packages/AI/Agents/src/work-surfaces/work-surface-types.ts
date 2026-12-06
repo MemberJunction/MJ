@@ -13,6 +13,7 @@ import { SafeJSONParse } from '@memberjunction/global';
 export interface WorkSurfaceOAuthContext {
     ConnectedAccount: MJUserConnectedAccountEntity;
     AccessToken: string;
+    AllowedScopes?: readonly string[] | null;
 }
 
 /**

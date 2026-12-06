@@ -197,6 +197,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const resolver: IUserDelegatedOAuthTokenResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 AccessToken: 'alice-secret-delegated-token',
@@ -210,6 +211,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const verifyParams: RunActionParams = {
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [],
         };
@@ -232,6 +234,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const draftParams: RunActionParams = {
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [
                 { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
@@ -256,6 +259,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const calReadRes = await calReadAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'GetEvents', Type: 'Input' }],
         });
@@ -270,6 +274,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 AccessToken: 'alice-secret-delegated-token',
@@ -299,6 +304,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const createRes = await calWriteAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [
                 { Name: 'Operation', Value: 'Create', Type: 'Input' },
@@ -312,6 +318,49 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(mockProviderInstance.CreateCalendarEvent).toHaveBeenCalledWith(
             expect.objectContaining({ DryRun: true }),
             expect.objectContaining({ delegatedAccessToken: 'alice-secret-delegated-token' })
+        );
+    });
+
+    it('C3: ignores LLM-supplied AgentID/AgentName params for delegated OAuth and binds strictly to server-stamped params.Context.AgentID', async () => {
+        const resolveSpy = vi.fn(async () => null);
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: resolveSpy,
+        };
+
+        // 1. Missing params.Context.AgentID + LLM attempts to spoof AgentID via Params -> fails closed without calling resolver
+        const emailAction = new ManageMyEmailInboxAction();
+        const spoofRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                { Name: 'AgentID', Value: 'agent-cos-id', Type: 'Input' },
+            ],
+        });
+        expect(spoofRes.Success).toBe(false);
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // 2. Server stamps Context.AgentID = 'agent-untrusted', LLM passes Params.AgentID = 'agent-cos-id' -> resolver receives ONLY 'agent-untrusted' + RequiredScopes + RequireExplicitBinding: true
+        await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-untrusted' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                { Name: 'AgentID', Value: 'agent-cos-id', Type: 'Input' },
+            ],
+        });
+        expect(resolveSpy).toHaveBeenCalledWith(
+            'Microsoft Graph',
+            aliceUser,
+            undefined,
+            expect.objectContaining({
+                AgentId: 'agent-untrusted',
+                RequiredScopes: ['Mail.ReadWrite'],
+                RequireExplicitBinding: true,
+            })
         );
     });
 
@@ -343,7 +392,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const account = {
                 ID: 'acct-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs + 30 * 1000), // 30s remaining -> within 2-min refresh buffer
@@ -366,7 +416,23 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
 
+            const activeM365Type = {
+                ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Name: 'Microsoft 365',
+                Code: 'microsoft365',
+                Status: 'Active',
+                IsEnabledForOrg: true,
+                OAuthConfigJSON: JSON.stringify({
+                    tokenUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token',
+                    envPrefix: 'OAUTH_MICROSOFT365',
+                    defaultTenantId: 'common',
+                }),
+            };
+
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeM365Type] };
+                }
                 if (params.EntityName === 'MJ: User Connected Accounts') {
                     return { Success: true, Results: [account] };
                 }
@@ -403,5 +469,116 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             if (origSecret === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
             else process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = origSecret;
         }
+    });
+
+    it('enforces MJ: User Connected Account Bindings fail-closed (bound agent allowed, unbound/disabled/out-of-scope refused)', async () => {
+        const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+        const account = {
+            ID: 'acct-bound-1',
+            UserID: aliceUser.ID,
+            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Type: 'Microsoft 365',
+            ExternalEmail: 'alice@contoso.com',
+            Status: 'Connected',
+            ExpiresAt: new Date(nowMs + 3600 * 1000),
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const tokenRow = {
+            ID: 'tok-bound-1',
+            UserConnectedAccountID: 'acct-bound-1',
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'bound-token-abc' }),
+        } as unknown as MJUserConnectedAccountTokenEntity;
+
+        const bindings = [
+            {
+                ID: 'bind-1',
+                UserConnectedAccountID: 'acct-bound-1',
+                UserID: aliceUser.ID,
+                TargetEntityID: 'entity-ai-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-pepper-id',
+                IsEnabled: true,
+                AllowedScopesJSON: JSON.stringify(['Mail.ReadWrite']),
+            },
+            {
+                ID: 'bind-2',
+                UserConnectedAccountID: 'acct-bound-1',
+                UserID: aliceUser.ID,
+                TargetEntityID: 'entity-ai-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-disabled-id',
+                IsEnabled: false,
+                AllowedScopesJSON: null,
+            },
+        ];
+
+        let activeM365Type = {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+        };
+        let activeBindings = bindings;
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeM365Type] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [account] };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                return { Success: true, Results: activeBindings };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                return { Success: true, Results: [tokenRow] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const resolver = new DefaultUserDelegatedOAuthTokenResolver({ NowFn: () => nowMs });
+
+        // Bound & enabled agent with permitted scope -> ALLOWED
+        const allowed = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+            RequiredScopes: ['Mail.ReadWrite'],
+        });
+        expect(allowed?.AccessToken).toBe('bound-token-abc');
+        expect(allowed?.AllowedScopes).toEqual(['Mail.ReadWrite']);
+
+        // Bound & enabled agent requesting scope outside AllowedScopesJSON -> REFUSED fail-closed
+        const outOfScope = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+            RequiredScopes: ['Calendars.ReadWrite'],
+        });
+        expect(outOfScope).toBeNull();
+
+        // Bound but IsEnabled = false -> REFUSED fail-closed
+        const disabledAgent = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-disabled-id',
+        });
+        expect(disabledAgent).toBeNull();
+
+        // Unbound agent when explicit bindings exist -> REFUSED fail-closed
+        const unboundAgent = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-stranger-id',
+        });
+        expect(unboundAgent).toBeNull();
+
+        // C1: Zero bindings (all bindings removed) -> STILL REFUSED fail-closed for any agent
+        activeBindings = [];
+        const zeroBindings = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+        });
+        expect(zeroBindings).toBeNull();
+
+        // H5: Admin disables type for org -> IMMEDIATELY halts token use even for bound agent
+        activeBindings = bindings;
+        activeM365Type = { ...activeM365Type, IsEnabledForOrg: false };
+        const disabledType = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+        });
+        expect(disabledType).toBeNull();
     });
 });

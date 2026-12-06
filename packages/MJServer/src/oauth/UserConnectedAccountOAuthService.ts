@@ -1,33 +1,37 @@
 import crypto from 'node:crypto';
 import { type IMetadataProvider, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
+import {
+    type ConnectedAccountAuthFlow,
+    type ConnectedAccountFieldSchema,
+    type ConnectedAccountOAuthConfig,
+    type ConnectedAccountScopeOption,
+    type ConnectedAccountTypeCategory,
+    ValidateConnectedAccountEnvPrefix,
+    ValidateConnectedAccountOAuthUrl,
+} from '@memberjunction/core-entities';
 import { SafeJSONParse, TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
-    CONNECTED_ACCOUNT_PROVIDER_CATALOG,
     DefaultUserConnectedAccountOAuthStore,
-    NormalizeConnectedAccountProvider,
-    type ConnectedAccountProviderDescriptor,
-    type ConnectedAccountProviderName,
-    type ConnectedAccountProviderSlug,
+    type ConnectedAccountTypeDescriptor,
     type IUserConnectedAccountOAuthStore,
     type VerifiedOAuthProfile,
 } from './UserConnectedAccountOAuthStore.js';
+import {
+    ConnectedAccountOAuthError,
+    GeneratePkcePair,
+    InterpolateTenantUrlTemplate,
+    IsOAuthFlow,
+    IsSecretFlow,
+    type OAuthJsonObject,
+    ReadFirstMappedValue,
+    ReadNestedString,
+    ValidateSecretAccountFields,
+} from './UserConnectedAccountOAuthHelpers.js';
 
-export {
-    CONNECTED_ACCOUNT_PROVIDER_CATALOG,
-    DefaultUserConnectedAccountOAuthStore,
-    NormalizeConnectedAccountProvider,
-    type ConnectedAccountProviderDescriptor,
-    type ConnectedAccountProviderName,
-    type ConnectedAccountProviderSlug,
-    type IUserConnectedAccountOAuthStore,
-    type PersistedConnectedAccountTokenInput,
-    type VerifiedOAuthProfile,
-} from './UserConnectedAccountOAuthStore.js';
-
-/** Resolved org-level OAuth client application configuration for one provider. */
-export interface ResolvedOAuthProviderAppConfig {
-    readonly Provider: ConnectedAccountProviderName;
-    readonly Slug: ConnectedAccountProviderSlug;
+/** Resolved org-level OAuth client application configuration for one metadata-driven account type. */
+export interface ResolvedOAuthTypeAppConfig {
+    readonly AccountType: ConnectedAccountTypeDescriptor;
+    readonly OAuthConfig: ConnectedAccountOAuthConfig;
     readonly ClientId: string;
     readonly ClientSecret: string;
     readonly TenantId: string;
@@ -35,29 +39,42 @@ export interface ResolvedOAuthProviderAppConfig {
     readonly Scopes: string;
 }
 
-/** Public availability summary returned to Explorer UI so Connect buttons render accurately. */
-export interface ConnectedAccountProviderAvailability {
-    readonly Provider: ConnectedAccountProviderName;
-    readonly Slug: ConnectedAccountProviderSlug;
+/** Public availability summary returned to Explorer UI so Connect actions render dynamically. */
+export interface ConnectedAccountTypeAvailability {
+    readonly TypeId: string;
+    readonly Name: string;
+    readonly Code: string;
+    readonly Category: ConnectedAccountTypeCategory;
+    readonly Description: string | null;
+    readonly IconClass: string | null;
+    readonly LogoURL: string | null;
+    readonly AuthFlow: ConnectedAccountAuthFlow;
+    readonly AllowMultiplePerUser: boolean;
     readonly EnabledForOrg: boolean;
     readonly Configured: boolean;
     readonly Available: boolean;
+    readonly FieldSchema: ConnectedAccountFieldSchema | null;
+    readonly AvailableScopes: readonly ConnectedAccountScopeOption[];
 }
 
 /** Result returned by {@link UserConnectedAccountOAuthService.StartConnectFlow}. */
 export interface StartConnectFlowResult {
     readonly AuthorizeUrl: string;
-    readonly Provider: ConnectedAccountProviderName;
-    readonly Slug: ConnectedAccountProviderSlug;
+    readonly TypeId: string;
+    readonly TypeName: string;
+    readonly TypeCode: string;
     readonly State: string;
+    /** Random opaque session-binding token stored in an HttpOnly SameSite=Lax cookie on `/start` and verified on `/callback` (H3). */
+    readonly BrowserSessionNonce: string;
     readonly ExpiresAt: Date;
 }
 
 /** Result returned by {@link UserConnectedAccountOAuthService.HandleCallback}. */
 export interface HandleCallbackResult {
     readonly Success: boolean;
-    readonly Provider: ConnectedAccountProviderName;
-    readonly Slug: ConnectedAccountProviderSlug;
+    readonly TypeId?: string;
+    readonly TypeName: string;
+    readonly TypeCode: string;
     readonly ConnectedAccountId?: string;
     readonly ExternalEmail?: string | null;
     readonly TargetOrigin?: string | null;
@@ -65,10 +82,25 @@ export interface HandleCallbackResult {
     readonly ErrorMessage?: string;
 }
 
+/** Result returned by {@link UserConnectedAccountOAuthService.ConnectSecretAccount} (never includes secret values). */
+export interface ConnectSecretAccountResult {
+    readonly Success: boolean;
+    readonly TypeId: string;
+    readonly TypeName: string;
+    readonly TypeCode: string;
+    readonly ConnectedAccountId: string;
+    readonly ExternalAccountId: string;
+    readonly ExternalEmail: string | null;
+    readonly DisplayName: string | null;
+    readonly Label: string | null;
+}
+
 /** Result returned by {@link UserConnectedAccountOAuthService.DisconnectAccount}. */
 export interface DisconnectAccountResult {
     readonly Success: boolean;
-    readonly Provider: ConnectedAccountProviderName;
+    readonly TypeId: string;
+    readonly TypeName: string;
+    readonly TypeCode: string;
     readonly DisconnectedCount: number;
     readonly PurgedTokenCount: number;
 }
@@ -78,69 +110,54 @@ export interface UserConnectedAccountOAuthServiceOptions {
     Store?: IUserConnectedAccountOAuthStore;
     FetchFn?: typeof fetch;
     HmacSecret?: string;
-    ResolveRedirectUri?: (slug: ConnectedAccountProviderSlug) => string;
+    ResolveRedirectUri?: (typeCode: string) => string;
     NowFn?: () => number;
     MetadataProvider?: IMetadataProvider;
 }
 
+/** Maximum number of concurrent pending OAuth PKCE flows held in memory to prevent memory exhaustion. */
+const MAX_PENDING_OAUTH_FLOWS = 10000;
 /** 10-minute PKCE/state TTL per OAuth 2.0 authorization code flow security best practices (RFC 6749). */
 const DEFAULT_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-/** 32 bytes (256 bits) of CSPRNG entropy for PKCE code_verifier per RFC 7636 §4.1. */
-const PKCE_VERIFIER_BYTE_LENGTH = 32;
-/** 24 bytes (192 bits) of CSPRNG entropy for single-use OAuth state nonces. */
+/** 32 bytes (256 bits) of CSPRNG entropy for ephemeral per-process fallback HMAC key. */
+const EPHEMERAL_HMAC_BYTE_LENGTH = 32;
+/** 24 bytes (192 bits) of CSPRNG entropy for single-use OAuth state and browser-session binding nonces. */
 const STATE_NONCE_BYTE_LENGTH = 24;
-/** Default Microsoft Entra ID multi-tenant authority segment when OAUTH_MICROSOFT365_TENANT_ID is unset. */
-const DEFAULT_MICROSOFT_TENANT_ID = 'common';
+/** Maximum character length matching SQL column `UserConnectedAccount.Label nvarchar(100)`. */
+const MAX_ACCOUNT_LABEL_LENGTH = 100;
 
 interface SignedStatePayload {
     userId: string;
-    provider: ConnectedAccountProviderName;
-    slug: ConnectedAccountProviderSlug;
+    typeId: string;
+    typeName: string;
+    typeCode: string;
     nonce: string;
+    sessionHash: string;
     exp: number;
     origin: string | null;
+    label: string | null;
+    accountId: string | null;
 }
 
 interface PendingPkceEntry {
-    CodeVerifier: string;
+    CodeVerifier: string | null;
+    SessionHash: string;
     UserId: string;
-    Provider: ConnectedAccountProviderName;
-    Slug: ConnectedAccountProviderSlug;
+    TypeId: string;
+    TypeName: string;
+    TypeCode: string;
     Origin: string | null;
+    Label: string | null;
+    AccountId: string | null;
+    RequestedScopes: string;
     ExpiresAtMs: number;
-}
-
-interface RawTokenExchangeResponse {
-    access_token?: string;
-    refresh_token?: string;
-    token_type?: string;
-    expires_in?: number;
-    scope?: string;
-    ok?: boolean;
-    error?: string;
-    error_description?: string;
-    authed_user?: {
-        id?: string;
-        access_token?: string;
-        refresh_token?: string;
-        token_type?: string;
-        expires_in?: number;
-        scope?: string;
-    };
-    team?: {
-        id?: string;
-        name?: string;
-    };
 }
 
 let ephemeralFallbackSecret: string | null = null;
 let warnedEphemeralSecret = false;
 
-/** Generates a cryptographic RFC 7636 PKCE `S256` verifier/challenge pair. */
-export function GeneratePkcePair(): { CodeVerifier: string; CodeChallenge: string } {
-    const codeVerifier = crypto.randomBytes(PKCE_VERIFIER_BYTE_LENGTH).toString('base64url');
-    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
-    return { CodeVerifier: codeVerifier, CodeChallenge: codeChallenge };
+function hashSessionNonce(nonce: string): string {
+    return crypto.createHash('sha256').update(nonce, 'utf8').digest('base64url');
 }
 
 function resolveDefaultHmacSecret(): string {
@@ -151,7 +168,7 @@ function resolveDefaultHmacSecret(): string {
         return configured;
     }
     if (!ephemeralFallbackSecret) {
-        ephemeralFallbackSecret = crypto.randomBytes(PKCE_VERIFIER_BYTE_LENGTH).toString('hex');
+        ephemeralFallbackSecret = crypto.randomBytes(EPHEMERAL_HMAC_BYTE_LENGTH).toString('hex');
     }
     if (!warnedEphemeralSecret) {
         warnedEphemeralSecret = true;
@@ -163,15 +180,17 @@ function resolveDefaultHmacSecret(): string {
 }
 
 /**
- * Per-user delegated OAuth 2.0 service (Calendly-style connect/callback/disconnect) supporting
- * Microsoft 365, Google, Slack, and Zoom with PKCE (S256), HMAC-SHA256 signed single-use state,
- * org-level availability gating, and `System`-only encrypted vault storage.
+ * Metadata-driven per-user connected account service supporting BOTH:
+ * 1. OAuth 2.0 / OAuth 2.0 PKCE (`OAuth2 PKCE`, `OAuth2`) with HMAC-SHA256 signed single-use state,
+ *    browser-session cookie binding (anti-login-CSRF), and HTTPS/non-private SSRF URL validation.
+ * 2. User-supplied API Keys & Personal Access Tokens (`API Key`, `Personal Access Token`) validated
+ *    against `FieldSchemaJSON` and encrypted straight into `MJ: User Connected Account Tokens` under `System`.
  */
 export class UserConnectedAccountOAuthService {
     private readonly store: IUserConnectedAccountOAuthStore;
     private readonly fetchFn: typeof fetch;
     private readonly hmacSecretOverride?: string;
-    private readonly resolveRedirectUriFn: (slug: ConnectedAccountProviderSlug) => string;
+    private readonly resolveRedirectUriFn: (typeCode: string) => string;
     private readonly nowFn: () => number;
     private readonly pendingFlows = new Map<string, PendingPkceEntry>();
 
@@ -181,158 +200,206 @@ export class UserConnectedAccountOAuthService {
         this.hmacSecretOverride = options?.HmacSecret;
         this.resolveRedirectUriFn =
             options?.ResolveRedirectUri ??
-            ((slug) => {
+            ((typeCode) => {
                 const base = TrimTrailingSlashes(process.env['MJAPI_PUBLIC_URL']?.trim() || 'http://localhost:4000');
-                return `${base}/oauth/connected-accounts/${slug}/callback`;
+                return `${base}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/callback`;
             });
         this.nowFn = options?.NowFn ?? (() => Date.now());
     }
 
-    /** Returns org enablement and client-credential readiness for every supported provider. */
-    public async ListProviderAvailability(): Promise<ConnectedAccountProviderAvailability[]> {
-        const results: ConnectedAccountProviderAvailability[] = [];
-        for (const descriptor of CONNECTED_ACCOUNT_PROVIDER_CATALOG) {
-            const enabledForOrg = await this.store.IsProviderEnabledForOrg(descriptor.Provider);
-            const appConfig = await this.resolveProviderCredentialsOnly(descriptor);
-            const configured = Boolean(appConfig);
+    /** Lists all active `MJ: User Connected Account Types` with org enablement and credential readiness. */
+    public async ListProviderAvailability(): Promise<ConnectedAccountTypeAvailability[]> {
+        const types = await this.store.ListAccountTypes();
+        const results: ConnectedAccountTypeAvailability[] = [];
+
+        for (const accountType of types) {
+            if (accountType.Status !== 'Active') {
+                continue;
+            }
+            const configured = await this.isTypeConfigured(accountType);
+            const availableScopes =
+                accountType.OAuthConfig?.availableScopes ?? accountType.FieldSchema?.availableScopes ?? [];
             results.push({
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
-                EnabledForOrg: enabledForOrg,
+                TypeId: accountType.ID,
+                Name: accountType.Name,
+                Code: accountType.Code,
+                Category: accountType.Category,
+                Description: accountType.Description,
+                IconClass: accountType.IconClass,
+                LogoURL: accountType.LogoURL,
+                AuthFlow: accountType.AuthFlow,
+                AllowMultiplePerUser: accountType.AllowMultiplePerUser,
+                EnabledForOrg: accountType.IsEnabledForOrg,
                 Configured: configured,
-                Available: enabledForOrg && configured,
+                Available: accountType.IsEnabledForOrg && configured,
+                FieldSchema: accountType.FieldSchema,
+                AvailableScopes: availableScopes,
             });
         }
         return results;
     }
 
     /**
-     * Resolves org-level OAuth client credentials and redirect URI for a provider.
-     * Fails closed (returns `null`) when disabled for org or missing client credentials.
+     * Resolves org-level OAuth client credentials and validated HTTPS endpoints for a metadata-driven account type.
+     * Fails closed (returns `null`) when disabled for org, non-OAuth, failing SSRF/envPrefix checks, or missing credentials.
      */
-    public async ResolveOAuthProviderAppConfig(
-        rawProvider: string
-    ): Promise<ResolvedOAuthProviderAppConfig | null> {
-        const descriptor = NormalizeConnectedAccountProvider(rawProvider);
-        if (!descriptor) {
+    public async ResolveOAuthTypeAppConfig(
+        rawTypeCode: string
+    ): Promise<ResolvedOAuthTypeAppConfig | null> {
+        const accountType = await this.store.ResolveAccountType(rawTypeCode);
+        if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
             return null;
         }
-        const enabledForOrg = await this.store.IsProviderEnabledForOrg(descriptor.Provider);
-        if (!enabledForOrg) {
+        if (!IsOAuthFlow(accountType.AuthFlow) || !accountType.OAuthConfig) {
             return null;
         }
-        const creds = await this.resolveProviderCredentialsOnly(descriptor);
+        if (!this.isOAuthConfigSafe(accountType.OAuthConfig)) {
+            return null;
+        }
+        const creds = await this.resolveOAuthCredentials(accountType);
         if (!creds) {
             return null;
         }
         return {
-            Provider: descriptor.Provider,
-            Slug: descriptor.Slug,
+            AccountType: accountType,
+            OAuthConfig: accountType.OAuthConfig,
             ClientId: creds.ClientId,
             ClientSecret: creds.ClientSecret,
             TenantId: creds.TenantId,
-            RedirectUri: this.resolveRedirectUriFn(descriptor.Slug),
-            Scopes: descriptor.DefaultScopes,
+            RedirectUri: this.resolveRedirectUriFn(accountType.Code),
+            Scopes: accountType.OAuthConfig.defaultScopes ?? '',
         };
     }
 
-    /** Starts an authenticated per-user delegated OAuth flow with PKCE S256 and signed single-use state. */
+    /** Starts an authenticated per-user OAuth 2.0 / PKCE flow bound to a browser-session nonce. */
     public async StartConnectFlow(
-        rawProvider: string,
+        rawTypeCode: string,
         user: UserInfo,
-        options?: { Origin?: string | null; Scopes?: string | null }
+        options?: { Origin?: string | null; Scopes?: string | null; Label?: string | null; AccountId?: string | null }
     ): Promise<StartConnectFlowResult> {
         if (!user?.ID?.trim()) {
-            throw new Error('Authenticated user context is required to start OAuth connection flow.');
+            throw new ConnectedAccountOAuthError(
+                401,
+                'unauthorized',
+                'Authenticated user context is required to start OAuth connection flow.'
+            );
         }
-        const appConfig = await this.ResolveOAuthProviderAppConfig(rawProvider);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(rawTypeCode);
         if (!appConfig) {
-            throw new Error(
-                `OAuth provider '${rawProvider}' is not enabled for this organization or is missing OAuth client credentials.`
+            throw new ConnectedAccountOAuthError(
+                403,
+                'provider_unavailable',
+                `Connected account type '${rawTypeCode}' is not enabled for this organization, does not use OAuth, or is missing OAuth client credentials.`
             );
         }
 
+        const scopes = this.resolveRequestedScopes(appConfig, options?.Scopes);
         const nowMs = this.nowFn();
         this.evictExpiredPendingFlows(nowMs);
+        if (this.pendingFlows.size >= MAX_PENDING_OAUTH_FLOWS) {
+            throw new ConnectedAccountOAuthError(
+                503,
+                'oauth_capacity_exceeded',
+                'Too many pending authorization flows are currently in progress. Please try again shortly.'
+            );
+        }
 
-        const { CodeVerifier, CodeChallenge } = GeneratePkcePair();
+        const usePkce = appConfig.AccountType.AuthFlow === 'OAuth2 PKCE';
+        const pkce = usePkce ? GeneratePkcePair() : null;
         const nonce = crypto.randomBytes(STATE_NONCE_BYTE_LENGTH).toString('base64url');
+        const browserSessionNonce = crypto.randomBytes(STATE_NONCE_BYTE_LENGTH).toString('base64url');
+        const sessionHash = hashSessionNonce(browserSessionNonce);
         const expiresAtMs = nowMs + DEFAULT_OAUTH_STATE_TTL_MS;
         const origin = options?.Origin?.trim() || null;
+        const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
+        const accountId = options?.AccountId?.trim() || null;
 
         const payload: SignedStatePayload = {
             userId: user.ID,
-            provider: appConfig.Provider,
-            slug: appConfig.Slug,
+            typeId: appConfig.AccountType.ID,
+            typeName: appConfig.AccountType.Name,
+            typeCode: appConfig.AccountType.Code,
             nonce,
+            sessionHash,
             exp: expiresAtMs,
             origin,
+            label,
+            accountId,
         };
         const state = this.signState(payload);
 
         this.pendingFlows.set(nonce, {
-            CodeVerifier: CodeVerifier,
+            CodeVerifier: pkce?.CodeVerifier ?? null,
+            SessionHash: sessionHash,
             UserId: user.ID,
-            Provider: appConfig.Provider,
-            Slug: appConfig.Slug,
+            TypeId: appConfig.AccountType.ID,
+            TypeName: appConfig.AccountType.Name,
+            TypeCode: appConfig.AccountType.Code,
             Origin: origin,
+            Label: label,
+            AccountId: accountId,
+            RequestedScopes: scopes,
             ExpiresAtMs: expiresAtMs,
         });
 
-        const scopes = options?.Scopes?.trim() || appConfig.Scopes;
-        const authorizeUrl = this.buildAuthorizeUrl(appConfig, scopes, state, CodeChallenge);
+        const authorizeUrl = this.buildAuthorizeUrl(appConfig, scopes, state, pkce?.CodeChallenge ?? null);
 
         return {
             AuthorizeUrl: authorizeUrl,
-            Provider: appConfig.Provider,
-            Slug: appConfig.Slug,
+            TypeId: appConfig.AccountType.ID,
+            TypeName: appConfig.AccountType.Name,
+            TypeCode: appConfig.AccountType.Code,
             State: state,
+            BrowserSessionNonce: browserSessionNonce,
             ExpiresAt: new Date(expiresAtMs),
         };
     }
 
     /**
-     * Handles the OAuth provider callback: verifies HMAC signature, expiry, provider match, and
-     * single-use nonce; exchanges authorization code + PKCE verifier; fetches verified external
-     * profile; and persists account + encrypted token vault strictly under `System`.
+     * Handles the OAuth callback: verifies state signature, single-use nonce, browser-session binding
+     * cookie (`browserSessionNonce`), exchanges code, fetches profile, persists vault, and maps any
+     * internal failure to a fixed generic error message (never leaking DB internals to unauthenticated HTML).
      */
     public async HandleCallback(
-        rawProvider: string,
+        rawTypeCode: string,
         code: string,
-        state: string
+        state: string,
+        browserSessionNonce: string | null
     ): Promise<HandleCallbackResult> {
-        const descriptor = NormalizeConnectedAccountProvider(rawProvider);
-        if (!descriptor) {
+        const accountType = await this.store.ResolveAccountType(rawTypeCode);
+        if (!accountType) {
             return {
                 Success: false,
-                Provider: 'Microsoft 365',
-                Slug: 'microsoft365',
-                ErrorCode: 'unsupported_provider',
-                ErrorMessage: `Unsupported OAuth provider '${rawProvider}'.`,
+                TypeName: rawTypeCode,
+                TypeCode: rawTypeCode,
+                ErrorCode: 'unsupported_type',
+                ErrorMessage: 'Unsupported connected account type.',
             };
         }
 
-        const verified = this.verifyAndConsumeState(state, descriptor);
+        const verified = this.verifyAndConsumeState(state, accountType, browserSessionNonce);
         if (!verified.Ok || !verified.Entry) {
             return {
                 Success: false,
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: accountType.ID,
+                TypeName: accountType.Name,
+                TypeCode: accountType.Code,
                 TargetOrigin: verified.Origin ?? null,
                 ErrorCode: verified.ErrorCode ?? 'invalid_state',
                 ErrorMessage: verified.ErrorMessage ?? 'Invalid OAuth state.',
             };
         }
 
-        const appConfig = await this.ResolveOAuthProviderAppConfig(descriptor.Slug);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code);
         if (!appConfig) {
             return {
                 Success: false,
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: accountType.ID,
+                TypeName: accountType.Name,
+                TypeCode: accountType.Code,
                 TargetOrigin: verified.Entry.Origin,
                 ErrorCode: 'provider_unavailable',
-                ErrorMessage: `Provider '${descriptor.Provider}' is disabled for this organization or unconfigured.`,
+                ErrorMessage: 'This account type is currently unavailable. Please contact your administrator.',
             };
         }
 
@@ -341,61 +408,237 @@ export class UserConnectedAccountOAuthService {
             const profile = await this.fetchVerifiedProfile(appConfig, exchanged.AccessToken, exchanged.RawResponse);
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: verified.Entry.UserId,
-                Provider: descriptor.Provider,
+                TypeId: accountType.ID,
+                TypeName: accountType.Name,
+                TypeCode: accountType.Code,
+                AllowMultiplePerUser: accountType.AllowMultiplePerUser,
+                AccountId: verified.Entry.AccountId,
+                Label: verified.Entry.Label,
                 Profile: profile,
-                GrantedScopes: exchanged.GrantedScopes || appConfig.Scopes,
+                GrantedScopes: exchanged.GrantedScopes || verified.Entry.RequestedScopes,
                 AccessToken: exchanged.AccessToken,
                 RefreshToken: exchanged.RefreshToken,
                 TokenType: exchanged.TokenType,
                 ExpiresAt: exchanged.ExpiresAt,
             });
             LogStatus(
-                `[UserConnectedAccountOAuth] Connected ${descriptor.Provider} account (${saved.ConnectedAccountId}) for user ${verified.Entry.UserId}`
+                `[UserConnectedAccountOAuth] Connected ${accountType.Name} account (${saved.ConnectedAccountId}) for user ${verified.Entry.UserId}`
             );
             return {
                 Success: true,
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: accountType.ID,
+                TypeName: accountType.Name,
+                TypeCode: accountType.Code,
                 ConnectedAccountId: saved.ConnectedAccountId,
                 ExternalEmail: profile.ExternalEmail,
                 TargetOrigin: verified.Entry.Origin,
             };
         } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            LogError(`[UserConnectedAccountOAuth] Callback failed for ${descriptor.Provider}: ${msg}`);
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            LogError(`[UserConnectedAccountOAuth] Callback failed for ${accountType.Name}: ${rawMsg}`);
+            if (error instanceof ConnectedAccountOAuthError && error.ErrorCode === 'identity_mismatch') {
+                return {
+                    Success: false,
+                    TypeId: accountType.ID,
+                    TypeName: accountType.Name,
+                    TypeCode: accountType.Code,
+                    TargetOrigin: verified.Entry.Origin,
+                    ErrorCode: 'identity_mismatch',
+                    ErrorMessage: 'Reconnection used a different external account than the existing connection.',
+                };
+            }
             return {
                 Success: false,
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: accountType.ID,
+                TypeName: accountType.Name,
+                TypeCode: accountType.Code,
                 TargetOrigin: verified.Entry.Origin,
                 ErrorCode: 'token_exchange_failed',
-                ErrorMessage: msg,
+                ErrorMessage: 'Authorization could not be completed. Please close this window and try again.',
             };
         }
     }
 
-    /** Disconnects the authenticated user's own connected account for `rawProvider` and purges tokens. */
-    public async DisconnectAccount(
-        rawProvider: string,
-        user: UserInfo
-    ): Promise<DisconnectAccountResult> {
+    /**
+     * Connects a non-OAuth user account (`API Key` or `Personal Access Token`), validating input fields
+     * strictly against `FieldSchemaJSON`, deriving scopes strictly from configured `availableScopes`,
+     * encrypting secrets straight into `MJ: User Connected Account Tokens` under `System`, and NEVER echoing secrets.
+     */
+    public async ConnectSecretAccount(
+        rawTypeCode: string,
+        user: UserInfo,
+        input: {
+            Fields: Readonly<Record<string, string>>;
+            Label?: string | null;
+            AccountId?: string | null;
+            GrantedScopes?: string | null;
+        }
+    ): Promise<ConnectSecretAccountResult> {
         if (!user?.ID?.trim()) {
-            throw new Error('Authenticated user context is required to disconnect an account.');
+            throw new ConnectedAccountOAuthError(
+                401,
+                'unauthorized',
+                'Authenticated user context is required to connect an account.'
+            );
         }
-        const descriptor = NormalizeConnectedAccountProvider(rawProvider);
-        if (!descriptor) {
-            throw new Error(`Unsupported OAuth provider '${rawProvider}'.`);
+        const accountType = await this.store.ResolveAccountType(rawTypeCode);
+        if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'provider_unavailable',
+                `Connected account type '${rawTypeCode}' is not enabled for this organization.`
+            );
         }
-        const result = await this.store.DisconnectUserProvider(user.ID, descriptor.Provider);
+        if (!IsSecretFlow(accountType.AuthFlow)) {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'provider_unavailable',
+                `Connected account type '${accountType.Name}' uses '${accountType.AuthFlow}' and cannot be connected via direct secret entry.`
+            );
+        }
+        const schema = accountType.FieldSchema;
+        if (!schema || !Array.isArray(schema.fields) || schema.fields.length === 0) {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'provider_unavailable',
+                `Connected account type '${accountType.Name}' is missing a valid FieldSchemaJSON definition.`
+            );
+        }
+
+        const validated = ValidateSecretAccountFields(accountType.Name, schema, input.Fields ?? {});
+        const label = input.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
+        const allowedScopeNames = new Set((schema.availableScopes ?? []).map((s) => s.scope.trim()).filter(Boolean));
+        const requestedSecretScopes = (input.GrantedScopes ?? '')
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0 && allowedScopeNames.has(s));
+
+        const saved = await this.store.UpsertConnectedAccountAndToken({
+            UserId: user.ID,
+            TypeId: accountType.ID,
+            TypeName: accountType.Name,
+            TypeCode: accountType.Code,
+            AllowMultiplePerUser: accountType.AllowMultiplePerUser,
+            AccountId: input.AccountId?.trim() || null,
+            Label: label,
+            Profile: validated.Profile,
+            GrantedScopes: requestedSecretScopes.join(' '),
+            AccessToken: validated.PrimarySecret,
+            RefreshToken: null,
+            TokenType: schema.tokenType?.trim() || 'Bearer',
+            ExpiresAt: null,
+            ExtraSecretFields: validated.SecretPayload,
+        });
+
+        LogStatus(
+            `[UserConnectedAccountOAuth] Connected ${accountType.Name} (${accountType.AuthFlow}) account (${saved.ConnectedAccountId}) for user ${user.ID}`
+        );
+
         return {
             Success: true,
-            Provider: descriptor.Provider,
+            TypeId: accountType.ID,
+            TypeName: accountType.Name,
+            TypeCode: accountType.Code,
+            ConnectedAccountId: saved.ConnectedAccountId,
+            ExternalAccountId: validated.Profile.ExternalAccountId,
+            ExternalEmail: validated.Profile.ExternalEmail,
+            DisplayName: validated.Profile.DisplayName,
+            Label: label,
+        };
+    }
+
+    /** Disconnects the authenticated user's own connected account(s) for `rawTypeCode` and purges tokens & bindings. */
+    public async DisconnectAccount(
+        rawTypeCode: string,
+        user: UserInfo,
+        options?: { AccountId?: string | null }
+    ): Promise<DisconnectAccountResult> {
+        if (!user?.ID?.trim()) {
+            throw new ConnectedAccountOAuthError(
+                401,
+                'unauthorized',
+                'Authenticated user context is required to disconnect an account.'
+            );
+        }
+        const accountType = await this.store.ResolveAccountType(rawTypeCode);
+        if (!accountType) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'unsupported_type',
+                `Unsupported connected account type '${rawTypeCode}'.`
+            );
+        }
+        const result = await this.store.DisconnectUserAccount(user.ID, {
+            TypeId: accountType.ID,
+            AccountId: options?.AccountId?.trim() || null,
+        });
+        return {
+            Success: true,
+            TypeId: accountType.ID,
+            TypeName: accountType.Name,
+            TypeCode: accountType.Code,
             DisconnectedCount: result.DisconnectedCount,
             PurgedTokenCount: result.PurgedTokenCount,
         };
     }
 
-    /** Signs a state payload using HMAC-SHA256. */
+    private isOAuthConfigSafe(cfg: ConnectedAccountOAuthConfig): boolean {
+        if (ValidateConnectedAccountOAuthUrl(cfg.authorizeUrl, 'authorizeUrl')) {
+            return false;
+        }
+        if (ValidateConnectedAccountOAuthUrl(cfg.tokenUrl, 'tokenUrl')) {
+            return false;
+        }
+        if (cfg.userInfoUrl && ValidateConnectedAccountOAuthUrl(cfg.userInfoUrl, 'userInfoUrl')) {
+            return false;
+        }
+        if (ValidateConnectedAccountEnvPrefix(cfg.envPrefix)) {
+            return false;
+        }
+        return true;
+    }
+
+    private async isTypeConfigured(accountType: ConnectedAccountTypeDescriptor): Promise<boolean> {
+        if (IsSecretFlow(accountType.AuthFlow)) {
+            return Boolean(accountType.FieldSchema && accountType.FieldSchema.fields?.length > 0);
+        }
+        if (!accountType.OAuthConfig || !this.isOAuthConfigSafe(accountType.OAuthConfig)) {
+            return false;
+        }
+        const creds = await this.resolveOAuthCredentials(accountType);
+        return Boolean(creds);
+    }
+
+    private async resolveOAuthCredentials(
+        accountType: ConnectedAccountTypeDescriptor
+    ): Promise<{ ClientId: string; ClientSecret: string; TenantId: string } | null> {
+        const defaultTenant = accountType.OAuthConfig?.defaultTenantId?.trim() || 'common';
+        const fromCreds = await this.store.ResolveCredentialAppConfig(accountType);
+        if (fromCreds?.ClientId && fromCreds?.ClientSecret) {
+            return {
+                ClientId: fromCreds.ClientId,
+                ClientSecret: fromCreds.ClientSecret,
+                TenantId: fromCreds.TenantId || defaultTenant,
+            };
+        }
+        const rawPrefix = accountType.OAuthConfig?.envPrefix?.trim();
+        if (rawPrefix && ValidateConnectedAccountEnvPrefix(rawPrefix)) {
+            return null;
+        }
+        const envPrefix =
+            rawPrefix || `OAUTH_${accountType.Code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
+        if (ValidateConnectedAccountEnvPrefix(envPrefix)) {
+            return null;
+        }
+        const clientId = process.env[`${envPrefix}_CLIENT_ID`]?.trim() ?? '';
+        const clientSecret = process.env[`${envPrefix}_CLIENT_SECRET`]?.trim() ?? '';
+        const tenantId = process.env[`${envPrefix}_TENANT_ID`]?.trim() || defaultTenant;
+        if (!clientId || !clientSecret) {
+            return null;
+        }
+        return { ClientId: clientId, ClientSecret: clientSecret, TenantId: tenantId };
+    }
+
     private signState(payload: SignedStatePayload): string {
         const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
         const sig = crypto
@@ -407,7 +650,8 @@ export class UserConnectedAccountOAuthService {
 
     private verifyAndConsumeState(
         rawState: string,
-        expectedDescriptor: ConnectedAccountProviderDescriptor
+        expectedType: ConnectedAccountTypeDescriptor,
+        browserSessionNonce: string | null
     ): {
         Ok: boolean;
         Entry?: PendingPkceEntry;
@@ -431,19 +675,29 @@ export class UserConnectedAccountOAuthService {
         const providedBuf = Buffer.from(providedSig, 'utf8');
         const expectedBuf = Buffer.from(expectedSig, 'utf8');
         if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-            return { Ok: false, ErrorCode: 'invalid_state_signature', ErrorMessage: 'OAuth state signature verification failed.', Origin: null };
+            return {
+                Ok: false,
+                ErrorCode: 'invalid_state_signature',
+                ErrorMessage: 'OAuth state signature verification failed.',
+                Origin: null,
+            };
         }
 
         const decodedJson = Buffer.from(encoded, 'base64url').toString('utf8');
         const payload = SafeJSONParse<SignedStatePayload>(decodedJson);
-        if (!payload || !payload.nonce || !payload.userId || !payload.provider) {
-            return { Ok: false, ErrorCode: 'invalid_state_payload', ErrorMessage: 'OAuth state payload is invalid.', Origin: null };
+        if (!payload || !payload.nonce || !payload.userId || !payload.typeId || !payload.sessionHash) {
+            return {
+                Ok: false,
+                ErrorCode: 'invalid_state_payload',
+                ErrorMessage: 'OAuth state payload is invalid.',
+                Origin: null,
+            };
         }
-        if (payload.provider !== expectedDescriptor.Provider || payload.slug !== expectedDescriptor.Slug) {
+        if (!UUIDsEqual(payload.typeId, expectedType.ID) || payload.typeCode !== expectedType.Code) {
             return {
                 Ok: false,
                 ErrorCode: 'provider_mismatch',
-                ErrorMessage: 'OAuth state provider does not match callback route.',
+                ErrorMessage: 'OAuth state account type does not match callback route.',
                 Origin: payload.origin ?? null,
             };
         }
@@ -457,8 +711,31 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
+        // H3: Verify browser-session binding cookie BEFORE consuming pending state (prevents login-CSRF).
+        const candidateNonce = browserSessionNonce?.trim() ?? '';
+        if (!candidateNonce) {
+            return {
+                Ok: false,
+                ErrorCode: 'session_binding_mismatch',
+                ErrorMessage: 'OAuth session verification failed. Please initiate the connection from the same browser.',
+                Origin: payload.origin ?? null,
+            };
+        }
+        const providedSessionHash = Buffer.from(hashSessionNonce(candidateNonce), 'utf8');
+        const expectedSessionHash = Buffer.from(payload.sessionHash, 'utf8');
+        if (
+            providedSessionHash.length !== expectedSessionHash.length ||
+            !crypto.timingSafeEqual(providedSessionHash, expectedSessionHash)
+        ) {
+            return {
+                Ok: false,
+                ErrorCode: 'session_binding_mismatch',
+                ErrorMessage: 'OAuth session verification failed. Please initiate the connection from the same browser.',
+                Origin: payload.origin ?? null,
+            };
+        }
+
         const pending = this.pendingFlows.get(payload.nonce);
-        // Consume immediately (single-use) so replayed callbacks are rejected fail-closed.
         this.pendingFlows.delete(payload.nonce);
         if (!pending || pending.ExpiresAtMs <= nowMs) {
             return {
@@ -468,7 +745,11 @@ export class UserConnectedAccountOAuthService {
                 Origin: payload.origin ?? null,
             };
         }
-        if (!UUIDsEqual(pending.UserId, payload.userId) || pending.Provider !== expectedDescriptor.Provider) {
+        if (
+            !UUIDsEqual(pending.UserId, payload.userId) ||
+            !UUIDsEqual(pending.TypeId, expectedType.ID) ||
+            pending.SessionHash !== payload.sessionHash
+        ) {
             return {
                 Ok: false,
                 ErrorCode: 'state_context_mismatch',
@@ -487,161 +768,126 @@ export class UserConnectedAccountOAuthService {
         }
     }
 
+    private resolveRequestedScopes(config: ResolvedOAuthTypeAppConfig, requested?: string | null): string {
+        const trimmed = (requested ?? '').trim();
+        if (!trimmed) {
+            return config.Scopes;
+        }
+        const delimiter = config.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+        const allowed = new Set<string>();
+        for (const s of config.Scopes.split(/[\s,]+/).filter(Boolean)) {
+            allowed.add(s);
+        }
+        for (const opt of config.OAuthConfig.availableScopes ?? []) {
+            if (opt.scope?.trim()) {
+                allowed.add(opt.scope.trim());
+            }
+        }
+        const filtered = trimmed.split(/[\s,]+/).filter((s) => s && allowed.has(s));
+        if (filtered.length === 0) {
+            // M4: Never silently broaden back to defaults when every requested scope was disallowed.
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                'None of the requested OAuth scopes are permitted for this connected account type.'
+            );
+        }
+        return filtered.join(delimiter);
+    }
+
     private getHmacSecret(): string {
         return this.hmacSecretOverride?.trim() || resolveDefaultHmacSecret();
     }
 
-    private async resolveProviderCredentialsOnly(
-        descriptor: ConnectedAccountProviderDescriptor
-    ): Promise<{ ClientId: string; ClientSecret: string; TenantId: string } | null> {
-        const fromCreds = await this.store.ResolveCredentialAppConfig(descriptor);
-        if (fromCreds?.ClientId && fromCreds?.ClientSecret) {
-            return {
-                ClientId: fromCreds.ClientId,
-                ClientSecret: fromCreds.ClientSecret,
-                TenantId: fromCreds.TenantId || DEFAULT_MICROSOFT_TENANT_ID,
-            };
-        }
-        const clientId = process.env[`${descriptor.EnvPrefix}_CLIENT_ID`]?.trim() ?? '';
-        const clientSecret = process.env[`${descriptor.EnvPrefix}_CLIENT_SECRET`]?.trim() ?? '';
-        const tenantId =
-            process.env[`${descriptor.EnvPrefix}_TENANT_ID`]?.trim() || DEFAULT_MICROSOFT_TENANT_ID;
-        if (!clientId || !clientSecret) {
-            return null;
-        }
-        return { ClientId: clientId, ClientSecret: clientSecret, TenantId: tenantId };
-    }
-
     private buildAuthorizeUrl(
-        config: ResolvedOAuthProviderAppConfig,
+        config: ResolvedOAuthTypeAppConfig,
         scopes: string,
         state: string,
-        codeChallenge: string
+        codeChallenge: string | null
     ): string {
-        switch (config.Provider) {
-            case 'Microsoft 365': {
-                const url = new URL(
-                    `https://login.microsoftonline.com/${encodeURIComponent(config.TenantId)}/oauth2/v2.0/authorize`
-                );
-                url.searchParams.set('client_id', config.ClientId);
-                url.searchParams.set('response_type', 'code');
-                url.searchParams.set('redirect_uri', config.RedirectUri);
-                url.searchParams.set('response_mode', 'query');
-                url.searchParams.set('scope', scopes);
-                url.searchParams.set('state', state);
-                url.searchParams.set('code_challenge', codeChallenge);
-                url.searchParams.set('code_challenge_method', 'S256');
-                url.searchParams.set('prompt', 'select_account');
-                return url.toString();
-            }
-            case 'Google': {
-                const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-                url.searchParams.set('client_id', config.ClientId);
-                url.searchParams.set('response_type', 'code');
-                url.searchParams.set('redirect_uri', config.RedirectUri);
-                url.searchParams.set('scope', scopes);
-                url.searchParams.set('state', state);
-                url.searchParams.set('code_challenge', codeChallenge);
-                url.searchParams.set('code_challenge_method', 'S256');
-                url.searchParams.set('access_type', 'offline');
-                url.searchParams.set('prompt', 'consent');
-                return url.toString();
-            }
-            case 'Slack': {
-                const url = new URL('https://slack.com/oauth/v2/authorize');
-                url.searchParams.set('client_id', config.ClientId);
-                url.searchParams.set('redirect_uri', config.RedirectUri);
-                url.searchParams.set('user_scope', scopes);
-                url.searchParams.set('state', state);
-                url.searchParams.set('code_challenge', codeChallenge);
-                url.searchParams.set('code_challenge_method', 'S256');
-                return url.toString();
-            }
-            case 'Zoom': {
-                const url = new URL('https://zoom.us/oauth/authorize');
-                url.searchParams.set('client_id', config.ClientId);
-                url.searchParams.set('response_type', 'code');
-                url.searchParams.set('redirect_uri', config.RedirectUri);
-                url.searchParams.set('scope', scopes);
-                url.searchParams.set('state', state);
-                url.searchParams.set('code_challenge', codeChallenge);
-                url.searchParams.set('code_challenge_method', 'S256');
-                return url.toString();
-            }
+        const authorizeEndpoint = InterpolateTenantUrlTemplate(config.OAuthConfig.authorizeUrl, config.TenantId);
+        const url = new URL(authorizeEndpoint);
+        url.searchParams.set('client_id', config.ClientId);
+        if (config.OAuthConfig.scopeParam !== 'user_scope') {
+            url.searchParams.set('response_type', 'code');
         }
+        url.searchParams.set('redirect_uri', config.RedirectUri);
+        if (scopes) {
+            url.searchParams.set(config.OAuthConfig.scopeParam || 'scope', scopes);
+        }
+        url.searchParams.set('state', state);
+        if (codeChallenge) {
+            url.searchParams.set('code_challenge', codeChallenge);
+            url.searchParams.set('code_challenge_method', 'S256');
+        }
+        const extras = config.OAuthConfig.extraAuthorizeParams ?? {};
+        for (const [k, v] of Object.entries(extras)) {
+            url.searchParams.set(k, v);
+        }
+        return url.toString();
     }
 
     private async exchangeAuthorizationCode(
-        config: ResolvedOAuthProviderAppConfig,
+        config: ResolvedOAuthTypeAppConfig,
         code: string,
-        codeVerifier: string
+        codeVerifier: string | null
     ): Promise<{
         AccessToken: string;
         RefreshToken: string | null;
         TokenType: string;
         GrantedScopes: string;
         ExpiresAt: Date | null;
-        RawResponse: RawTokenExchangeResponse;
+        RawResponse: OAuthJsonObject;
     }> {
         const body = new URLSearchParams({
             grant_type: 'authorization_code',
             code,
             redirect_uri: config.RedirectUri,
-            code_verifier: codeVerifier,
         });
+        if (codeVerifier) {
+            body.set('code_verifier', codeVerifier);
+        }
         const headers: Record<string, string> = {
             'Content-Type': 'application/x-www-form-urlencoded',
             Accept: 'application/json',
         };
 
-        let tokenUrl: string;
-        if (config.Provider === 'Microsoft 365') {
-            tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(config.TenantId)}/oauth2/v2.0/token`;
-            body.set('client_id', config.ClientId);
-            body.set('client_secret', config.ClientSecret);
-        } else if (config.Provider === 'Google') {
-            tokenUrl = 'https://oauth2.googleapis.com/token';
-            body.set('client_id', config.ClientId);
-            body.set('client_secret', config.ClientSecret);
-        } else if (config.Provider === 'Slack') {
-            tokenUrl = 'https://slack.com/api/oauth.v2.access';
-            body.set('client_id', config.ClientId);
-            body.set('client_secret', config.ClientSecret);
-        } else {
-            tokenUrl = 'https://zoom.us/oauth/token';
+        if (config.OAuthConfig.tokenAuthMethod === 'basic') {
             const basic = Buffer.from(`${config.ClientId}:${config.ClientSecret}`, 'utf8').toString('base64');
             headers['Authorization'] = `Basic ${basic}`;
+        } else {
+            body.set('client_id', config.ClientId);
+            body.set('client_secret', config.ClientSecret);
         }
 
+        const tokenUrl = InterpolateTenantUrlTemplate(config.OAuthConfig.tokenUrl, config.TenantId);
         const resp = await this.fetchFn(tokenUrl, { method: 'POST', headers, body: body.toString() });
-        const data = (await resp.json()) as RawTokenExchangeResponse;
-        if (!resp.ok || data.ok === false || data.error) {
-            throw new Error(
-                `OAuth token exchange failed (${resp.status}): ${data.error_description || data.error || 'unknown error'}`
-            );
+        const data = (await resp.json()) as OAuthJsonObject;
+        if (!resp.ok || data['ok'] === false || typeof data['error'] === 'string') {
+            const errDesc =
+                (typeof data['error_description'] === 'string' && data['error_description']) ||
+                (typeof data['error'] === 'string' && data['error']) ||
+                'unknown error';
+            throw new Error(`OAuth token exchange failed (${resp.status}): ${errDesc}`);
         }
 
-        const accessToken = (
-            config.Provider === 'Slack' ? data.authed_user?.access_token ?? data.access_token : data.access_token
-        )?.trim();
+        const rootKey = config.OAuthConfig.tokenResponseRoot?.trim();
+        const nested =
+            rootKey && data[rootKey] && typeof data[rootKey] === 'object'
+                ? (data[rootKey] as OAuthJsonObject)
+                : null;
+
+        const accessToken = (ReadNestedString(nested, 'access_token') ?? ReadNestedString(data, 'access_token')) ?? '';
         if (!accessToken) {
-            throw new Error(`OAuth token exchange for ${config.Provider} returned no access_token.`);
+            throw new Error(`OAuth token exchange for ${config.AccountType.Name} returned no access_token.`);
         }
-        const refreshToken =
-            (config.Provider === 'Slack'
-                ? data.authed_user?.refresh_token ?? data.refresh_token
-                : data.refresh_token
-            )?.trim() || null;
-        const tokenType =
-            (config.Provider === 'Slack' ? data.authed_user?.token_type ?? data.token_type : data.token_type)?.trim() ||
-            'Bearer';
-        const grantedScopes =
-            (config.Provider === 'Slack' ? data.authed_user?.scope ?? data.scope : data.scope)?.trim() || '';
-        const expiresInSec =
-            config.Provider === 'Slack' ? data.authed_user?.expires_in ?? data.expires_in : data.expires_in;
+        const refreshToken = ReadNestedString(nested, 'refresh_token') ?? ReadNestedString(data, 'refresh_token');
+        const tokenType = ReadNestedString(nested, 'token_type') ?? ReadNestedString(data, 'token_type') ?? 'Bearer';
+        const grantedScopes = ReadNestedString(nested, 'scope') ?? ReadNestedString(data, 'scope') ?? '';
+        const rawExpires = (nested?.['expires_in'] ?? data['expires_in']) as number | undefined;
         const expiresAt =
-            typeof expiresInSec === 'number' && Number.isFinite(expiresInSec) && expiresInSec > 0
-                ? new Date(this.nowFn() + expiresInSec * 1000)
+            typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires > 0
+                ? new Date(this.nowFn() + rawExpires * 1000)
                 : null;
 
         return {
@@ -655,104 +901,49 @@ export class UserConnectedAccountOAuthService {
     }
 
     private async fetchVerifiedProfile(
-        config: ResolvedOAuthProviderAppConfig,
+        config: ResolvedOAuthTypeAppConfig,
         accessToken: string,
-        rawTokenResponse: RawTokenExchangeResponse
+        rawTokenResponse: OAuthJsonObject
     ): Promise<VerifiedOAuthProfile> {
-        const authHeaders = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' };
-
-        if (config.Provider === 'Microsoft 365') {
-            const resp = await this.fetchFn('https://graph.microsoft.com/v1.0/me', { headers: authHeaders });
-            if (!resp.ok) {
-                throw new Error(`Microsoft Graph /v1.0/me failed with HTTP ${resp.status}.`);
+        let userInfoJson: OAuthJsonObject | null = null;
+        const userInfoUrlTemplate = config.OAuthConfig.userInfoUrl?.trim();
+        if (userInfoUrlTemplate) {
+            const userInfoUrl = InterpolateTenantUrlTemplate(userInfoUrlTemplate, config.TenantId);
+            const resp = await this.fetchFn(userInfoUrl, {
+                headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+            });
+            if (resp.ok) {
+                userInfoJson = (await resp.json()) as OAuthJsonObject;
+            } else if (!config.OAuthConfig.tokenResponseRoot) {
+                throw new Error(`${config.AccountType.Name} user profile lookup failed with HTTP ${resp.status}.`);
             }
-            const me = (await resp.json()) as {
-                id?: string;
-                mail?: string | null;
-                userPrincipalName?: string | null;
-                displayName?: string | null;
-            };
-            const externalId = me.id?.trim();
-            if (!externalId) {
-                throw new Error('Microsoft Graph /v1.0/me returned no user id.');
-            }
-            return {
-                ExternalAccountId: externalId,
-                ExternalEmail: (me.mail || me.userPrincipalName || '').trim() || null,
-                DisplayName: me.displayName?.trim() || null,
-                TenantId: config.TenantId !== DEFAULT_MICROSOFT_TENANT_ID ? config.TenantId : null,
-            };
         }
 
-        if (config.Provider === 'Google') {
-            const resp = await this.fetchFn('https://www.googleapis.com/oauth2/v2/userinfo', { headers: authHeaders });
-            if (!resp.ok) {
-                throw new Error(`Google userinfo failed with HTTP ${resp.status}.`);
-            }
-            const info = (await resp.json()) as {
-                id?: string;
-                sub?: string;
-                email?: string;
-                name?: string;
-                hd?: string;
-            };
-            const externalId = (info.id || info.sub || '').trim();
-            if (!externalId) {
-                throw new Error('Google userinfo returned no subject id.');
-            }
-            return {
-                ExternalAccountId: externalId,
-                ExternalEmail: info.email?.trim() || null,
-                DisplayName: info.name?.trim() || null,
-                TenantId: info.hd?.trim() || null,
-            };
+        const mapping = config.OAuthConfig.profileMapping;
+        const externalAccountId =
+            ReadFirstMappedValue(mapping?.externalAccountId ?? ['id', 'sub', 'user_id'], userInfoJson, rawTokenResponse);
+        if (!externalAccountId) {
+            throw new Error(`${config.AccountType.Name} profile verification returned no external account id.`);
         }
+        const externalEmail = ReadFirstMappedValue(
+            mapping?.externalEmail ?? ['email', 'mail', 'userPrincipalName'],
+            userInfoJson,
+            rawTokenResponse
+        );
+        const displayName = ReadFirstMappedValue(
+            mapping?.displayName ?? ['displayName', 'name', 'user'],
+            userInfoJson,
+            rawTokenResponse
+        );
+        const mappedTenant = ReadFirstMappedValue(mapping?.tenantId, userInfoJson, rawTokenResponse);
+        const defaultTenant = config.OAuthConfig.defaultTenantId?.trim() || 'common';
+        const tenantId = mappedTenant ?? (config.TenantId !== defaultTenant ? config.TenantId : null);
 
-        if (config.Provider === 'Slack') {
-            const resp = await this.fetchFn('https://slack.com/api/auth.test', { headers: authHeaders });
-            const info = resp.ok
-                ? ((await resp.json()) as {
-                      ok?: boolean;
-                      user_id?: string;
-                      user?: string;
-                      team_id?: string;
-                      team?: string;
-                  })
-                : {};
-            const externalId = (info.user_id || rawTokenResponse.authed_user?.id || '').trim();
-            if (!externalId) {
-                throw new Error('Slack OAuth verification returned no user_id.');
-            }
-            return {
-                ExternalAccountId: externalId,
-                ExternalEmail: null,
-                DisplayName: (info.user || rawTokenResponse.team?.name || '').trim() || null,
-                TenantId: (info.team_id || rawTokenResponse.team?.id || '').trim() || null,
-            };
-        }
-
-        // Zoom
-        const resp = await this.fetchFn('https://api.zoom.us/v2/users/me', { headers: authHeaders });
-        if (!resp.ok) {
-            throw new Error(`Zoom /v2/users/me failed with HTTP ${resp.status}.`);
-        }
-        const zoomUser = (await resp.json()) as {
-            id?: string;
-            email?: string;
-            first_name?: string;
-            last_name?: string;
-            account_id?: string;
-        };
-        const externalId = zoomUser.id?.trim();
-        if (!externalId) {
-            throw new Error('Zoom /v2/users/me returned no user id.');
-        }
-        const fullName = [zoomUser.first_name, zoomUser.last_name].filter(Boolean).join(' ').trim();
         return {
-            ExternalAccountId: externalId,
-            ExternalEmail: zoomUser.email?.trim() || null,
-            DisplayName: fullName || null,
-            TenantId: zoomUser.account_id?.trim() || null,
+            ExternalAccountId: externalAccountId,
+            ExternalEmail: externalEmail,
+            DisplayName: displayName,
+            TenantId: tenantId,
         };
     }
 }

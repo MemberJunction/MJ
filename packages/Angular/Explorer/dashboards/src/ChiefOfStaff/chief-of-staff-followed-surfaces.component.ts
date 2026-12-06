@@ -18,17 +18,24 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
 /** OAuth provider availability option returned by `GET /oauth/connected-accounts/providers`. */
 export interface ConnectedAccountProviderOption {
-    Provider: MJUserConnectedAccountEntity['Provider'];
-    Slug: 'microsoft365' | 'google' | 'slack' | 'zoom';
+    TypeId: string;
+    Provider: string;
+    Slug: string;
     IconClass: string;
+    AuthFlow: string;
     EnabledForOrg: boolean;
     Configured: boolean;
     Available: boolean;
 }
 
 interface RawOAuthProviderAvailability {
-    provider?: MJUserConnectedAccountEntity['Provider'];
-    slug?: 'microsoft365' | 'google' | 'slack' | 'zoom';
+    typeId?: string;
+    provider?: string;
+    name?: string;
+    slug?: string;
+    code?: string;
+    iconClass?: string | null;
+    authFlow?: string;
     enabledForOrg?: boolean;
     configured?: boolean;
     available?: boolean;
@@ -108,12 +115,15 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
     public get ConnectableProviders(): ConnectedAccountProviderOption[] {
         return this.AvailableProviders.filter(
-            (opt) => opt.EnabledForOrg && !this.IsProviderConnected(opt.Provider)
+            (opt) =>
+                opt.EnabledForOrg &&
+                (opt.AuthFlow === 'OAuth2 PKCE' || opt.AuthFlow === 'OAuth2') &&
+                !this.IsProviderConnected(opt.Provider)
         );
     }
 
-    public IsProviderConnected(provider: MJUserConnectedAccountEntity['Provider']): boolean {
-        return this.ConnectedAccounts.some((acct) => acct.Status === 'Connected' && acct.Provider === provider);
+    public IsProviderConnected(provider: string): boolean {
+        return this.ConnectedAccounts.some((acct) => acct.Status === 'Connected' && acct.Type === provider);
     }
 
     public get FilteredActivities(): MJWorkActivityEntity[] {
@@ -164,7 +174,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             const [accountsRes, typesRes, prefsRes, activitiesRes] = await rv.RunViews([
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    OrderBy: 'Provider ASC',
+                    OrderBy: 'Type ASC',
                     ResultType: 'entity_object',
                 },
                 {
@@ -204,8 +214,8 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             }
             const accountByProvider = new Map<string, MJUserConnectedAccountEntity>();
             for (const acct of this.ConnectedAccounts) {
-                if (acct.Status === 'Connected') {
-                    accountByProvider.set(acct.Provider, acct);
+                if (acct.Status === 'Connected' && acct.Type) {
+                    accountByProvider.set(acct.Type, acct);
                 }
             }
 
@@ -262,6 +272,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         try {
             const response = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(option.Slug)}/start`, {
                 method: 'POST',
+                credentials: 'include',
                 headers: {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${conn.Token}`,
@@ -274,9 +285,13 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             }
 
             const expectedOrigin = this.parseOrigin(conn.BaseUrl);
+            if (!expectedOrigin) {
+                throw new Error('Unable to verify API origin for OAuth popup sign-in.');
+            }
+            let popupWindow: Window | null = null;
             this.cleanupOAuthPopupListener();
             this.oauthMessageListener = (event: MessageEvent) => {
-                if (expectedOrigin && event.origin !== expectedOrigin) {
+                if (event.origin !== expectedOrigin || (popupWindow && event.source !== popupWindow)) {
                     return;
                 }
                 const payload = event.data as OAuthPopupCompletionMessage | null;
@@ -296,12 +311,12 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
             const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
             const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
-            const popup = window.open(
+            popupWindow = window.open(
                 data.authorizeUrl,
                 'mj-connected-account-oauth',
                 `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
             );
-            if (!popup) {
+            if (!popupWindow) {
                 this.cleanupOAuthPopupListener();
                 this.BusyKeys.delete(key);
                 this.ErrorMessage = 'Popup was blocked by the browser. Please allow popups and try again.';
@@ -378,7 +393,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
         try {
             const conn = this.resolveApiConnection();
-            const slug = this.providerToSlug(account.Provider);
+            const slug = this.providerToSlug(account.Type ?? '');
             if (conn && slug) {
                 const resp = await fetch(
                     `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(slug)}/disconnect`,
@@ -388,11 +403,12 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                             'Content-Type': 'application/json',
                             Authorization: `Bearer ${conn.Token}`,
                         },
+                        body: JSON.stringify({ accountId: account.ID }),
                     }
                 );
                 if (!resp.ok) {
                     const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-                    throw new Error(body.errorMessage || `Unable to disconnect ${account.Provider}.`);
+                    throw new Error(body.errorMessage || `Unable to disconnect ${account.Type || 'account'}.`);
                 }
                 await this.LoadData();
                 return;
@@ -495,18 +511,21 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             const data = (await response.json()) as { providers?: RawOAuthProviderAvailability[] };
             const items = Array.isArray(data.providers) ? data.providers : [];
             this.AvailableProviders = items
-                .filter(
-                    (item): item is Required<RawOAuthProviderAvailability> =>
-                        Boolean(item.provider && item.slug)
-                )
-                .map((item) => ({
-                    Provider: item.provider,
-                    Slug: item.slug,
-                    IconClass: this.providerIconClass(item.provider),
-                    EnabledForOrg: Boolean(item.enabledForOrg),
-                    Configured: Boolean(item.configured),
-                    Available: Boolean(item.available),
-                }));
+                .filter((item) => Boolean((item.provider || item.name) && (item.slug || item.code)))
+                .map((item) => {
+                    const name = item.provider || item.name || '';
+                    const slug = item.slug || item.code || '';
+                    return {
+                        TypeId: item.typeId ?? '',
+                        Provider: name,
+                        Slug: slug,
+                        IconClass: item.iconClass || this.providerIconClass(name),
+                        AuthFlow: item.authFlow ?? 'OAuth2 PKCE',
+                        EnabledForOrg: Boolean(item.enabledForOrg),
+                        Configured: Boolean(item.configured),
+                        Available: Boolean(item.available),
+                    };
+                });
         } catch {
             // Non-fatal: keep existing provider availability when server endpoint is unreachable.
         }
@@ -519,24 +538,18 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         }
     }
 
-    private providerToSlug(
-        provider: MJUserConnectedAccountEntity['Provider']
-    ): 'microsoft365' | 'google' | 'slack' | 'zoom' | null {
-        switch (provider) {
-            case 'Microsoft 365':
-                return 'microsoft365';
-            case 'Google':
-                return 'google';
-            case 'Slack':
-                return 'slack';
-            case 'Zoom':
-                return 'zoom';
-            default:
-                return null;
+    private providerToSlug(provider: string): string | null {
+        const matched = this.AvailableProviders.find(
+            (p) => p.Provider.toLowerCase() === provider.trim().toLowerCase()
+        );
+        if (matched?.Slug) {
+            return matched.Slug;
         }
+        const compact = provider.trim().toLowerCase().replace(/[\s_-]+/g, '');
+        return compact || null;
     }
 
-    private providerIconClass(provider: MJUserConnectedAccountEntity['Provider']): string {
+    private providerIconClass(provider: string): string {
         switch (provider) {
             case 'Microsoft 365':
                 return 'fa-brands fa-microsoft';

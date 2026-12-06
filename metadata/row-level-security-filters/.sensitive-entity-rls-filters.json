@@ -388,5 +388,16 @@
       "lastModified": "2026-12-05T11:31:56.231Z",
       "checksum": "887ee33125a4aed91a999f6ed216fe8fe0a4f1642e3e5dcdf117c90b7f14815e"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: User Connected Account Bindings - Owner Rows",
+      "Description": "Restricts UserConnectedAccountBinding rows strictly to the owning user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "DC53835A-6798-4D76-9BCB-1B16B393F49E"
+    }
   }
 ]
