@@ -169,7 +169,8 @@ export class SlackSurface extends BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const selectedChannels = ParseWorkSurfaceSelectedChannels(preference.SelectedChannelsJSON);
         const includeDMs = Boolean(preference.IncludeDirectMessages);
@@ -179,12 +180,13 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             return { Items: [], NextCursor: cursor };
         }
 
+        const effectiveNowMs = (now ?? new Date()).getTime();
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, SLACK_CURSOR_PREFIX);
-        const passEndSec = cursorState.Drain?.PassEnd ?? (Date.now() / 1000).toFixed(6);
+        const passEndSec = cursorState.Drain?.PassEnd ?? (effectiveNowMs / 1000).toFixed(6);
         const windowStartSec =
             cursorState.Watermark ??
-            String(Math.floor((Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000) / 1000));
+            String(Math.floor((effectiveNowMs - INITIAL_CHAT_LOOKBACK_HOURS * 3600000) / 1000));
         const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];
