@@ -33,7 +33,11 @@ import {
     UserMayDeleteConversation
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import {
+    CheckAnonymousOwnershipKeyChange,
+    IsSetByTransactionVariableInISAChain,
+    type ISAChainTransactionTarget,
+} from './anonymousOwnershipKeyGuard';
 import {
     IsSuggestionAcceptInFlight,
     IsSuggestionDispositionInFlight,
@@ -138,6 +142,7 @@ export class MJConversationEntityServer extends MJConversationEntity {
             checkParentSelfReference(this),
             checkParentOwnerOnlyChange(this),
             checkInheritanceReadingsAgree(this),
+            checkAnchorTransactionVariables(this),
         ]) {
             if (violation) {
                 result.Errors.push(violation);
@@ -423,7 +428,10 @@ function checkOwnerChange(entity: MJConversationEntity): ValidationErrorInfo | n
     if (!entity.IsSaved || !user || WellKnownUserSource.Instance.IsSystemUser(user)) {
         return null;
     }
-    if (!entity.GetFieldByName('UserID')?.Dirty && !IsSetByTransactionVariable(entity, ['UserID', 'ID'])) {
+    if (
+        !entity.GetFieldByName('UserID')?.Dirty &&
+        !IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['UserID', 'ID'])
+    ) {
         return null;
     }
     return new ValidationErrorInfo(
@@ -465,7 +473,7 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
             IsInheritingFolderAccessInSQL(before) !== IsInheritingFolderAccessInSQL(after));
     const changed = (entity.GetFieldByName('ProjectID')?.Dirty ? 'ProjectID' : undefined)
         ?? (inheritanceChanged ? 'AdditionalData' : undefined)
-        ?? (IsSetByTransactionVariable(entity, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
+        ?? (IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
     if (!changed) {
         return null;
     }
@@ -492,6 +500,51 @@ function checkParentSelfReference(entity: MJConversationEntity): ValidationError
     return null;
 }
 
+const ANCHOR_BINDING_FIELDS = [
+    'AnchorType',
+    'AnchorKey',
+    'LinkedEntityID',
+    'LinkedRecordID',
+    'AnchorMetadata',
+] as const;
+
+const ANCHOR_RESOLUTION_FIELDS = [
+    'IsResolved',
+    'ResolvedByUserID',
+    'ResolvedAt',
+] as const;
+
+/**
+ * Blocks deferred `TransactionGroup` `'Use'` variables from setting anchor binding or
+ * resolution fields on anchored conversations / comments / field suggestions after
+ * validation has passed.
+ */
+function checkAnchorTransactionVariables(entity: MJConversationEntity): ValidationErrorInfo | null {
+    const user = entity.ContextCurrentUser;
+    if (user && WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return null;
+    }
+    const isaTarget = entity as unknown as ISAChainTransactionTarget;
+    if (IsSetByTransactionVariableInISAChain(isaTarget, ANCHOR_BINDING_FIELDS)) {
+        return new ValidationErrorInfo(
+            'AnchorMetadata',
+            'Anchored conversation binding fields cannot be assigned via a TransactionVariable.',
+            null,
+            ValidationErrorType.Failure,
+        );
+    }
+    const isAnchored = Boolean(entity.AnchorType || entity.LinkedEntityID || entity.LinkedRecordID);
+    if (isAnchored && IsSetByTransactionVariableInISAChain(isaTarget, [...ANCHOR_RESOLUTION_FIELDS, 'ID'])) {
+        return new ValidationErrorInfo(
+            'IsResolved',
+            'Anchored conversation resolution fields and ID cannot be assigned via a TransactionVariable.',
+            null,
+            ValidationErrorType.Failure,
+        );
+    }
+    return null;
+}
+
 /** Rejects reparenting an existing conversation by anyone other than its owner (`UserID`). */
 function checkParentOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo | null {
     const user = entity.ContextCurrentUser;
@@ -499,7 +552,10 @@ function checkParentOwnerOnlyChange(entity: MJConversationEntity): ValidationErr
         return null;
     }
     const parentField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ParentID') : undefined;
-    if (!parentField?.Dirty && !IsSetByTransactionVariable(entity, ['ParentID', 'ID'])) {
+    if (
+        !parentField?.Dirty &&
+        !IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ParentID', 'ID'])
+    ) {
         return null;
     }
     const owner = entity.GetFieldByName('UserID')?.OldValue as string | null | undefined;
@@ -528,7 +584,10 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
         return null;
     }
     const parentField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ParentID') : undefined;
-    const parentChanged = !entity.IsSaved || Boolean(parentField?.Dirty) || IsSetByTransactionVariable(entity, ['ParentID', 'ID']);
+    const parentChanged =
+        !entity.IsSaved ||
+        Boolean(parentField?.Dirty) ||
+        IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ParentID', 'ID']);
     if (!entity.ParentID || !parentChanged) {
         return null;
     }
@@ -614,18 +673,13 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
         IsSuggestionDispositionInFlight(entity.ID) ||
         IsSuggestionUndoInFlight(entity.ID)
     ) {
-        const anchorBindingFields = [
-            'AnchorMetadata',
-            'AnchorType',
-            'AnchorKey',
-            'LinkedEntityID',
-            'LinkedRecordID',
-        ] as const;
-        const anchorMutated = anchorBindingFields.some(
-            (fieldName) =>
-                typeof entity.GetFieldByName === 'function' &&
-                entity.GetFieldByName(fieldName)?.Dirty === true
-        );
+        const anchorMutated =
+            IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, [...ANCHOR_BINDING_FIELDS, 'ID']) ||
+            ANCHOR_BINDING_FIELDS.some(
+                (fieldName) =>
+                    typeof entity.GetFieldByName === 'function' &&
+                    entity.GetFieldByName(fieldName)?.Dirty === true
+            );
         if (!anchorMutated) {
             return null;
         }

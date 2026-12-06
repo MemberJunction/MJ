@@ -9,9 +9,15 @@ import type {
     IMetadataProvider,
     UserInfo,
 } from '@memberjunction/core';
-import { EntityFieldTSType } from '@memberjunction/core';
+import { EntityFieldTSType, WellKnownUserSource } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyEntity, MJFieldSuggestionEntity } from '@memberjunction/core-entities';
-import { IsTrustedSuggestionAutoApplyActive } from '@memberjunction/core-entities-server';
+import {
+    GetTrustedSuggestionGroupID,
+    IsTrustedSuggestionAutoApplyActive,
+    MJFieldSuggestionEntityServer,
+    RunWithTrustedSuggestionConfidence,
+    RunWithTrustedSuggestionGroup,
+} from '@memberjunction/core-entities-server';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import {
     AcceptFieldSuggestionAction,
@@ -58,12 +64,14 @@ function makeUser(id = USER_ID): UserInfo {
 function makeRunParams(
     params: Array<{ Name: string; Value: unknown; Type?: 'Input' | 'Output' | 'Both' }>,
     provider: IMetadataProvider,
-    user = makeUser()
+    user = makeUser(),
+    context?: Record<string, unknown>
 ): RunActionParams {
     return {
         Action: {} as RunActionParams['Action'],
         ContextUser: user,
         Provider: provider,
+        Context: context,
         Params: params.map((p) => ({ Name: p.Name, Value: p.Value, Type: p.Type ?? 'Input' })) as ActionParam[],
     } as RunActionParams;
 }
@@ -122,25 +130,31 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         try {
             const action = new SuggestFieldChangeAction();
 
-            // 1. Own task + high confidence + allowed ChangeType inside executing agent context -> Auto Applied under trusted scope
+            // 1. Own task + server-verified high confidence + allowed ChangeType + server-trusted group inside executing agent context -> Auto Applied under trusted scope
             const autoRes = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(AGENT_ID, () =>
-                action.Run(
-                    makeRunParams(
-                        [
-                            { Name: 'EntityName', Value: 'MJ: Tasks' },
-                            { Name: 'RecordID', Value: TASK_ID },
-                            { Name: 'FieldName', Value: 'Status' },
-                            { Name: 'SuggestedValue', Value: 'In Progress' },
-                            { Name: 'Confidence', Value: 0.94 },
-                            { Name: 'ChangeType', Value: 'Status' },
-                            { Name: 'SuggestionGroupID', Value: GROUP_ID },
-                            { Name: 'EvidenceEntityName', Value: 'MJ: Transcript Segments' },
-                            { Name: 'EvidenceRecordID', Value: '99999999-9999-4999-8999-999999999999' },
-                            { Name: 'EvidencePassageRef', Value: 'seg:4' },
-                        ],
-                        provider,
-                        user
-                    )
+                RunWithTrustedSuggestionConfidence(
+                    { Confidence: 0.94, EntityName: 'MJ: Tasks', RecordID: TASK_ID, FieldName: 'Status' },
+                    () =>
+                        RunWithTrustedSuggestionGroup(GROUP_ID, () =>
+                            action.Run(
+                                makeRunParams(
+                                    [
+                                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                        { Name: 'RecordID', Value: TASK_ID },
+                                        { Name: 'FieldName', Value: 'Status' },
+                                        { Name: 'SuggestedValue', Value: 'In Progress' },
+                                        { Name: 'Confidence', Value: 0.94 },
+                                        { Name: 'ChangeType', Value: 'Status' },
+                                        { Name: 'SuggestionGroupID', Value: GROUP_ID },
+                                        { Name: 'EvidenceEntityName', Value: 'MJ: Transcript Segments' },
+                                        { Name: 'EvidenceRecordID', Value: '99999999-9999-4999-8999-999999999999' },
+                                        { Name: 'EvidencePassageRef', Value: 'seg:4' },
+                                    ],
+                                    provider,
+                                    user
+                                )
+                            )
+                        )
                 )
             );
             expect(autoRes.Success).toBe(true);
@@ -356,5 +370,604 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         );
         expect(agentGroupAcceptRes.Success).toBe(false);
         expect(agentGroupAcceptRes.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
+    });
+
+    it('actions enforce real MJFieldSuggestionEntityServer Update/FLS/RLS gates on Accept/Undo and refuse executing agents unconditionally', async () => {
+        const user = makeUser(USER_ID);
+        const nonOwnerUpdater = makeUser(OTHER_USER_ID);
+        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+
+        let canUpdateEntity = true;
+        let canUpdateField = true;
+        let rlsReadable = true;
+        const statusFieldState = { Name: 'Status', Value: 'Open' as string | null };
+
+        const pkField = {
+            Name: 'ID',
+            DisplayNameOrName: 'ID',
+            IsPrimaryKey: true,
+            ReadOnly: true,
+            AllowUpdateAPI: false,
+            AllowsNull: false,
+            TSType: EntityFieldTSType.String,
+        } as unknown as EntityFieldInfo;
+        const statusField = {
+            Name: 'Status',
+            DisplayNameOrName: 'Status',
+            IsPrimaryKey: false,
+            ReadOnly: false,
+            AllowUpdateAPI: true,
+            AllowsNull: false,
+            TSType: EntityFieldTSType.String,
+        } as unknown as EntityFieldInfo;
+        const realTaskEntity = {
+            ID: TASK_ENTITY_ID,
+            Name: 'MJ: Tasks',
+            DisplayNameOrName: 'MJ: Tasks',
+            AllowUpdateAPI: true,
+            PrimaryKeys: [pkField],
+            FirstPrimaryKey: pkField,
+            Fields: [pkField, statusField],
+            ParentEntityInfo: null,
+            ChildEntities: [],
+            CheckPermissions: () => canUpdateEntity,
+            GetUserPermisions: () => ({ CanCreate: true, CanRead: true, CanUpdate: canUpdateEntity, CanDelete: false }),
+            IsCommentTypeAllowed: () => true,
+            IsFieldReadableByUser: () => true,
+            IsFieldUpdatableByUser: () => canUpdateField,
+        } as unknown as EntityInfo;
+
+        let currentOutcome: MJFieldSuggestionEntity['Outcome'] = null;
+        let currentPrevValue: string | null = null;
+        const provider = {
+            ProviderType: 'Database',
+            Entities: [realTaskEntity],
+            EntityByID: (id: string) => (id === TASK_ENTITY_ID ? realTaskEntity : undefined),
+            EntityByName: (name: string) => (name === 'MJ: Tasks' ? realTaskEntity : undefined),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: rlsReadable ? [{ ID: TASK_ID }] : [],
+                RowCount: rlsReadable ? 1 : 0,
+                TotalRowCount: rlsReadable ? 1 : 0,
+            })),
+            GetEntityObject: vi.fn(async (entityName: string, actingUser?: UserInfo) => {
+                if (entityName === 'MJ: Tasks') {
+                    return {
+                        EntityInfo: realTaskEntity,
+                        InnerLoad: vi.fn(async () => true),
+                        GetFieldByName: (f: string) => (f === 'Status' ? statusFieldState : null),
+                        Save: vi.fn(async () => true),
+                        LatestResult: null,
+                    } as Partial<BaseEntity> as BaseEntity;
+                }
+                const state = {
+                    ID: SUGGESTION_1_ID,
+                    IsSaved: true,
+                    UserID: USER_ID,
+                    TypeID: '17E6A105-AE51-43A2-9D56-290BC8D1D6BB',
+                    CommentTypeID: '8918DBA5-EDDD-4AF4-A518-FEB387ED02F9',
+                    AnchorType: 'Field',
+                    AnchorKey: 'Status',
+                    LinkedEntityID: TASK_ENTITY_ID,
+                    LinkedRecordID: TASK_ID,
+                    SuggestedValue: 'In Progress',
+                    PreviousOutcome: currentOutcome,
+                    Outcome: currentOutcome,
+                    PreviousValue: currentPrevValue,
+                    AppliedAt: null as Date | null,
+                    AppliedByUserID: null as string | null,
+                    UndoneAt: null as Date | null,
+                    UndoneByUserID: null as string | null,
+                    IsResolved: false,
+                    ResolvedByUserID: null as string | null,
+                    ResolvedAt: null as Date | null,
+                    LatestResult: null as { CompleteMessage: string; Message: string } | null,
+                };
+                const inst = Object.create(MJFieldSuggestionEntityServer.prototype) as MJFieldSuggestionEntityServer;
+                Object.defineProperties(inst, {
+                    ID: { get: () => state.ID },
+                    IsSaved: { get: () => state.IsSaved },
+                    UserID: { get: () => state.UserID },
+                    TypeID: { get: () => state.TypeID, set: (v: string) => { state.TypeID = v; } },
+                    CommentTypeID: { get: () => state.CommentTypeID, set: (v: string) => { state.CommentTypeID = v; } },
+                    AnchorType: { get: () => state.AnchorType, set: (v: string) => { state.AnchorType = v; } },
+                    AnchorKey: { get: () => state.AnchorKey, set: (v: string) => { state.AnchorKey = v; } },
+                    LinkedEntityID: { get: () => state.LinkedEntityID },
+                    LinkedRecordID: { get: () => state.LinkedRecordID },
+                    SuggestedValue: { get: () => state.SuggestedValue },
+                    Outcome: { get: () => state.Outcome, set: (v: MJFieldSuggestionEntity['Outcome']) => { state.Outcome = v; } },
+                    PreviousValue: { get: () => state.PreviousValue, set: (v: string | null) => { state.PreviousValue = v; currentPrevValue = v; } },
+                    AppliedAt: { get: () => state.AppliedAt, set: (v: Date | null) => { state.AppliedAt = v; } },
+                    AppliedByUserID: { get: () => state.AppliedByUserID, set: (v: string | null) => { state.AppliedByUserID = v; } },
+                    UndoneAt: { get: () => state.UndoneAt, set: (v: Date | null) => { state.UndoneAt = v; } },
+                    UndoneByUserID: { get: () => state.UndoneByUserID, set: (v: string | null) => { state.UndoneByUserID = v; } },
+                    IsResolved: { get: () => state.IsResolved, set: (v: boolean) => { state.IsResolved = v; } },
+                    ResolvedByUserID: { get: () => state.ResolvedByUserID, set: (v: string | null) => { state.ResolvedByUserID = v; } },
+                    ResolvedAt: { get: () => state.ResolvedAt, set: (v: Date | null) => { state.ResolvedAt = v; } },
+                    ISAParent: { get: () => null },
+                    RootEntity: { get: () => null },
+                    TransactionGroup: { get: () => null },
+                    ProviderToUse: { get: () => provider },
+                    ContextCurrentUser: { get: () => actingUser ?? null },
+                    LatestResult: { get: () => state.LatestResult },
+                    Load: { value: vi.fn(async () => true) },
+                    GetFieldByName: {
+                        value: (name: string) =>
+                            name === 'Outcome'
+                                ? { Name: 'Outcome', OldValue: state.PreviousOutcome, Dirty: state.Outcome !== state.PreviousOutcome }
+                                : null,
+                    },
+                    RegisterResultHistoryEntry: {
+                        value: (entry: { Message: string }) => {
+                            state.LatestResult = { CompleteMessage: entry.Message, Message: entry.Message };
+                        },
+                    },
+                });
+                return inst;
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+        const isSystemSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'IsSystemUser')
+            .mockImplementation((u) => u?.ID === systemUser.ID);
+
+        try {
+            // 1. Positive control: non-owner with Update permission succeeds on Accept AND Undo via real server subclass
+            currentOutcome = null;
+            const acceptOk = await new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(acceptOk.Success).toBe(true);
+            expect(statusFieldState.Value).toBe('In Progress');
+
+            currentOutcome = 'Accepted';
+            const undoOk = await new UndoFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(undoOk.Success).toBe(true);
+            expect(statusFieldState.Value).toBe('Open');
+
+            // 2. Entity Update denial refuses Accept AND Undo via real FieldSuggestionCommentDriver
+            canUpdateEntity = false;
+            currentOutcome = null;
+            const acceptDenied = await new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(acceptDenied.Success).toBe(false);
+            expect(acceptDenied.ResultCode).toBe('ACCEPT_FAILED');
+            expect(acceptDenied.Message).toMatch(/You do not have Update permission/i);
+
+            currentOutcome = 'Accepted';
+            statusFieldState.Value = 'In Progress';
+            const undoDenied = await new UndoFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(undoDenied.Success).toBe(false);
+            expect(undoDenied.ResultCode).toBe('UNDO_FAILED');
+            expect(undoDenied.Message).toMatch(/You do not have Update permission/i);
+            canUpdateEntity = true;
+
+            // 3. FLS field Update denial & Database RLS denial refuse Accept and Undo
+            canUpdateField = false;
+            currentOutcome = null;
+            const flsDenied = await new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(flsDenied.Success).toBe(false);
+            expect(flsDenied.ResultCode).toBe('ACCEPT_FAILED');
+            expect(flsDenied.Message).toMatch(/permission to update field/i);
+            canUpdateField = true;
+
+            rlsReadable = false;
+            currentOutcome = 'Accepted';
+            const rlsUndoDenied = await new UndoFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(rlsUndoDenied.Success).toBe(false);
+            expect(rlsUndoDenied.ResultCode).toBe('UNDO_FAILED');
+            expect(rlsUndoDenied.Message).toMatch(/access to the linked record|access to the target record/i);
+            rlsReadable = true;
+
+            // 4. Executing agent (via Context.AgentID or ALS, EVEN under SystemUser) is refused with AGENT_ACCEPT_FORBIDDEN
+            const contextAgentAccept = await new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, user, { AgentID: AGENT_ID })
+            );
+            expect(contextAgentAccept.Success).toBe(false);
+            expect(contextAgentAccept.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
+
+            const systemAgentAccept = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    new AcceptFieldSuggestionAction().Run(
+                        makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, systemUser)
+                    )
+            );
+            expect(systemAgentAccept.Success).toBe(false);
+            expect(systemAgentAccept.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
+
+            const systemAgentGroupAccept = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    new AcceptSuggestionGroupAction().Run(
+                        makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, systemUser)
+                    )
+            );
+            expect(systemAgentGroupAccept.Success).toBe(false);
+            expect(systemAgentGroupAccept.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
+        } finally {
+            isSystemSpy.mockRestore();
+            superSaveSpy.mockRestore();
+        }
+    });
+
+    it('enforces verified target-bound auto-apply confidence, OwnerUserID precedence, positional EvidencePassageRef, server-stamped SuggestionGroupID, and zero-oracle ID-set group checks', async () => {
+        const taskEntity = makeEntityInfo(TASK_ENTITY_ID, 'MJ: Tasks');
+        const segEntity = makeEntityInfo(SEGMENT_ENTITY_ID, 'MJ: Transcript Segments');
+        const user = makeUser(USER_ID);
+        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+
+        const savedSuggestions: Array<Partial<MJFieldSuggestionEntity> & { trustedGroupDuringSave?: string | null }> = [];
+        const runViewCalls: Array<{ userId: string; filter: string }> = [];
+        let groupRowsForCaller: Array<Record<string, unknown>> = [];
+        let groupRowsForSystem: Array<Record<string, unknown>> = [{ ID: SUGGESTION_1_ID }];
+        let taskFields: Record<string, string | null> = { AssignedToUserID: USER_ID };
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: [taskEntity, segEntity],
+            EntityByName: (n: string) =>
+                n === 'MJ: Tasks' ? taskEntity : n === 'MJ: Transcript Segments' ? segEntity : undefined,
+            EntityByID: (id: string) =>
+                id === TASK_ENTITY_ID ? taskEntity : id === SEGMENT_ENTITY_ID ? segEntity : undefined,
+            RunView: vi.fn(async (params: { ExtraFilter?: string }, u?: UserInfo) => {
+                runViewCalls.push({ userId: u?.ID ?? 'none', filter: params.ExtraFilter ?? '' });
+                if (u?.ID === systemUser.ID) {
+                    return {
+                        Success: true,
+                        Results: groupRowsForSystem,
+                        RowCount: groupRowsForSystem.length,
+                        TotalRowCount: groupRowsForSystem.length,
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: groupRowsForCaller,
+                    RowCount: groupRowsForCaller.length,
+                    TotalRowCount: groupRowsForCaller.length,
+                };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Tasks') {
+                    return {
+                        InnerLoad: vi.fn(async () => true),
+                        GetFieldByName: (f: string) =>
+                            f in taskFields ? { Name: f, Value: taskFields[f] } : null,
+                    } as Partial<BaseEntity> as BaseEntity;
+                }
+                const record: Partial<MJFieldSuggestionEntity> & {
+                    NewRecord: () => void;
+                    Save: () => Promise<boolean>;
+                } = {
+                    ID: SUGGESTION_1_ID,
+                    Outcome: null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedSuggestions.push({
+                            ...record,
+                            trustedGroupDuringSave: GetTrustedSuggestionGroupID(),
+                        });
+                        return true;
+                    }),
+                };
+                return record as MJFieldSuggestionEntity;
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const systemUserSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'GetSystemUser')
+            .mockResolvedValue(systemUser);
+        const policySpy = vi
+            .spyOn(AgentUserPolicyEngine.Instance, 'GetEffectivePolicyForAgentChain')
+            .mockResolvedValue({
+                Status: 'Active',
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.85,
+                AutoApplyAllowedChangeTypesObject: [{ changeType: 'Status', entityNames: ['MJ: Tasks'] }],
+            } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity);
+
+        try {
+            const suggest = new SuggestFieldChangeAction();
+
+            // 1. Unverified agent-supplied Confidence=0.99 MUST NOT auto-apply
+            const unverifiedAuto = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    suggest.Run(
+                        makeRunParams(
+                            [
+                                { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                { Name: 'RecordID', Value: TASK_ID },
+                                { Name: 'FieldName', Value: 'Status' },
+                                { Name: 'SuggestedValue', Value: 'In Progress' },
+                                { Name: 'Confidence', Value: 0.99 },
+                                { Name: 'ChangeType', Value: 'Status' },
+                            ],
+                            provider,
+                            user
+                        )
+                    )
+            );
+            expect(unverifiedAuto.Success).toBe(true);
+            expect(unverifiedAuto.ResultCode).toBe('SUCCESS');
+            expect(savedSuggestions[0]?.Outcome).toBeNull();
+
+            // 2. Agent passing Confidence=0.99 cannot inflate above server-verified Confidence=0.70 (below 0.85 threshold)
+            const lowServerConfidence = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    RunWithTrustedSuggestionConfidence(
+                        { Confidence: 0.7, EntityName: 'MJ: Tasks', RecordID: TASK_ID, FieldName: 'Status' },
+                        () =>
+                            suggest.Run(
+                                makeRunParams(
+                                    [
+                                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                        { Name: 'RecordID', Value: TASK_ID },
+                                        { Name: 'FieldName', Value: 'Status' },
+                                        { Name: 'SuggestedValue', Value: 'In Progress' },
+                                        { Name: 'Confidence', Value: 0.99 },
+                                        { Name: 'ChangeType', Value: 'Status' },
+                                    ],
+                                    provider,
+                                    user
+                                )
+                            )
+                    )
+            );
+            expect(lowServerConfidence.Success).toBe(true);
+            expect(lowServerConfidence.ResultCode).toBe('SUCCESS');
+            expect(savedSuggestions[1]?.Outcome).toBeNull();
+
+            // 3. Mismatched FieldName ('AssignedToUserID') for allowlisted ChangeType='Status' stays Pending
+            const wrongFieldAuto = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    RunWithTrustedSuggestionConfidence(
+                        { Confidence: 0.95, EntityName: 'MJ: Tasks', RecordID: TASK_ID, FieldName: 'AssignedToUserID' },
+                        () =>
+                            suggest.Run(
+                                makeRunParams(
+                                    [
+                                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                        { Name: 'RecordID', Value: TASK_ID },
+                                        { Name: 'FieldName', Value: 'AssignedToUserID' },
+                                        { Name: 'SuggestedValue', Value: OTHER_USER_ID },
+                                        { Name: 'Confidence', Value: 0.95 },
+                                        { Name: 'ChangeType', Value: 'Status' },
+                                    ],
+                                    provider,
+                                    user
+                                )
+                            )
+                    )
+            );
+            expect(wrongFieldAuto.Success).toBe(true);
+            expect(wrongFieldAuto.ResultCode).toBe('SUCCESS');
+            expect(savedSuggestions[2]?.Outcome).toBeNull();
+
+            // 4. OwnerUserID mismatch with matching UserID (no assignee) fails closed (does NOT auto-apply)
+            taskFields = { OwnerUserID: OTHER_USER_ID, UserID: USER_ID };
+            const ownerMismatchAuto = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    RunWithTrustedSuggestionConfidence(
+                        { Confidence: 0.96, EntityName: 'MJ: Tasks', RecordID: TASK_ID, FieldName: 'Status' },
+                        () =>
+                            suggest.Run(
+                                makeRunParams(
+                                    [
+                                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                        { Name: 'RecordID', Value: TASK_ID },
+                                        { Name: 'FieldName', Value: 'Status' },
+                                        { Name: 'SuggestedValue', Value: 'Done' },
+                                        { Name: 'Confidence', Value: 0.96 },
+                                        { Name: 'ChangeType', Value: 'Status' },
+                                    ],
+                                    provider,
+                                    user
+                                )
+                            )
+                    )
+            );
+            expect(ownerMismatchAuto.Success).toBe(true);
+            expect(ownerMismatchAuto.ResultCode).toBe('SUCCESS');
+            expect(savedSuggestions[3]?.Outcome).toBeNull();
+            taskFields = { AssignedToUserID: USER_ID };
+
+            // 5. Unscoped (blank target binding) confidence context fails closed
+            const unscopedAuto = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () =>
+                    RunWithTrustedSuggestionConfidence(
+                        { Confidence: 0.99, EntityName: '', RecordID: TASK_ID, FieldName: 'Status' },
+                        () =>
+                            suggest.Run(
+                                makeRunParams(
+                                    [
+                                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                                        { Name: 'RecordID', Value: TASK_ID },
+                                        { Name: 'FieldName', Value: 'Status' },
+                                        { Name: 'SuggestedValue', Value: 'Done' },
+                                        { Name: 'Confidence', Value: 0.99 },
+                                        { Name: 'ChangeType', Value: 'Status' },
+                                    ],
+                                    provider,
+                                    user
+                                )
+                            )
+                    )
+            );
+            expect(unscopedAuto.Success).toBe(true);
+            expect(unscopedAuto.ResultCode).toBe('SUCCESS');
+            expect(savedSuggestions[4]?.Outcome).toBeNull();
+
+            // 6. Free-text EvidencePassageRef and orphan EvidencePassageRef rejected
+            const badPassage = await suggest.Run(
+                makeRunParams(
+                    [
+                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                        { Name: 'RecordID', Value: TASK_ID },
+                        { Name: 'FieldName', Value: 'Status' },
+                        { Name: 'SuggestedValue', Value: 'Done' },
+                        { Name: 'EvidenceEntityName', Value: 'MJ: Transcript Segments' },
+                        { Name: 'EvidenceRecordID', Value: '99999999-9999-4999-8999-999999999999' },
+                        { Name: 'EvidencePassageRef', Value: 'Alice said in private chat that the deal is dead.' },
+                    ],
+                    provider,
+                    user
+                )
+            );
+            expect(badPassage.Success).toBe(false);
+            expect(badPassage.ResultCode).toBe('INVALID_EVIDENCE_PASSAGE_REF');
+
+            const orphanPassage = await suggest.Run(
+                makeRunParams(
+                    [
+                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                        { Name: 'RecordID', Value: TASK_ID },
+                        { Name: 'FieldName', Value: 'Status' },
+                        { Name: 'SuggestedValue', Value: 'Done' },
+                        { Name: 'EvidencePassageRef', Value: 'seg:4' },
+                    ],
+                    provider,
+                    user
+                )
+            );
+            expect(orphanPassage.Success).toBe(false);
+            expect(orphanPassage.ResultCode).toBe('INVALID_EVIDENCE_PASSAGE_REF');
+
+            // 7. Arbitrary client-forged SuggestionGroupID rejected; 'new' mints a server UUID;
+            //    appending to an existing open group owned by contextUser on the same record succeeds
+            groupRowsForCaller = [];
+            const forgedGroup = await suggest.Run(
+                makeRunParams(
+                    [
+                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                        { Name: 'RecordID', Value: TASK_ID },
+                        { Name: 'FieldName', Value: 'Status' },
+                        { Name: 'SuggestedValue', Value: 'Done' },
+                        { Name: 'SuggestionGroupID', Value: GROUP_ID },
+                    ],
+                    provider,
+                    user
+                )
+            );
+            expect(forgedGroup.Success).toBe(false);
+            expect(forgedGroup.ResultCode).toBe('UNTRUSTED_GROUP_ID');
+
+            const mintedGroupRes = await suggest.Run(
+                makeRunParams(
+                    [
+                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                        { Name: 'RecordID', Value: TASK_ID },
+                        { Name: 'FieldName', Value: 'Status' },
+                        { Name: 'SuggestedValue', Value: 'Done' },
+                        { Name: 'SuggestionGroupID', Value: 'new', Type: 'Both' },
+                    ],
+                    provider,
+                    user
+                )
+            );
+            expect(mintedGroupRes.Success).toBe(true);
+            const mintedId = mintedGroupRes.Params?.find(
+                (p) => p.Name === 'SuggestionGroupID' && (p.Type === 'Output' || p.Type === 'Both')
+            )?.Value as string;
+            expect(mintedId).toMatch(/^[0-9a-f-]{36}$/i);
+            expect(savedSuggestions[5]?.trustedGroupDuringSave).toBe(mintedId);
+
+            // Append to existing open group owned by contextUser on same record (verified under contextUser, zero System reads)
+            runViewCalls.length = 0;
+            groupRowsForCaller = [
+                {
+                    ID: SUGGESTION_1_ID,
+                    LinkedEntityID: TASK_ENTITY_ID,
+                    LinkedRecordID: TASK_ID,
+                    UserID: USER_ID,
+                    Outcome: null,
+                },
+            ];
+            const appendGroupRes = await suggest.Run(
+                makeRunParams(
+                    [
+                        { Name: 'EntityName', Value: 'MJ: Tasks' },
+                        { Name: 'RecordID', Value: TASK_ID },
+                        { Name: 'FieldName', Value: 'DueAt' },
+                        { Name: 'SuggestedValue', Value: '2026-12-20' },
+                        { Name: 'SuggestionGroupID', Value: mintedId },
+                    ],
+                    provider,
+                    user
+                )
+            );
+            expect(appendGroupRes.Success).toBe(true);
+            expect(savedSuggestions[6]?.trustedGroupDuringSave).toBe(mintedId);
+            expect(runViewCalls.every((c) => c.userId === USER_ID)).toBe(true);
+
+            // 8. AcceptSuggestionGroupAction / RejectSuggestionGroupAction on inaccessible private group
+            //    returns GROUP_EMPTY with ZERO System-user reads (eliminates cross-user existence oracle)
+            runViewCalls.length = 0;
+            systemUserSpy.mockClear();
+            groupRowsForCaller = [];
+            groupRowsForSystem = [{ ID: SUGGESTION_1_ID }];
+
+            const hiddenAcceptRes = await new AcceptSuggestionGroupAction().Run(
+                makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user)
+            );
+            expect(hiddenAcceptRes.Success).toBe(false);
+            expect(hiddenAcceptRes.ResultCode).toBe('GROUP_EMPTY');
+            expect(systemUserSpy).not.toHaveBeenCalled();
+            expect(runViewCalls.every((c) => c.userId === USER_ID)).toBe(true);
+
+            const hiddenRejectRes = await new RejectSuggestionGroupAction().Run(
+                makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user)
+            );
+            expect(hiddenRejectRes.Success).toBe(false);
+            expect(hiddenRejectRes.ResultCode).toBe('GROUP_EMPTY');
+            expect(systemUserSpy).not.toHaveBeenCalled();
+
+            // 9. When caller HAS >= 1 visible pending member AND an FLS-hidden sibling exists (even if
+            //    concurrently visible count equals total count!), ID-set comparison aborts BOTH Accept and Reject
+            const visibleMemberSave = vi.fn(async () => true);
+            groupRowsForCaller = [
+                {
+                    ID: SUGGESTION_1_ID,
+                    LinkedEntityID: TASK_ENTITY_ID,
+                    LinkedRecordID: TASK_ID,
+                    AnchorKey: 'Status',
+                    Outcome: null,
+                    Save: visibleMemberSave,
+                },
+            ];
+            groupRowsForSystem = [{ ID: SUGGESTION_2_ID }]; // same count (1 === 1), different ID!
+            const partialAcceptRes = await new AcceptSuggestionGroupAction().Run(
+                makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user)
+            );
+            expect(partialAcceptRes.Success).toBe(false);
+            expect(partialAcceptRes.ResultCode).toBe('GROUP_ACCESS_DENIED');
+            expect(visibleMemberSave).not.toHaveBeenCalled();
+
+            const partialRejectRes = await new RejectSuggestionGroupAction().Run(
+                makeRunParams([{ Name: 'SuggestionGroupID', Value: GROUP_ID }], provider, user)
+            );
+            expect(partialRejectRes.Success).toBe(false);
+            expect(partialRejectRes.ResultCode).toBe('GROUP_ACCESS_DENIED');
+            expect(visibleMemberSave).not.toHaveBeenCalled();
+        } finally {
+            policySpy.mockRestore();
+            systemUserSpy.mockRestore();
+        }
     });
 });

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import {
     BaseEntity,
     CompositeKey,
@@ -58,6 +59,36 @@ const TRUSTED_SUGGESTION_AUTO_APPLY_STORAGE = new AsyncLocalStorage<MJFieldSugge
  * to stamp `Source` authoritatively on newly created field suggestions.
  */
 const TRUSTED_SUGGESTION_SOURCE_STORAGE = new AsyncLocalStorage<MJFieldSuggestionEntity['Source']>();
+
+/**
+ * Async-local scope binding a server-minted or server-verified `SuggestionGroupID` to the
+ * current server call tree so untrusted clients cannot forge arbitrary `SuggestionGroupID` values.
+ */
+const TRUSTED_SUGGESTION_GROUP_STORAGE = new AsyncLocalStorage<string>();
+
+/**
+ * Server-verified confidence provenance bound via {@link RunWithTrustedSuggestionConfidence}.
+ * Required for field suggestion auto-apply so unverified agent-supplied confidence parameters
+ * cannot bypass owner/policy review controls. Target entity, record, and field bindings are
+ * mandatory to prevent unscoped confidence reuse across records or fields.
+ */
+export interface TrustedSuggestionConfidenceContext {
+    /** Server-computed / calibrated confidence score in `[0, 1]`. */
+    readonly Confidence: number;
+    /** Target entity name bound to this score (prevents cross-entity reuse). */
+    readonly EntityName: string;
+    /** Target record ID bound to this score (prevents cross-record reuse). */
+    readonly RecordID: string;
+    /** Target field name bound to this score (prevents cross-field reuse). */
+    readonly FieldName: string;
+    /** Optional `MJ: AI Prompt Runs.ID` that produced this verified score. */
+    readonly AIPromptRunID?: string | null;
+}
+
+/**
+ * Async-local scope carrying server-verified confidence provenance for auto-apply evaluation.
+ */
+const TRUSTED_SUGGESTION_CONFIDENCE_STORAGE = new AsyncLocalStorage<TrustedSuggestionConfidenceContext>();
 
 /**
  * Suggestion IDs currently being marked `'Superseded'` to prevent re-entrant loops.
@@ -178,6 +209,43 @@ export function RunWithTrustedSuggestionSource<T>(
     fn: () => Promise<T>
 ): Promise<T> {
     return TRUSTED_SUGGESTION_SOURCE_STORAGE.run(source, fn);
+}
+
+/**
+ * Mints a fresh server-generated UUID for a new atomic suggestion group.
+ */
+export function MintSuggestionGroupID(): string {
+    return randomUUID();
+}
+
+export function GetTrustedSuggestionGroupID(): string | null {
+    return TRUSTED_SUGGESTION_GROUP_STORAGE.getStore() ?? null;
+}
+
+export function IsTrustedSuggestionGroupActive(groupId: string | null | undefined): boolean {
+    const trusted = TRUSTED_SUGGESTION_GROUP_STORAGE.getStore();
+    if (!trusted || !groupId) {
+        return false;
+    }
+    return UUIDsEqual(trusted, groupId);
+}
+
+export function RunWithTrustedSuggestionGroup<T>(
+    groupId: string,
+    fn: () => Promise<T>
+): Promise<T> {
+    return TRUSTED_SUGGESTION_GROUP_STORAGE.run(groupId.trim(), fn);
+}
+
+export function GetTrustedSuggestionConfidence(): TrustedSuggestionConfidenceContext | null {
+    return TRUSTED_SUGGESTION_CONFIDENCE_STORAGE.getStore() ?? null;
+}
+
+export function RunWithTrustedSuggestionConfidence<T>(
+    provenance: TrustedSuggestionConfidenceContext,
+    fn: () => Promise<T>
+): Promise<T> {
+    return TRUSTED_SUGGESTION_CONFIDENCE_STORAGE.run(provenance, fn);
 }
 
 /**
@@ -830,6 +898,10 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         if (PendingSuggestions.length === 0) {
             return;
         }
+        // System read/write justified: runs only inside the post-save superseding path after an
+        // authorized target-record edit. Pending suggestions on the modified field may be authored
+        // by other users/agents and must be marked Superseded regardless of suggestion authorship;
+        // zero row data is returned to the caller.
         const actingUser =
             (await WellKnownUserSource.Instance.GetSystemUser(Provider)) ?? ContextUser ?? undefined;
         const resolvedByUserId = ContextUser?.ID ?? actingUser?.ID ?? null;
@@ -896,6 +968,8 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
             return;
         }
 
+        // System read justified: superseding older pending suggestions on the same target field
+        // spans all authors on that field; zero row data is returned to the caller.
         const systemUser =
             (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser ?? undefined;
         if (!systemUser) {

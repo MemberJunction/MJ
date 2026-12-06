@@ -119,6 +119,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
+  'mj: comments',
+  'mj: field suggestions',
   'mj: ai agent sessions',
   'mj: ai agent runs',
   'mj: ai agent notes',

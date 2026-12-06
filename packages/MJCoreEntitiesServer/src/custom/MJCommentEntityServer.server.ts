@@ -22,6 +22,25 @@ import {
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
+import {
+    FindTransactionVariableFieldInISAChain,
+    type ISAChainTransactionTarget,
+} from './anonymousOwnershipKeyGuard';
+
+const COMMENT_TRANSACTION_VARIABLE_GUARDED_FIELDS: readonly string[] = [
+    'ID',
+    'CommentTypeID',
+    'UserID',
+    'TypeID',
+    'AnchorType',
+    'AnchorKey',
+    'LinkedEntityID',
+    'LinkedRecordID',
+    'AnchorMetadata',
+    'IsResolved',
+    'ResolvedByUserID',
+    'ResolvedAt',
+];
 
 /**
  * Server-side `MJ: Comments` entity subclass.
@@ -47,6 +66,7 @@ export class MJCommentEntityServer extends MJCommentEntity {
 
     public override Validate(): ValidationResult {
         const result = super.Validate();
+        this.validateTransactionVariableGuard(result);
         this.validateCommentTypeConstraints(result);
         return result;
     }
@@ -65,6 +85,9 @@ export class MJCommentEntityServer extends MJCommentEntity {
 
         const validation = new ValidationResult();
         validation.Success = true;
+        if (!options?.ReplayOnly) {
+            this.validateTransactionVariableGuard(validation);
+        }
         this.validateCommentTypeConstraints(validation);
         if (!validation.Success) {
             const message = validation.Errors.map((e) => e.Message).join('; ');
@@ -95,6 +118,30 @@ export class MJCommentEntityServer extends MJCommentEntity {
             }
         }
         return super.Delete(options);
+    }
+
+    private validateTransactionVariableGuard(result: ValidationResult): void {
+        const provider = (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
+        const contextUser =
+            this.ContextCurrentUser ?? (provider?.ProviderType === 'Database' ? null : provider?.CurrentUser ?? null);
+        if (WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            return;
+        }
+        const variableField = FindTransactionVariableFieldInISAChain(
+            this as unknown as ISAChainTransactionTarget,
+            COMMENT_TRANSACTION_VARIABLE_GUARDED_FIELDS
+        );
+        if (variableField) {
+            result.Success = false;
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    variableField,
+                    `Field '${variableField}' on a comment cannot be assigned via a TransactionVariable.`,
+                    null,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     private validateCommentTypeConstraints(result: ValidationResult): void {
