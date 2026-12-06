@@ -304,7 +304,7 @@
 .btn-node-action:hover {
     background: var(--mj-status-success);
     border-color: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .btn-node-action i {

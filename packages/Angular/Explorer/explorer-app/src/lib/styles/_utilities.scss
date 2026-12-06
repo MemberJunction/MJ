@@ -46,11 +46,11 @@
 }
 .bg-success {
     background-color: var(--mj-status-success) !important;
-    color: var(--mj-text-inverse) !important;
+    color: var(--mj-status-on-success) !important;
 }
 .bg-danger {
     background-color: var(--mj-status-error) !important;
-    color: var(--mj-text-inverse) !important;
+    color: var(--mj-status-on-error) !important;
 }
 .bg-warning {
     background-color: var(--mj-status-warning) !important;

@@ -1302,7 +1302,7 @@
 
 .field-chip.incoming:hover {
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .field-chip .bundle-icon {

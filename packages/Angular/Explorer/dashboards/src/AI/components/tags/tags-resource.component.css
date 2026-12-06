@@ -380,12 +380,12 @@
 
 .at-danger-btn {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
 }
 
 .at-danger-btn:hover:not(:disabled) {
-    background: var(--mj-status-error-text);
+    background: var(--mj-status-error-hover);
     border-color: var(--mj-status-error-text);
 }
 
@@ -3476,7 +3476,7 @@
 
 .at-danger-btn {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border: none;
     border-radius: var(--mj-radius-sm, 6px);
     padding: 7px 14px;
@@ -3487,7 +3487,7 @@
 }
 
 .at-danger-btn:hover {
-    background: var(--mj-status-error-text);
+    background: var(--mj-status-error-hover);
 }
 
 /* ══════ Treemap Drill-In ══════ */

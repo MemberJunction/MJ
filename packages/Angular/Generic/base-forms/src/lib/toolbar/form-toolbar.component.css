@@ -341,7 +341,7 @@
 
 .mj-child-count {
   background: var(--mj-status-info);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-info);
   font-size: 10px;
   padding: 1px 5px;
   border-radius: var(--mj-radius-full);

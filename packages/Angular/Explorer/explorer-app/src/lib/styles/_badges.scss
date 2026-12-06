@@ -32,13 +32,13 @@
 }
 
 .badge-success {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-success);
     background-color: var(--mj-status-success);
     border: 1px solid var(--mj-status-success);
 }
 
 .badge-danger {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-error);
     background-color: var(--mj-status-error);
     border: 1px solid var(--mj-status-error);
 }
@@ -50,7 +50,7 @@
 }
 
 .badge-info {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-info);
     background-color: var(--mj-status-info);
     border: 1px solid var(--mj-status-info);
 }
