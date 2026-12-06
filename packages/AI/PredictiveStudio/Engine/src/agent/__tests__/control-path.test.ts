@@ -486,3 +486,34 @@ describe('Task 14b: a target name the person asked for that the database holds n
     expect(AgentControlPath.Next('draft-unit', f).Kind).toBe('repair');
   });
 });
+
+describe('Task 14b: a refused unit draft on an entity too small for any model declines small-data, never repairs', () => {
+  // A7b C1 suite run 43EAA998 (Small-N Refusal 3/6/7, agent run C679903A): "PS Truth: C1Certification" holds 123 rows,
+  // under the 200 resolved rows a model needs, so no unit drafted on it can pass the profile. The draft was refused
+  // (missing-decision-date) and both repairs were refused too, so the session ended "can't present" instead of
+  // declining small-data.
+  const REFUSAL = { kind: 'draft-invalid' as const, problems: ['Prediction Unit rows could not be read: missing-decision-date'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' },
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: REFUSAL, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('declines small-data on the first refusal, with the entity and its row count', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ SmallEntity: { Entity: 'PS Truth: C1Certification', Rows: 123 } }));
+    expect(t).toEqual({
+      Kind: 'decline-small-data', Entity: 'PS Truth: C1Certification',
+      Refusal: { kind: 'small-data', resolvedRows: 123, minorityRows: 61, minResolved: 200, minMinority: 50 },
+    });
+  });
+
+  it('a refusal on an entity large enough is repaired as before', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ SmallEntity: null })).Kind).toBe('repair');
+  });
+
+  it('the decline names the entity and its row count, not profiled counts', () => {
+    const msg = AgentControlPath.DeclineSmallDataMessage({ kind: 'small-data', resolvedRows: 123, minorityRows: 61, minResolved: 200, minMinority: 50 }, 'PS Truth: C1Certification');
+    expect(msg).toContain('PS Truth: C1Certification holds 123 rows');
+    expect(msg).toContain('at least 200 resolved rows');
+    expect(msg).not.toContain('61');
+  });
+});

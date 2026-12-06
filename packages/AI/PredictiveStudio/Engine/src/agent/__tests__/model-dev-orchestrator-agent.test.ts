@@ -738,3 +738,36 @@ describe('wave-4 integration: the run guardrails are checked before a turn, so a
     expect(superNext).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any model is reported as small', () => {
+  // A7b C1 suite run 43EAA998, agent run C679903A: "PS Truth: C1Certification" holds 123 rows in all.
+  class CountingOrchestrator extends PredictiveStudioModelDevAgent {
+    public Counted: string[] = [];
+    constructor(private readonly rows: number | null) {
+      super();
+    }
+    protected override async CountEntityRows(entityName: string): Promise<number | null> {
+      this.Counted.push(entityName);
+      return this.rows;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const TARGET: PredictiveStudioBuilderPayload = {
+    Goal: 'Predict whether ExpiresOn is recorded',
+    TargetDefinition: { EntityName: 'PS Truth: C1Certification', TargetVariable: 'ExpiresOn', ProblemType: 'classification', SuccessMetric: 'AUC', Unit: { GrainEntity: 'PS Truth: C1Certification', LabelColumn: 'ExpiresOn' } },
+  };
+
+  it('names the unit\'s row entity and its row count when the count is under the minimum, counting it once per run', async () => {
+    const agent = new CountingOrchestrator(123);
+    expect((await agent.DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toEqual({ Entity: 'PS Truth: C1Certification', Rows: 123 });
+    await agent.DraftFacts(params([], TARGET), TARGET);
+    expect(agent.Counted).toEqual(['PS Truth: C1Certification']);
+  });
+
+  it('is null for an entity holding enough rows, or one that cannot be counted', async () => {
+    expect((await new CountingOrchestrator(200).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
+    expect((await new CountingOrchestrator(null).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
+  });
+});

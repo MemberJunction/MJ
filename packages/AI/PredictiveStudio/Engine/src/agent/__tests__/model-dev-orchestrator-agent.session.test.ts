@@ -62,6 +62,10 @@ class SessionOrchestrator extends PredictiveStudioModelDevAgent {
   protected override get ProviderToUse(): IMetadataProvider {
     return provider;
   }
+  /** No entity row counts here (D6-T14b-20 is tested in model-dev-orchestrator-agent.test.ts). */
+  protected override async CountEntityRows(): Promise<number | null> {
+    return null;
+  }
   public Turn(params: ExecuteAgentParams): ReturnType<PredictiveStudioModelDevAgent['TakeSessionTurn']> {
     return this.TakeSessionTurn(params);
   }

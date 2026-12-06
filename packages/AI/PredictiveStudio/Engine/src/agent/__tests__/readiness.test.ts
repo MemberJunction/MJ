@@ -37,6 +37,10 @@ class RealReadinessOrchestrator extends PredictiveStudioModelDevAgent {
   protected override get ProviderToUse(): IMetadataProvider {
     return this.testProvider;
   }
+  /** No entity row counts here (D6-T14b-20 is tested in model-dev-orchestrator-agent.test.ts). */
+  protected override async CountEntityRows(): Promise<number | null> {
+    return null;
+  }
 
   protected override async TakeSessionTurn(): Promise<null> {
     return null;

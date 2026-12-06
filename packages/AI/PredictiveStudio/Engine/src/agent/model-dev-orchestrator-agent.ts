@@ -44,8 +44,9 @@ import { BuildApprovalClaims } from './build-approval-claims';
 import { BuildApprovalResolver } from './build-approval-resolver';
 import {
   AgentControlPath, DRAFT_PROTOCOL_ACTION_NAME, DRAFT_UNIT_ACTION_NAME, PIPELINE_BUILDER_SUBAGENT_NAME, PLAN_STEP, PROFILE_ACTION_NAME,
-  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact,
+  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact, type SmallEntityFact,
 } from './control-path';
+import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
 import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
@@ -116,6 +117,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private claimRead: { readonly ClaimID: string; readonly Fact: BuildClaimFact | null } | null = null;
   /** The draft Actions' refusals this run, by stage and input hash (`unit:<hash>`, `protocol:<hash>`). */
   private readonly draftRefusals = new Map<string, DraftRefusal>();
+  /** Each unit row entity's row count, read once per run (null: it could not be counted). */
+  private readonly entityRowCounts = new Map<string, number | null>();
   /** Repairs this run sent back to the prompt (§5.1: at most two, then the session declines). */
   private repairsUsed = 0;
   /** The message the prompt wanted on the card when code replaced its reply with the draft stages. */
@@ -333,9 +336,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const profile = unitCurrent ? this.profileFact(payload) : undefined;
     const targetUnresolved = this.unresolvedTarget(params, payload);
     const requestedMissing = this.requestedMissing(params, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
+    const smallEntity = unitCurrent ? null : await this.smallEntity(params, payload);
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
-      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, ...(profile ? { Profile: profile } : {}),
+      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, ...(profile ? { Profile: profile } : {}),
     };
   }
 
@@ -369,6 +373,27 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       glmVsDummy: glm, computeSeconds: JsonParse.JsonNumber(value, 'computeSeconds') || 0,
       holdoutRowsRead: 0, holdoutRowsExcluded: JsonParse.JsonNumber(value, 'holdoutRowsExcluded') || 0, verdict: parsedVerdict,
     };
+  }
+
+  /**
+   * The target's unit row entity when it holds fewer rows in all than a model needs (D6-T14b-20), else null. A grain
+   * unit's rows are a subset of its entity's, so its row count bounds what any unit drafted on it resolves.
+   */
+  private async smallEntity(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<SmallEntityFact | null> {
+    const target = payload.TargetDefinition;
+    const entity = (target?.Unit?.GrainEntity || target?.EntityName || '').trim();
+    if (!entity) return null;
+    if (!this.entityRowCounts.has(entity)) this.entityRowCounts.set(entity, await this.CountEntityRows(entity, params));
+    const rows = this.entityRowCounts.get(entity) ?? null;
+    return rows !== null && rows < ProfileVerdict.MIN_RESOLVED_ROWS ? { Entity: entity, Rows: rows } : null;
+  }
+
+  /** How many rows `entityName` holds, read as the run's user; null when it cannot be counted (an unknown name, a failed read). */
+  protected async CountEntityRows(entityName: string, params: ExecuteAgentParams): Promise<number | null> {
+    const ctx = this.contextOf(params);
+    if (!ctx || !ctx.Provider.EntityByName(entityName)) return null;
+    const result = await RunView.FromMetadataProvider(ctx.Provider).RunView({ EntityName: entityName, ResultType: 'count_only' }, ctx.ContextUser);
+    return result.Success ? result.TotalRowCount : null;
   }
 
   /** The gathered target's unresolved names while the plan is incomplete (wave-4 integration), or null with nothing to check. */
@@ -455,7 +480,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       case 'decline-unresolved-reference':
         return this.declineStep<P>(params, payload, 'decline-unresolved-reference', AgentControlPath.DeclineUnresolvedMessage(t.References), { kind: 'unresolved-reference', references: t.References });
       case 'decline-draft-refused': return this.declineStep<P>(params, payload, 'report', AgentControlPath.DeclineDraftMessage(t.Refusal), t.Refusal);
-      case 'decline-small-data': return this.declineStep<P>(params, payload, 'decline-small-data', AgentControlPath.DeclineSmallDataMessage(t.Refusal), t.Refusal);
+      case 'decline-small-data': return this.declineStep<P>(params, payload, 'decline-small-data', AgentControlPath.DeclineSmallDataMessage(t.Refusal, t.Entity), t.Refusal);
       case 'decline-no-signal': return this.declineStep<P>(params, payload, 'decline-no-signal', AgentControlPath.DeclineNoSignalMessage(t.Refusal), t.Refusal);
       case 'profile-failed': return this.declineStep<P>(params, payload, 'report', AgentControlPath.ProfileFailedMessage(t.Reason), { reason: t.Reason });
       default: return null;

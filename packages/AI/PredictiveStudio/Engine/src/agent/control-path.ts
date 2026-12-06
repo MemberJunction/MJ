@@ -17,6 +17,7 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { SnapshotHash } from '../snapshot/snapshot-hash';
+import { ProfileVerdict } from './profile-verdict';
 
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
@@ -76,10 +77,22 @@ export interface DraftFacts {
    */
   readonly RequestedMissing?: readonly UnresolvedReference[];
   /**
+   * The refused unit draft's row entity when it holds fewer rows in all than a model needs
+   * ({@link ProfileVerdict.MIN_RESOLVED_ROWS}): a grain unit's rows are a subset of its entity's, so no repair can pass
+   * the profile and the session declines small-data at once (D6-T14b-20). Null or absent: no such entity.
+   */
+  readonly SmallEntity?: SmallEntityFact | null;
+  /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
    */
   readonly Profile?: ProfileFact;
+}
+
+/** A unit draft's row entity and how many rows it holds in all. */
+export interface SmallEntityFact {
+  readonly Entity: string;
+  readonly Rows: number;
 }
 
 /** What the control path decides on: read from the database and the payload, never from a message. */
@@ -116,7 +129,7 @@ export type AgentControlTransition =
   /** Run the read-only Profile Prediction Target Action on the unit draft's development rows (a code Actions step, A4). */
   | { readonly Kind: 'profile' }
   /** The profile's fixed small-data refusal: end the session, no plan presented (A4, D5-10). */
-  | { readonly Kind: 'decline-small-data'; readonly Refusal: Extract<AgentRefusal, { kind: 'small-data' }> }
+  | { readonly Kind: 'decline-small-data'; readonly Refusal: Extract<AgentRefusal, { kind: 'small-data' }>; readonly Entity?: string }
   /** The profile's no-usable-signal verdict: end the session, no plan presented (A4). */
   | { readonly Kind: 'decline-no-signal'; readonly Refusal: Extract<AgentRefusal, { kind: 'no-usable-signal' }> }
   /** The profile could not run on the current inputs: end the session with the reason (A4). */
@@ -331,6 +344,7 @@ export class AgentControlPath {
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
+        if (facts.Drafts.Refusal && facts.Drafts.SmallEntity) return AgentControlPath.declineSmallEntity(facts.Drafts.SmallEntity);
         return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-unit' };
       case 'profile': return AgentControlPath.nextAfterProfile(facts);
       case 'draft-protocol':
@@ -383,8 +397,25 @@ export class AgentControlPath {
       + `nothing to predict, say so.\n\nThe person's request: ${personRequest}`;
   }
 
-  /** The session's last message after the fixed small-data refusal (deterministic, with the counts and the thresholds). */
-  public static DeclineSmallDataMessage(r: Extract<AgentRefusal, { kind: 'small-data' }>): string {
+  /**
+   * The small-data decline of an entity too small for any model: its row count is the most rows any unit on it can
+   * resolve, and half of it the most the smaller class can hold.
+   */
+  private static declineSmallEntity(e: SmallEntityFact): AgentControlTransition {
+    const refusal = ProfileVerdict.SmallData(e.Rows, Math.floor(e.Rows / 2));
+    return refusal ? { Kind: 'decline-small-data', Refusal: refusal, Entity: e.Entity } : { Kind: 'prompt', State: 'gather' };
+  }
+
+  /**
+   * The session's last message after the fixed small-data refusal (deterministic, with the counts and the thresholds).
+   * With `entity`, the decline came before any profile: the message gives the entity's row count, not profiled counts.
+   */
+  public static DeclineSmallDataMessage(r: Extract<AgentRefusal, { kind: 'small-data' }>, entity?: string): string {
+    if (entity) {
+      return `I can't build a reliable model from this data: ${entity} holds ${r.resolvedRows} rows in all, and a model needs at least ${r.minResolved} resolved rows `
+        + `(and at least ${r.minMinority} in the smaller outcome class), so I have not drafted a plan. `
+        + 'Widen the rows (more years, a broader population) or pick an outcome with more cases, and ask me again.';
+    }
     return `I can't build a reliable model from this data: the development rows hold ${r.resolvedRows} resolved rows, ${r.minorityRows} of them in the smaller outcome class. `
       + `A model needs at least ${r.minResolved} resolved rows and at least ${r.minMinority} in the smaller class, so I have not drafted a plan. `
       + 'Widen the rows (more years, a broader population) or pick an outcome with more cases, and ask me again.';
