@@ -27,6 +27,11 @@ import {
     D46_GOVERNING_POLICIES_CONTEXT_KEY,
 } from '../hooks/CanonD46GoverningPolicyHook';
 import { MemoryToolManager } from '../MemoryToolManager';
+import { AgentPromptExecutionHelper } from '../helpers/prompt/AgentPromptExecutionHelper';
+import { AgentPromptHelper } from '../helpers/prompt/AgentPromptHelper';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
+import type { AgentConfiguration, ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended, AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
+import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import {
     CanonVerificationRouter,
     EnforceMonotonicSourceTrustCeiling,
@@ -345,6 +350,129 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 { ID: 'r2', ErrorMessage: 'Timeout on SQL', Status: 'Failed' },
             ]),
         ).toHaveLength(1);
+
+        // 4. Slice 1 moved limit: canon.learning.maxDreamSampleScanRows stops DB sampling and reports the cap hit
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows]: '3',
+        });
+        const capturedMaxRows: number[] = [];
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; MaxRows?: number }) => {
+                capturedMaxRows.push(params.MaxRows ?? 0);
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 4,
+                        Results: [
+                            { ID: 'n1', Type: 'Preference', Note: 'Note 1', Status: 'Active', SourceConversationID: 'c1' },
+                            { ID: 'n2', Type: 'Constraint', Note: 'Note 2', Status: 'Active', SourceConversationID: 'c2' },
+                            { ID: 'n3', Type: 'Context', Note: 'Note 3', Status: 'Active', SourceConversationID: 'c3' },
+                            { ID: 'n4', Type: 'Preference', Note: 'Note 4', Status: 'Active', SourceConversationID: 'c4' },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const scanLimited = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: true,
+                Synthesizer: async () => ({ CostUSD: 0.01, Candidates: [] }),
+            },
+            user,
+            provider,
+        );
+        expect(capturedMaxRows).toEqual([4, 4]); // maxDreamSampleScanRows (3) + 1 truncation probe
+        expect(scanLimited.Executed).toBe(true);
+        expect(scanLimited.SampleScanLimitHit).toBe(true);
+        expect(scanLimited.MaxSampleScanRows).toBe(3);
+        expect(scanLimited.CapsHit).toContain('maxDreamSampleScanRows');
+    });
+
+    it('Slice 1 moved limit: MemoryToolManager and AgentPromptExecutionHelper stop at canon.memoryTools.maxCallsPerTurn and report the cap hit', async () => {
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn]: '2' });
+
+        const mgr = new MemoryToolManager();
+        mgr.Initialize({ Enabled: true, AgentID: AGENT_ID, ContextUser: user, Provider: provider });
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as RunView);
+
+        const requestedCalls = [
+            { tool: 'searchMemory' as const, input: { query: 'q1' } },
+            { tool: 'searchMemory' as const, input: { query: 'q2' } },
+            { tool: 'searchMemory' as const, input: { query: 'q3' } },
+            { tool: 'searchMemory' as const, input: { query: 'q4' } },
+        ];
+        const limitCheck = await mgr.SelectCallsForTurn(requestedCalls);
+        expect(limitCheck.LimitHit).toBe(true);
+        expect(limitCheck.MaxCallsPerTurn).toBe(2);
+        expect(limitCheck.RequestedCount).toBe(4);
+        expect(limitCheck.ExecutedCount).toBe(2);
+        expect(limitCheck.DroppedCount).toBe(2);
+        expect(limitCheck.SelectedCalls).toHaveLength(2);
+        expect(limitCheck.CapReason).toContain(CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn);
+        expect(mgr.LastTurnCapHit?.LimitHit).toBe(true);
+
+        const formatted = mgr.FormatResultsForPrompt([], limitCheck);
+        expect(formatted).toContain('[MemoryTools Cap Hit]');
+        expect(formatted).toContain('canon.memoryTools.maxCallsPerTurn');
+
+        // Verify AgentPromptExecutionHelper wires SelectCallsForTurn, logs the stop, and forwards the cap notice into conversationMessages
+        const statusLogs: string[] = [];
+        const finalizedOutputs: Array<Record<string, unknown> | undefined> = [];
+        const convMessages: Array<{ role: string; content: string }> = [];
+        const ctx = CreateMockAgentRunContext({
+            MemoryToolManager: mgr,
+            AgentTypeInstance: {
+                GetPromptForStep: vi.fn(async () => ({ ID: 'prompt-1', Name: 'LoopPrompt' })),
+            } as NonNullable<ReturnType<typeof CreateMockAgentRunContext>['AgentTypeInstance']>,
+            Hooks: {
+                CreateStepEntity: vi.fn(async () => ({ ID: 'step-1', PayloadAtStart: null, PayloadAtEnd: null }) as MJAIAgentRunStepEntityExtended),
+                FinalizeStepEntity: vi.fn(async (_step, _ok, _err, output) => {
+                    finalizedOutputs.push(output as Record<string, unknown> | undefined);
+                }),
+                PreparePromptParams: vi.fn(async () => ({ conversationMessages: convMessages }) as AIPromptParams),
+                ExecutePrompt: vi.fn(async () => ({ success: true, result: '{}' }) as AIPromptRunResult),
+                DetermineNextStep: vi.fn(async () => ({
+                    step: 'Retry',
+                    terminate: false,
+                    memoryToolCalls: requestedCalls,
+                })),
+                ProcessNextStep: vi.fn(async (step) => step),
+                LogStatus: vi.fn((msg: string) => {
+                    statusLogs.push(msg);
+                }),
+            },
+        });
+
+        const execHelper = new AgentPromptExecutionHelper();
+        const promptHelper = new AgentPromptHelper();
+        const params = {
+            agent: { ID: AGENT_ID, Name: 'MemAgent', AllowInFlightMemorySearch: true } as MJAIAgentEntityExtended,
+            contextUser: user,
+            conversationMessages: convMessages,
+        } as ExecuteAgentParams;
+        const config: AgentConfiguration = {
+            success: true,
+            agentType: { ID: 'type-1', Name: 'Loop' } as MJAIAgentTypeEntity,
+            childPrompt: { ID: 'prompt-1', Name: 'LoopPrompt' } as MJAIPromptEntityExtended,
+        };
+
+        await execHelper.ExecutePromptStep(ctx, promptHelper, params, config, undefined, 0);
+
+        // Two capped tool sub-steps plus the outer prompt step are finalized.
+        expect(finalizedOutputs).toHaveLength(3);
+        expect(finalizedOutputs[0]?.MaxMemoryToolCallsCapHit).toBe(true);
+        expect(finalizedOutputs[0]?.DroppedCalls).toBe(2);
+        expect(finalizedOutputs[1]?.MaxMemoryToolCallsCapHit).toBe(true);
+        expect(finalizedOutputs[1]?.DroppedCalls).toBe(2);
+        expect(statusLogs.some((m) => m.includes('Stopped at memory tool calls per-turn limit'))).toBe(true);
+        expect(convMessages.some((m) => m.content.includes('[MemoryTools Cap Hit]'))).toBe(true);
     });
 
     it('Harness Refiner cancels positional bias via blind A/B+B/A probing and flags model-change supersession', async () => {

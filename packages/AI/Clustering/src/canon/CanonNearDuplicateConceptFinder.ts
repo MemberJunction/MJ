@@ -13,8 +13,11 @@
  * @module @memberjunction/clustering-engine
  */
 
-import { type IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
-import { type MJGraphConceptEntity } from '@memberjunction/core-entities';
+import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
+import {
+    type MJGraphConceptEntity,
+    ReadKnowledgeHubSettingsWithSystemAuthority,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ClusteringEngine } from '../ClusteringEngine';
 import { InMemoryVectorSource } from '../adapters/InMemoryVectorSource';
@@ -26,8 +29,82 @@ const LEXICAL_VECTOR_DIMENSIONS = 512; // Non-negative hashed-feature dimension 
 // 1 - epsilon as the score floor, so raw cosine >= 1 - 2*epsilon. 0.175 => raw cosine >= 0.65.
 const DEFAULT_EPSILON = 0.175; // Normalized cosine distance threshold corresponding to raw cosine similarity >= 0.65
 const DEFAULT_MIN_POINTS = 2; // Minimum group size: at least 2 concepts form a near-duplicate candidate group
-const MAX_DIRECT_DBSCAN_CONCEPTS = 1000; // Above this count, token-block into shared-token candidates before DBSCAN to avoid O(n^2) scans on 250k D38 graphs
 const MAX_EPSILON_EXCLUSIVE = 0.9999; // Open upper bound inside (0, 1) because DBSCANClusterAsync throws when epsilon >= 1
+
+/** Knowledge Hub `MJ: Application Settings` keys governing D67 near-duplicate clustering limits. */
+export const CANON_NEAR_DUPLICATE_SETTING_KEYS = {
+    MaxDirectDbscanConcepts: 'canon.nearDuplicate.maxDirectDbscanConcepts',
+    MaxSharedTokenFrequencyRatio: 'canon.nearDuplicate.maxSharedTokenFrequencyRatio',
+} as const;
+
+/** Default eligible-concept threshold before token pre-blocking activates (overridable via `canon.nearDuplicate.maxDirectDbscanConcepts`). */
+export const DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS = 1000; // Above this count, token-block into shared-token candidates before DBSCAN to avoid O(n^2) scans on 250k D38 graphs
+/** Default maximum eligible-concept fraction for a pre-blocking token before it is skipped as ubiquitous (overridable via `canon.nearDuplicate.maxSharedTokenFrequencyRatio`). */
+export const DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO = 0.05; // Skip ubiquitous stop-like domain tokens appearing in >5% of concepts during pre-blocking
+const MIN_DIRECT_DBSCAN_CONCEPTS = 2; // Lower bound for canon.nearDuplicate.maxDirectDbscanConcepts (DBSCAN requires >= 2 concepts)
+const MAX_SHARED_TOKEN_FREQUENCY_RATIO = 1; // Upper bound (100% of eligible concepts) for canon.nearDuplicate.maxSharedTokenFrequencyRatio
+
+/** Resolved Knowledge Hub settings governing near-duplicate pre-blocking and ubiquitous-token skipping. */
+export interface CanonNearDuplicateSettings {
+    readonly MaxDirectDbscanConcepts: number;
+    readonly MaxSharedTokenFrequencyRatio: number;
+}
+
+/**
+ * Reads `canon.nearDuplicate.maxDirectDbscanConcepts` and
+ * `canon.nearDuplicate.maxSharedTokenFrequencyRatio` from Knowledge Hub under server system-user
+ * authority, logging invalid/out-of-range fallbacks to defaults.
+ */
+export async function ReadCanonNearDuplicateSettings(
+    fallbackUser: UserInfo | null | undefined,
+    provider: IMetadataProvider | null | undefined,
+): Promise<CanonNearDuplicateSettings> {
+    if (!provider) {
+        return {
+            MaxDirectDbscanConcepts: DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS,
+            MaxSharedTokenFrequencyRatio: DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO,
+        };
+    }
+    const map = await ReadKnowledgeHubSettingsWithSystemAuthority(
+        [
+            CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts,
+            CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio,
+        ],
+        fallbackUser,
+        provider,
+        'ReadCanonNearDuplicateSettings',
+    );
+    let maxDirectDbscanConcepts = DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS;
+    const rawMaxDirect = map.get(CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts);
+    if (rawMaxDirect !== undefined) {
+        const parsed = Number(rawMaxDirect);
+        if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= MIN_DIRECT_DBSCAN_CONCEPTS) {
+            maxDirectDbscanConcepts = parsed;
+        } else {
+            LogError(
+                `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts}' value '${rawMaxDirect}' (expected integer >= ${MIN_DIRECT_DBSCAN_CONCEPTS}); using default ${DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS}.`,
+            );
+        }
+    }
+
+    let maxSharedTokenFrequencyRatio = DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO;
+    const rawRatio = map.get(CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio);
+    if (rawRatio !== undefined) {
+        const parsed = Number(rawRatio);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_SHARED_TOKEN_FREQUENCY_RATIO) {
+            maxSharedTokenFrequencyRatio = parsed;
+        } else {
+            LogError(
+                `ReadCanonNearDuplicateSettings: ignoring invalid '${CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio}' value '${rawRatio}' (expected number in (0, 1]); using default ${DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO}.`,
+            );
+        }
+    }
+
+    return {
+        MaxDirectDbscanConcepts: maxDirectDbscanConcepts,
+        MaxSharedTokenFrequencyRatio: maxSharedTokenFrequencyRatio,
+    };
+}
 
 /** Input concept record evaluated by {@link FindNearDuplicateConcepts}. */
 export interface NearDuplicateConceptInput {
@@ -49,6 +126,14 @@ export interface FindNearDuplicateConceptsOptions {
     readonly MinPoints?: number;
     /** Include `Proposed` concepts alongside `Approved`/`Provisional` (default `true`; excludes `Deprecated`/`Rejected`). */
     readonly IncludeProposed?: boolean;
+    /** Optional override for `canon.nearDuplicate.maxDirectDbscanConcepts` (default `1000`). */
+    readonly MaxDirectDbscanConcepts?: number;
+    /** Optional override for `canon.nearDuplicate.maxSharedTokenFrequencyRatio` in `(0, 1]` (default `0.05`). */
+    readonly MaxSharedTokenFrequencyRatio?: number;
+    /** Optional user context used with `Provider` when reading Knowledge Hub near-duplicate settings. */
+    readonly ContextUser?: UserInfo;
+    /** Optional metadata provider used to read Knowledge Hub near-duplicate settings when overrides are omitted. */
+    readonly Provider?: IMetadataProvider;
 }
 
 /** One candidate group of near-duplicate concepts flagged for human review (never auto-merged). */
@@ -76,8 +161,15 @@ export interface NearDuplicateConceptReport {
         readonly Epsilon: number;
         readonly MinPoints: number;
         readonly LexicalFeatureDimensions: number | null;
+        readonly MaxDirectDbscanConcepts: number;
+        readonly MaxSharedTokenFrequencyRatio: number;
     };
     readonly EvaluatedConceptCount: number;
+    readonly PreBlockedToSharedTokens: boolean;
+    readonly PreBlockedCandidateCount: number;
+    readonly SkippedHighFrequencyTokenCount: number;
+    readonly SkippedHighFrequencyTokens: readonly string[];
+    readonly CapsHit: readonly string[];
     readonly Groups: readonly NearDuplicateConceptGroup[];
     /** Always `0`: near-duplicate detection is strictly advisory and never merges concepts automatically (D67). */
     readonly MergedCount: 0;
@@ -215,12 +307,36 @@ export async function FindNearDuplicateConcepts(
         ? 'embedding'
         : 'lexical-hashed-ngrams';
 
+    const hasExplicitMaxDirect =
+        typeof options.MaxDirectDbscanConcepts === 'number' &&
+        Number.isFinite(options.MaxDirectDbscanConcepts) &&
+        options.MaxDirectDbscanConcepts >= MIN_DIRECT_DBSCAN_CONCEPTS;
+    const hasExplicitRatio =
+        typeof options.MaxSharedTokenFrequencyRatio === 'number' &&
+        Number.isFinite(options.MaxSharedTokenFrequencyRatio) &&
+        options.MaxSharedTokenFrequencyRatio > 0 &&
+        options.MaxSharedTokenFrequencyRatio <= MAX_SHARED_TOKEN_FREQUENCY_RATIO;
+
+    const configuredSettings =
+        (!hasExplicitMaxDirect || !hasExplicitRatio) && options.Provider
+            ? await ReadCanonNearDuplicateSettings(options.ContextUser, options.Provider)
+            : null;
+
+    const maxDirectDbscanConcepts = hasExplicitMaxDirect
+        ? Math.floor(options.MaxDirectDbscanConcepts!)
+        : configuredSettings?.MaxDirectDbscanConcepts ?? DEFAULT_MAX_DIRECT_DBSCAN_CONCEPTS;
+    const maxSharedTokenFrequencyRatio = hasExplicitRatio
+        ? options.MaxSharedTokenFrequencyRatio!
+        : configuredSettings?.MaxSharedTokenFrequencyRatio ?? DEFAULT_MAX_SHARED_TOKEN_FREQUENCY_RATIO;
+
     const baseParameters = {
         Algorithm: 'dbscan' as const,
         DistanceMetric: 'cosine' as const,
         Epsilon: epsilon,
         MinPoints: minPoints,
         LexicalFeatureDimensions: vectorSourceMode === 'lexical-hashed-ngrams' ? LEXICAL_VECTOR_DIMENSIONS : null,
+        MaxDirectDbscanConcepts: maxDirectDbscanConcepts,
+        MaxSharedTokenFrequencyRatio: maxSharedTokenFrequencyRatio,
     };
 
     if (eligible.length < minPoints) {
@@ -229,16 +345,26 @@ export async function FindNearDuplicateConcepts(
             VectorSourceMode: vectorSourceMode,
             Parameters: baseParameters,
             EvaluatedConceptCount: eligible.length,
+            PreBlockedToSharedTokens: false,
+            PreBlockedCandidateCount: eligible.length,
+            SkippedHighFrequencyTokenCount: 0,
+            SkippedHighFrequencyTokens: [],
+            CapsHit: [],
             Groups: [],
             MergedCount: 0,
         };
     }
 
-    // ADV-4: For large D38 graphs (> MAX_DIRECT_DBSCAN_CONCEPTS), pre-block to concepts that share
+    // ADV-4: For large D38 graphs (> maxDirectDbscanConcepts), pre-block to concepts that share
     // at least one non-trivial name/synonym token with another concept so DBSCAN does not scan O(n^2)
     // across 250k unrelated concepts.
     let clusteringCandidates = eligible;
-    if (eligible.length > MAX_DIRECT_DBSCAN_CONCEPTS) {
+    let preBlockedToSharedTokens = false;
+    const skippedHighFrequencyTokens: string[] = [];
+    const capsHit: string[] = [];
+    if (eligible.length > maxDirectDbscanConcepts) {
+        preBlockedToSharedTokens = true;
+        capsHit.push('maxDirectDbscanConcepts');
         const tokenCounts = new Map<string, number>();
         const tokensPerConcept: string[][] = eligible.map((c) => {
             const set = new Set<string>(normalizeTextTokens(c.Name));
@@ -253,7 +379,16 @@ export async function FindNearDuplicateConcepts(
             }
             return list;
         });
-        const maxBucketSize = Math.max(50, Math.floor(eligible.length * 0.05)); // Skip ubiquitous stop-like domain tokens appearing in >5% of concepts
+        const maxBucketSize = Math.max(minPoints, Math.floor(eligible.length * maxSharedTokenFrequencyRatio));
+        for (const [tok, count] of tokenCounts.entries()) {
+            if (count > maxBucketSize) {
+                skippedHighFrequencyTokens.push(tok);
+            }
+        }
+        skippedHighFrequencyTokens.sort();
+        if (skippedHighFrequencyTokens.length > 0) {
+            capsHit.push('maxSharedTokenFrequencyRatio');
+        }
         clusteringCandidates = eligible.filter((_c, idx) =>
             tokensPerConcept[idx].some((tok) => {
                 const count = tokenCounts.get(tok) ?? 0;
@@ -266,6 +401,11 @@ export async function FindNearDuplicateConcepts(
                 VectorSourceMode: vectorSourceMode,
                 Parameters: baseParameters,
                 EvaluatedConceptCount: eligible.length,
+                PreBlockedToSharedTokens: preBlockedToSharedTokens,
+                PreBlockedCandidateCount: clusteringCandidates.length,
+                SkippedHighFrequencyTokenCount: skippedHighFrequencyTokens.length,
+                SkippedHighFrequencyTokens: skippedHighFrequencyTokens,
+                CapsHit: capsHit,
                 Groups: [],
                 MergedCount: 0,
             };
@@ -347,6 +487,11 @@ export async function FindNearDuplicateConcepts(
         VectorSourceMode: vectorSourceMode,
         Parameters: baseParameters,
         EvaluatedConceptCount: eligible.length,
+        PreBlockedToSharedTokens: preBlockedToSharedTokens,
+        PreBlockedCandidateCount: clusteringCandidates.length,
+        SkippedHighFrequencyTokenCount: skippedHighFrequencyTokens.length,
+        SkippedHighFrequencyTokens: skippedHighFrequencyTokens,
+        CapsHit: capsHit,
         Groups: groups.map((g, idx) => ({ ...g, GroupIndex: idx })),
         MergedCount: 0,
     };
@@ -362,23 +507,26 @@ export async function FindNearDuplicateConceptsForGraph(
     provider: IMetadataProvider,
     options: FindNearDuplicateConceptsOptions = {},
 ): Promise<NearDuplicateConceptReport> {
-    const res = await RunView.FromMetadataProvider(provider).RunView<{
-        ID: string;
-        Name: string;
-        ConceptType: string | null;
-        Status: MJGraphConceptEntity['Status'];
-        Synonyms: string | null;
-        Description: string | null;
-    }>(
-        {
-            EntityName: GRAPH_CONCEPTS_ENTITY,
-            ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] NOT IN ('Deprecated', 'Rejected')`,
-            Fields: ['ID', 'Name', 'ConceptType', 'Status', 'Synonyms', 'Description'],
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
-        contextUser,
-    );
+    const [res, settings] = await Promise.all([
+        RunView.FromMetadataProvider(provider).RunView<{
+            ID: string;
+            Name: string;
+            ConceptType: string | null;
+            Status: MJGraphConceptEntity['Status'];
+            Synonyms: string | null;
+            Description: string | null;
+        }>(
+            {
+                EntityName: GRAPH_CONCEPTS_ENTITY,
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] NOT IN ('Deprecated', 'Rejected')`,
+                Fields: ['ID', 'Name', 'ConceptType', 'Status', 'Synonyms', 'Description'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            contextUser,
+        ),
+        ReadCanonNearDuplicateSettings(contextUser, provider),
+    ]);
 
     const concepts: NearDuplicateConceptInput[] =
         res.Success && Array.isArray(res.Results)
@@ -392,7 +540,13 @@ export async function FindNearDuplicateConceptsForGraph(
               }))
             : [];
 
-    return FindNearDuplicateConcepts(graphId, concepts, options);
+    return FindNearDuplicateConcepts(graphId, concepts, {
+        ...options,
+        MaxDirectDbscanConcepts: options.MaxDirectDbscanConcepts ?? settings.MaxDirectDbscanConcepts,
+        MaxSharedTokenFrequencyRatio: options.MaxSharedTokenFrequencyRatio ?? settings.MaxSharedTokenFrequencyRatio,
+        ContextUser: options.ContextUser ?? contextUser,
+        Provider: options.Provider ?? provider,
+    });
 }
 
 function parseSynonymsField(raw: string | null | undefined): string[] {
