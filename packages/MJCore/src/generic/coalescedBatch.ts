@@ -36,20 +36,36 @@ export async function SettleCoalescedBatch<TCaller extends CoalescedCaller<TResu
     if (callers.length === 0) {
         return;
     }
-    if (callers.length > 1) {
-        try {
-            const results = await runMerged(callers);
-            if (results.length !== callers.length) {
-                throw new Error(`merged run returned ${results.length} results for ${callers.length} callers`);
-            }
-            callers.forEach((caller, i) => caller.resolve(results[i]));
-            return;
-        } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            LogWarning(`${batchName}: merged batch of ${callers.length} callers failed (${message}); running each caller on its own`);
-        }
+    const merged = callers.length > 1 ? await tryRunMerged(callers, runMerged, batchName) : null;
+    if (merged) {
+        // Settled outside the try in tryRunMerged: a caller callback that throws is that
+        // caller's bug, not a failed batch, so it must not re-run every caller.
+        callers.forEach((caller, i) => caller.resolve(merged[i]));
+        return;
     }
     await Promise.all(callers.map(caller => settleAlone(caller, runAlone)));
+}
+
+/**
+ * Runs the merged batch and returns one result per caller, or `null` when the batch failed as a
+ * whole (it threw, or answered a different number of results than there are callers).
+ */
+async function tryRunMerged<TCaller, TResult>(
+    callers: readonly TCaller[],
+    runMerged: (callers: readonly TCaller[]) => Promise<TResult[]>,
+    batchName: string
+): Promise<TResult[] | null> {
+    try {
+        const results = await runMerged(callers);
+        if (results.length !== callers.length) {
+            throw new Error(`merged run returned ${results.length} results for ${callers.length} callers`);
+        }
+        return results;
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        LogWarning(`${batchName}: merged batch of ${callers.length} callers failed (${message}); running each caller on its own`);
+        return null;
+    }
 }
 
 /** Runs one caller's request on its own and settles that caller with the outcome. */

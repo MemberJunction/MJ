@@ -34,6 +34,16 @@ describe('SettleCoalescedBatch', () => {
         expect(runAlone).not.toHaveBeenCalled();
     });
 
+    it('a caller callback that throws after a successful merged run is not mistaken for a failed batch', async () => {
+        const first = makeCaller('a');
+        const brokenCaller: Caller = { ...first, resolve: () => { throw new Error('caller callback broke'); } };
+        const runAlone = vi.fn(answerAlone);
+
+        await expect(SettleCoalescedBatch([brokenCaller, makeCaller('b')], async cs => cs.map(c => `merged:${c.Request}`), runAlone, 'test'))
+            .rejects.toThrow('caller callback broke');
+        expect(runAlone).not.toHaveBeenCalled();
+    });
+
     it('when the merged run throws, runs each caller once alone so only the bad one fails', async () => {
         const callers = [makeCaller('a'), makeCaller('bad'), makeCaller('c')];
         const runAlone = vi.fn(answerAlone);

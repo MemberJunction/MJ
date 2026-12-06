@@ -2491,20 +2491,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeys = new Map<string, number>();
         const callerIndexMaps: number[][] = [];
 
+        // The pipeline edits params in place (platform SQL, PreRunView hooks, binary fields,
+        // widened Fields). The merged batch gets copies, so when it fails each caller's own
+        // re-run starts from the params that caller sent, not from a failed run's edits.
         for (const entry of queue) {
             const entryIndices: number[] = [];
             for (const param of entry.params) {
                 const key = this.generateDedupKey([param], contextUser);
                 if (key === null) {
                     entryIndices.push(uniqueParams.length);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                     continue;
                 }
                 let idx = uniqueKeys.get(key);
                 if (idx === undefined) {
                     idx = uniqueParams.length;
                     uniqueKeys.set(key, idx);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                 }
                 entryIndices.push(idx);
             }
@@ -2535,12 +2538,24 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         try {
             // Execute the deduplicated mega-batch as a single pipeline call
             const uniqueResults = await this.runViewsUncoalesced(uniqueParams, contextUser);
-            TelemetryManager.Instance.EndEvent(eventId);
+            if (!uniqueResults || uniqueResults.length !== uniqueParams.length) {
+                throw new Error(`merged RunViews returned ${uniqueResults?.length ?? 'no'} results for ${uniqueParams.length} views`);
+            }
+            // A batch that fails as a whole does not always throw: MJServer's RunViews resolver and
+            // the cache-check transport answer it with every view failed. When every distinct view
+            // failed we cannot tell whose view caused it, so treat it as a whole-batch failure and
+            // let each caller re-run alone. A batch where only some views failed is per-view truth.
+            if (uniqueResults.length > 1 && uniqueResults.every(r => !r.Success)) {
+                throw new Error(`every view in the merged batch failed (${uniqueResults[0].ErrorMessage || 'no error message'})`);
+            }
 
             // Route deduped results back to each original caller, preserving order.
             // ShallowCopyResult gives each caller an independent Results array (rows
             // are still shared refs; callers should not mutate rows in place).
-            return callerIndexMaps.map(indices => indices.map(idx => this.shallowCopyResult(uniqueResults[idx])));
+            // Routing comes before EndEvent, so a batch that cannot be routed ends as a failure.
+            const callerResults = callerIndexMaps.map(indices => indices.map(idx => this.shallowCopyResult(uniqueResults[idx])));
+            TelemetryManager.Instance.EndEvent(eventId);
+            return callerResults;
         } catch (err) {
             TelemetryManager.Instance.EndEvent(eventId, { success: false, error: String(err) });
             throw err;
