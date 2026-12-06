@@ -7,6 +7,8 @@ import sql from 'mssql';
 import { RLSSessionContext, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRunEntity,
+    MJAgentChannelEntity,
+    MJAgentChannelParticipantEntity,
     MJConversationDetailEntity,
     MJConversationEntity,
     MJNotetakerSessionEntity,
@@ -16,7 +18,7 @@ import { GenericDatabaseProvider } from '@memberjunction/generic-database-provid
 import { EscapeSQLString } from '@memberjunction/global';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { Assert } from '@memberjunction/testing-integration';
-import { AssertSpecificDBRejection } from './rls-test-assertions.helpers.js';
+import { AssertSpecificDBRejection, PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 
 export async function SeedOwnedConversation(
     admin: GenericDatabaseProvider,
@@ -299,5 +301,209 @@ export async function VerifySQLServerNoViewDefinitionStillEnforced(
         await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${noVdLogin}') DROP LOGIN [${noVdLogin}]`).catch(() => undefined);
         await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${execOnlyLogin}') DROP USER [${execOnlyLogin}]`).catch(() => undefined);
         await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${execOnlyLogin}') DROP LOGIN [${execOnlyLogin}]`).catch(() => undefined);
+    }
+}
+
+/**
+ * Verifies that an Agent Channel (`MJ: Agent Channels`) and its participant row
+ * (`MJ: Agent Channel Participants`) are hidden from normal reads when the parent
+ * `Conversation` is soft-deleted and reappear when restored.
+ */
+export async function VerifyAgentChannelSoftDeleteHidden(
+    admin: GenericDatabaseProvider,
+    svc: GenericDatabaseProvider,
+    sysUser: UserInfo,
+    userA: UserInfo,
+    environmentId: string,
+    agentId: string,
+    isPG: boolean,
+    coreSchema: string,
+    tag: string
+): Promise<void> {
+    let channelId = '';
+    let participantId = '';
+    const prev = admin.EnableRLSSessionStamping;
+    admin.EnableRLSSessionStamping = true;
+    try {
+        await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
+            const ch = await admin.GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', sysUser);
+            ch.NewRecord();
+            ch.UserID = userA.ID;
+            ch.Name = `PT220_SoftDel_Channel_${tag}`;
+            ch.EnvironmentID = environmentId;
+            ch.IsArchived = false;
+            ch.IsPinned = false;
+            ch.IsResolved = false;
+            ch.Status = 'Available';
+            ch.TypeID = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
+            ch.Topic = `PT220 SoftDel Topic ${tag}`;
+            Assert(await ch.Save(), `Seed AgentChannel failed: ${ch.LatestResult?.CompleteMessage ?? ''}`);
+            channelId = ch.ID;
+
+            const part = await admin.GetEntityObject<MJAgentChannelParticipantEntity>('MJ: Agent Channel Participants', sysUser);
+            part.NewRecord();
+            part.AgentChannelID = channelId;
+            part.UserID = userA.ID;
+            part.AgentID = agentId;
+            Assert(await part.Save(), `Seed AgentChannelParticipant failed: ${part.LatestResult?.CompleteMessage ?? ''}`);
+            participantId = part.ID;
+        });
+
+        // Positive control: UserA sees both AgentChannel and AgentChannelParticipant while active
+        const liveCh = await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.RunView<{ ID: string }>({ EntityName: 'MJ: Agent Channels', ExtraFilter: `ID = '${channelId}'`, Fields: ['ID'], ResultType: 'simple' }, userA)
+        );
+        Assert(liveCh.Success && liveCh.Results.length === 1, 'PT4 AgentChannel positive control: UserA must see active AgentChannel');
+
+        // Soft-delete the underlying Conversation directly via spDeleteConversation as UserA
+        const softDelChSQL = isPG
+            ? `SELECT * FROM "${coreSchema}"."spDeleteConversation"('${channelId}'::uuid)`
+            : `EXEC [${coreSchema}].[spDeleteConversation] @ID = '${channelId}'`;
+        const softDelChRes = await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.ExecuteSQL<{ ID: string | null }>(softDelChSQL, undefined, { description: 'PT4 AgentChannel soft-delete via spDeleteConversation', isMutation: true, ignoreLogging: true }, userA)
+        );
+        Assert(Boolean(softDelChRes?.[0]?.ID), 'PT4 AgentChannel: spDeleteConversation must soft-delete own channel conversation');
+
+        // Soft-deleted AgentChannel AND its AgentChannelParticipant MUST be hidden from UserA
+        const hiddenCh = await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.RunView<{ ID: string }>({ EntityName: 'MJ: Agent Channels', ExtraFilter: `ID = '${channelId}'`, Fields: ['ID'], ResultType: 'simple' }, userA)
+        );
+        Assert(hiddenCh.Success && hiddenCh.Results.length === 0, 'PT4 SF1: soft-deleted AgentChannel must be hidden from MJ: Agent Channels reads');
+
+        const hiddenPart = await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.RunView<{ ID: string }>({ EntityName: 'MJ: Agent Channel Participants', ExtraFilter: `ID = '${participantId}'`, Fields: ['ID'], ResultType: 'simple' }, userA)
+        );
+        Assert(hiddenPart.Success && hiddenPart.Results.length === 0, 'PT4 SF1: participants of a soft-deleted AgentChannel must be hidden');
+
+        // Restore as owner -> AgentChannel reappears
+        const restoreSQL = isPG
+            ? `UPDATE "${coreSchema}"."Conversation" SET "__mj_DeletedAt" = NULL WHERE "ID" = '${channelId}'::uuid`
+            : `UPDATE [${coreSchema}].[Conversation] SET [__mj_DeletedAt] = NULL WHERE [ID] = '${channelId}'`;
+        await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.ExecuteSQL(restoreSQL, undefined, { description: 'PT4 AgentChannel owner restore', isMutation: true, ignoreLogging: true }, userA)
+        );
+        const restoredCh = await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.RunView<{ ID: string }>({ EntityName: 'MJ: Agent Channels', ExtraFilter: `ID = '${channelId}'`, Fields: ['ID'], ResultType: 'simple' }, userA)
+        );
+        Assert(restoredCh.Success && restoredCh.Results.length === 1, 'PT4 SF1: restored AgentChannel must reappear in MJ: Agent Channels reads');
+    } finally {
+        admin.EnableRLSSessionStamping = prev;
+        if (channelId) {
+            const idCol = isPG ? `"ID"` : `[ID]`;
+            await PurgeSoftDeletedTestConversations(admin, sysUser, isPG, coreSchema, `${idCol} = '${EscapeSQLString(channelId)}'`);
+        }
+    }
+}
+
+/**
+ * Verifies:
+ * 1. An in-flight `AIAgentRun` (`Status = 'Running'`) attached to a soft-deleted `Conversation`
+ *    can still save its completion state (`Status = 'Completed'`) as the owning user, while any
+ *    subsequent update to the now-finalized run is rejected.
+ * 2. First-binding a detached `AIAgentRun` whose child owner does not match the caller (`UserID IS NULL`)
+ *    into a live `Conversation` owned by the caller is rejected (SF2 + 3VL NULL guard).
+ */
+export async function VerifyAgentRunInFlightAndUnownedFirstBind(
+    admin: GenericDatabaseProvider,
+    svc: GenericDatabaseProvider,
+    sysUser: UserInfo,
+    userA: UserInfo,
+    softDeletedConvId: string,
+    activeOwnedConvId: string,
+    agentId: string,
+    isPG: boolean,
+    coreSchema: string,
+    tag: string
+): Promise<void> {
+    const runningRunId = randomUUID();
+    const unownedRunId = randomUUID();
+    const prev = admin.EnableRLSSessionStamping;
+    admin.EnableRLSSessionStamping = true;
+    try {
+        await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
+            const insRunning = isPG
+                ? `INSERT INTO "${coreSchema}"."AIAgentRun" ("ID", "AgentID", "UserID", "ConversationID", "Status", "StartedAt", "RunName") VALUES ('${runningRunId}'::uuid, '${agentId}'::uuid, '${userA.ID}'::uuid, '${softDeletedConvId}'::uuid, 'Running', NOW(), 'PT220_InFlight_${tag}')`
+                : `INSERT INTO [${coreSchema}].[AIAgentRun] ([ID], [AgentID], [UserID], [ConversationID], [Status], [StartedAt], [RunName]) VALUES ('${runningRunId}', '${agentId}', '${userA.ID}', '${softDeletedConvId}', N'Running', GETUTCDATE(), N'PT220_InFlight_${tag}')`;
+            await admin.ExecuteSQL(insRunning, undefined, { description: 'PT4 seed in-flight AIAgentRun', isMutation: true, ignoreLogging: true }, sysUser);
+
+            const insUnowned = isPG
+                ? `INSERT INTO "${coreSchema}"."AIAgentRun" ("ID", "AgentID", "UserID", "ConversationID", "Status", "StartedAt", "RunName") VALUES ('${unownedRunId}'::uuid, '${agentId}'::uuid, NULL, NULL, 'Completed', NOW(), 'PT220_Unowned_${tag}')`
+                : `INSERT INTO [${coreSchema}].[AIAgentRun] ([ID], [AgentID], [UserID], [ConversationID], [Status], [StartedAt], [RunName]) VALUES ('${unownedRunId}', '${agentId}', NULL, NULL, N'Completed', GETUTCDATE(), N'PT220_Unowned_${tag}')`;
+            await admin.ExecuteSQL(insUnowned, undefined, { description: 'PT4 seed unowned AIAgentRun', isMutation: true, ignoreLogging: true }, sysUser);
+        });
+
+        // 1. In-flight run (Status = 'Running') CAN finalize to 'Completed' even after parent conversation was soft-deleted
+        const finalizeSQL = isPG
+            ? `UPDATE "${coreSchema}"."AIAgentRun" SET "Status" = 'Completed', "CompletedAt" = NOW() WHERE "ID" = '${runningRunId}'::uuid`
+            : `UPDATE [${coreSchema}].[AIAgentRun] SET [Status] = N'Completed', [CompletedAt] = GETUTCDATE() WHERE [ID] = '${runningRunId}'`;
+        await RLSSessionContext.Instance.RunWithUser(userA, () =>
+            svc.ExecuteSQL(finalizeSQL, undefined, { description: 'PT4 finalize in-flight AIAgentRun on soft-deleted conv', isMutation: true, ignoreLogging: true }, userA)
+        );
+
+        // 2. Once finalized ('Completed'), further mutations on that soft-deleted conversation's run MUST be rejected
+        const postFinalizeSQL = isPG
+            ? `UPDATE "${coreSchema}"."AIAgentRun" SET "RunName" = 'PostFinalizeMut' WHERE "ID" = '${runningRunId}'::uuid`
+            : `UPDATE [${coreSchema}].[AIAgentRun] SET [RunName] = N'PostFinalizeMut' WHERE [ID] = '${runningRunId}'`;
+        let postFinErr: unknown = null;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(userA, () =>
+                svc.ExecuteSQL(postFinalizeSQL, undefined, { description: 'PT4 post-finalize AIAgentRun update', isMutation: true, ignoreLogging: true }, userA)
+            );
+        } catch (err) {
+            postFinErr = err;
+        }
+        AssertSpecificDBRejection(
+            postFinErr,
+            isPG,
+            'Cannot write records referencing a soft-deleted Conversation',
+            'PT4 SF1 update finalized AIAgentRun on soft-deleted Conversation'
+        );
+
+        // 3. SF2 negative control: Caller owns parent Conversation (activeOwnedConvId) but NOT the child AIAgentRun (UserID IS NULL)
+        //    Verify raw trigger enforcement under an UPDATE attempt (admin pool with non-bypass role context or service provider)
+        const bindUnownedSQL = isPG
+            ? `UPDATE "${coreSchema}"."AIAgentRun" SET "ConversationID" = '${activeOwnedConvId}'::uuid WHERE "ID" = '${unownedRunId}'::uuid`
+            : `UPDATE [${coreSchema}].[AIAgentRun] SET [ConversationID] = '${activeOwnedConvId}' WHERE [ID] = '${unownedRunId}'`;
+        // Under RLS, UserA cannot even update a NULL-UserID row (0 rows affected), so also verify the trigger directly via
+        // a non-exempt session where UserA is stamped; if RLS hid the row (0 rows updated), assert ConversationID stayed NULL!
+        let bindUnownedErr: unknown = null;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(userA, () =>
+                svc.ExecuteSQL(bindUnownedSQL, undefined, { description: 'PT4 SF2 bind unowned AIAgentRun to owned ConvA', isMutation: true, ignoreLogging: true }, userA)
+            );
+        } catch (err) {
+            bindUnownedErr = err;
+        }
+        if (bindUnownedErr !== null) {
+            AssertSpecificDBRejection(
+                bindUnownedErr,
+                isPG,
+                'ConversationID on AIAgentRun may only be bound to an active Conversation owned by the current user',
+                'PT4 SF2 bind unowned AIAgentRun to owned Conversation'
+            );
+        } else {
+            const checkRows = await RLSSessionContext.Instance.RunWithUser(sysUser, () =>
+                admin.ExecuteSQL<{ ConversationID: string | null }>(
+                    isPG
+                        ? `SELECT "ConversationID" FROM "${coreSchema}"."AIAgentRun" WHERE "ID" = '${unownedRunId}'::uuid`
+                        : `SELECT [ConversationID] FROM [${coreSchema}].[AIAgentRun] WHERE [ID] = '${unownedRunId}'`,
+                    undefined,
+                    { description: 'PT4 SF2 verify unowned AIAgentRun stayed NULL', ignoreLogging: true },
+                    sysUser
+                )
+            );
+            Assert(
+                (checkRows?.length ?? 0) === 1 && checkRows![0].ConversationID === null,
+                'PT4 SF2: caller who owns target Conversation but not child AIAgentRun must never bind ConversationID'
+            );
+        }
+    } finally {
+        await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
+            const delSQL = isPG
+                ? `DELETE FROM "${coreSchema}"."AIAgentRun" WHERE "ID" IN ('${runningRunId}'::uuid, '${unownedRunId}'::uuid)`
+                : `DELETE FROM [${coreSchema}].[AIAgentRun] WHERE [ID] IN ('${runningRunId}', '${unownedRunId}')`;
+            await admin.ExecuteSQL(delSQL, undefined, { description: 'PT4 cleanup in-flight/unowned AIAgentRuns', isMutation: true, ignoreLogging: true }, sysUser).catch(() => undefined);
+        });
+        admin.EnableRLSSessionStamping = prev;
     }
 }

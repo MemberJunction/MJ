@@ -42,6 +42,8 @@ import {
     SeedOwnedConversation,
     SeedOwnedConversationDetailId,
     SeedOwnedTranscript,
+    VerifyAgentChannelSoftDeleteHidden,
+    VerifyAgentRunInFlightAndUnownedFirstBind,
     VerifySQLServerNoViewDefinitionStillEnforced,
 } from './rls-ownership-fixtures.helpers.js';
 
@@ -301,6 +303,21 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
         const resoftDelConv = await svc.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
         Assert(await RLSSessionContext.Instance.RunWithUser(f.UserA, () => resoftDelConv.Load(convToDelete.ID)), 'PT4 B2: reload restored conv');
         Assert(await RLSSessionContext.Instance.RunWithUser(f.UserA, () => resoftDelConv.Delete()), 'PT4 B2: re-soft-delete conv');
+
+        // 6b. Verify AgentChannel soft-delete hiding + restore (SF1) and in-flight AIAgentRun finalization + unowned first-bind rejection (SF2)
+        await VerifyAgentChannelSoftDeleteHidden(admin, svc, f.SystemUser, f.UserA, f.RefIDs.EnvironmentID, f.RefIDs.AgentID, f.IsPG, f.CoreSchema, f.Tag);
+        await VerifyAgentRunInFlightAndUnownedFirstBind(
+            admin,
+            svc,
+            f.SystemUser,
+            f.UserA,
+            convToDelete.ID,
+            f.ConvA.ID,
+            f.RefIDs.AgentID,
+            f.IsPG,
+            f.CoreSchema,
+            f.Tag
+        );
 
         // 7. Owner-only detach (own X -> NULL) & first-bind (NULL -> own active Y) on AIAgentRun (B1 + N2 + SF2)
         const detachOwnRunSQL = f.IsPG

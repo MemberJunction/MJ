@@ -111,7 +111,9 @@ BEGIN
 END
 GO
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted] TO PUBLIC;
+-- Ownership chaining allows triggers owned by dbo in ${flyway:defaultSchema} to call
+-- fn_mj_rls_is_conversation_soft_deleted without granting EXECUTE to PUBLIC.
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted] FROM PUBLIC;
 GO
 
 -- SF1: Metadata helper (WITH EXECUTE AS OWNER) resolving the object_id of a schema trigger
@@ -581,10 +583,15 @@ BEGIN
         THROW 51002, N'ConversationID on AIAgentRun may only be bound to an active Conversation owned by the current user.', 1;
     END
 
-    -- SF1: Reject updates to an AIAgentRun that remains attached to a soft-deleted Conversation.
+    -- SF1: Reject updates to a finalized AIAgentRun attached to a soft-deleted Conversation,
+    -- while allowing an in-flight run (Running/Paused/AwaitingFeedback) to save its completion state.
     IF EXISTS (
-        SELECT 1 FROM inserted i
-        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+        SELECT 1
+        FROM inserted i
+        INNER JOIN deleted d ON i.[ID] = d.[ID]
+        WHERE i.[ConversationID] IS NOT NULL
+          AND COALESCE(d.[Status], N'') NOT IN (N'Running', N'Paused', N'AwaitingFeedback')
+          AND [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
     )
     BEGIN
         THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;

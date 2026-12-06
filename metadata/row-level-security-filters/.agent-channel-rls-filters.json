@@ -3,8 +3,8 @@
     "fields": {
       "Name": "UI: Agent Channels - Participants Only",
       "Description": "Restricts Agent Channel visibility and updates strictly to active participants in MJ: Agent Channel Participants (internal System user remains exempt via the System role).",
-      "FilterText": "[ID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = '{{UserID}}') AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE [c].[ID] = [ID] AND [c].[__mj_DeletedAt] IS NULL)",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}') AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ID\\\" AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[ID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [acp].[AgentChannelID] WHERE [acp].[UserID] = '{{UserID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = acp.\\\"AgentChannelID\\\" WHERE acp.\\\"UserID\\\" = '{{UserID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "8440BA03-82B3-4BD6-A3AC-942FF76AF6F8"
@@ -18,8 +18,8 @@
     "fields": {
       "Name": "UI: Agent Channel Participants - Participants Only",
       "Description": "Restricts Agent Channel Participant visibility and updates strictly to users enrolled in the same Agent Channel (internal System user remains exempt via the System role).",
-      "FilterText": "[AgentChannelID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = '{{UserID}}') AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE [c].[ID] = [AgentChannelID] AND [c].[__mj_DeletedAt] IS NULL)",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentChannelID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}') AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"AgentChannelID\\\" AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[AgentChannelID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [acp].[AgentChannelID] WHERE [acp].[UserID] = '{{UserID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentChannelID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = acp.\\\"AgentChannelID\\\" WHERE acp.\\\"UserID\\\" = '{{UserID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "6053EC13-C996-4E29-9F78-ABFAAD2D45AC"

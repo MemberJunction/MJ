@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql source-sha256=6c3e49ab22e8ed2b42f9b08a69f9b71cbc0608d93bccf33b387f95b27f9740fb mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql source-sha256=3d3d907de089a188dfe35df071005b375d650ebc879c06ae988994206f03574f mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -93,7 +93,9 @@ AS $fn$
     );
 $fn$;
 
-GRANT EXECUTE ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) TO PUBLIC;
+-- Restrict direct EXECUTE from PUBLIC; service roles with schema EXECUTE grants or mj_rls_bypass
+-- invoke this helper through the ownership triggers.
+REVOKE ALL ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) FROM PUBLIC;
 
 DO $$
 BEGIN
@@ -502,7 +504,9 @@ BEGIN
                 USING ERRCODE = '42501';
         END IF;
     END IF;
-    IF NEW."ConversationID" IS NOT NULL AND __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+    IF NEW."ConversationID" IS NOT NULL
+       AND COALESCE(OLD."Status", '') NOT IN ('Running', 'Paused', 'AwaitingFeedback')
+       AND __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
         RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
             USING ERRCODE = '42501';
     END IF;
