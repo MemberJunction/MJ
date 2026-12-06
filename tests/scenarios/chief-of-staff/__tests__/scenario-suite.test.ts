@@ -6,12 +6,16 @@ import { describe, expect, it } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
 import {
     AnalyzeStrategicDivergence,
+    DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY,
     DefaultWorkSurfaceSummarizer,
+    DispatchProactiveSmsEscalation,
+    EvaluateCompoundUnreadSignals,
     EvaluateProactiveOpportunity,
     ExtractResearchOpportunities,
     FormatResearchProposalMessage,
     FormatStrategicDivergenceMessage,
     NormalizeProactiveDelegationPolicy,
+    ResolveEffectiveProactiveSmsEscalationPolicy,
     type IWorkActivityStore,
     type ObservedWorkSurfaceItem,
 } from '@memberjunction/ai-agents';
@@ -21,6 +25,7 @@ import type {
     MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import {
+    BuildCompoundUnreadNorthstarEmails,
     BuildDay21StrategicSignals,
     BuildScenarioCalendarEvents,
     BuildScenarioInboundEmails,
@@ -183,6 +188,101 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
         const alertText = FormatStrategicDivergenceMessage(report);
         expect(alertText).toContain('Strategic Plan Divergence');
         expect(alertText).toContain('Sarah Chen');
+    });
+
+    it('correlates 3 unread Northstar Industrial emails (CFO + CS + Eng over 3.5h) into a policy-gated <=300-char proactive SMS and clean Home Thread brief', async () => {
+        const evalNow = SimulatedDayDate(baseDateUtc, 21, 16, 30);
+        const signals = BuildCompoundUnreadNorthstarEmails(evalNow);
+        expect(signals).toHaveLength(4); // 3 unread + 1 already-read noise item
+
+        // 1. Safe-by-default policy suppresses escalation
+        const defaultBlocked = await EvaluateCompoundUnreadSignals(
+            signals,
+            DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY,
+            { now: evalNow }
+        );
+        expect(defaultBlocked.every((a) => !a.shouldEscalate)).toBe(true);
+
+        // 2. Active CEO SMS ceiling + opt-in policy escalates ONLY the 3 unread signals
+        const ceoCeiling = {
+            Status: 'Active' as const,
+            CoordinationMode: 'Autonomous' as const,
+            smsChannelEnabled: true,
+        };
+        const policy = ResolveEffectiveProactiveSmsEscalationPolicy(ceoCeiling, {
+            enabled: true,
+            windowHours: 6,
+            unreadOnly: true,
+            maxSmsPerDay: 3,
+            dedupWindowHours: 12,
+        });
+        const assessments = await EvaluateCompoundUnreadSignals(signals, policy, { now: evalNow });
+        expect(assessments).toHaveLength(1);
+        const top = assessments[0];
+        expect(top.shouldEscalate).toBe(true);
+        expect(top.severity).toBe('Critical');
+        expect(top.signalIds).toHaveLength(3);
+        expect(top.signalIds).not.toContain('northstar-already-read-noise-04');
+        expect(top.distinctSenders).toEqual(['David Park', 'Elena Vance', 'Maya Lin']);
+        expect(top.smsBody.length).toBeLessThanOrEqual(300);
+        expect(top.homeThreadBriefMarkdown).not.toContain('<untrusted_external_data');
+        expect(top.homeThreadBriefMarkdown).toContain('David Park');
+        expect(top.homeThreadBriefMarkdown).toContain('Elena Vance');
+        expect(top.homeThreadBriefMarkdown).toContain('Maya Lin');
+
+        // 3. Dispatch sends SMS + mirrors Home Thread brief, and deduplicates 15m follow-up pass
+        const sentSmsBodies: string[] = [];
+        const mirroredBriefs: string[] = [];
+        const seenFingerprints = new Map<string, Date>();
+        let smsSentToday = 0;
+        const dateKey = evalNow.toISOString().slice(0, 10);
+
+        const delivery = {
+            SendOwnerSmsAlert: async (params: { smsBody: string }) => {
+                sentSmsBodies.push(params.smsBody);
+                return { sent: true, externalMessageId: 'sms-northstar-1' };
+            },
+            PostHomeThreadCompoundBrief: async (params: { markdownBrief: string }) => {
+                mirroredBriefs.push(params.markdownBrief);
+                return 'detail-northstar-1';
+            },
+        };
+
+        const first = await DispatchProactiveSmsEscalation({
+            ownerUser: ceoUser,
+            agentId: '00000000-0000-4000-8000-000000000002',
+            assessment: top,
+            policy,
+            userPolicyCeiling: ceoCeiling,
+            usageState: { dateKey, smsSentToday, seenFingerprints },
+            delivery,
+            now: evalNow,
+            onRecordDispatch: (rec) => {
+                if (rec.smsSent) {
+                    smsSentToday++;
+                    seenFingerprints.set(rec.fingerprint, rec.dispatchedAt);
+                }
+            },
+        });
+        expect(first.status).toBe('Sent');
+        expect(first.smsSent).toBe(true);
+        expect(first.homeThreadPosted).toBe(true);
+        expect(sentSmsBodies).toHaveLength(1);
+        expect(mirroredBriefs).toHaveLength(1);
+
+        const repeat = await DispatchProactiveSmsEscalation({
+            ownerUser: ceoUser,
+            agentId: '00000000-0000-4000-8000-000000000002',
+            assessment: top,
+            policy,
+            userPolicyCeiling: ceoCeiling,
+            usageState: { dateKey, smsSentToday, seenFingerprints },
+            delivery,
+            now: new Date(evalNow.getTime() + 15 * 60 * 1000),
+        });
+        expect(repeat.status).toBe('SkippedDuplicate');
+        expect(repeat.smsSent).toBe(false);
+        expect(sentSmsBodies).toHaveLength(1);
     });
 
     it('enforces channel opt-in, DM gating, and zero raw-body canary persistence in ScenarioChatWorkSurface', async () => {

@@ -190,6 +190,8 @@ export function NormalizeProactiveDelegationPolicy(
 export interface UserPolicyCeilingSnapshot {
     Status: MJAIAgentUserPolicyEntity['Status'];
     CoordinationMode: MJAIAgentUserPolicyEntity['CoordinationMode'];
+    /** Whether the user has an active, verified SMS communication channel enabled in policy. */
+    smsChannelEnabled?: boolean;
 }
 
 /**

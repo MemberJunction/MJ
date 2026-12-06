@@ -1,4 +1,4 @@
-import type { StrategicWorkSignal } from '@memberjunction/ai-agents';
+import type { CompoundSignalItem, StrategicWorkSignal } from '@memberjunction/ai-agents';
 import type {
     ScenarioCalendarEvent,
     ScenarioChatMessage,
@@ -431,6 +431,80 @@ export function BuildDay21StrategicSignals(
             ownerName: 'David Morales',
             status: 'Completed',
             evidenceNote: 'Accounted for 72% cumulative unplanned engineering & ops effort.',
+        },
+    ];
+}
+
+/**
+ * Builds realistic Northstar Industrial unread emails arriving over 3.5 hours while CEO Alex Mercer
+ * is in back-to-back meetings (CFO David Park + VP CS Elena Vance + VP Eng Maya Lin) plus one
+ * already-read routine email to verify unread-only gating and compound multi-signal SMS escalation.
+ */
+export function BuildCompoundUnreadNorthstarEmails(referenceNow: Date): CompoundSignalItem[] {
+    const msPerHour = 60 * 60 * 1000;
+    return [
+        {
+            id: 'northstar-cfo-david-park-01',
+            sourceKind: 'Email',
+            senderName: 'David Park',
+            senderEmail: 'david.park@northstar-industrial.test',
+            department: 'Finance',
+            subject: 'Northstar / Apex $1.4M renewal — CFO margin erosion flag before Friday board meeting',
+            summary:
+                'CFO David Park flagged a 14% gross margin compression if Apex receives the proposed pricing concession ahead of Friday board review.',
+            occurredAt: new Date(referenceNow.getTime() - 3.5 * msPerHour),
+            isUnread: true,
+            linkedEntityName: 'Apex Industrial ($1.4M Renewal)',
+            strategicPriorityName: 'Q2 Enterprise Renewals',
+            riskKeywords: ['renewal', 'margin', 'cfo', 'board meeting', '$1.4M'],
+            deepLinkUrl: 'https://mail.northstar-industrial.test/messages/northstar-cfo-david-park-01',
+        },
+        {
+            id: 'northstar-cs-elena-vance-02',
+            sourceKind: 'Email',
+            senderName: 'Elena Vance',
+            senderEmail: 'elena.vance@northstar-industrial.test',
+            department: 'Customer Success',
+            subject: 'Apex Industrial renewal escalation — customer pausing signature',
+            summary:
+                'VP Customer Success Elena Vance reported Apex procurement paused the $1.4M annual renewal signature pending written security remediation.',
+            occurredAt: new Date(referenceNow.getTime() - 2.0 * msPerHour),
+            isUnread: true,
+            linkedEntityName: 'Apex Industrial ($1.4M Renewal)',
+            strategicPriorityName: 'Q2 Enterprise Renewals',
+            riskKeywords: ['renewal', 'escalation', 'churn', 'at risk'],
+            deepLinkUrl: 'https://mail.northstar-industrial.test/messages/northstar-cs-elena-vance-02',
+        },
+        {
+            id: 'northstar-eng-maya-lin-03',
+            sourceKind: 'Email',
+            senderName: 'Maya Lin',
+            senderEmail: 'maya.lin@northstar-industrial.test',
+            department: 'Engineering',
+            subject: 'SOC-2 encryption audit blocker on Apex dedicated tenant',
+            summary:
+                'VP Engineering Maya Lin escalated an unresolved SOC-2 audit blocker on the Apex dedicated tenant that slipped past today cutoff.',
+            occurredAt: new Date(referenceNow.getTime() - 0.5 * msPerHour),
+            isUnread: true,
+            linkedEntityName: 'Apex Industrial ($1.4M Renewal)',
+            strategicPriorityName: 'Q2 Enterprise Renewals',
+            riskKeywords: ['soc-2', 'blocker', 'slipped', 'deadline'],
+            deepLinkUrl: 'https://mail.northstar-industrial.test/messages/northstar-eng-maya-lin-03',
+        },
+        {
+            id: 'northstar-already-read-noise-04',
+            sourceKind: 'Email',
+            senderName: 'Facilities Desk',
+            senderEmail: 'facilities@northstar-industrial.test',
+            department: 'Operations',
+            subject: 'Apex Industrial renewal kickoff lunch catering confirmation',
+            summary: 'Already-read routine catering confirmation that must be excluded when unreadOnly is true.',
+            occurredAt: new Date(referenceNow.getTime() - 1.0 * msPerHour),
+            isUnread: false,
+            linkedEntityName: 'Apex Industrial ($1.4M Renewal)',
+            strategicPriorityName: 'Q2 Enterprise Renewals',
+            riskKeywords: [],
+            deepLinkUrl: 'https://mail.northstar-industrial.test/messages/northstar-already-read-noise-04',
         },
     ];
 }

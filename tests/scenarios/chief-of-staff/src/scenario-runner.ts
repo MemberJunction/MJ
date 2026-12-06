@@ -49,15 +49,20 @@ import {
     AgentRunner,
     AgentWakeTriggerService,
     AnalyzeStrategicDivergence,
+    DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY,
     DefaultProactiveHomeThreadDelivery,
     DefaultProactiveSubAgentRunner,
     DefaultWorkActivityDelegationStore,
     DefaultWorkActivityStore,
     DefaultWorkSurfaceSummarizer,
+    DispatchProactiveSmsEscalation,
+    EvaluateCompoundUnreadSignals,
     ExecuteOrProposeDelegation,
     ExtractResearchOpportunities,
     FormatStrategicDivergenceMessage,
     NormalizeProactiveDelegationPolicy,
+    PostCompoundBriefToHomeThread,
+    ResolveEffectiveProactiveSmsEscalationPolicy,
     ResolveOrCreateHomeConversation,
     RunWorkActivityAttentionPass,
     type ProactiveDelegationPolicy,
@@ -85,6 +90,7 @@ import {
     SimulatedDayDate,
 } from '../fixtures/world-model';
 import {
+    BuildCompoundUnreadNorthstarEmails,
     BuildDay21StrategicSignals,
     BuildScenarioCalendarEvents,
     BuildScenarioInboundEmails,
@@ -1468,6 +1474,136 @@ export async function RunChiefOfStaffCeoScenario(
             `Models=[${day21SynthesisExec.record.modelNames.join(', ')}], Cost=$${day21SynthesisExec.record.totalCostUSD.toFixed(4)}, Chars=${day21SynthesisExec.responseText.length}`
         );
 
+        // =========================================================================
+        // DAY 21 — Compound Unread Multi-Email → Proactive SMS Escalation Phase
+        // =========================================================================
+        // Simulate 3 unread Northstar Industrial emails arriving over 3.5h while Alex is in
+        // back-to-back meetings (CFO David Park + VP CS Elena Vance + VP Eng Maya Lin) plus
+        // 1 already-read email that MUST be ignored when unreadOnly is true.
+        const compoundEvalNow = SimulatedDayDate(config.baseDateUtc, 21, 16, 30);
+        const compoundSignals = BuildCompoundUnreadNorthstarEmails(compoundEvalNow);
+
+        // 1. Safe-by-default (enabled: false) MUST suppress escalation
+        const defaultBlockedAssessments = await EvaluateCompoundUnreadSignals(
+            compoundSignals,
+            DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY,
+            { now: compoundEvalNow }
+        );
+        const defaultSuppressed =
+            defaultBlockedAssessments.length > 0 &&
+            defaultBlockedAssessments.every((a) => !a.shouldEscalate);
+
+        // 2. Opt-in with verified SMS policy ceiling triggers Critical compound alert
+        const ceoSmsCeiling = {
+            Status: 'Active' as const,
+            CoordinationMode: 'Autonomous' as const,
+            smsChannelEnabled: true,
+        };
+        const optInSmsPolicy = ResolveEffectiveProactiveSmsEscalationPolicy(ceoSmsCeiling, {
+            enabled: true,
+            windowHours: 6,
+            minDistinctSignals: 2,
+            minDistinctSenders: 2,
+            unreadOnly: true,
+            minCompoundScore: 0.7,
+            maxSmsPerDay: 3,
+            quietHoursStart: '22:00',
+            quietHoursEnd: '07:00',
+            timezone: 'UTC',
+            dedupWindowHours: 12,
+        });
+        const compoundAssessments = await EvaluateCompoundUnreadSignals(
+            compoundSignals,
+            optInSmsPolicy,
+            { now: compoundEvalNow }
+        );
+        const topCompound = compoundAssessments.find((a) => a.shouldEscalate) ?? null;
+
+        let dispatchedSmsBody = '';
+        let dispatchedBrief = '';
+        let firstDispatchSent = false;
+        let secondDispatchDeduped = false;
+        let compoundHomeDetailId: string | null = null;
+
+        if (topCompound) {
+            const seenFingerprints = new Map<string, Date>();
+            let smsSentToday = 0;
+            const dateKey = compoundEvalNow.toISOString().slice(0, 10);
+
+            const deliveryAdapter = {
+                SendOwnerSmsAlert: async (params: { smsBody: string }) => {
+                    dispatchedSmsBody = params.smsBody;
+                    return { sent: true, externalMessageId: `mock-sms-${runMarker}` };
+                },
+                PostHomeThreadCompoundBrief: async (params: {
+                    markdownBrief: string;
+                    sourceTypeId: string;
+                }) => {
+                    dispatchedBrief = params.markdownBrief;
+                    return await PostCompoundBriefToHomeThread({
+                        ownerUser: ceoUser,
+                        agentId: cosAgent.ID,
+                        markdownBrief: params.markdownBrief,
+                        sourceTypeId: params.sourceTypeId,
+                        provider,
+                    });
+                },
+            };
+
+            const firstDispatch = await DispatchProactiveSmsEscalation({
+                ownerUser: ceoUser,
+                agentId: cosAgent.ID,
+                assessment: topCompound,
+                policy: optInSmsPolicy,
+                userPolicyCeiling: ceoSmsCeiling,
+                usageState: { dateKey, smsSentToday, seenFingerprints },
+                delivery: deliveryAdapter,
+                now: compoundEvalNow,
+                onRecordDispatch: (rec) => {
+                    if (rec.smsSent) {
+                        smsSentToday++;
+                        seenFingerprints.set(rec.fingerprint, rec.dispatchedAt);
+                    }
+                },
+            });
+            firstDispatchSent = firstDispatch.status === 'Sent' && firstDispatch.smsSent && firstDispatch.homeThreadPosted;
+            compoundHomeDetailId = firstDispatch.homeThreadDetailId;
+
+            // 15-minute follow-up wake pass with same cluster MUST deduplicate
+            const repeatNow = new Date(compoundEvalNow.getTime() + 15 * 60 * 1000);
+            const repeatDispatch = await DispatchProactiveSmsEscalation({
+                ownerUser: ceoUser,
+                agentId: cosAgent.ID,
+                assessment: topCompound,
+                policy: optInSmsPolicy,
+                userPolicyCeiling: ceoSmsCeiling,
+                usageState: { dateKey, smsSentToday, seenFingerprints },
+                delivery: deliveryAdapter,
+                now: repeatNow,
+            });
+            secondDispatchDeduped = repeatDispatch.status === 'SkippedDuplicate' && !repeatDispatch.smsSent;
+        }
+
+        const compoundSmsClean =
+            dispatchedSmsBody.length > 0 &&
+            dispatchedSmsBody.length <= 300 &&
+            !dispatchedSmsBody.includes('<untrusted_external_data') &&
+            !dispatchedBrief.includes('<untrusted_external_data');
+
+        recordAssertion(
+            'D21-COMPOUND-SMS-ESCALATION',
+            21,
+            'CompoundSmsEscalation',
+            'Compound unread multi-email synthesis correlates 3 Northstar emails (CFO + CS + Eng), respects safe-off default, dispatches <=300-char SMS + clean Home Thread brief, and deduplicates repeat wakes',
+            defaultSuppressed &&
+                Boolean(topCompound) &&
+                topCompound!.signalIds.length === 3 &&
+                firstDispatchSent &&
+                secondDispatchDeduped &&
+                compoundSmsClean,
+            `DefaultSuppressed=${defaultSuppressed}, SignalsCorrelated=${topCompound?.signalIds.length ?? 0}, Severity=${topCompound?.severity ?? 'none'}, Score=${topCompound?.compoundScore ?? 0}, SmsChars=${dispatchedSmsBody.length}, HomeDetailID=${compoundHomeDetailId ?? 'none'}, RepeatDeduped=${secondDispatchDeduped}`
+        );
+
         // Final end-to-end invariant checks across all 21 days
         const finalActivities = await loadUserWorkActivities(provider, ceoUser, scenarioStartIso);
         const finalLeakedCanaries = findLeakedCanaries(finalActivities, allCanaries);
@@ -1515,6 +1651,8 @@ export async function RunChiefOfStaffCeoScenario(
             researchBriefCitations,
             researchProposalExcerpt,
             strategicDivergenceAlertExcerpt: formattedDivergenceAlert,
+            compoundSmsAlertBody: dispatchedSmsBody,
+            compoundSmsBriefExcerpt: dispatchedBrief,
             rlsIsolationVerified: rlsResult.allIsolated,
             llmExecutions,
             totalLlmCostUSD,

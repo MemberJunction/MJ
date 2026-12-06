@@ -96,6 +96,23 @@ export function FormatScenarioMarkdownReport(summary: ScenarioRunSummary): strin
         ''
     );
 
+    if (summary.compoundSmsAlertBody || summary.compoundSmsBriefExcerpt) {
+        lines.push(
+            '---',
+            '',
+            '## 5. Compound Unread Multi-Email → Proactive SMS Escalation',
+            '',
+            '### Outbound Owner SMS Alert (<= 300 chars)',
+            '',
+            summary.compoundSmsAlertBody ? `> ${summary.compoundSmsAlertBody}` : '_(No SMS alert recorded)_',
+            '',
+            '### Mirrored Home Thread Compound Brief',
+            '',
+            summary.compoundSmsBriefExcerpt || '_(No compound brief recorded)_',
+            ''
+        );
+    }
+
     return lines.join('\n');
 }
 

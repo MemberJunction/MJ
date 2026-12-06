@@ -170,7 +170,8 @@ export interface ScenarioAssertionResult {
         | 'RLSIsolation'
         | 'FieldSuggestions'
         | 'ProactiveResearch'
-        | 'StrategicDivergence';
+        | 'StrategicDivergence'
+        | 'CompoundSmsEscalation';
     description: string;
     passed: boolean;
     detail: string;
@@ -207,6 +208,8 @@ export interface ScenarioRunSummary {
     researchBriefCitations: Array<{ title: string; url: string | null }>;
     researchProposalExcerpt: string;
     strategicDivergenceAlertExcerpt: string;
+    compoundSmsAlertBody?: string;
+    compoundSmsBriefExcerpt?: string;
     rlsIsolationVerified: boolean;
     llmExecutions: ScenarioLlmExecutionRecord[];
     totalLlmCostUSD: number;
