@@ -26,8 +26,17 @@ vi.mock('@memberjunction/core', () => ({
         public static Provider = { Entities: [], Queries: [] };
     },
 }));
+const { queryEngine } = vi.hoisted(() => ({
+    queryEngine: {
+        Config: vi.fn().mockResolvedValue(undefined),
+        IsPermissionConstrained: true,
+        get Queries(): never {
+            throw new Error('PermissionConstrainedError: QueryEngine2 data is not available — user lacks read permission on: MJ: Queries');
+        },
+    },
+}));
 vi.mock('@memberjunction/core-entities', () => ({
-    QueryEngine: { Instance: { Config: vi.fn().mockResolvedValue(undefined), Queries: [] } },
+    QueryEngine: { Instance: queryEngine },
 }));
 
 import { MentionAutocomplete } from '../mentions/MentionAutocomplete';
@@ -42,5 +51,16 @@ describe('MentionAutocomplete — a permission-constrained engine', () => {
         expect(engine.GetAvailableAgents()).toEqual([]);
         expect(engine.getSuggestions('', false, '@').filter((s) => s.type === 'agent')).toEqual([]);
         expect(engine.GetAvailableQueries()).toEqual([]);
+    });
+
+    it('offers no queries, without logging an error, to a user who cannot read MJ: Queries', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const engine = new MentionAutocomplete();
+        await engine.initialize(CURRENT_USER);
+        expect(engine.GetAvailableQueries()).toEqual([]);
+        expect(engine.getSuggestions('', false, '#').filter((s) => s.type === 'query')).toEqual([]);
+        const queryErrors = consoleError.mock.calls.filter((call) => String(call[0]).includes('queries'));
+        expect(queryErrors).toEqual([]);
+        consoleError.mockRestore();
     });
 });

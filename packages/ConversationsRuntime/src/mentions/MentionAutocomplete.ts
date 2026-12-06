@@ -187,12 +187,16 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
    * if it has not loaded yet). A query is runnable when the user holds its run permission and, for
    * a query without explicit permission rows, can read every entity it references. Pending queries
    * are drafts (for example one saved from a conversation so a list can refresh from it) and are
-   * not offered. These are the candidates surfaced for #query mentions.
+   * not offered. A user who cannot read MJ: Queries gets none. These are the candidates surfaced
+   * for #query mentions.
    */
   private async loadRunnableQueries(user: UserInfo, provider?: IMetadataProvider): Promise<MJQueryEntityExtended[]> {
     try {
       const engine = this.queryEngineFor(provider);
       await engine.Config(false, user, provider);
+      // A user without read on MJ: Queries gets a constrained engine whose Queries getter throws;
+      // they have no queries to offer, which is not an error.
+      if (engine.IsPermissionConstrained) return [];
       return engine.Queries.filter(query => query.Status === 'Approved' && this.userCanRunQuery(query, user));
     } catch (error) {
       console.error('Failed to load queries for mention autocomplete:', error);
