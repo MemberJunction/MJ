@@ -7491,6 +7491,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.3
         version: link:../ui-components
+      '@memberjunction/theme-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../../ThemeEngine
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
