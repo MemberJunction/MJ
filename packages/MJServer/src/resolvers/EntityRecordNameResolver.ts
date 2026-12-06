@@ -69,31 +69,15 @@ export class EntityRecordNameResolver extends ResolverBase {
     const result: EntityRecordNameResult[] = [];
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
     for (const i of info) {
-      // Per item, because the batch spans entities: one denied entity must not fail the whole
-      // batch, and must not be answered from another entity's grant either. A refused item
-      // gets its own failed result carrying the refusal; the rest of the batch is still answered.
-      const refusal = this.readRefusalFor(i.EntityName, userPayload, md);
-      if (refusal) {
-        result.push({ Success: false, Status: refusal, CompositeKey: new CompositeKey(i.CompositeKey.KeyValuePairs), EntityName: i.EntityName });
-        continue;
-      }
+      // Per item, because the batch spans entities: one entity's grant must never answer for
+      // another. A refused item throws for the whole batch, exactly as GetEntityRecordName throws
+      // for one item, so a lookup has the same outcome alone or batched. The client's record-name
+      // coalescer re-runs each lookup alone when a batch throws, so the refusal reaches only the
+      // caller that asked for that entity (#6278).
+      this.CheckUserReadPermissions(i.EntityName, userPayload, md);
       result.push(await this.InnerGetEntityRecordName(md, i.EntityName, i.CompositeKey, userPayload));
     }
     return result;
-  }
-
-  /**
-   * Why the user may not read `entityName` — an unknown entity, a missing permission, an
-   * impersonation block — or `null` when the read is allowed. Same checks, same messages as
-   * `CheckUserReadPermissions`, which reports a refusal by throwing.
-   */
-  private readRefusalFor(entityName: string, userPayload: UserPayload, md: DatabaseProviderBase): string | null {
-    try {
-      this.CheckUserReadPermissions(entityName, userPayload, md);
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err);
-    }
   }
 
   async InnerGetEntityRecordName(

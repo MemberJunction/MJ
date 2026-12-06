@@ -135,18 +135,26 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         expect(provider.Sent.map(q => q.SQL)).toEqual([`SELECT [Name] FROM [dbo].[vwClients] WHERE [ID]=@p0 AND (${rowFilter})`]);
     });
 
-    it('refuses only the item the user cannot read, and still answers the rest of the batch (#6278)', async () => {
-        const results = await resolver.GetEntityRecordNames([
-            { EntityName: 'Secret Things', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+    it('refuses a batch holding an entity the user cannot read, as the single lookup refuses it (#6278)', async () => {
+        // The client re-runs each lookup alone when a batch throws, so this refusal reaches only
+        // the caller that asked for the refused entity. Throwing here, rather than answering
+        // `Success: false`, keeps a lookup's outcome the same alone or batched.
+        const batch = resolver.GetEntityRecordNames([
             { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'Secret Things', CompositeKey: key('ID', CLIENT_ID_VALUE) },
         ], context);
+        const single = resolver.GetEntityRecordName('Secret Things', key('ID', CLIENT_ID_VALUE), context);
 
-        expect(results.map(r => [r.EntityName, r.Success])).toEqual([['Secret Things', false], ['Clients', true]]);
-        expect(results[0].RecordName).toBeUndefined();
-        expect(results[0].Status).toContain('not found in metadata');
-        expect(results[1].RecordName).toBe('Acme Manufacturing');
-        // Nothing was looked up for the refused item.
-        expect(provider.Sent).toHaveLength(1);
+        await expect(batch).rejects.toThrow('not found in metadata');
+        await expect(single).rejects.toThrow('not found in metadata');
+    });
+
+    it('refuses a batch with no authenticated user instead of answering each item', async () => {
+        const anonymous = { ...context, userPayload: null } as unknown as AppContext;
+
+        await expect(resolver.GetEntityRecordNames([{ EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) }], anonymous))
+            .rejects.toThrow('userPayload is null');
+        expect(provider.Sent).toHaveLength(0);
     });
 
     it('refuses a key field that is not a primary key, without querying', async () => {
