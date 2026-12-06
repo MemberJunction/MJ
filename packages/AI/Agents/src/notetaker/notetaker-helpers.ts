@@ -32,6 +32,7 @@ import {
     type NotetakerLoadedType,
     type PublishNotetakerNoteResult,
 } from './notetaker-types';
+import { VerifyNotetakerCallerCanReadHostRecord } from './notetaker-validation';
 
 /** Preferred Artifact Type names when publishing a NotetakerNote as an MJ Doc (`ADV-2`). */
 const PREFERRED_NOTE_ARTIFACT_TYPE_NAMES: readonly string[] = ['Markdown', 'Document', 'Text'];
@@ -213,6 +214,9 @@ export function CreateDefaultNotetakerSttAdapter(
             let totalDurationSeconds = 0;
             let anyDuration = false;
             let lastPromptRunId: string | null = null;
+            let lastDriverClass: string | null = null;
+            let lastModelId: string | null = null;
+            let usedLocalInference = false;
             let diarizationMethod: 'CloudDiarization' | 'LocalDiarization' | 'None' = 'None';
 
             for (let i = 0; i < windows.length; i++) {
@@ -241,6 +245,19 @@ export function CreateDefaultNotetakerSttAdapter(
                 }
                 if (res.PromptRunID) {
                     lastPromptRunId = res.PromptRunID;
+                }
+                if (res.DriverClass) {
+                    lastDriverClass = res.DriverClass;
+                }
+                if (res.ModelID) {
+                    lastModelId = res.ModelID;
+                }
+                if (
+                    res.ExecutionLocation === 'Local' ||
+                    res.SpeechResult?.ExecutionLocation === 'Local' ||
+                    res.DriverClass === 'LocalWhisperSpeechToText'
+                ) {
+                    usedLocalInference = true;
                 }
                 if (res.DiarizationMethod && res.DiarizationMethod !== 'None') {
                     diarizationMethod = res.DiarizationMethod;
@@ -274,14 +291,16 @@ export function CreateDefaultNotetakerSttAdapter(
                 }
             }
 
+            const isLocal = usedLocalInference || diarizationMethod === 'LocalDiarization';
             return {
                 Success: true,
                 Transcript: texts.join(' '),
                 DurationSeconds: anyDuration ? totalDurationSeconds : undefined,
                 Segments: mergedSegments.length > 0 ? mergedSegments : undefined,
                 DiarizationMethod: diarizationMethod,
-                ExecutionLocation: diarizationMethod === 'LocalDiarization' ? 'LocalServer' : 'Cloud',
-                ProviderName: 'AISpeechToTextRunner',
+                ExecutionLocation: isLocal ? 'LocalServer' : 'Cloud',
+                ProviderName: lastDriverClass || 'AISpeechToTextRunner',
+                AIModelID: lastModelId,
                 AIPromptRunID: lastPromptRunId,
             };
         },
@@ -521,6 +540,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
     Provider: IMetadataProvider;
     Session: MJNotetakerSessionEntity;
     SystemUser: UserInfo;
+    ContextUser?: UserInfo;
     Segments: ReadonlyArray<AssembledNotetakerSegment>;
     DurationMs: number;
     ExecutionLocation: MJTranscriptionRunEntity['ExecutionLocation'];
@@ -543,6 +563,18 @@ export async function PersistAssembledNotetakerTranscript(params: {
     if (isExistingTranscript) {
         transcript.Status = 'Processing';
     } else {
+        if (Session.HostEntityID || Session.HostRecordID) {
+            if (!params.ContextUser) {
+                throw new Error('ContextUser is required to verify host record read authorization before persisting a linked transcript.');
+            }
+            // F25 defense-in-depth: verify caller Read access before copying host links onto MJ: Transcripts.
+            await VerifyNotetakerCallerCanReadHostRecord(
+                Provider,
+                Session.HostEntityID ?? null,
+                Session.HostRecordID ?? null,
+                params.ContextUser
+            );
+        }
         transcript.Title = Session.Title ?? 'Meeting Transcript';
         transcript.SourceKind = 'Notetaker';
         transcript.OwnerUserID = Session.OwnerUserID;

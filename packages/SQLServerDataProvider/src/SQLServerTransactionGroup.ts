@@ -165,6 +165,7 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                         try {
                             const numValueSet = this.SetEntityValuesFromVariables(item.BaseEntity); // set the variables that this item needs
                             if (numValueSet > 0 && item.OperationType !== 'Delete') {
+                                await this.ValidateEntityAfterVariablesAsync(item.BaseEntity);
                                 // for creates/updates where we set 1+ variable into the entity, we need to update the instruction
                                 // GetSaveSQL is async because it may need to encrypt field values
                                 const bCreate = item.OperationType === 'Create';

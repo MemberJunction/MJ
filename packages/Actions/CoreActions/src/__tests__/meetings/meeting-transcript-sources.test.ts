@@ -35,6 +35,7 @@ import {
     GoogleMeetTranscriptSource,
     MapJoinUrlPlatformToMeetingProviderID,
     ResolveMeetingProviderIDFromJoinUrl,
+    RunHostOwnedScheduledTranscriptFetch,
     TeamsTranscriptSource,
     TranscriptAuthorizationError,
     ZoomTranscriptSource,
@@ -88,11 +89,11 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
     public PersistCalls = 0;
 
     public async FindExistingByExternalKey(
-        meetingProviderId: string,
+        meetingProviderId: string | null,
         externalTranscriptKey: string,
         contextUser: UserInfo
     ): Promise<ExistingTranscriptLookupResult | null> {
-        const entry = this.RecordsByKey.get(`${meetingProviderId}|${externalTranscriptKey}`);
+        const entry = this.RecordsByKey.get(`${meetingProviderId ?? 'null'}|${externalTranscriptKey}`);
         if (!entry) {
             return null;
         }
@@ -153,8 +154,8 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
         }
         const transcriptId = `TR-${this.PersistCalls}`;
         const runId = `RUN-${this.PersistCalls}`;
-        if (input.MeetingProviderID && input.ExternalTranscriptKey) {
-            const composite = `${input.MeetingProviderID}|${input.ExternalTranscriptKey}`;
+        if (input.ExternalTranscriptKey) {
+            const composite = `${input.MeetingProviderID ?? 'null'}|${input.ExternalTranscriptKey}`;
             if (this.RecordsByKey.has(composite)) {
                 throw new Error(`UNIQUE constraint violation on ${composite}`);
             }
@@ -1342,5 +1343,560 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         });
         expect(denied.Success).toBe(false);
         expect(denied.ResultCode).toBe('NOT_AUTHORIZED');
+    });
+
+    it('F22: Zoom invited attendee who did NOT join passes OrgCredential check while non-attendee is refused', async () => {
+        const invitedBob = makeUser('22222222-2222-2222-2222-222222222222', 'bob@corp.example', 'Bob');
+        const provider = makeProvider({ ID: MEETING_PROVIDER_IDS.ZOOM, Code: 'Zoom', Name: 'Zoom' });
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.startsWith('https://zoom.us/oauth/token')) {
+                return new Response(JSON.stringify({ access_token: 'zoom-s2s-f22', expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes('/v2/meetings/77711122233/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 77711122233,
+                        uuid: 'occ-f22-uuid',
+                        topic: 'Invited Check',
+                        host_email: 'alice@corp.example',
+                        recording_files: [
+                            {
+                                id: 'rec-f22',
+                                file_type: 'TRANSCRIPT',
+                                status: 'completed',
+                                download_url: 'https://us02web.zoom.us/rec/download/f22',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://api.zoom.us/v2/meetings/77711122233') {
+                return new Response(
+                    JSON.stringify({
+                        id: 77711122233,
+                        type: 2,
+                        host_email: 'alice@corp.example',
+                        settings: {
+                            meeting_invitees: [{ email: 'bob@corp.example' }],
+                        },
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://api.zoom.us/v2/past_meetings/occ-f22-uuid') {
+                return new Response(JSON.stringify({ uuid: 'occ-f22-uuid', user_email: 'alice@corp.example' }), { status: 200 });
+            }
+            if (url.startsWith('https://api.zoom.us/v2/past_meetings/occ-f22-uuid/participants')) {
+                // Only Alice joined; Bob was invited but did NOT join
+                return new Response(JSON.stringify({ participants: [{ user_email: 'alice@corp.example', name: 'Alice' }] }), { status: 200 });
+            }
+            if (url === 'https://us02web.zoom.us/rec/download/f22') {
+                return new Response('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAlice: Summary for Bob.\n', { status: 200 });
+            }
+            return new Response('Not found', { status: 404 });
+        });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const resolver: IMeetingCredentialResolver = {
+            ResolveForProvider: async () => ({
+                Mode: 'OrgCredential',
+                Provider: provider,
+                OrgCredentialValues: { account_id: 'acc-f22', client_id: 'cid-f22', client_secret: 'sec-f22' },
+            }),
+        };
+
+        const zoom = new ZoomTranscriptSource();
+        const store = new InMemoryTranscriptStore();
+        const ok = await zoom.RetrieveAndPersist(
+            { JoinUrl: 'https://us02web.zoom.us/j/77711122233' },
+            provider,
+            invitedBob,
+            { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+        expect(ok.Status).toBe('Ready');
+
+        await expect(
+            zoom.RetrieveAndPersist(
+                { JoinUrl: 'https://us02web.zoom.us/j/77711122233' },
+                provider,
+                eve,
+                { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(TranscriptAuthorizationError);
+    });
+
+    it('F22: Google Meet derives DWD delegation subject strictly on server from contextUser (ignores caller OrganizerEmail) and authorizes invited Calendar attendees', async () => {
+        const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+        const invitedBob = makeUser('22222222-2222-2222-2222-222222222222', 'bob@corp.example', 'Bob');
+        const provider = makeProvider({
+            ID: MEETING_PROVIDER_IDS.GOOGLE_MEET,
+            Code: 'GoogleMeet',
+            Name: 'Google Meet',
+            ConnectedAccountProvider: 'Google',
+            TranscriptDriverClass: 'GoogleMeetTranscriptSource',
+        });
+
+        const observedDwdSubjects: string[] = [];
+        const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const url = String(input);
+            if (url === 'https://oauth2.googleapis.com/token') {
+                const bodyText = String(init?.body ?? '');
+                const params = new URLSearchParams(bodyText);
+                const assertion = params.get('assertion') ?? '';
+                const decodedClaims = JSON.parse(
+                    Buffer.from(assertion.split('.')[1] ?? '', 'base64url').toString('utf8')
+                ) as { sub: string };
+                observedDwdSubjects.push(decodedClaims.sub);
+                return new Response(
+                    JSON.stringify({ access_token: `token-for-${decodedClaims.sub}`, expires_in: 3600 }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://www.googleapis.com/oauth2/v3/userinfo') {
+                const auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+                if (auth.includes('bob@corp.example')) {
+                    return new Response(JSON.stringify({ sub: 'sub-bob-2', email: 'bob@corp.example' }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ sub: 'sub-eve-9', email: 'eve@corp.example' }), { status: 200 });
+            }
+            if (url.includes('/v2/conferenceRecords?')) {
+                return new Response(
+                    JSON.stringify({
+                        conferenceRecords: [
+                            { name: 'conferenceRecords/conf-f22', startTime: '2026-12-04T14:00:00.000Z', endTime: '2026-12-04T14:15:00.000Z' },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/v2/conferenceRecords/conf-f22/participants')) {
+                // Only Alice joined; Bob was invited on Alice's Calendar event but did NOT join
+                return new Response(
+                    JSON.stringify({
+                        participants: [
+                            {
+                                name: 'conferenceRecords/conf-f22/participants/p-alice',
+                                signedinUser: {
+                                    user: 'users/sub-alice-1',
+                                    displayName: 'Alice',
+                                    email: 'alice@corp.example',
+                                },
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('https://www.googleapis.com/calendar/v3/calendars/primary/events')) {
+                const auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+                // Only Alice's authoritative calendar holds the real event; Bob's or Eve's calendar must NOT be trusted!
+                if (!auth.includes('alice@corp.example')) {
+                    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+                }
+                return new Response(
+                    JSON.stringify({
+                        items: [
+                            {
+                                status: 'confirmed',
+                                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                                start: { dateTime: '2026-12-04T14:00:00.000Z' },
+                                organizer: { email: 'alice@corp.example' },
+                                attendees: [
+                                    { email: 'bob@corp.example', responseStatus: 'accepted' },
+                                    { email: 'declined@corp.example', responseStatus: 'declined' },
+                                ],
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.endsWith('/v2/conferenceRecords/conf-f22/transcripts')) {
+                return new Response(
+                    JSON.stringify({ transcripts: [{ name: 'conferenceRecords/conf-f22/transcripts/tr-f22', state: 'FILE_GENERATED' }] }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/v2/conferenceRecords/conf-f22/transcripts/tr-f22/entries')) {
+                return new Response(
+                    JSON.stringify({
+                        transcriptEntries: [
+                            { participant: 'conferenceRecords/conf-f22/participants/p-alice', text: 'Update for Bob.', startTime: '2026-12-04T14:00:00.000Z', endTime: '2026-12-04T14:00:03.000Z' },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response('Not found', { status: 404 });
+        });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const resolver: IMeetingCredentialResolver = {
+            ResolveForProvider: async () => ({
+                Mode: 'OrgCredential',
+                Provider: provider,
+                OrgCredentialValues: {
+                    service_account_email: 'mj-svc@demo.iam.gserviceaccount.com',
+                    private_key: privateKeyPem,
+                },
+            }),
+        };
+
+        const meet = new GoogleMeetTranscriptSource();
+        const store = new InMemoryTranscriptStore();
+
+        // Caller supplies spoofed OrganizerEmail: MUST NEVER be used as DWD sub!
+        // Meet API calls use bob@corp.example; Calendar lookup queries verified joined participant alice@corp.example.
+        const ok = await meet.RetrieveAndPersist(
+            { JoinUrl: 'https://meet.google.com/abc-defg-hij', OrganizerEmail: 'ceo@corp.example' },
+            provider,
+            invitedBob,
+            { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+        expect(ok.Status).toBe('Ready');
+        expect(observedDwdSubjects.length).toBeGreaterThan(0);
+        expect(observedDwdSubjects).toContain('bob@corp.example');
+        expect(observedDwdSubjects).toContain('alice@corp.example');
+        expect(observedDwdSubjects).not.toContain('ceo@corp.example');
+
+        // Declined invitee is REFUSED!
+        const declinedUser = makeUser('55555555-5555-4555-8555-555555555555', 'declined@corp.example', 'Declined');
+        await expect(
+            meet.RetrieveAndPersist(
+                { JoinUrl: 'https://meet.google.com/abc-defg-hij' },
+                provider,
+                declinedUser,
+                { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(TranscriptAuthorizationError);
+    });
+
+    it('F25: DefaultTranscriptPersistenceStore refuses HostEntityID/HostRecordID when contextUser cannot read the host record', async () => {
+        const systemUser = makeUser('00000000-0000-0000-0000-000000000001', 'system@corp.example', 'System');
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
+
+        const hostEntityId = '99999999-9999-4999-8999-999999999999';
+        const hostRecordId = '88888888-8888-4888-8888-888888888888';
+        const getEntitySpy = vi.fn();
+        const mockProvider = {
+            Entities: [
+                {
+                    ID: hostEntityId,
+                    Name: 'Secret Meetings',
+                    PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+                    FirstPrimaryKey: { Name: 'ID', IsPrimaryKey: true },
+                    GetUserPermisions: () => ({ CanRead: true }),
+                },
+            ],
+            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+            GetEntityObject: getEntitySpy,
+        } as unknown as IMetadataProvider;
+
+        const store = new DefaultTranscriptPersistenceStore(mockProvider);
+        const parsed = ParseWebVttTranscript('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAlice: Hi.\n');
+
+        await expect(
+            store.PersistTranscript({
+                Title: 'Unauthorized Host Link',
+                SourceKind: 'ExternalImport',
+                OwnerUserID: eve.ID,
+                ContextUser: eve,
+                MeetingProviderID: MEETING_PROVIDER_IDS.ZOOM,
+                ExternalTranscriptKey: 'zoom:f25:1',
+                HostEntityID: hostEntityId,
+                HostRecordID: hostRecordId,
+                LanguageCode: 'en-US',
+                ProviderName: 'Zoom',
+                Parsed: parsed,
+                DurationMs: parsed.DurationMs,
+                Metadata: { sourceProvider: 'Zoom' },
+            })
+        ).rejects.toThrow(TranscriptAuthorizationError);
+
+        expect(getEntitySpy).not.toHaveBeenCalled();
+
+        // Positive case: when contextUser CAN read the host record, PersistTranscript succeeds and links HostEntityID/HostRecordID
+        const savedTranscripts: Array<Record<string, unknown>> = [];
+        const allowedProvider = {
+            Entities: [
+                {
+                    ID: hostEntityId,
+                    Name: 'Accessible Meetings',
+                    PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+                    FirstPrimaryKey: { Name: 'ID', IsPrimaryKey: true },
+                    GetUserPermisions: () => ({ CanRead: true }),
+                },
+            ],
+            RunView: vi.fn(async () => ({ Success: true, Results: [{ ID: hostRecordId }] })),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                const rec: Record<string, unknown> = { ID: `${entityName}-ok` };
+                const obj = Object.assign(rec, {
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => true),
+                    LatestResult: { Message: '' },
+                });
+                if (entityName === 'MJ: Transcripts') savedTranscripts.push(rec);
+                return obj as BaseEntity;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const allowedStore = new DefaultTranscriptPersistenceStore(allowedProvider);
+        const linked = await allowedStore.PersistTranscript({
+            Title: 'Authorized Host Link',
+            SourceKind: 'ExternalImport',
+            OwnerUserID: alice.ID,
+            ContextUser: alice,
+            MeetingProviderID: MEETING_PROVIDER_IDS.ZOOM,
+            ExternalTranscriptKey: 'zoom:f25:ok',
+            HostEntityID: hostEntityId,
+            HostRecordID: hostRecordId,
+            LanguageCode: 'en-US',
+            ProviderName: 'Zoom',
+            Parsed: parsed,
+            DurationMs: parsed.DurationMs,
+            Metadata: { sourceProvider: 'Zoom' },
+        });
+        expect(linked.SegmentCount).toBe(1);
+        expect(savedTranscripts[0].HostEntityID).toBe(hostEntityId);
+        expect(savedTranscripts[0].HostRecordID).toBe(hostRecordId);
+
+        // F25 adversarial: pipe-delimited SQL injection in HostRecordID MUST be rejected BEFORE RunView!
+        const injectionRunView = vi.fn(async () => ({ Success: true, Results: [{ ID: hostRecordId }] }));
+        const injectionProvider = {
+            Entities: [
+                {
+                    ID: hostEntityId,
+                    Name: 'Accessible Meetings',
+                    PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', NeedsQuotes: true }],
+                    GetUserPermisions: () => ({ CanRead: true }),
+                },
+            ],
+            RunView: injectionRunView,
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+        const injectionStore = new DefaultTranscriptPersistenceStore(injectionProvider);
+
+        for (const maliciousKey of ["'1'|'1'", "1=1 OR ID|88888888-8888-4888-8888-888888888888", 'UnknownCol|123']) {
+            await expect(
+                injectionStore.VerifyHostRecordReadAccess(hostEntityId, maliciousKey, eve)
+            ).rejects.toThrow(TranscriptAuthorizationError);
+        }
+        expect(injectionRunView).not.toHaveBeenCalled();
+    });
+
+    it('F22: Teams authorizes invited attendee via verified connected-account UPN/ExternalAccountID and RunHostOwnedScheduledTranscriptFetch runs strictly under hostUser', async () => {
+        const provider = makeProvider({
+            ID: MEETING_PROVIDER_IDS.MICROSOFT_TEAMS,
+            Code: 'Teams',
+            Name: 'Microsoft Teams',
+            ConnectedAccountProvider: 'Microsoft 365',
+            TranscriptDriverClass: 'TeamsTranscriptSource',
+        });
+        // User's MJ Email differs from their M365 UPN, but their server-managed ConnectedAccount carries ExternalEmail / ExternalAccountID
+        const upnUser = makeUser('44444444-4444-4444-8444-444444444444', 'j.smith@alias.example', 'Jordan');
+
+        globalThis.fetch = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('login.microsoftonline.com')) {
+                return new Response(JSON.stringify({ access_token: 'graph-tok-f22', expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes('/onlineMeetings?')) {
+                return new Response(
+                    JSON.stringify({
+                        value: [
+                            {
+                                id: 'MSo-upn-1',
+                                subject: 'UPN Invited Check',
+                                participants: {
+                                    organizer: { upn: 'alice@corp.example' },
+                                    attendees: [{ upn: 'jordan.smith@tenant.onmicrosoft.com', identity: { user: { id: 'aad-oid-jordan' } } }],
+                                },
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/attendanceReports')) {
+                // Invited attendee never joined!
+                return new Response(JSON.stringify({ value: [] }), { status: 200 });
+            }
+            if (url.endsWith('/transcripts')) {
+                return new Response(JSON.stringify({ value: [{ id: 'tr-upn-1', createdDateTime: '2026-12-04T16:00:00Z' }] }), { status: 200 });
+            }
+            if (url.includes('/transcripts/tr-upn-1/content')) {
+                return new Response('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v Alice>Invited UPN access ok.\n', { status: 200 });
+            }
+            return new Response('Not found', { status: 404 });
+        }) as typeof fetch;
+
+        const resolverWithVerifiedUpn: IMeetingCredentialResolver = {
+            ResolveForProvider: async () => ({
+                Mode: 'OrgCredential',
+                Provider: provider,
+                OrgCredentialValues: { tenant_id: 'tenant-1', client_id: 'app-1', client_secret: 'sec-1' },
+                VerifiedExternalEmails: ['jordan.smith@tenant.onmicrosoft.com'],
+                VerifiedExternalAccountIDs: ['aad-oid-jordan'],
+            }),
+        };
+
+        const teams = new TeamsTranscriptSource();
+        const store = new InMemoryTranscriptStore();
+        const res = await teams.RetrieveAndPersist(
+            { JoinUrl: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_upn', OrganizerEmail: 'alice@corp.example' },
+            provider,
+            upnUser,
+            { CredentialResolver: resolverWithVerifiedUpn, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+        expect(res.Status).toBe('Ready');
+
+        // RunHostOwnedScheduledTranscriptFetch requires authenticated hostUser and processes batch cleanly
+        await expect(
+            RunHostOwnedScheduledTranscriptFetch([], { ID: '' } as UserInfo)
+        ).rejects.toThrow(TranscriptAuthorizationError);
+
+        const batch = await RunHostOwnedScheduledTranscriptFetch(
+            [{ Title: 'Inline Scheduled', InlineContent: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAlice: Done.\n' }],
+            alice,
+            { PersistenceStore: store }
+        );
+        expect(batch.HostUserID).toBe(alice.ID);
+        expect(batch.ReadyCount).toBe(1);
+        expect(batch.FailedCount).toBe(0);
+    });
+
+    it('F26: AttachedFileTranscriptSource deduplicates repeated runs for the same TranscriptFileID and sanitizes upstream transcript errors', async () => {
+        const readableFileProvider = {
+            GetEntityObject: vi.fn(async () => ({
+                Load: vi.fn(async () => true),
+                ProviderID: 'PROV-1',
+                ProviderKey: 'transcripts/call-1.vtt',
+                Name: 'call-1.vtt',
+                ContentType: 'text/vtt',
+            })),
+        } as Pick<IMetadataProvider, 'GetEntityObject'> as IMetadataProvider;
+
+        vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            ObjectKey: 'transcripts/call-1.vtt',
+            Driver: {
+                GetObject: vi.fn(async () =>
+                    new TextEncoder().encode('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAlice: Dedup me.\n')
+                ),
+            },
+        } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.ResolveFileObject>>);
+
+        const attached = new AttachedFileTranscriptSource(readableFileProvider);
+        const store = new InMemoryTranscriptStore();
+
+        const first = await attached.RetrieveAndPersist(
+            { TranscriptFileID: 'FILE-DEDUP-1', Title: 'Call 1' },
+            null,
+            alice,
+            { PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+        const second = await attached.RetrieveAndPersist(
+            { TranscriptFileID: 'FILE-DEDUP-1', Title: 'Call 1' },
+            null,
+            alice,
+            { PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+
+        expect(first.Status).toBe('Ready');
+        expect(first.Deduplicated).toBe(false);
+        expect(second.Status).toBe('Ready');
+        expect(second.Deduplicated).toBe(true);
+        expect(second.TranscriptID).toBe(first.TranscriptID);
+        expect(store.PersistCalls).toBe(1);
+
+        // F26 adversarial: passing BOTH TranscriptFileID and InlineContent MUST be refused!
+        await expect(
+            attached.RetrieveAndPersist(
+                {
+                    TranscriptFileID: 'FILE-VICTIM-PRIVATE',
+                    InlineContent: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSpoofed.\n',
+                },
+                null,
+                eve,
+                { PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(/cannot both be specified/i);
+
+        // F26 adversarial: deduplicated import with unauthorized HostRecordID MUST still be refused!
+        const storeWithHostGuard: ITranscriptPersistenceStore = {
+            FindExistingByExternalKey: store.FindExistingByExternalKey.bind(store),
+            PersistTranscript: store.PersistTranscript.bind(store),
+            VerifyHostRecordReadAccess: async () => {
+                throw new TranscriptAuthorizationError('Host record unreadable', 'HOST_RECORD_NOT_READABLE');
+            },
+        };
+        await expect(
+            attached.RetrieveAndPersist(
+                {
+                    TranscriptFileID: 'FILE-DEDUP-1',
+                    HostEntityID: '99999999-9999-4999-8999-999999999999',
+                    HostRecordID: '88888888-8888-4888-8888-888888888888',
+                },
+                null,
+                alice,
+                { PersistenceStore: storeWithHostGuard, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(TranscriptAuthorizationError);
+
+        // F22 adversarial: Teams path traversal in OrganizerEmail ('..') MUST be rejected!
+        const teamsProvider = makeProvider({
+            ID: MEETING_PROVIDER_IDS.MICROSOFT_TEAMS,
+            Code: 'Teams',
+            Name: 'Microsoft Teams',
+        });
+        const teams = new TeamsTranscriptSource();
+        await expect(
+            teams.RetrieveAndPersist(
+                { ExternalMeetingID: 'meeting-1', OrganizerEmail: '..' },
+                teamsProvider,
+                alice,
+                {
+                    CredentialResolver: {
+                        ResolveForProvider: async () => ({
+                            Mode: 'OrgCredential',
+                            Provider: teamsProvider,
+                            OrgCredentialValues: { tenant_id: 't', client_id: 'c', client_secret: 's' },
+                        }),
+                    },
+                    PersistenceStore: store,
+                    Retry: { MaxAttempts: 1 },
+                }
+            )
+        ).rejects.toThrow(/Invalid OrganizerEmail/i);
+
+        // Sanitized upstream error test for ZoomTranscriptSource
+        const zoomProvider = makeProvider({ ID: MEETING_PROVIDER_IDS.ZOOM });
+        globalThis.fetch = vi.fn(async () => new Response('RAW_UPSTREAM_SECRET_500_BODY_LEAK', { status: 500 })) as typeof fetch;
+        const zoom = new ZoomTranscriptSource();
+        await expect(
+            zoom.RetrieveAndPersist(
+                { ExternalMeetingID: '88811122233' },
+                zoomProvider,
+                alice,
+                {
+                    CredentialResolver: {
+                        ResolveForProvider: async () => ({
+                            Mode: 'UserOAuth',
+                            Provider: zoomProvider,
+                            UserAccessToken: 'tok-1',
+                        }),
+                    },
+                    PersistenceStore: store,
+                    Retry: { MaxAttempts: 1 },
+                }
+            )
+        ).rejects.toSatisfy((err: Error) => {
+            expect(err.message).toContain('500');
+            expect(err.message).not.toContain('RAW_UPSTREAM_SECRET_500_BODY_LEAK');
+            return true;
+        });
     });
 });

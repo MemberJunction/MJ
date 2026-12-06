@@ -321,4 +321,43 @@ describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enfo
         expect(session.ShardsPurgedAt).toEqual(purgeTime);
         expect(session.Save).toHaveBeenCalledTimes(1);
     });
+
+    it('F24: refuses shard save fail-closed when ContextCurrentUser is missing (never treats null user as System)', async () => {
+        const directRefusal = ValidateNotetakerRecordingShardAgainstSession({
+            shardBytes: SAMPLE_BYTES.byteLength,
+            shardDataBase64: SAMPLE_BASE64,
+            shardRecordedAt: new Date('2026-12-04T12:00:05.000Z'),
+            parentSession: buildMockParentSession(),
+            contextUser: null,
+            isSystemUser: false,
+        });
+        expect(directRefusal).toContain('Authenticated user context');
+
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+        });
+        shard.ContextCurrentUser = undefined as unknown as UserInfo;
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('Authenticated user context');
+    });
+
+    it('F24: enforces shard guard regardless of provider ProviderType (not limited to Database)', async () => {
+        const shard = buildMockShardServer({
+            user: otherUser,
+            parentSession: buildMockParentSession(),
+        });
+        const nonDbProvider = {
+            ProviderType: 'Network',
+            Entities: [],
+            Roles: [],
+            GetEntityObject: vi.fn().mockResolvedValue({
+                ...buildMockParentSession(),
+                Load: vi.fn().mockResolvedValue(true),
+            }),
+        };
+        Object.defineProperty(shard, 'ProviderToUse', { get: () => nonDbProvider, configurable: true });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('Only the owner');
+    });
 });

@@ -1,4 +1,13 @@
-import { LogError, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import {
+    CompositeKey,
+    EntityFieldInfo,
+    EntityInfo,
+    LogError,
+    Metadata,
+    RunView,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
 import {
     MJTranscriptEntity,
     MJTranscriptionRunEntity,
@@ -7,7 +16,7 @@ import {
     type MJTranscriptEntity_ITranscriptMetadata,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type { ParsedTranscript } from './transcript-parsing';
 
 const TRANSCRIPTION_RUN_ENTITY_NAME = 'MJ: Transcription Runs' as const;
@@ -16,17 +25,43 @@ const TRANSCRIPT_SEGMENT_ENTITY_NAME = 'MJ: Transcript Segments' as const;
 const MAX_PERSISTED_TITLE_LENGTH = 255;
 
 /**
+ * Thrown fail-closed when transcript retrieval or persistence authorization checks fail
+ * (F22 participant/identity check or F25 host record read authorization check).
+ */
+export class TranscriptAuthorizationError extends Error {
+    public readonly Code: 'NOT_MEETING_PARTICIPANT' | 'HOST_RECORD_NOT_READABLE';
+
+    constructor(
+        message: string,
+        code: 'NOT_MEETING_PARTICIPANT' | 'HOST_RECORD_NOT_READABLE' = 'NOT_MEETING_PARTICIPANT'
+    ) {
+        super(message);
+        this.name = 'TranscriptAuthorizationError';
+        this.Code = code;
+    }
+}
+
+/**
  * Persistence seam allowing {@link BaseTranscriptSource} to write normalized `MJ: Transcripts`,
  * `MJ: Transcription Runs`, and `MJ: Transcript Segments` idempotently (injectable for unit tests).
  */
 export interface ITranscriptPersistenceStore {
     FindExistingByExternalKey(
-        meetingProviderId: string,
+        meetingProviderId: string | null,
         externalTranscriptKey: string,
         contextUser: UserInfo
     ): Promise<ExistingTranscriptLookupResult | null>;
 
     PersistTranscript(input: PersistTranscriptInput): Promise<PersistedTranscriptRecord>;
+
+    /**
+     * Optional pre-deduplication hook verifying `contextUser` Read access on `(hostEntityId, hostRecordId)` (F25/F26).
+     */
+    VerifyHostRecordReadAccess?(
+        hostEntityId: string | null,
+        hostRecordId: string | null,
+        contextUser: UserInfo | undefined
+    ): Promise<void>;
 }
 
 export interface ExistingTranscriptLookupResult {
@@ -48,6 +83,8 @@ export interface PersistTranscriptInput {
     Title: string;
     SourceKind: MJTranscriptEntity['SourceKind'];
     OwnerUserID: string;
+    /** Calling user context required to verify Read authorization on any supplied HostEntityID/HostRecordID (F25). */
+    ContextUser?: UserInfo;
     MeetingProviderID: string | null;
     ExternalTranscriptKey: string | null;
     HostEntityID: string | null;
@@ -65,10 +102,6 @@ export interface PersistedTranscriptRecord {
     SegmentCount: number;
     WordCount: number;
     DurationMs: number | null;
-}
-
-function escapeSqlStringLiteral(value: string): string {
-    return value.replace(/'/g, "''");
 }
 
 function truncateTitle(value: string | null | undefined, fallback: string): string {
@@ -91,7 +124,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
     }
 
     public async FindExistingByExternalKey(
-        meetingProviderId: string,
+        meetingProviderId: string | null,
         externalTranscriptKey: string,
         contextUser: UserInfo
     ): Promise<ExistingTranscriptLookupResult | null> {
@@ -100,10 +133,12 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             throw new Error('System user is unavailable in UserCache for transcript deduplication lookup.');
         }
 
-        const rv = new RunView();
+        const rv = this.createRunView();
+        const providerClause = meetingProviderId
+            ? `MeetingProviderID = '${EscapeSQLString(meetingProviderId)}'`
+            : 'MeetingProviderID IS NULL';
         const filter =
-            `MeetingProviderID = '${escapeSqlStringLiteral(meetingProviderId)}' ` +
-            `AND ExternalTranscriptKey = '${escapeSqlStringLiteral(externalTranscriptKey)}'`;
+            `${providerClause} AND ExternalTranscriptKey = '${EscapeSQLString(externalTranscriptKey)}'`;
         const existingResult = await rv.RunView<MJTranscriptEntity>(
             {
                 EntityName: TRANSCRIPT_ENTITY_NAME,
@@ -127,7 +162,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             const callerCheck = await rv.RunView<MJTranscriptEntity>(
                 {
                     EntityName: TRANSCRIPT_ENTITY_NAME,
-                    ExtraFilter: `ID = '${escapeSqlStringLiteral(existing.ID)}'`,
+                    ExtraFilter: `ID = '${EscapeSQLString(existing.ID)}'`,
                     MaxRows: 1,
                     ResultType: 'entity_object',
                 },
@@ -169,8 +204,8 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
 
         // Load active run segments strictly for the authorized reader.
         const segFilter =
-            `TranscriptID = '${escapeSqlStringLiteral(existing.ID)}' ` +
-            `AND TranscriptionRunID = '${escapeSqlStringLiteral(existing.ActiveTranscriptionRunID)}'`;
+            `TranscriptID = '${EscapeSQLString(existing.ID)}' ` +
+            `AND TranscriptionRunID = '${EscapeSQLString(existing.ActiveTranscriptionRunID)}'`;
         const segResult = await rv.RunView<MJTranscriptSegmentEntity>(
             {
                 EntityName: TRANSCRIPT_SEGMENT_ENTITY_NAME,
@@ -220,6 +255,15 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
         }
 
         const md = this.metadataProvider ?? new Metadata();
+
+        // F25: Verify caller Read permission on any supplied HostEntityID / HostRecordID BEFORE
+        // creating or updating any MJ: Transcripts record under System authority.
+        const hostEntityId = input.HostEntityID?.trim() || null;
+        const hostRecordId = input.HostRecordID?.trim() || null;
+        if (hostEntityId || hostRecordId) {
+            await this.verifyHostRecordReadAccess(md, hostEntityId, hostRecordId, input.ContextUser);
+        }
+
         const transcript = await md.GetEntityObject<MJTranscriptEntity>(
             TRANSCRIPT_ENTITY_NAME,
             systemUser
@@ -239,11 +283,11 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
                 );
             }
             // Compute MAX(RunNumber) + 1 so failed prior runs remain intact non-destructively.
-            const rv = new RunView();
+            const rv = this.createRunView();
             const priorRuns = await rv.RunView<MJTranscriptionRunEntity>(
                 {
                     EntityName: TRANSCRIPTION_RUN_ENTITY_NAME,
-                    ExtraFilter: `TranscriptID = '${escapeSqlStringLiteral(transcript.ID)}'`,
+                    ExtraFilter: `TranscriptID = '${EscapeSQLString(transcript.ID)}'`,
                     OrderBy: 'RunNumber DESC',
                     MaxRows: 1,
                     ResultType: 'entity_object',
@@ -267,9 +311,9 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             transcript.VisibilityScope = 'Private';
             transcript.MeetingProviderID = input.MeetingProviderID;
             transcript.ExternalTranscriptKey = input.ExternalTranscriptKey;
-            if (input.HostEntityID && input.HostRecordID) {
-                transcript.HostEntityID = input.HostEntityID;
-                transcript.HostRecordID = input.HostRecordID;
+            if (hostEntityId && hostRecordId) {
+                transcript.HostEntityID = hostEntityId;
+                transcript.HostRecordID = hostRecordId;
             }
             transcript.LanguageCode = input.LanguageCode;
             transcript.Status = 'Processing';
@@ -380,6 +424,102 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
         }
     }
 
+    private createRunView(): RunView {
+        return this.metadataProvider ? RunView.FromMetadataProvider(this.metadataProvider) : new RunView();
+    }
+
+    /**
+     * F25: Public entry point allowing `BaseTranscriptSource` to verify `(HostEntityID, HostRecordID)`
+     * Read authorization before deduplication short-circuiting as well as inside `PersistTranscript`.
+     */
+    public async VerifyHostRecordReadAccess(
+        hostEntityId: string | null,
+        hostRecordId: string | null,
+        contextUser: UserInfo | undefined
+    ): Promise<void> {
+        const trimmedEntityId = hostEntityId?.trim() || null;
+        const trimmedRecordId = hostRecordId?.trim() || null;
+        if (!trimmedEntityId && !trimmedRecordId) {
+            return;
+        }
+        const md = this.metadataProvider ?? new Metadata();
+        await this.verifyHostRecordReadAccess(md, trimmedEntityId, trimmedRecordId, contextUser);
+    }
+
+    /**
+     * F25: Verifies fail-closed that `contextUser` has Read permission on the specific
+     * `(HostEntityID, HostRecordID)` record before linking a transcript to it.
+     */
+    private async verifyHostRecordReadAccess(
+        md: IMetadataProvider | Metadata,
+        hostEntityId: string | null,
+        hostRecordId: string | null,
+        contextUser: UserInfo | undefined
+    ): Promise<void> {
+        if (!hostEntityId || !hostRecordId) {
+            throw new TranscriptAuthorizationError(
+                'HostEntityID and HostRecordID must both be provided when linking a transcript to a host record.',
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+        if (!IsValidUUID(hostEntityId)) {
+            throw new TranscriptAuthorizationError(
+                'Unable to link transcript: HostEntityID must be a valid UUID.',
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+        if (!contextUser || !contextUser.ID?.trim()) {
+            throw new TranscriptAuthorizationError(
+                'Authenticated contextUser is required to verify Read access on the host record.',
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+
+        const entityInfo = (md.Entities ?? []).find((e) => UUIDsEqual(e.ID, hostEntityId));
+        if (!entityInfo || typeof entityInfo.GetUserPermisions !== 'function') {
+            throw new TranscriptAuthorizationError(
+                'Unable to link transcript: target host entity was not found or cannot be verified.',
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+
+        const perms = entityInfo.GetUserPermisions(contextUser);
+        if (!perms?.CanRead) {
+            throw new TranscriptAuthorizationError(
+                `Access denied: caller lacks Read permission on host entity '${entityInfo.Name}'.`,
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+
+        const extraFilter = buildValidatedHostRecordWhereClause(entityInfo, hostRecordId);
+        if (!extraFilter) {
+            throw new TranscriptAuthorizationError(
+                'Unable to link transcript: HostRecordID does not match the target host entity primary key structure.',
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+
+        const pkFieldNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
+        const rv = this.createRunView();
+        const check = await rv.RunView(
+            {
+                EntityName: entityInfo.Name,
+                ExtraFilter: extraFilter,
+                Fields: pkFieldNames.length > 0 ? pkFieldNames : undefined,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+
+        if (!check.Success || check.Results.length === 0) {
+            throw new TranscriptAuthorizationError(
+                `Access denied: caller cannot read the specified host record on '${entityInfo.Name}'.`,
+                'HOST_RECORD_NOT_READABLE'
+            );
+        }
+    }
+
     private async markTranscriptFailed(transcript: MJTranscriptEntity): Promise<void> {
         try {
             transcript.Status = 'Failed';
@@ -388,4 +528,83 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             LogError(`Failed to mark MJ: Transcripts '${transcript.ID}' as Failed: ${error}`);
         }
     }
+}
+
+const NUMERIC_PK_LITERAL_PATTERN = /^-?\d+(\.\d+)?$/;
+
+/**
+ * Parses `hostRecordId` strictly 1:1 against `entityInfo.PrimaryKeys` and builds a SQL WHERE
+ * clause using ONLY server-metadata column names and typed/escaped values (F25).
+ * Returns `null` if any unknown/extra/missing key name or invalid typed literal is supplied.
+ */
+function buildValidatedHostRecordWhereClause(entityInfo: EntityInfo, hostRecordId: string): string | null {
+    const primaryKeys = entityInfo.PrimaryKeys ?? [];
+    if (primaryKeys.length === 0) {
+        return null;
+    }
+
+    const pairs: Array<{ field: EntityFieldInfo; value: string }> = [];
+    if (!hostRecordId.includes(CompositeKey.DefaultValueDelimiter)) {
+        if (primaryKeys.length !== 1) {
+            return null;
+        }
+        const trimmed = hostRecordId.trim();
+        if (!trimmed) {
+            return null;
+        }
+        for (const pk of primaryKeys) {
+            pairs.push({ field: pk, value: trimmed });
+        }
+    } else {
+        const pkByLower = new Map<string, EntityFieldInfo>();
+        for (const pk of primaryKeys) {
+            pkByLower.set(pk.Name.trim().toLowerCase(), pk);
+        }
+        const segments = hostRecordId.split(CompositeKey.DefaultFieldDelimiter);
+        if (segments.length !== primaryKeys.length) {
+            return null;
+        }
+        const seen = new Set<string>();
+        for (const seg of segments) {
+            const delimIdx = seg.indexOf(CompositeKey.DefaultValueDelimiter);
+            if (delimIdx <= 0) {
+                return null;
+            }
+            const rawName = seg.slice(0, delimIdx).trim().toLowerCase();
+            const rawValue = seg.slice(delimIdx + 1).trim();
+            if (!rawValue || seen.has(rawName)) {
+                return null;
+            }
+            const pkField = pkByLower.get(rawName);
+            if (!pkField) {
+                return null;
+            }
+            seen.add(rawName);
+            pairs.push({ field: pkField, value: rawValue });
+        }
+    }
+
+    if (pairs.length !== primaryKeys.length) {
+        return null;
+    }
+
+    const predicates: string[] = [];
+    for (const { field, value } of pairs) {
+        const sqlType = (field.Type ?? '').trim().toLowerCase();
+        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
+            if (!IsValidUUID(value)) {
+                return null;
+            }
+        }
+        if (field.NeedsQuotes === false) {
+            if (!NUMERIC_PK_LITERAL_PATTERN.test(value)) {
+                return null;
+            }
+            predicates.push(`${field.Name} = ${value}`);
+        } else {
+            predicates.push(`${field.Name} = '${EscapeSQLString(value)}'`);
+        }
+    }
+
+    return predicates.join(' AND ');
 }

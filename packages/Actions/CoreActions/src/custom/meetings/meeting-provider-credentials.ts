@@ -8,7 +8,7 @@ import {
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Non-logged server-only OAuth token payload decrypted from
@@ -47,6 +47,16 @@ export interface ResolvedMeetingCredential {
     UserAccessToken?: string;
     UserTokenPayload?: StoredUserOAuthTokenPayload;
     OrgCredentialValues?: Readonly<Record<string, string>>;
+    /**
+     * Server-verified external email addresses (e.g. OAuth `ExternalEmail` / UPN from
+     * `MJ: User Connected Accounts`, non-user-editable) associated with `contextUser` for this provider.
+     */
+    VerifiedExternalEmails?: readonly string[];
+    /**
+     * Server-verified external account IDs (e.g. Azure AD OID, Google sub, Zoom user ID from
+     * `MJ: User Connected Accounts`, non-user-editable) associated with `contextUser` for this provider.
+     */
+    VerifiedExternalAccountIDs?: readonly string[];
 }
 
 /**
@@ -58,10 +68,6 @@ export interface IMeetingCredentialResolver {
         provider: MJMeetingProviderEntity,
         contextUser: UserInfo
     ): Promise<ResolvedMeetingCredential | null>;
-}
-
-function escapeSqlStringLiteral(value: string): string {
-    return value.replace(/'/g, "''");
 }
 
 function extractAccessToken(payload: StoredUserOAuthTokenPayload | null): string | null {
@@ -119,16 +125,24 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             );
         }
 
-        // 1. Per-user OAuth connection FIRST
-        const userCred = await this.tryResolveUserOAuth(provider, contextUser, systemUser);
-        if (userCred) {
-            return userCred;
+        // 1. Per-user OAuth connection FIRST (also captures server-verified external identity if connected)
+        const userResolution = await this.tryResolveUserOAuth(provider, contextUser, systemUser);
+        if (userResolution.Credential) {
+            return userResolution.Credential;
         }
 
-        // 2. Organization-wide credential FALLBACK
+        // 2. Organization-wide credential FALLBACK (carries verified external identity from connected account if present)
         const orgCred = await this.tryResolveOrgCredential(provider, systemUser);
         if (orgCred) {
-            return orgCred;
+            return {
+                ...orgCred,
+                ...(userResolution.VerifiedExternalEmails.length > 0
+                    ? { VerifiedExternalEmails: userResolution.VerifiedExternalEmails }
+                    : {}),
+                ...(userResolution.VerifiedExternalAccountIDs.length > 0
+                    ? { VerifiedExternalAccountIDs: userResolution.VerifiedExternalAccountIDs }
+                    : {}),
+            };
         }
 
         return null;
@@ -138,14 +152,23 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         provider: MJMeetingProviderEntity,
         contextUser: UserInfo,
         systemUser: UserInfo
-    ): Promise<ResolvedMeetingCredential | null> {
+    ): Promise<{
+        Credential: ResolvedMeetingCredential | null;
+        VerifiedExternalEmails: string[];
+        VerifiedExternalAccountIDs: string[];
+    }> {
+        const empty = {
+            Credential: null,
+            VerifiedExternalEmails: [] as string[],
+            VerifiedExternalAccountIDs: [] as string[],
+        };
         const connectedProvider = provider.ConnectedAccountProvider;
         if (!connectedProvider || !contextUser.ID?.trim()) {
-            return null;
+            return empty;
         }
 
         const rv = new RunView();
-        const accountFilter = `UserID = '${escapeSqlStringLiteral(contextUser.ID)}' AND Provider = '${escapeSqlStringLiteral(connectedProvider)}' AND Status = 'Connected'`;
+        const accountFilter = `UserID = '${EscapeSQLString(contextUser.ID)}' AND Provider = '${EscapeSQLString(connectedProvider)}' AND Status = 'Connected'`;
         const accountResult = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
@@ -157,18 +180,29 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         );
 
         if (!accountResult.Success || accountResult.Results.length === 0) {
-            return null;
+            return empty;
         }
 
         const account = accountResult.Results[0];
         if (!UUIDsEqual(account.UserID, contextUser.ID) || account.Status !== 'Connected') {
-            return null;
+            return empty;
+        }
+
+        const verifiedExternalEmails: string[] = [];
+        const verifiedExternalAccountIds: string[] = [];
+        const externalEmail = account.ExternalEmail?.trim();
+        if (externalEmail && externalEmail.includes('@')) {
+            verifiedExternalEmails.push(externalEmail);
+        }
+        const externalAccountId = account.ExternalAccountID?.trim();
+        if (externalAccountId) {
+            verifiedExternalAccountIds.push(externalAccountId);
         }
 
         const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID = '${escapeSqlStringLiteral(account.ID)}'`,
+                ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(account.ID)}'`,
                 MaxRows: 1,
                 ResultType: 'entity_object',
             },
@@ -176,26 +210,46 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         );
 
         if (!tokenResult.Success || tokenResult.Results.length === 0) {
-            return null;
+            return {
+                Credential: null,
+                VerifiedExternalEmails: verifiedExternalEmails,
+                VerifiedExternalAccountIDs: verifiedExternalAccountIds,
+            };
         }
 
         const tokenRow = tokenResult.Results[0];
         const parsedPayload = SafeJSONParse<StoredUserOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
         const accessToken = extractAccessToken(parsedPayload);
         if (!accessToken) {
-            return null;
+            return {
+                Credential: null,
+                VerifiedExternalEmails: verifiedExternalEmails,
+                VerifiedExternalAccountIDs: verifiedExternalAccountIds,
+            };
         }
 
         if (isTokenExpired(account, parsedPayload)) {
-            return null;
+            return {
+                Credential: null,
+                VerifiedExternalEmails: verifiedExternalEmails,
+                VerifiedExternalAccountIDs: verifiedExternalAccountIds,
+            };
         }
 
         return {
-            Mode: 'UserOAuth',
-            Provider: provider,
-            ConnectedAccount: account,
-            UserAccessToken: accessToken,
-            UserTokenPayload: parsedPayload ?? undefined,
+            Credential: {
+                Mode: 'UserOAuth',
+                Provider: provider,
+                ConnectedAccount: account,
+                UserAccessToken: accessToken,
+                UserTokenPayload: parsedPayload ?? undefined,
+                ...(verifiedExternalEmails.length > 0 ? { VerifiedExternalEmails: verifiedExternalEmails } : {}),
+                ...(verifiedExternalAccountIds.length > 0
+                    ? { VerifiedExternalAccountIDs: verifiedExternalAccountIds }
+                    : {}),
+            },
+            VerifiedExternalEmails: verifiedExternalEmails,
+            VerifiedExternalAccountIDs: verifiedExternalAccountIds,
         };
     }
 

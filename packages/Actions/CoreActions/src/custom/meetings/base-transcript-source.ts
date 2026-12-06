@@ -8,7 +8,7 @@ import {
     type MJTranscriptEntity_ITranscriptMetadata,
 } from '@memberjunction/core-entities';
 import { ClassifyJoinUrl, type JoinUrlPlatform } from '@memberjunction/ai-bridge-server';
-import { MJGlobal } from '@memberjunction/global';
+import { EscapeSQLString, MJGlobal } from '@memberjunction/global';
 import {
     DefaultMeetingCredentialResolver,
     type IMeetingCredentialResolver,
@@ -18,9 +18,12 @@ import {
 import { type ParsedTranscript, type TranscriptFormat } from './transcript-parsing';
 import {
     DefaultTranscriptPersistenceStore,
+    TranscriptAuthorizationError,
     type ExistingTranscriptLookupResult,
     type ITranscriptPersistenceStore,
 } from './transcript-persistence-store';
+
+export { TranscriptAuthorizationError };
 
 /** Default lookup retries when a cloud transcript is still processing right after meeting end. */
 const DEFAULT_MAX_RETRY_ATTEMPTS = 3;
@@ -38,20 +41,8 @@ const DEFAULT_BACKOFF_MULTIPLIER = 2;
 const MAX_EXTERNAL_KEY_LENGTH = 500;
 /** Matches SQL column `Transcript.Title nvarchar(255)`. */
 const MAX_TITLE_LENGTH = 255;
-
-/**
- * Thrown fail-closed by {@link BaseTranscriptSource} when an organization-wide credential is
- * used and the requesting user cannot be verified as the meeting's host or an invited attendee
- * from the meeting platform's participant list.
- */
-export class TranscriptAuthorizationError extends Error {
-    public readonly Code = 'NOT_MEETING_PARTICIPANT' as const;
-
-    constructor(message: string) {
-        super(message);
-        this.name = 'TranscriptAuthorizationError';
-    }
-}
+/** Upper bound on upstream error body text captured in server-side diagnostic logs (never returned to callers). */
+const MAX_SERVER_LOG_ERROR_CHARS = 500;
 
 /**
  * Authoritative platform meeting instance pinned once per retrieval so organization-wide
@@ -191,10 +182,6 @@ export interface PersistedTranscriptResult {
     PlainText: string | null;
     Attempts: number;
     Message: string;
-}
-
-function escapeSqlStringLiteral(value: string): string {
-    return value.replace(/'/g, "''");
 }
 
 function normalizeEmail(value: string | null | undefined): string | null {
@@ -512,17 +499,29 @@ export abstract class BaseTranscriptSource {
         }
 
         const effectiveProviderId = reference.MeetingProviderID ?? provider?.ID ?? null;
-        const canonicalExternalKey =
-            effectiveProviderId && reference.ExternalTranscriptKey?.trim()
-                ? clampExternalKey(reference.ExternalTranscriptKey)
-                : null;
+        const canonicalExternalKey = reference.ExternalTranscriptKey?.trim()
+            ? clampExternalKey(reference.ExternalTranscriptKey)
+            : null;
 
-        // Idempotent deduplication check BEFORE downloading full transcript payload.
+        // F25/F26: Verify caller Read authorization on any supplied (HostEntityID, HostRecordID)
+        // BEFORE deduplication short-circuiting so unauthorized host links are always refused.
+        const requestedHostEntityId = request.HostEntityID?.trim() || null;
+        const requestedHostRecordId = request.HostRecordID?.trim() || null;
+        if ((requestedHostEntityId || requestedHostRecordId) && persistenceStore.VerifyHostRecordReadAccess) {
+            await persistenceStore.VerifyHostRecordReadAccess(
+                requestedHostEntityId,
+                requestedHostRecordId,
+                contextUser
+            );
+        }
+
+        // Idempotent deduplication check BEFORE downloading full transcript payload (works for both
+        // external providers and attached files where MeetingProviderID is null — F26).
         // Strictly honors Transcript.Status so Failed / in-flight Processing rows are NEVER returned as 'Ready'.
         let persistExternalKey = canonicalExternalKey;
         let existingFailedTranscriptId: string | null = null;
 
-        if (effectiveProviderId && canonicalExternalKey) {
+        if (canonicalExternalKey) {
             const existingCanonical = await persistenceStore.FindExistingByExternalKey(
                 effectiveProviderId,
                 canonicalExternalKey,
@@ -589,6 +588,7 @@ export abstract class BaseTranscriptSource {
             Title: truncateTitle(reference.Title ?? request.Title, `${this.ProviderDisplayName} Transcript`),
             SourceKind: this.TranscriptSourceKind,
             OwnerUserID: contextUser.ID,
+            ContextUser: contextUser,
             MeetingProviderID: effectiveProviderId,
             ExternalTranscriptKey: persistExternalKey,
             HostEntityID: request.HostEntityID?.trim() || null,
@@ -627,7 +627,7 @@ export abstract class BaseTranscriptSource {
      */
     private handleExistingReadableTranscript(
         existing: ExistingTranscriptLookupResult,
-        meetingProviderId: string,
+        meetingProviderId: string | null,
         externalKey: string,
         credentialMode: ResolvedCredentialMode | 'LocalFile' | null,
         attempts: number
@@ -684,8 +684,91 @@ export abstract class BaseTranscriptSource {
     }
 
     /**
+     * Shared org-credential field reader consolidated from platform subclasses (F26).
+     */
+    protected ReadOrgCredentialValue(
+        values: Readonly<Record<string, string>> | undefined,
+        ...keys: string[]
+    ): string {
+        if (!values) {
+            return '';
+        }
+        for (const key of keys) {
+            const candidate = values[key];
+            if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                return candidate.trim();
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Shared ISO-8601 duration computation consolidated from platform subclasses (F26).
+     */
+    protected ComputeIsoDurationMs(
+        startIso: string | null | undefined,
+        endIso: string | null | undefined
+    ): number | null {
+        if (!startIso || !endIso) {
+            return null;
+        }
+        const delta = Date.parse(endIso) - Date.parse(startIso);
+        return Number.isFinite(delta) && delta > 0 ? delta : null;
+    }
+
+    /**
+     * Shared participant deduplication helper consolidated from platform subclasses (F26).
+     * Deduplicates by normalized email and external user ID while preserving first-seen entries.
+     */
+    protected DeduplicateParticipants(
+        rawParticipants: readonly MeetingParticipantInfo[]
+    ): MeetingParticipantInfo[] {
+        const result: MeetingParticipantInfo[] = [];
+        const seenEmails = new Set<string>();
+        const seenExternalIds = new Set<string>();
+        for (const info of rawParticipants) {
+            const emailLower = info.Email?.trim().toLowerCase() ?? '';
+            const externalLower = info.ExternalUserID?.trim().toLowerCase() ?? '';
+            if (emailLower && seenEmails.has(emailLower)) {
+                continue;
+            }
+            if (!emailLower && externalLower && seenExternalIds.has(externalLower)) {
+                continue;
+            }
+            if (emailLower) {
+                seenEmails.add(emailLower);
+            }
+            if (externalLower) {
+                seenExternalIds.add(externalLower);
+            }
+            result.push(info);
+        }
+        return result;
+    }
+
+    /**
+     * Logs sanitized upstream provider error details server-side and returns a caller-safe error
+     * containing only the provider display name, action label, and HTTP status (F26).
+     */
+    protected BuildSanitizedProviderError(
+        actionLabel: string,
+        status: number,
+        rawDetail: string
+    ): Error {
+        const sanitizedLogDetail = rawDetail
+            .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+            .slice(0, MAX_SERVER_LOG_ERROR_CHARS);
+        LogError(
+            `${this.ProviderDisplayName} ${actionLabel} failed (HTTP ${status}): ${sanitizedLogDetail}`
+        );
+        return new Error(`${this.ProviderDisplayName} ${actionLabel} failed (HTTP ${status}).`);
+    }
+
+    /**
      * Non-overridable fail-closed host/attendee check enforced by {@link BaseTranscriptSource}
-     * whenever an organization-wide credential is used.
+     * whenever an organization-wide credential is used (F22).
+     * Matches against server-verified, non-user-editable identities (`contextUser.Email` guarded by
+     * `MJUserEntityServer` plus verified `MJ: User Connected Accounts` `ExternalEmail`/`ExternalAccountID`).
      */
     private async enforceOrgCredentialParticipantAuthorization(
         request: TranscriptMeetingRequest,
@@ -693,10 +776,29 @@ export abstract class BaseTranscriptSource {
         contextUser: UserInfo,
         pinnedInstance: PinnedMeetingInstance | null
     ): Promise<void> {
+        const verifiedEmails = new Set<string>();
         const callerEmail = normalizeEmail(contextUser.Email);
-        if (!callerEmail) {
+        if (callerEmail) {
+            verifiedEmails.add(callerEmail);
+        }
+        for (const extEmail of credential.VerifiedExternalEmails ?? []) {
+            const normalized = normalizeEmail(extEmail);
+            if (normalized) {
+                verifiedEmails.add(normalized);
+            }
+        }
+
+        const verifiedExternalIds = new Set<string>();
+        for (const extId of credential.VerifiedExternalAccountIDs ?? []) {
+            const trimmed = extId?.trim().toLowerCase();
+            if (trimmed) {
+                verifiedExternalIds.add(trimmed);
+            }
+        }
+
+        if (verifiedEmails.size === 0 && verifiedExternalIds.size === 0) {
             throw new TranscriptAuthorizationError(
-                'Cannot verify meeting attendance under organization-wide credentials because the requesting user has no verified email address.'
+                'Cannot verify meeting attendance under organization-wide credentials because the requesting user has no verified email address or connected account identity.'
             );
         }
 
@@ -714,12 +816,16 @@ export abstract class BaseTranscriptSource {
 
         const isAuthorized = participants.some((participant) => {
             const participantEmail = normalizeEmail(participant.Email);
-            return participantEmail !== null && participantEmail === callerEmail;
+            if (participantEmail !== null && verifiedEmails.has(participantEmail)) {
+                return true;
+            }
+            const participantExternalId = participant.ExternalUserID?.trim().toLowerCase() ?? '';
+            return participantExternalId.length > 0 && verifiedExternalIds.has(participantExternalId);
         });
 
         if (!isAuthorized) {
             throw new TranscriptAuthorizationError(
-                `Access denied: user '${callerEmail}' is neither the host nor an invited attendee of this '${this.ProviderDisplayName}' meeting.`
+                `Access denied: user '${callerEmail ?? contextUser.ID}' is neither the host nor an invited attendee of this '${this.ProviderDisplayName}' meeting.`
             );
         }
     }
@@ -805,8 +911,8 @@ export async function LoadActiveMeetingProvider(
 
     const rv = new RunView();
     const filter = resolvedId
-        ? `ID = '${escapeSqlStringLiteral(resolvedId)}' AND IsActive = 1`
-        : `Code = '${escapeSqlStringLiteral(resolvedCode!)}' AND IsActive = 1`;
+        ? `ID = '${EscapeSQLString(resolvedId)}' AND IsActive = 1`
+        : `Code = '${EscapeSQLString(resolvedCode!)}' AND IsActive = 1`;
 
     const result = await rv.RunView<MJMeetingProviderEntity>(
         {
@@ -953,4 +1059,88 @@ export async function RetrieveMeetingTranscript(
     }
 
     return driver.RetrieveAndPersist(request, provider, contextUser, options);
+}
+
+/** Per-meeting result entry emitted by {@link RunHostOwnedScheduledTranscriptFetch}. */
+export interface HostScheduledTranscriptFetchItemResult {
+    Request: TranscriptMeetingRequest;
+    Outcome: PersistedTranscriptStatus | 'Unauthorized' | 'Error';
+    Result: PersistedTranscriptResult | null;
+    ErrorMessage?: string;
+}
+
+/** Aggregate summary returned by {@link RunHostOwnedScheduledTranscriptFetch}. */
+export interface HostScheduledTranscriptFetchSummary {
+    HostUserID: string;
+    ProcessedCount: number;
+    ReadyCount: number;
+    NotReadyCount: number;
+    FailedCount: number;
+    Items: HostScheduledTranscriptFetchItemResult[];
+}
+
+/**
+ * F22: Host-owned scheduled transcript retrieval sweep.
+ *
+ * Executes each pending meeting transcript fetch strictly under the owning `hostUser`'s
+ * authenticated identity (preferring `hostUser`'s per-user OAuth connection first, or org
+ * credentials with mandatory base-class host/attendee verification second) so transcripts are
+ * persisted privately under `hostUser.ID` and never fetched under a shared unauthenticated context.
+ * Defaults to `MaxAttempts = 1` per scheduled tick so recurring sweeps do not sleep inside workers.
+ */
+export async function RunHostOwnedScheduledTranscriptFetch(
+    requests: readonly TranscriptMeetingRequest[],
+    hostUser: UserInfo,
+    options: TranscriptRetrievalOptions = {}
+): Promise<HostScheduledTranscriptFetchSummary> {
+    if (!hostUser || !hostUser.ID?.trim()) {
+        throw new TranscriptAuthorizationError(
+            'Authenticated hostUser is required for host-owned scheduled transcript retrieval.'
+        );
+    }
+
+    const effectiveOptions: TranscriptRetrievalOptions = {
+        ...options,
+        Retry: {
+            MaxAttempts: 1,
+            ...(options.Retry ?? {}),
+        },
+    };
+
+    const items: HostScheduledTranscriptFetchItemResult[] = [];
+    let readyCount = 0;
+    let notReadyCount = 0;
+    let failedCount = 0;
+
+    for (const request of requests) {
+        try {
+            const result = await RetrieveMeetingTranscript(request, hostUser, effectiveOptions);
+            if (result.Status === 'Ready') {
+                readyCount += 1;
+            } else if (result.Status === 'NotReady') {
+                notReadyCount += 1;
+            } else {
+                failedCount += 1;
+            }
+            items.push({ Request: request, Outcome: result.Status, Result: result });
+        } catch (error) {
+            failedCount += 1;
+            const outcome = error instanceof TranscriptAuthorizationError ? 'Unauthorized' : 'Error';
+            items.push({
+                Request: request,
+                Outcome: outcome,
+                Result: null,
+                ErrorMessage: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+
+    return {
+        HostUserID: hostUser.ID,
+        ProcessedCount: requests.length,
+        ReadyCount: readyCount,
+        NotReadyCount: notReadyCount,
+        FailedCount: failedCount,
+        Items: items,
+    };
 }

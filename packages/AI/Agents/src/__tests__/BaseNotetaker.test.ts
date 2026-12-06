@@ -556,6 +556,111 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(fileObj.Delete).toHaveBeenCalledTimes(1);
     });
 
+    it('F26: bounds DisclosurePostedAt and shard RecordedAt against server time and labels local Whisper STT runs as LocalServer even without diarization', async () => {
+        const provider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async () => ({
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                Status: 'Recording',
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosurePostedAt: new Date('2026-12-05T10:00:00Z'),
+                Load: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            })),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: TYPE_ID,
+                        Code: 'Standard',
+                        Name: 'Standard Notetaker',
+                        DriverClass: 'StandardNotetaker',
+                        EnhancementPromptID: null,
+                        DefaultConfigurationObject: null,
+                    },
+                ],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const serverNow = new Date('2026-12-05T10:15:00Z');
+        const notetaker = new StandardNotetaker({
+            Provider: provider,
+            Now: () => serverNow,
+        });
+        const owner = makeUser(OWNER_ID, 'Alice');
+
+        // Future-dated DisclosurePostedAt (+2 hours) must be refused
+        await expect(
+            notetaker.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording started.',
+                    DisclosurePostedAt: new Date('2026-12-05T12:15:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // Far-past backdated DisclosurePostedAt (1970) must be refused
+        await expect(
+            notetaker.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording started.',
+                    DisclosurePostedAt: new Date('1970-01-01T00:00:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // Future-dated shard RecordedAt (+2 hours) must be refused
+        const shardBytes = EncodeRecordingShard({
+            ShardIndex: 0,
+            StartSample: 0,
+            SampleCount: 960,
+            PacketCount: 1,
+            Packets: [new Uint8Array([1, 2, 3, 4])],
+        });
+        await expect(
+            notetaker.IngestShard(
+                {
+                    SessionID: SESSION_ID,
+                    AudioChannel: 'Mic',
+                    ShardBytes: shardBytes,
+                    RecordedAt: new Date('2026-12-05T12:15:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // CreateDefaultNotetakerSttAdapter must label LocalWhisperSpeechToText runs as LocalServer even when DiarizationMethod is 'None'
+        const localSttAdapter = CreateDefaultNotetakerSttAdapter(() => ({
+            RunSpeechToText: vi.fn(async () => ({
+                Success: true,
+                Transcript: 'Local mic transcript',
+                DurationSeconds: 2,
+                DiarizationMethod: 'None' as const,
+                DriverClass: 'LocalWhisperSpeechToText',
+                ExecutionTimeMS: 12,
+                SpeechResult: {
+                    success: true,
+                    content: 'Local mic transcript',
+                    DiarizationMethod: 'None' as const,
+                    ExecutionLocation: 'Local',
+                },
+            })),
+        }));
+        const sttRes = await localSttAdapter.TranscribeAudio({
+            AudioData: makePcm16Wav(16_000, 1),
+            FileName: 'mic.wav',
+            Diarize: false,
+            ContextUser: owner,
+        });
+        expect(sttRes.Success).toBe(true);
+        expect(sttRes.ExecutionLocation).toBe('LocalServer');
+    });
+
     it('ADV-5: racing FinalizeAndTranscribe (Recording, retry-from-Failed, stale Transcribing reclaim) & GenerateEnhancedNotes use real three-way conflict semantics so exactly one caller wins', async () => {
         // Real MJCore DetectFieldConcurrencyConflicts three-way rule: conflict ONLY when stored !== baseline AND stored !== newValue
         const runThreeWayRace = async (initialState: {
@@ -884,5 +989,103 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(stuckTranscribing.FailedShardRetentionUntil).toBeInstanceOf(Date);
         expect(abandonedRecording.Status).toBe('Cancelled');
         expect(abandonedRecording.ShardsPurgedAt).toBeInstanceOf(Date);
+    });
+
+    it('F25: StartSession refuses unreadable HostEntityID/HostRecordID, SQL-injected HostRecordID, unreadable TemplateID, and invalid RecordingOffsetMs', async () => {
+        const hostEntityId = '99999999-9999-4999-8999-999999999999';
+        const hostRecordId = '88888888-8888-4888-8888-888888888888';
+        const privateTemplateId = '77777777-7777-4777-8777-777777777777';
+        const saveSpy = vi.fn().mockResolvedValue(true);
+
+        const provider = {
+            Entities: [
+                {
+                    ID: hostEntityId,
+                    Name: 'Confidential Meetings',
+                    PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', NeedsQuotes: true }],
+                    GetUserPermisions: () => ({ CanRead: true }),
+                },
+            ],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Templates') {
+                    return { ID: privateTemplateId, Load: vi.fn().mockResolvedValue(false) };
+                }
+                if (entityName === 'MJ: Notetaker Sessions') {
+                    return {
+                        ID: SESSION_ID,
+                        OwnerUserID: OWNER_ID,
+                        Status: 'Recording',
+                        ScratchpadMarkdown: '',
+                        ScratchpadAnchorsJSONObject: [],
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: saveSpy,
+                    };
+                }
+                return { ID: 'x', Save: saveSpy };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: TYPE_ID, Code: 'Standard', Name: 'Standard', DriverClass: 'StandardNotetaker', DefaultConfigurationObject: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const now = new Date('2026-12-06T12:00:00Z');
+        const nt = new StandardNotetaker({ Provider: provider, Now: () => now });
+        const caller = makeUser(OWNER_ID, 'Alice');
+
+        // 1) Unreadable HostRecordID refused before saving session
+        await expect(
+            nt.StartSession(
+                {
+                    HostEntityID: hostEntityId,
+                    HostRecordID: hostRecordId,
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/cannot read the specified host record/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 2) Pipe-delimited SQL injection HostRecordID refused before RunView
+        await expect(
+            nt.StartSession(
+                {
+                    HostEntityID: hostEntityId,
+                    HostRecordID: "1=1 OR ID|'88888888-8888-4888-8888-888888888888'",
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/primary key structure/i);
+
+        // 3) Unreadable TemplateID fails closed instead of falling back to input.TemplateID
+        await expect(
+            nt.StartSession(
+                {
+                    TemplateID: privateTemplateId,
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/template was not found or is not accessible/i);
+
+        // 4) Non-finite RecordingOffsetMs rejected cleanly in AppendScratchpadAnchor
+        await expect(
+            nt.AppendScratchpadAnchor(
+                { SessionID: SESSION_ID, NoteLine: 'Note', RecordingOffsetMs: Number.NaN },
+                caller
+            )
+        ).rejects.toThrow(/RecordingOffsetMs/i);
     });
 });

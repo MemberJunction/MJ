@@ -707,8 +707,23 @@ export abstract class TransactionGroupBase {
             if (!valResult.Success) {
                 throw new Error(valResult.Errors.map((e) => e.Message).join('; '));
             }
+            const entityValidation = entityObject.Validate();
+            if (!entityValidation.Success) {
+                throw new Error(entityValidation.Errors.map((e) => e.Message).join('; '));
+            }
         }
         return numSet;
+    }
+
+    /**
+     * Runs async entity validation after `Use` transaction variables have been applied to
+     * `entityObject` so entity-server async invariants cannot be bypassed via variable substitution.
+     */
+    protected async ValidateEntityAfterVariablesAsync(entityObject: BaseEntity): Promise<void> {
+        const asyncValidation = await entityObject.ValidateAsync();
+        if (!asyncValidation.Success) {
+            throw new Error(asyncValidation.Errors.map((e) => e.Message).join('; '));
+        }
     }
 
     /**
