@@ -101,6 +101,14 @@ export interface GmailCredentials extends ProviderCredentialsBase {
   refreshToken?: string;
   /** Service account email (optional) */
   serviceAccountEmail?: string;
+  /**
+   * Optional per-request OAuth2 access token (for example, from a user's personal
+   * `MJ: User Connected Account Tokens` record). When provided, Gmail and Google Calendar
+   * calls authenticate directly with this Bearer token without requiring `GMAIL_REFRESH_TOKEN`.
+   */
+  accessToken?: string;
+  /** Alias for `accessToken` indicating a per-user delegated OAuth2 access token. */
+  delegatedAccessToken?: string;
 }
 
 /**
@@ -112,6 +120,8 @@ interface ResolvedGmailCredentials {
   redirectUri: string;
   refreshToken: string;
   serviceAccountEmail: string;
+  /** Set when caller supplied a per-request delegated/access token. */
+  accessToken?: string;
 }
 
 /**
@@ -212,12 +222,24 @@ export class GmailProvider extends BaseCommunicationProvider {
    */
   private resolveCredentials(credentials?: GmailCredentials): ResolvedGmailCredentials {
     const disableFallback = credentials?.disableEnvironmentFallback ?? false;
+    const accessToken = credentials?.delegatedAccessToken?.trim() || credentials?.accessToken?.trim();
 
     const clientId = resolveCredentialValue(credentials?.clientId, Config.GMAIL_CLIENT_ID, disableFallback);
     const clientSecret = resolveCredentialValue(credentials?.clientSecret, Config.GMAIL_CLIENT_SECRET, disableFallback);
     const redirectUri = resolveCredentialValue(credentials?.redirectUri, Config.GMAIL_REDIRECT_URI, disableFallback);
     const refreshToken = resolveCredentialValue(credentials?.refreshToken, Config.GMAIL_REFRESH_TOKEN, disableFallback);
     const serviceAccountEmail = resolveCredentialValue(credentials?.serviceAccountEmail, Config.GMAIL_SERVICE_ACCOUNT_EMAIL, disableFallback);
+
+    if (accessToken) {
+      return {
+        clientId: clientId || '',
+        clientSecret: clientSecret || '',
+        redirectUri: redirectUri || '',
+        refreshToken: refreshToken || '',
+        serviceAccountEmail: serviceAccountEmail || '',
+        accessToken
+      };
+    }
 
     // Validate required credentials
     validateRequiredCredentials(
@@ -246,10 +268,17 @@ export class GmailProvider extends BaseCommunicationProvider {
       creds.redirectUri
     );
 
-    // Set refresh token to automatically refresh access tokens
-    oauth2Client.setCredentials({
-      refresh_token: creds.refreshToken
-    });
+    if (creds.accessToken) {
+      oauth2Client.setCredentials({
+        access_token: creds.accessToken,
+        ...(creds.refreshToken ? { refresh_token: creds.refreshToken } : {})
+      });
+    } else {
+      // Set refresh token to automatically refresh access tokens
+      oauth2Client.setCredentials({
+        refresh_token: creds.refreshToken
+      });
+    }
 
     // Create Gmail API client
     const client = googleApis.google.gmail({
@@ -263,6 +292,11 @@ export class GmailProvider extends BaseCommunicationProvider {
    * Gets a Gmail client for the given credentials, using caching for efficiency
    */
   private getGmailClient(creds: ResolvedGmailCredentials): CachedGmailClient {
+    // Per-request delegated access tokens are never cached or routed to the shared env client.
+    if (creds.accessToken) {
+      return this.createGmailClient(creds);
+    }
+
     // Check if using environment credentials (can use shared client)
     const isEnvCredentials =
       creds.clientId === Config.GMAIL_CLIENT_ID &&
@@ -918,9 +952,16 @@ export class GmailProvider extends BaseCommunicationProvider {
       creds.clientSecret,
       creds.redirectUri
     );
-    oauth2Client.setCredentials({
-      refresh_token: creds.refreshToken
-    });
+    if (creds.accessToken) {
+      oauth2Client.setCredentials({
+        access_token: creds.accessToken,
+        ...(creds.refreshToken ? { refresh_token: creds.refreshToken } : {})
+      });
+    } else {
+      oauth2Client.setCredentials({
+        refresh_token: creds.refreshToken
+      });
+    }
     return googleApis.google.calendar({
       version: 'v3',
       auth: oauth2Client
@@ -1345,7 +1386,7 @@ export class GmailProvider extends BaseCommunicationProvider {
         try {
           const profile = await cached.client.users.getProfile({ userId: 'me' });
           const profileEmail = profile?.data?.emailAddress?.trim().toLowerCase();
-          if (profileEmail && profileEmail !== identifier.toLowerCase()) {
+          if (!creds.accessToken && profileEmail && profileEmail !== identifier.toLowerCase()) {
             canReadMail = false;
             mailErrorMessage = `Authenticated Gmail profile (${profileEmail}) does not match target mailbox (${identifier}).`;
           } else {
@@ -1359,7 +1400,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       if (checkCalendar) {
         try {
           const calendar = this.createCalendarClient(creds);
-          await calendar.calendars.get({ calendarId: identifier });
+          await calendar.calendars.get({ calendarId: creds.accessToken ? 'primary' : identifier });
           canReadCalendar = true;
         } catch (calEx) {
           calendarErrorMessage = calEx instanceof Error ? calEx.message : String(calEx);

@@ -10,12 +10,13 @@
  */
 import cors from 'cors';
 import { default as BodyParser } from 'body-parser';
-import type { Application, Router } from 'express';
+import express, { type Application, type Router } from 'express';
 import { REALTIME_SDP_EXCHANGE_PATH } from '@memberjunction/ai';
 import type { ServerExtensionLoader } from '@memberjunction/server-extensions-core';
 import { configInfo } from './config.js';
 import { ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
+import { CreateUserConnectedAccountOAuthRouters } from './oauth/UserConnectedAccountOAuthRoutes.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
@@ -128,21 +129,40 @@ function mountOAuthCallback(app: Application, publicUrl: string, log: RouteLog):
     if (!publicUrl) {
         return undefined;
     }
+    const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
+    const rateLimits = {
+        Callback: configInfo.rateLimiting?.routes?.oauthCallback,
+        Authenticated: configInfo.rateLimiting?.routes?.oauthAuthenticated,
+    };
     const { callbackRouter, authenticatedRouter } = CreateOAuthCallbackHandler({
         publicUrl,
         successRedirectUrl: ApiRoute('/oauth/success', { absolute: true }),
         errorRedirectUrl: ApiRoute('/oauth/error', { absolute: true }),
         // Constrains where a caller-supplied frontendReturnUrl may point (open-redirect guard).
-        allowedFrontendOrigins: configInfo.cors?.allowedOrigins ?? ['*'],
-        RateLimits: {
-            Callback: configInfo.rateLimiting?.routes?.oauthCallback,
-            Authenticated: configInfo.rateLimiting?.routes?.oauthAuthenticated,
-        },
+        allowedFrontendOrigins: allowedOrigins,
+        RateLimits: rateLimits,
     });
+    const connectedAccounts = CreateUserConnectedAccountOAuthRouters({
+        ResolveRedirectUri: (slug) => ApiRoute(`/oauth/connected-accounts/${slug}/callback`, { absolute: true }),
+        AllowedFrontendOrigins: allowedOrigins,
+        RateLimits: rateLimits,
+    });
+
+    const combinedPublicRouter = express.Router();
+    combinedPublicRouter.use(callbackRouter);
+    combinedPublicRouter.use('/connected-accounts', connectedAccounts.PublicRouter);
+
+    const combinedAuthenticatedRouter = express.Router();
+    combinedAuthenticatedRouter.use(authenticatedRouter);
+    combinedAuthenticatedRouter.use('/connected-accounts', connectedAccounts.AuthenticatedRouter);
+
     // The callback is unauthenticated (called by the external auth server).
-    app.use(ApiRoute('/oauth'), cors<cors.CorsRequest>(), callbackRouter);
-    log.LogIf('verbose', `[OAuth] Callback route registered at ${ApiRoute('/oauth')}/callback`);
-    return authenticatedRouter;
+    app.use(ApiRoute('/oauth'), cors<cors.CorsRequest>(), combinedPublicRouter);
+    log.LogIf(
+        'verbose',
+        `[OAuth] Callback routes registered at ${ApiRoute('/oauth')}/callback and ${ApiRoute('/oauth/connected-accounts')}/:provider/callback`
+    );
+    return combinedAuthenticatedRouter;
 }
 
 /** Public magic-link router (JWKS + redeem). The invite-creation router + service are returned for post-auth / extensions. */
