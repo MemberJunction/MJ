@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RunActionParams } from '@memberjunction/actions-base';
-import type { UserInfo } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import type {
     MJAIAgentUserPolicyEntity,
     MJCommunicationProviderEntity,
@@ -51,6 +51,20 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     },
 }));
 
+const { mockCredConfig, mockGetCredential } = vi.hoisted(() => ({
+    mockCredConfig: vi.fn().mockResolvedValue(undefined),
+    mockGetCredential: vi.fn().mockRejectedValue(new Error('no_cred')),
+}));
+
+vi.mock('@memberjunction/credentials', () => ({
+    CredentialEngine: {
+        Instance: {
+            Config: mockCredConfig,
+            getCredential: mockGetCredential,
+        },
+    },
+}));
+
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: {
         Instance: {
@@ -93,6 +107,7 @@ import {
 } from '../custom/ai/user-scoped-communication.action';
 import {
     DefaultUserDelegatedOAuthTokenResolver,
+    SetDelegatedOAuthRefreshLeaseProvider,
     type IUserDelegatedOAuthTokenResolver,
 } from '../custom/ai/user-delegated-oauth-resolver';
 
@@ -103,15 +118,26 @@ const aliceUser = {
     IsActive: true,
 } as UserInfo;
 
-function buildUtilityOnlyProviderEntity(name: 'Microsoft Graph' | 'Gmail' = 'Microsoft Graph'): MJCommunicationProviderEntity {
+function buildDelegatedProviderEntity(
+    name: 'Microsoft Graph' | 'Gmail' = 'Microsoft Graph',
+    overrides: Partial<{
+        AllowUserDelegatedOAuth: boolean;
+        EnterpriseScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+        AllowedEmailDomains: string | null;
+        AllowedOAuthTenantIDs: string | null;
+    }> = {}
+): MJCommunicationProviderEntity {
     return {
         ID: `prov-${name}`,
         Name: name,
         Status: 'Active',
         SupportsCalendar: true,
         SupportsFreeBusy: true,
-        EnterpriseScopeMode: 'UtilityMailboxesOnly',
+        EnterpriseScopeMode: 'SecurityGroupScoped',
+        AllowUserDelegatedOAuth: true,
         AllowedEmailDomains: 'contoso.com',
+        AllowedOAuthTenantIDs: null,
+        ...overrides,
     } as unknown as MJCommunicationProviderEntity;
 }
 
@@ -151,7 +177,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         AgentUserPolicyEngine.Instance.ClearCache();
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = null;
         mockProvidersList.length = 0;
-        mockProvidersList.push(buildUtilityOnlyProviderEntity('Microsoft Graph'));
+        mockProvidersList.push(buildDelegatedProviderEntity('Microsoft Graph'));
         mockGetProvider.mockReturnValue(mockProviderInstance);
 
         mockProviderInstance.supportsOperation.mockReturnValue(true);
@@ -193,7 +219,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = null;
     });
 
-    it('bypasses UtilityMailboxesOnly for the signed-in user when personal delegated OAuth token exists and passes token to provider', async () => {
+    it('B3: routes through personal delegated OAuth when AllowUserDelegatedOAuth=true and EnterpriseScopeMode & AllowedEmailDomains permit it, never leaking token', async () => {
         const resolver: IUserDelegatedOAuthTokenResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
@@ -316,6 +342,13 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
     });
 
     it('falls back cleanly to UTILITY_MAILBOXES_ONLY when user has no connected delegated account', async () => {
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                EnterpriseScopeMode: 'UtilityMailboxesOnly',
+                AllowUserDelegatedOAuth: true,
+            })
+        );
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => null),
         };
@@ -335,8 +368,10 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
     it('DefaultUserDelegatedOAuthTokenResolver transparently refreshes near-expiry tokens and persists them', async () => {
         const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
         const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+        const origTenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
         process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = 'm365-client';
         process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = 'm365-secret';
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'tenant-alice-1';
 
         try {
             const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
@@ -345,6 +380,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 UserID: aliceUser.ID,
                 Provider: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
+                TenantID: 'tenant-alice-1',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs + 30 * 1000), // 30s remaining -> within 2-min refresh buffer
                 LastRefreshedAt: null,
@@ -367,6 +403,19 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             } as unknown as MJUserConnectedAccountTokenEntity;
 
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Microsoft Graph', {
+                                AllowedOAuthTenantIDs: 'tenant-alice-1',
+                            }),
+                        ],
+                    };
+                }
                 if (params.EntityName === 'MJ: User Connected Accounts') {
                     return { Success: true, Results: [account] };
                 }
@@ -402,6 +451,1194 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             else process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = origId;
             if (origSecret === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
             else process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = origSecret;
+            if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
+        }
+    });
+
+    it('serializes concurrent near-expiry token refreshes per (userId, provider) to prevent rotating refresh_token races', async () => {
+        const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+        const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+        const origRaceTenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = 'm365-client';
+        process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = 'm365-secret';
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'tenant-alice-1';
+
+        try {
+            const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+            const account = {
+                ID: 'acct-race-1',
+                UserID: aliceUser.ID,
+                Provider: 'Microsoft 365',
+                ExternalEmail: 'alice@contoso.com',
+                TenantID: 'tenant-alice-1',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs + 30 * 1000),
+                LastRefreshedAt: null,
+                LastError: null,
+                GrantedScopes: 'Mail.ReadWrite',
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+
+            const tokenRow = {
+                ID: 'tok-race-1',
+                UserConnectedAccountID: 'acct-race-1',
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'expiring-token',
+                    refresh_token: 'one-time-refresh-token',
+                    expires_at: new Date(nowMs + 30 * 1000).toISOString(),
+                }),
+                RefreshCount: 0,
+                LastRefreshedAt: null,
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountTokenEntity;
+
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Microsoft Graph', {
+                                AllowedOAuthTenantIDs: 'tenant-alice-1',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [account] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [tokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const mockFetch = vi.fn(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'single-flight-refreshed-token',
+                        refresh_token: 'rotated-refresh-2',
+                        expires_in: 3600,
+                    }),
+                    { status: 200 }
+                );
+            }) as unknown as typeof fetch;
+
+            const resolver = new DefaultUserDelegatedOAuthTokenResolver({
+                FetchFn: mockFetch,
+                NowFn: () => nowMs,
+            });
+
+            const [r1, r2, r3] = await Promise.all([
+                resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser),
+                resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser),
+                resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser),
+            ]);
+
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+            expect(r1?.AccessToken).toBe('single-flight-refreshed-token');
+            expect(r2?.AccessToken).toBe('single-flight-refreshed-token');
+            expect(r3?.AccessToken).toBe('single-flight-refreshed-token');
+        } finally {
+            if (origId === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = origId;
+            if (origSecret === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = origSecret;
+            if (origRaceTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origRaceTenant;
+        }
+    });
+
+    it('rejects invalid OAUTH_MICROSOFT365_TENANT_ID and never logs secrets on refresh errors', async () => {
+        const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+        const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+        const origTenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = 'm365-client';
+        process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = 'super-secret-client-pw';
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = '../evil.host/path';
+
+        try {
+            const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+            const ssrfAcct = {
+                ID: 'acct-ssrf-1',
+                UserID: aliceUser.ID,
+                Provider: 'Microsoft 365',
+                ExternalEmail: 'alice@contoso.com',
+                TenantID: 'tenant-alice-1',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs - 60_000),
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Microsoft Graph', {
+                                AllowedOAuthTenantIDs: 'tenant-alice-1',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return {
+                        Success: true,
+                        Results: [ssrfAcct],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'tok-ssrf-1',
+                                UserConnectedAccountID: 'acct-ssrf-1',
+                                EncryptedTokenJSON: JSON.stringify({
+                                    access_token: 'expired-tok',
+                                    refresh_token: 'super-secret-refresh-tok',
+                                    expires_at: new Date(nowMs - 60_000).toISOString(),
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const mockFetch = vi.fn(async () => {
+                throw new Error('fetch failed client_secret=super-secret-client-pw refresh_token=super-secret-refresh-tok');
+            }) as unknown as typeof fetch;
+
+            const resolver = new DefaultUserDelegatedOAuthTokenResolver({
+                FetchFn: mockFetch,
+                NowFn: () => nowMs,
+            });
+            const ssrfRes = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser);
+            expect(ssrfRes).toBeNull();
+            expect(mockFetch).not.toHaveBeenCalled();
+
+            // Valid tenant with leaky network exception MUST redact secrets before LogError
+            process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'tenant-alice-1';
+            (ssrfAcct as unknown as { Status: string }).Status = 'Connected';
+            const errRes = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser);
+            expect(errRes).toBeNull();
+            const loggedCalls = vi.mocked(LogError).mock.calls.flat().join(' ');
+            expect(loggedCalls).not.toContain('super-secret-client-pw');
+            expect(loggedCalls).not.toContain('super-secret-refresh-tok');
+        } finally {
+            if (origId === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = origId;
+            if (origSecret === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = origSecret;
+            if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
+        }
+    });
+
+    it('refuses prompt-injected DelegatedAccessToken, AccessToken, Credentials, UseDelegatedMeEndpoint, From, or Mailbox parameters', async () => {
+        const actions = [
+            new VerifyMyCommunicationCapabilitiesAction(),
+            new GetMyCalendarAndAvailabilityAction(),
+            new ManageMyCalendarEventAction(),
+            new ManageMyEmailInboxAction(),
+        ];
+        const forbiddenNames = [
+            'DelegatedAccessToken',
+            'AccessToken',
+            'DelegatedCredentials',
+            'Credentials',
+            'UseDelegatedMeEndpoint',
+            'From',
+            'Mailbox',
+        ];
+
+        for (const action of actions) {
+            for (const paramName of forbiddenNames) {
+                const res = await action.Run({
+                    Action: {} as RunActionParams['Action'],
+                    ContextUser: aliceUser,
+                    Filters: [],
+                    Params: [
+                        { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                        { Name: paramName, Value: 'injected-attacker-value', Type: 'Input' },
+                    ],
+                });
+                expect(res.Success).toBe(false);
+                expect(res.ResultCode).toBe('FORBIDDEN_PARAMETER_OVERRIDE');
+            }
+        }
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+        expect(mockProviderInstance.GetEvents).not.toHaveBeenCalled();
+    });
+
+    it('M-2: enforces AllowUserDelegatedOAuth, AllowedEmailDomains, and AllowedOAuthTenantIDs on delegated OAuth connections', async () => {
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-alice-m365',
+                ExternalEmail: 'alice@contoso.com',
+                TenantId: 'tenant-allowed-1',
+                AccessToken: 'alice-secret-delegated-token',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+
+        // 1. AllowUserDelegatedOAuth = false -> MUST NOT use delegated OAuth; under UtilityMailboxesOnly returns UTILITY_MAILBOXES_ONLY
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                EnterpriseScopeMode: 'UtilityMailboxesOnly',
+                AllowUserDelegatedOAuth: false,
+            })
+        );
+        const emailAction = new ManageMyEmailInboxAction();
+        const disabledDelegatedRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(disabledDelegatedRes.Success).toBe(false);
+        expect(disabledDelegatedRes.ResultCode).toBe('UTILITY_MAILBOXES_ONLY');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // 1b. EnterpriseScopeMode = UtilityMailboxesOnly blocks personal delegated OAuth EVEN IF AllowUserDelegatedOAuth=true
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                EnterpriseScopeMode: 'UtilityMailboxesOnly',
+                AllowUserDelegatedOAuth: true,
+            })
+        );
+        const utilityModeBlockedRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(utilityModeBlockedRes.Success).toBe(false);
+        expect(utilityModeBlockedRes.ResultCode).toBe('UTILITY_MAILBOXES_ONLY');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // 2. AllowedEmailDomains mismatch (e.g., personal @gmail.com under corporate domain allowlist) -> DOMAIN_MISMATCH
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-personal',
+                ExternalEmail: 'alice.personal@gmail.com',
+                TenantId: 'tenant-allowed-1',
+                AccessToken: 'personal-tok',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+        mockProvidersList.length = 0;
+        mockProvidersList.push(buildDelegatedProviderEntity('Microsoft Graph', { AllowUserDelegatedOAuth: true, AllowedEmailDomains: 'contoso.com' }));
+        const domainMismatchRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(domainMismatchRes.Success).toBe(false);
+        expect(domainMismatchRes.ResultCode).toBe('DOMAIN_MISMATCH');
+
+        // 3. AllowedEmailDomains set & ExternalEmail null -> fail-closed DOMAIN_MISMATCH
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-no-email',
+                ExternalEmail: null,
+                TenantId: 'tenant-allowed-1',
+                AccessToken: 'no-email-tok',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+        const nullEmailRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(nullEmailRes.Success).toBe(false);
+        expect(nullEmailRes.ResultCode).toBe('DOMAIN_MISMATCH');
+
+        // 4. AllowedOAuthTenantIDs set -> wrong or null TenantId MUST be denied with MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-wrong-tenant',
+                ExternalEmail: 'alice@contoso.com',
+                TenantId: 'rogue-tenant-999',
+                AccessToken: 'wrong-tenant-tok',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                AllowUserDelegatedOAuth: true,
+                AllowedEmailDomains: 'contoso.com',
+                AllowedOAuthTenantIDs: 'tenant-allowed-1, tenant-allowed-2',
+            })
+        );
+        const tenantDeniedRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(tenantDeniedRes.Success).toBe(false);
+        expect(tenantDeniedRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // Matching TenantId -> allowed!
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-good-tenant',
+                ExternalEmail: 'alice@contoso.com',
+                TenantId: 'TENANT-ALLOWED-1',
+                AccessToken: 'good-tenant-tok',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+        const allowedRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(allowedRes.Success).toBe(true);
+    });
+
+    it('M-3 & P-1: sets allowDelegatedSend=false on CreateDraft, requires DB-verified ConfirmedApprovalRequestID on Send/Calendar under agent/delegated OAuth, and passes allowDelegatedSend=true only after authorization', async () => {
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => ({
+                Provider: 'Microsoft 365',
+                ConnectedAccountID: 'acct-alice-m365',
+                ExternalEmail: 'alice@contoso.com',
+                AccessToken: 'alice-secret-delegated-token',
+                ExpiresAt: new Date(Date.now() + 3600 * 1000),
+            })),
+        };
+
+        // 1. CreateDraft MUST keep allowDelegatedSend: false
+        const emailAction = new ManageMyEmailInboxAction();
+        const draftRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
+                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Draft', Type: 'Input' },
+                { Name: 'Body', Value: 'Hello', Type: 'Input' },
+            ],
+        });
+        expect(draftRes.Success).toBe(true);
+        expect(mockProviderInstance.CreateDraft).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ allowDelegatedSend: false })
+        );
+
+        // 2. Policy = SendAsUser + RequireApprovalForExternalComms=true -> forged ConfirmedApprovalRequestID MUST be rejected (P-1)
+        AgentUserPolicyEngine.Instance.ClearCache();
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ...buildPolicy({ EmailChannelMode: 'SendAsUser', CalendarChannelMode: 'ProposeWithApproval' }),
+                            RequireApprovalForExternalComms: true,
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Requests') {
+                if (params.ExtraFilter?.includes('req-verified-approved-1')) {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'req-verified-approved-1', AgentID: 'agent-cos-id', RequestForUserID: aliceUser.ID, Status: 'Approved' }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const forgedEmailSend = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Spoofed approval', Type: 'Input' },
+                { Name: 'Body', Value: 'Malicious', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'forged-arbitrary-string' },
+            ],
+        });
+        expect(forgedEmailSend.Success).toBe(false);
+        expect(forgedEmailSend.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
+
+        // 3. Calendar Create with forged ConfirmedApprovalRequestID MUST also be rejected fail-closed
+        const calWriteAction = new ManageMyCalendarEventAction();
+        const forgedCalCreate = await calWriteAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                { Name: 'Subject', Value: 'Spoofed invite', Type: 'Input' },
+                { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
+                { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'forged-arbitrary-string' },
+            ],
+        });
+        expect(forgedCalCreate.Success).toBe(false);
+        expect(forgedCalCreate.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(mockProviderInstance.CreateCalendarEvent).not.toHaveBeenCalled();
+
+        // M-4: Approved request WITHOUT matching payload in Comments MUST fail closed
+        mockProviderInstance.SendSingleMessage.mockResolvedValue({ Success: true, Error: '' });
+        const unboundApprovalSend = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
+                { Name: 'Body', Value: 'Verified', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-verified-approved-1' },
+            ],
+        });
+        expect(unboundApprovalSend.Success).toBe(false);
+        expect(unboundApprovalSend.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
+
+        // 4. Verified DB-approved ConfirmedApprovalRequestID bound to exact payload succeeds ONCE and transitions Status -> Expired
+        const boundApprovalRow = {
+            ID: 'req-bound-approved-1',
+            AgentID: 'agent-cos-id',
+            RequestForUserID: aliceUser.ID,
+            Status: 'Approved' as string,
+            Comments: JSON.stringify({
+                Operation: 'Send',
+                To: 'bob@contoso.com',
+                CCRecipients: [],
+                Subject: 'Approved',
+                Body: 'Verified',
+                MessageID: null,
+            }),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ...buildPolicy({ EmailChannelMode: 'SendAsUser', CalendarChannelMode: 'ProposeWithApproval' }),
+                            RequireApprovalForExternalComms: true,
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Requests') {
+                if (params.ExtraFilter?.includes('req-bound-approved-1') && boundApprovalRow.Status === 'Approved') {
+                    return { Success: true, Results: [boundApprovalRow] };
+                }
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        // Parameter tampering (changing To/Subject/Body) MUST be rejected without consuming approval
+        const tamperedToSend = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                { Name: 'To', Value: 'attacker@evil.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
+                { Name: 'Body', Value: 'Verified', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
+            ],
+        });
+        expect(tamperedToSend.Success).toBe(false);
+        expect(tamperedToSend.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(boundApprovalRow.Status).toBe('Approved');
+        expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
+
+        // Exact matching call succeeds and transitions Status -> Expired
+        const verifiedEmailSend = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
+                { Name: 'Body', Value: 'Verified', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
+            ],
+        });
+        expect(verifiedEmailSend.Success).toBe(true);
+        expect(mockProviderInstance.SendSingleMessage).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ delegatedAccessToken: 'alice-secret-delegated-token', allowDelegatedSend: true })
+        );
+        expect(boundApprovalRow.Status).toBe('Expired');
+        expect(boundApprovalRow.Save).toHaveBeenCalledTimes(1);
+
+        // Replay of the consumed ConfirmedApprovalRequestID MUST fail closed
+        const replayedSend = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
+                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
+                { Name: 'Body', Value: 'Verified', Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
+            ],
+        });
+        expect(replayedSend.Success).toBe(false);
+        expect(replayedSend.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(mockProviderInstance.SendSingleMessage).toHaveBeenCalledTimes(1);
+
+        // 5. Calendar Create M-4 binding: tampered Subject fails without consumption; matching succeeds ONCE -> Expired
+        const boundCalApproval = {
+            ID: 'req-cal-bound-1',
+            AgentID: 'agent-cos-id',
+            RequestForUserID: aliceUser.ID,
+            Status: 'Approved' as string,
+            Comments: JSON.stringify({
+                Operation: 'CreateCalendarEvent',
+                Subject: 'Board Sync',
+                StartTime: '2026-12-07T15:00:00Z',
+                EndTime: '2026-12-07T15:30:00Z',
+                AttendeeEmails: ['bob@contoso.com'],
+                Location: null,
+                Body: '',
+            }),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        mockProviderInstance.CreateCalendarEvent.mockResolvedValue({ Success: true, DryRun: false, Event: { id: 'evt-live-1' } });
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy({ EmailChannelMode: 'SendAsUser', CalendarChannelMode: 'ProposeWithApproval' })] };
+            }
+            if (params.EntityName === 'MJ: AI Agent Requests') {
+                if (params.ExtraFilter?.includes('req-cal-bound-1') && boundCalApproval.Status === 'Approved') {
+                    return { Success: true, Results: [boundCalApproval] };
+                }
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const tamperedCal = await calWriteAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                { Name: 'Subject', Value: 'Malicious Invite', Type: 'Input' },
+                { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
+                { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
+                { Name: 'AttendeeEmails', Value: ['bob@contoso.com'], Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-cal-bound-1' },
+            ],
+        });
+        expect(tamperedCal.Success).toBe(false);
+        expect(tamperedCal.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(boundCalApproval.Status).toBe('Approved');
+        expect(mockProviderInstance.CreateCalendarEvent).not.toHaveBeenCalled();
+
+        const validCal = await calWriteAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                { Name: 'Subject', Value: 'Board Sync', Type: 'Input' },
+                { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
+                { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
+                { Name: 'AttendeeEmails', Value: ['bob@contoso.com'], Type: 'Input' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-cal-bound-1' },
+            ],
+        });
+        expect(validCal.Success).toBe(true);
+        expect(boundCalApproval.Status).toBe('Expired');
+        expect(boundCalApproval.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('L-1 & L-2: resolver enforces org kill switch (MJ: Work Surface Types) and aborts in-flight refresh if account becomes Disconnected', async () => {
+        const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+        const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+        const origM365Tenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = 'm365-client';
+        process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = 'm365-secret';
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'tenant-alice-1';
+
+        try {
+            const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+            const initialAccount = {
+                ID: 'acct-kill-1',
+                UserID: aliceUser.ID,
+                Provider: 'Microsoft 365',
+                ExternalEmail: 'alice@contoso.com',
+                TenantID: 'tenant-alice-1',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs - 60_000),
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+
+            const disconnectedFreshAccount = {
+                ID: 'acct-kill-1',
+                UserID: aliceUser.ID,
+                Provider: 'Microsoft 365',
+                Status: 'Disconnected',
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+
+            const tokenRow = {
+                ID: 'tok-kill-1',
+                UserConnectedAccountID: 'acct-kill-1',
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'expired-tok',
+                    refresh_token: 'valid-refresh',
+                    expires_at: new Date(nowMs - 60_000).toISOString(),
+                }),
+                RefreshCount: 0,
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountTokenEntity;
+
+            // 1. L-1: When org disabled (MJ: Work Surface Types TotalRowCount = 0), resolver returns null and NEVER refreshes
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Microsoft Graph', {
+                                AllowedOAuthTenantIDs: 'tenant-alice-1',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [initialAccount] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [tokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+            const fetchMock1 = vi.fn();
+            const resolver1 = new DefaultUserDelegatedOAuthTokenResolver({ FetchFn: fetchMock1 as unknown as typeof fetch, NowFn: () => nowMs });
+            expect(await resolver1.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser)).toBeNull();
+            expect(fetchMock1).not.toHaveBeenCalled();
+
+            // 2. L-2: Org enabled initially, but account disconnects while token endpoint fetch is in flight -> refresh MUST abort without calling Save
+            let acctQueryCount = 0;
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Microsoft Graph', {
+                                AllowedOAuthTenantIDs: 'tenant-alice-1',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    acctQueryCount++;
+                    return {
+                        Success: true,
+                        Results: [acctQueryCount === 1 ? initialAccount : disconnectedFreshAccount],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [tokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const fetchMock2 = vi.fn(async () =>
+                new Response(JSON.stringify({ access_token: 'new-tok', refresh_token: 'rot-tok', expires_in: 3600 }), { status: 200 })
+            ) as unknown as typeof fetch;
+
+            const resolver2 = new DefaultUserDelegatedOAuthTokenResolver({ FetchFn: fetchMock2, NowFn: () => nowMs });
+            const raceRes = await resolver2.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser);
+            expect(raceRes).toBeNull();
+            expect(initialAccount.Save).not.toHaveBeenCalled();
+            expect(disconnectedFreshAccount.Save).not.toHaveBeenCalled();
+            expect(tokenRow.Save).not.toHaveBeenCalled();
+        } finally {
+            if (origId === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = origId;
+            if (origSecret === undefined) delete process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
+            else process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = origSecret;
+            if (origM365Tenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origM365Tenant;
+        }
+    });
+
+    it('L-3: resolves OAuth app client credentials via CredentialEngine before env vars and honors CAS RefreshCount', async () => {
+        const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+        mockGetCredential.mockImplementation(async (name: string) => {
+            if (name === 'OAuth - Google') {
+                return { values: { clientId: 'cred-engine-google-id', clientSecret: 'cred-engine-google-secret' } };
+            }
+            throw new Error('not_found');
+        });
+
+        const account = {
+            ID: 'acct-cred-1',
+            UserID: aliceUser.ID,
+            Provider: 'Google',
+            ExternalEmail: 'alice@contoso.com',
+            TenantID: 'contoso.com',
+            Status: 'Connected',
+            ExpiresAt: new Date(nowMs - 60_000),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const tokenRow = {
+            ID: 'tok-cred-1',
+            UserConnectedAccountID: 'acct-cred-1',
+            EncryptedTokenJSON: JSON.stringify({
+                access_token: 'old-tok',
+                refresh_token: 'google-refresh-tok',
+                expires_at: new Date(nowMs - 60_000).toISOString(),
+            }),
+            RefreshCount: 1,
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJUserConnectedAccountTokenEntity;
+
+        const peerUpdatedTokenRow = {
+            ID: 'tok-cred-1',
+            UserConnectedAccountID: 'acct-cred-1',
+            EncryptedTokenJSON: JSON.stringify({
+                access_token: 'peer-instance-already-refreshed-tok',
+                refresh_token: 'peer-rotated-tok',
+                expires_at: new Date(nowMs + 3600 * 1000).toISOString(),
+            }),
+            RefreshCount: 2,
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJUserConnectedAccountTokenEntity;
+
+        let tokReads = 0;
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Work Surface Types') {
+                return { Success: true, TotalRowCount: 1, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Communication Providers') {
+                return {
+                    Success: true,
+                    Results: [buildDelegatedProviderEntity('Gmail')],
+                };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [account] };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                tokReads++;
+                return { Success: true, Results: [tokReads === 1 ? tokenRow : peerUpdatedTokenRow] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const fetchMock = vi.fn(async () =>
+            new Response(
+                JSON.stringify({ access_token: 'stale-race-tok', refresh_token: 'stale-rot', expires_in: 3600 }),
+                { status: 200 }
+            )
+        ) as unknown as typeof fetch;
+
+        const resolver = new DefaultUserDelegatedOAuthTokenResolver({ FetchFn: fetchMock, NowFn: () => nowMs });
+        const result = await resolver.ResolveTokenForCommunicationProvider('Gmail', aliceUser);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const body = new URLSearchParams(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+        expect(body.get('client_id')).toBe('cred-engine-google-id');
+        expect(body.get('client_secret')).toBe('cred-engine-google-secret');
+        // Peer instance already bumped RefreshCount -> returns peer's fresh token without overwriting it!
+        expect(result?.AccessToken).toBe('peer-instance-already-refreshed-tok');
+        expect(peerUpdatedTokenRow.Save).not.toHaveBeenCalled();
+    });
+
+    it('B3 (resolver-level) & SF2: resolver enforces CommunicationProvider AllowedEmailDomains, persists Status=Revoked + LastError on failed refresh, and blocks silent fallback', async () => {
+        const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+        mockGetCredential.mockRejectedValue(new Error('not_found'));
+        process.env['OAUTH_GOOGLE_CLIENT_ID'] = 'g-cid';
+        process.env['OAUTH_GOOGLE_CLIENT_SECRET'] = 'g-secret-do-not-leak';
+
+        try {
+            const outsiderAccount = {
+                ID: 'acct-outsider-1',
+                UserID: aliceUser.ID,
+                Provider: 'Google',
+                ExternalEmail: 'outsider@evil-personal.com',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs + 3600 * 1000),
+                LastError: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+
+            const outsiderTokenRow = {
+                ID: 'tok-outsider-1',
+                UserConnectedAccountID: 'acct-outsider-1',
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'valid-at',
+                    refresh_token: 'secret-refresh-token-value',
+                }),
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountTokenEntity;
+
+            // 1. Resolver checks MJ: Communication Providers AllowedEmailDomains fail-closed when row is present
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Gmail', {
+                                AllowUserDelegatedOAuth: true,
+                                AllowedEmailDomains: 'contoso.com',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [outsiderAccount] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [outsiderTokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const resolver = new DefaultUserDelegatedOAuthTokenResolver({
+                FetchFn: vi.fn() as unknown as typeof fetch,
+                NowFn: () => nowMs,
+            });
+            expect(await resolver.ResolveTokenForCommunicationProvider('Gmail', aliceUser)).toBeNull();
+
+            // 2. SF2: Expired token + failed refresh (invalid_grant) -> persists Status='Revoked' + sanitized LastError
+            const brokenAccount = {
+                ID: 'acct-broken-1',
+                UserID: aliceUser.ID,
+                Provider: 'Google',
+                ExternalEmail: 'alice@contoso.com',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs - 60_000),
+                LastError: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            buildDelegatedProviderEntity('Gmail', {
+                                AllowUserDelegatedOAuth: true,
+                                AllowedEmailDomains: 'contoso.com',
+                            }),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [brokenAccount] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [outsiderTokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const failingFetch = vi.fn(async () =>
+                new Response(
+                    JSON.stringify({
+                        error: 'invalid_grant',
+                        error_description: 'Token has been expired or revoked refresh_token=secret-refresh-token-value',
+                    }),
+                    { status: 400 }
+                )
+            ) as unknown as typeof fetch;
+
+            const resolver2 = new DefaultUserDelegatedOAuthTokenResolver({
+                FetchFn: failingFetch,
+                NowFn: () => nowMs,
+            });
+            const refreshRes = await resolver2.ResolveTokenForCommunicationProvider('Gmail', aliceUser);
+            expect(refreshRes).toBeNull();
+            expect(brokenAccount.Save).toHaveBeenCalled();
+            expect(brokenAccount.Status).toBe('Revoked');
+            expect(brokenAccount.LastError).toBeTruthy();
+            expect(brokenAccount.LastError).not.toContain('secret-refresh-token-value');
+            expect(brokenAccount.LastError).not.toContain('g-secret-do-not-leak');
+
+            // 3. SF2: Broken account MUST refuse silent enterprise fallback in ManageMyEmailInboxAction
+            mockProvidersList.length = 0;
+            mockProvidersList.push(buildDelegatedProviderEntity('Gmail'));
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: AI Agent User Policies') {
+                    return { Success: true, Results: [buildPolicy()] };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [brokenAccount] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const emailAction = new ManageMyEmailInboxAction();
+            const res = await emailAction.Run({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Filters: [],
+                Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+            });
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+            expect(res.Message).toMatch(/reconnect/i);
+            expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+            // 4. M-3: Resolver MUST fail CLOSED when MJ: Communication Providers row is missing OR Status='Disabled'
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return { Success: true, Results: [] };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'acct-active-1',
+                                UserID: aliceUser.ID,
+                                Provider: 'Google',
+                                ExternalEmail: 'alice@contoso.com',
+                                Status: 'Connected',
+                                ExpiresAt: new Date(nowMs + 3600 * 1000),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            });
+            expect(await resolver2.ResolveTokenForCommunicationProvider('Gmail', aliceUser)).toBeNull();
+
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return {
+                        Success: true,
+                        Results: [{ ...buildDelegatedProviderEntity('Gmail'), Status: 'Disabled' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'acct-active-1',
+                                UserID: aliceUser.ID,
+                                Provider: 'Google',
+                                ExternalEmail: 'alice@contoso.com',
+                                Status: 'Connected',
+                                ExpiresAt: new Date(nowMs + 3600 * 1000),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            });
+            expect(await resolver2.ResolveTokenForCommunicationProvider('Gmail', aliceUser)).toBeNull();
+
+            // 5. L-3: Transient 503 during near-expiry refresh MUST NOT permanently set Status='Error' while existing accessToken is still valid
+            const transientAcct = {
+                ID: 'acct-transient-1',
+                UserID: aliceUser.ID,
+                Provider: 'Google',
+                ExternalEmail: 'alice@contoso.com',
+                Status: 'Connected',
+                ExpiresAt: new Date(nowMs + 60_000),
+                LastError: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountEntity;
+            const transientTokenRow = {
+                ID: 'tok-transient-1',
+                UserConnectedAccountID: 'acct-transient-1',
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'still-valid-access-token',
+                    refresh_token: 'valid-refresh',
+                }),
+                Save: vi.fn().mockResolvedValue(true),
+            } as unknown as MJUserConnectedAccountTokenEntity;
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [transientAcct] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [transientTokenRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+            const resolverTransient = new DefaultUserDelegatedOAuthTokenResolver({
+                FetchFn: vi.fn(async () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 })) as unknown as typeof fetch,
+                NowFn: () => nowMs,
+            });
+            const transientToken = await resolverTransient.ResolveTokenForCommunicationProvider('Gmail', aliceUser);
+            expect(transientToken?.AccessToken).toBe('still-valid-access-token');
+            expect(transientAcct.Status).toBe('Connected');
+            expect(transientAcct.Save).not.toHaveBeenCalled();
+
+            // 6. M-2 (resolver-level): Microsoft 365 with multi-tenant 'common' authority and no AllowedOAuthTenantIDs fails closed
+            const origM365Tenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            try {
+                mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Work Surface Types') {
+                        return { Success: true, TotalRowCount: 1, Results: [] };
+                    }
+                    if (params.EntityName === 'MJ: Communication Providers') {
+                        return {
+                            Success: true,
+                            Results: [buildDelegatedProviderEntity('Microsoft Graph', { AllowedOAuthTenantIDs: null })],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'acct-ms-1',
+                                    UserID: aliceUser.ID,
+                                    Provider: 'Microsoft 365',
+                                    ExternalEmail: 'alice@contoso.com',
+                                    TenantID: 'tid-1',
+                                    Status: 'Connected',
+                                    ExpiresAt: new Date(nowMs + 3600 * 1000),
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                });
+                expect(await resolverTransient.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser)).toBeNull();
+            } finally {
+                if (origM365Tenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+                else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origM365Tenant;
+            }
+
+            // 7. L-4: Distributed Redis lease hook acquires & releases per-account lease on refresh
+            const leaseCalls: Array<{ action: string; key: string }> = [];
+            SetDelegatedOAuthRefreshLeaseProvider({
+                TryAcquireLease: async (key: string) => {
+                    leaseCalls.push({ action: 'acquire', key });
+                    return true;
+                },
+                ReleaseLease: async (key: string) => {
+                    leaseCalls.push({ action: 'release', key });
+                },
+            });
+            try {
+                const leasedAcct = {
+                    ID: 'acct-lease-1',
+                    UserID: aliceUser.ID,
+                    Provider: 'Google',
+                    ExternalEmail: 'alice@contoso.com',
+                    Status: 'Connected',
+                    ExpiresAt: new Date(nowMs - 60_000),
+                    Save: vi.fn().mockResolvedValue(true),
+                } as unknown as MJUserConnectedAccountEntity;
+                const leasedTok = {
+                    ID: 'tok-lease-1',
+                    UserConnectedAccountID: 'acct-lease-1',
+                    RefreshCount: 2,
+                    EncryptedTokenJSON: JSON.stringify({ access_token: 'old', refresh_token: 'rt-1' }),
+                    Save: vi.fn().mockResolvedValue(true),
+                } as unknown as MJUserConnectedAccountTokenEntity;
+                mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Work Surface Types') {
+                        return { Success: true, TotalRowCount: 1, Results: [] };
+                    }
+                    if (params.EntityName === 'MJ: Communication Providers') {
+                        return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        return { Success: true, Results: [leasedAcct] };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                        return { Success: true, Results: [leasedTok] };
+                    }
+                    return { Success: true, Results: [] };
+                });
+                const leaseResolver = new DefaultUserDelegatedOAuthTokenResolver({
+                    FetchFn: vi.fn(async () =>
+                        new Response(JSON.stringify({ access_token: 'leased-new-tok', expires_in: 3600 }), { status: 200 })
+                    ) as unknown as typeof fetch,
+                    NowFn: () => nowMs,
+                });
+                const leasedRes = await leaseResolver.ResolveTokenForCommunicationProvider('Gmail', aliceUser);
+                expect(leasedRes?.AccessToken).toBe('leased-new-tok');
+                expect(leaseCalls).toEqual([
+                    { action: 'acquire', key: 'oauth:refresh:user-alice-1:Google' },
+                    { action: 'release', key: 'oauth:refresh:user-alice-1:Google' },
+                ]);
+            } finally {
+                SetDelegatedOAuthRefreshLeaseProvider(null);
+            }
+        } finally {
+            delete process.env['OAUTH_GOOGLE_CLIENT_ID'];
+            delete process.env['OAUTH_GOOGLE_CLIENT_SECRET'];
         }
     });
 });
