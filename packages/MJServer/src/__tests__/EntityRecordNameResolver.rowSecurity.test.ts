@@ -135,6 +135,20 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         expect(provider.Sent.map(q => q.SQL)).toEqual([`SELECT [Name] FROM [dbo].[vwClients] WHERE [ID]=@p0 AND (${rowFilter})`]);
     });
 
+    it('refuses only the item the user cannot read, and still answers the rest of the batch (#6278)', async () => {
+        const results = await resolver.GetEntityRecordNames([
+            { EntityName: 'Secret Things', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context);
+
+        expect(results.map(r => [r.EntityName, r.Success])).toEqual([['Secret Things', false], ['Clients', true]]);
+        expect(results[0].RecordName).toBeUndefined();
+        expect(results[0].Status).toContain('not found in metadata');
+        expect(results[1].RecordName).toBe('Acme Manufacturing');
+        // Nothing was looked up for the refused item.
+        expect(provider.Sent).toHaveLength(1);
+    });
+
     it('refuses a key field that is not a primary key, without querying', async () => {
         const result = await resolver.GetEntityRecordName('Clients', key('Tier', '1'), context);
 

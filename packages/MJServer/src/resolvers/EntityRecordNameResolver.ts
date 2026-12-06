@@ -70,11 +70,30 @@ export class EntityRecordNameResolver extends ResolverBase {
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
     for (const i of info) {
       // Per item, because the batch spans entities: one denied entity must not fail the whole
-      // batch, and must not be answered from another entity's grant either.
-      this.CheckUserReadPermissions(i.EntityName, userPayload, md);
+      // batch, and must not be answered from another entity's grant either. A refused item
+      // gets its own failed result carrying the refusal; the rest of the batch is still answered.
+      const refusal = this.readRefusalFor(i.EntityName, userPayload, md);
+      if (refusal) {
+        result.push({ Success: false, Status: refusal, CompositeKey: new CompositeKey(i.CompositeKey.KeyValuePairs), EntityName: i.EntityName });
+        continue;
+      }
       result.push(await this.InnerGetEntityRecordName(md, i.EntityName, i.CompositeKey, userPayload));
     }
     return result;
+  }
+
+  /**
+   * Why the user may not read `entityName` — an unknown entity, a missing permission, an
+   * impersonation block — or `null` when the read is allowed. Same checks, same messages as
+   * `CheckUserReadPermissions`, which reports a refusal by throwing.
+   */
+  private readRefusalFor(entityName: string, userPayload: UserPayload, md: DatabaseProviderBase): string | null {
+    try {
+      this.CheckUserReadPermissions(entityName, userPayload, md);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   }
 
   async InnerGetEntityRecordName(
