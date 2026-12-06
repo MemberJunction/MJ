@@ -506,7 +506,11 @@ async function checkRawSqlDatabasePrivileges(ctx: IntegrationCheckContext): Prom
         }
 
         // 3. Execute live SET LOCAL ROLE statements inside rolled-back subtransactions verifying
-        // exact runtime SQLSTATE 42501 on the target view/function (never masked by schema USAGE).
+        // exact runtime SQLSTATE 42501 on views, base tables, and functions (never masked by schema USAGE).
+        // For cdp_UI positive controls, view SELECT is verified via has_table_privilege() above and live
+        // SELECT is executed against the base tables this feature grants (UserWorkSurfacePreference,
+        // WorkActivity); security_invoker views also join core tables (User, Entity, ConversationDetail)
+        // whose base-table grants are managed outside this feature.
         const livePgExecProbes: ReadonlyArray<{
             name: string;
             role: string;
@@ -514,8 +518,6 @@ async function checkRawSqlDatabasePrivileges(ctx: IntegrationCheckContext): Prom
             expectedDeniedMsg?: string;
             forbiddenDeniedMsg?: string;
         }> = [
-            { name: 'live_ui_select_pref', role: 'cdp_UI', stmt: `PERFORM 1 FROM "${schema}"."vwUserWorkSurfacePreferences" LIMIT 1`, forbiddenDeniedMsg: 'permission denied for view vwUserWorkSurfacePreferences' },
-            { name: 'live_ui_select_act', role: 'cdp_UI', stmt: `PERFORM 1 FROM "${schema}"."vwWorkActivities" LIMIT 1`, forbiddenDeniedMsg: 'permission denied for view vwWorkActivities' },
             { name: 'live_ui_select_table_pref', role: 'cdp_UI', stmt: `PERFORM 1 FROM "${schema}"."UserWorkSurfacePreference" LIMIT 1`, forbiddenDeniedMsg: 'permission denied for table UserWorkSurfacePreference' },
             { name: 'live_ui_select_table_act', role: 'cdp_UI', stmt: `PERFORM 1 FROM "${schema}"."WorkActivity" LIMIT 1`, forbiddenDeniedMsg: 'permission denied for table WorkActivity' },
             { name: 'live_dev_select_act', role: 'cdp_Developer', stmt: `PERFORM 1 FROM "${schema}"."vwWorkActivities" LIMIT 1`, expectedDeniedMsg: 'permission denied for view vwWorkActivities' },
