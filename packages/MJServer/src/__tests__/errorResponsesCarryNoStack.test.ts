@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import BodyParser from 'body-parser';
 import { createServer, type Server } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
 import { expressMiddleware } from '@as-integrations/express5';
@@ -79,6 +80,9 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
         app.get('/missing-file', () => {
             throw Object.assign(new Error("ENOENT: no such file, stat '/srv/app/bundle.js'"), { status: 404, expose: false });
         });
+        mountReviewEdgeCaseRoutes(app);
+        // A second GraphQL route with a tiny body limit, to reach 413 without a 50 MB request.
+        app.use('/limited', CreateGraphQLRoute(BodyParser.json({ limit: '1kb' }), expressMiddleware(apollo)));
         // The GraphQL chain, on the default root '/' so every path reaches it — minus the cache headers.
         app.use(
             '/',
@@ -105,7 +109,9 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
     afterAll(async () => {
         await stopApollo?.();
         if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-        process.env.NODE_ENV = savedNodeEnv;
+        // Assigning undefined would store the string 'undefined'.
+        if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = savedNodeEnv;
     });
 
     const postJson = (path: string, body: string) =>
@@ -132,22 +138,20 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             expect(res.headers.get('content-type')).toContain('application/json');
             expectNoInternals(body);
             expect(JSON.parse(body)).toEqual({
-                errors: [{ message: 'Request body is not valid JSON.', extensions: { code: 'BAD_REQUEST' } }],
+                errors: [{ message: 'Request body could not be parsed.', extensions: { code: 'BAD_REQUEST' } }],
             });
             expect(postRouteErrors, "extensions' post-route handlers still see GraphQL-route errors").toEqual(['/: SyntaxError']);
         });
 
         it('keeps the status of a body that is too large', async () => {
-            const res = await fetch(`${base}/`, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ query: '{ ping }', pad: 'x'.repeat(51 * 1024 * 1024) }),
-            });
+            const res = await postJson('/limited', JSON.stringify({ query: '{ ping }', pad: 'x'.repeat(2048) }));
             const body = await res.text();
 
             expect(res.status).toBe(413);
             expectNoInternals(body);
-            expect(JSON.parse(body).errors[0].extensions.code).toBe('BAD_REQUEST');
+            expect(JSON.parse(body)).toEqual({
+                errors: [{ message: 'Request body is too large.', extensions: { code: 'BAD_REQUEST' } }],
+            });
         });
 
         it('still answers a valid query', async () => {
@@ -158,7 +162,11 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
 
         it('leaves no stacktrace on a validation error inside the request pipeline either', async () => {
             const res = await postJson('/', JSON.stringify({ query: '{ nope }' }));
-            expectNoInternals(await res.text());
+            const body = await res.text();
+
+            expect(res.status).toBe(400);
+            expectNoInternals(body);
+            expect(JSON.parse(body).errors).toEqual([expect.objectContaining({ extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } })]);
         });
     });
 
@@ -170,7 +178,7 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             expect(res.status).toBe(400);
             expect(res.headers.get('content-type')).toContain('application/json');
             expectNoInternals(body);
-            expect(JSON.parse(body)).toEqual({ error: 'Request body is not valid JSON.' });
+            expect(JSON.parse(body)).toEqual({ error: 'Request body could not be parsed.' });
         });
 
         it('hides the message of an unexpected server error', async () => {
@@ -217,4 +225,159 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             expect(await res.json()).toEqual({ ok: true });
         });
     });
+
+    describe('edge cases from review', () => {
+        const get = async (path: string) => {
+            const res = await fetch(`${base}${path}`);
+            return { res, body: await res.text() };
+        };
+
+        it('drops an error header whose value cannot be sent, instead of falling back to the HTML stack page', async () => {
+            const { res, body } = await get('/edge/bad-header-value');
+
+            expect(res.status).toBe(503);
+            expect(res.headers.get('content-type')).toContain('application/json');
+            expect(res.headers.get('retry-after')).toBeNull();
+            expectNoInternals(body);
+            expect(JSON.parse(body)).toEqual({ error: 'Service Unavailable' });
+        });
+
+        it('drops an undefined error header and sends a numeric one as text', async () => {
+            expect((await get('/edge/undefined-header')).res.headers.get('retry-after')).toBeNull();
+            expect((await get('/edge/numeric-retry-after')).res.headers.get('retry-after')).toBe('120');
+        });
+
+        it('answers a bare 500 JSON when building the answer itself throws', async () => {
+            const { res, body } = await get('/edge/throwing-getter');
+
+            expect(res.status).toBe(500);
+            expect(res.headers.get('content-type')).toContain('application/json');
+            expectNoInternals(body);
+            expect(JSON.parse(body)).toEqual({ error: 'Internal Server Error' });
+        });
+
+        it('never forwards a body-parser verify() failure message', async () => {
+            const res = await postJson('/edge/verify', '{}');
+            const body = await res.text();
+
+            expect(res.status).toBe(403);
+            expect(body).not.toContain('/etc/secrets');
+            expect(JSON.parse(body)).toEqual({ error: 'Forbidden' });
+        });
+
+        it('never forwards a decompression error or an echoed charset', async () => {
+            const gzip = await fetch(`${base}/edge/json`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+                body: 'not gzip at all',
+            });
+            expect(gzip.status).toBe(400);
+            expect(await gzip.json()).toEqual({ error: 'Bad Request' });
+
+            const charset = await fetch(`${base}/edge/json`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json; charset=klingon' },
+                body: '{}',
+            });
+            expect(charset.status).toBe(415);
+            expect(await charset.json()).toEqual({ error: 'Unsupported charset.' });
+        });
+
+        it('gives a form route a message that does not say JSON', async () => {
+            const res = await fetch(`${base}/edge/form`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'a=1&b=2&c=3',
+            });
+            expect(res.status).toBe(413);
+            expect(await res.json()).toEqual({ error: 'Too many parameters.' });
+        });
+
+        it('never forwards even an exposed 4xx message', async () => {
+            const { res, body } = await get('/edge/exposed-message');
+            expect(res.status).toBe(400);
+            expect(JSON.parse(body)).toEqual({ error: 'Bad Request' });
+        });
+
+        it('takes statusCode when status is not an HTTP error status', async () => {
+            const { res, body } = await get('/edge/status-string');
+            expect(res.status).toBe(503);
+            expect(JSON.parse(body)).toEqual({ error: 'Service Unavailable' });
+        });
+
+        it('ignores a type that names an Object.prototype member, and an empty message', async () => {
+            expect(JSON.parse((await get('/edge/proto-type')).body)).toEqual({ error: 'Bad Request' });
+            expect(JSON.parse((await get('/edge/empty-message')).body)).toEqual({ error: 'Bad Request' });
+        });
+
+        it('answers a thrown non-Error with a 500', async () => {
+            const { res, body } = await get('/edge/raw-string');
+            expect(res.status).toBe(500);
+            expect(JSON.parse(body)).toEqual({ error: 'Internal Server Error' });
+        });
+
+        it('clears content headers a failed route left behind, so the JSON can be read', async () => {
+            const { res, body } = await get('/edge/stale-headers');
+
+            expect(res.status).toBe(500);
+            expect(res.headers.get('content-encoding')).toBeNull();
+            expect(res.headers.get('content-range')).toBeNull();
+            expect(res.headers.get('content-language')).toBeNull();
+            expect(JSON.parse(body)).toEqual({ error: 'Internal Server Error' });
+        });
+
+        it('leaves a response that already started to Express, which closes the connection', async () => {
+            await expect(get('/edge/headers-sent')).rejects.toThrow();
+        });
+
+        it('still serves a gzip body that is valid', async () => {
+            const res = await fetch(`${base}/edge/json`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+                body: gzipSync('{"a":1}'),
+            });
+            expect(await res.json()).toEqual({ ok: true });
+        });
+    });
 });
+
+/** Routes that fail in the ways a review found the terminal handler mishandled. */
+function mountReviewEdgeCaseRoutes(app: express.Express): void {
+    const failWith = (fields: Record<string, unknown>, message = 'internal detail /srv/secret') => () => {
+        throw Object.assign(new Error(message), fields);
+    };
+    app.get('/edge/bad-header-value', failWith({ status: 503, headers: { 'Retry-After': 'x\r\ny' } }));
+    app.get('/edge/undefined-header', failWith({ status: 503, headers: { 'Retry-After': undefined } }));
+    app.get('/edge/numeric-retry-after', failWith({ status: 503, headers: { 'Retry-After': 120 } }));
+    app.get('/edge/throwing-getter', () => {
+        const err = new Error('x');
+        Object.defineProperty(err, 'status', { get: () => { throw new Error('getter blew up at /srv/app/x.js:1:1'); } });
+        throw err;
+    });
+    app.post('/edge/verify', BodyParser.json({ verify: () => { throw new Error("ENOENT: open '/etc/secrets/hmac.key'"); } }), (_req, res) => {
+        res.json({ ok: true });
+    });
+    app.post('/edge/json', BodyParser.json(), (_req, res) => {
+        res.json({ ok: true });
+    });
+    app.post('/edge/form', BodyParser.urlencoded({ extended: false, parameterLimit: 1 }), (_req, res) => {
+        res.json({ ok: true });
+    });
+    app.get('/edge/exposed-message', failWith({ status: 400, expose: true }, 'lookup failed in tenant_42'));
+    app.get('/edge/status-string', failWith({ status: 'error', statusCode: 503 }));
+    app.get('/edge/proto-type', failWith({ status: 400, expose: true, type: 'toString' }));
+    app.get('/edge/empty-message', failWith({ status: 400, expose: true }, ''));
+    app.get('/edge/raw-string', () => {
+        throw 'raw string from /srv/app';
+    });
+    app.get('/edge/stale-headers', (_req, res, next) => {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Range', 'bytes 0-1/2');
+        res.setHeader('Content-Language', 'fr');
+        next(new Error('stream failed'));
+    });
+    app.get('/edge/headers-sent', (_req, res, next) => {
+        res.write('partial');
+        next(new Error('failed mid-stream'));
+    });
+}
