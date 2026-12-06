@@ -2030,8 +2030,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   setupRESTEndpoints(app, restApiConfig);
 
   // ─── GraphQL middleware (contextFunction reads req.userPayload, no re-auth) ─────
-  // CreateGraphQLRoute appends the error handler that answers a failed request (e.g. a body that is not JSON)
-  // in Apollo's error shape with no stack, scoped to this chain only (MJ#4172).
+  // CreateGraphQLRoute marks this chain's own errors (e.g. a body that is not JSON) so the terminal handler
+  // below answers them in Apollo's error shape, with no stack (MJ#4172).
   app.use(
     graphqlRootPath,
     CreateGraphQLRoute(
@@ -2073,8 +2073,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     app.use(mw);
   }
 
-  // Last, so extensions' error handlers above keep the first chance to answer. Without it, an error no route
-  // handled reaches Express's default handler, which renders the stack as HTML unless NODE_ENV is 'production'.
+  // Last, so extensions' post-route error handlers above see every error first, the GraphQL route's included.
+  // Without it, an error no route handled reaches Express's default handler, which renders the stack as HTML
+  // unless NODE_ENV is 'production'.
   app.use(CreateTerminalJsonErrorHandler());
 
   const serverRole = ResolveServerRole(configInfo.serverRole ?? process.env.MJ_SERVER_ROLE);

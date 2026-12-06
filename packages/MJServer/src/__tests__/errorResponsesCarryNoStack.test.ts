@@ -17,6 +17,13 @@ import { expressMiddleware } from '@as-integrations/express5';
 // buildApolloServer's own imports reach the whole server; keep them out — only the Apollo options matter here.
 vi.mock('../config.js', () => ({ enableIntrospection: false }));
 vi.mock('../auth/impersonationGuard.js', () => ({ CreateImpersonationApolloPlugin: () => ({}) }));
+// Capture what the handlers log; everything else in core stays real.
+const logged = vi.hoisted(() => ({ lines: [] as string[] }));
+vi.mock('@memberjunction/core', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/core')>()),
+    LogStatus: (message: string) => logged.lines.push(message),
+    LogError: (message: string) => logged.lines.push(message),
+}));
 
 import buildApolloServer from '../apolloServer/index.js';
 
@@ -62,6 +69,16 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
         app.get('/boom', () => {
             throw new Error('database password is hunter2');
         });
+        // An unavailable dependency, and a file `res.sendFile` could not find (send marks it expose: false).
+        app.get('/unavailable', () => {
+            throw Object.assign(new Error('pool exhausted on db-7'), {
+                status: 503,
+                headers: { 'Retry-After': '5', 'Set-Cookie': 'upstream-session=abc', 'X-Internal-Host': 'db-7' },
+            });
+        });
+        app.get('/missing-file', () => {
+            throw Object.assign(new Error("ENOENT: no such file, stat '/srv/app/bundle.js'"), { status: 404, expose: false });
+        });
         // The GraphQL chain, on the default root '/' so every path reaches it — minus the cache headers.
         app.use(
             '/',
@@ -75,8 +92,8 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             )
         );
         // An extension's post-route error handler: it must still see errors from the routes above.
-        app.use((err: Error, _req: express.Request, _res: express.Response, next: express.NextFunction) => {
-            postRouteErrors.push(err.message);
+        app.use((err: Error, req: express.Request, _res: express.Response, next: express.NextFunction) => {
+            postRouteErrors.push(`${req.path}: ${err.name}`);
             next(err);
         });
         app.use(CreateTerminalJsonErrorHandler());
@@ -107,6 +124,7 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
         });
 
         it('answers a body that is not JSON with a GraphQL-shaped JSON error, not an HTML stack page', async () => {
+            postRouteErrors.length = 0;
             const res = await postJson('/', 'this is not json');
             const body = await res.text();
 
@@ -116,6 +134,7 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             expect(JSON.parse(body)).toEqual({
                 errors: [{ message: 'Request body is not valid JSON.', extensions: { code: 'BAD_REQUEST' } }],
             });
+            expect(postRouteErrors, "extensions' post-route handlers still see GraphQL-route errors").toEqual(['/: SyntaxError']);
         });
 
         it('keeps the status of a body that is too large', async () => {
@@ -158,11 +177,39 @@ describe('error responses carry no stack trace when NODE_ENV is unset (MJ#4172)'
             const res = await fetch(`${base}/boom`);
             const body = await res.text();
 
-            expect(postRouteErrors, 'the post-route handler saw the error first').toContain('database password is hunter2');
+            expect(postRouteErrors, 'the post-route handler saw the error first').toContain('/boom: Error');
             expect(res.status).toBe(500);
             expectNoInternals(body);
             expect(body).not.toContain('hunter2');
-            expect(JSON.parse(body)).toEqual({ error: 'Internal server error' });
+            expect(JSON.parse(body)).toEqual({ error: 'Internal Server Error' });
+        });
+
+        it('keeps the status of a server error but not its message', async () => {
+            const res = await fetch(`${base}/unavailable`);
+            const body = await res.text();
+
+            expect(res.status).toBe(503);
+            expect(res.headers.get('retry-after')).toBe('5');
+            expect(res.headers.get('set-cookie'), 'only allowlisted error headers are forwarded').toBeNull();
+            expect(res.headers.get('x-internal-host')).toBeNull();
+            expect(body).not.toContain('db-7');
+            expect(JSON.parse(body)).toEqual({ error: 'Service Unavailable' });
+        });
+
+        it('keeps a 404 the caller may not see the reason for, without the reason', async () => {
+            const res = await fetch(`${base}/missing-file`);
+            const body = await res.text();
+
+            expect(res.status).toBe(404);
+            expect(body).not.toContain('/srv/app');
+            expect(JSON.parse(body)).toEqual({ error: 'Not Found' });
+        });
+
+        it('logs the rejection without the query string or the body', async () => {
+            logged.lines.length = 0;
+            await postJson('/rest?token=secret-magic-link-token', 'this is not json');
+
+            expect(logged.lines).toEqual(['[HTTP] Rejected POST /rest with 400 (entity.parse.failed)']);
         });
 
         it('leaves a route that succeeds untouched', async () => {
