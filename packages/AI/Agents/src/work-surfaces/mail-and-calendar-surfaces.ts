@@ -1,16 +1,18 @@
 import { timingSafeEqual } from 'crypto';
 import type { UserInfo } from '@memberjunction/core';
-import type {
-    MJUserWorkSurfacePreferenceEntity,
-    WorkActivityParticipant,
+import {
+    DEFAULT_EXCLUDED_SENSITIVITY_LABELS,
+    type MJUserWorkSurfacePreferenceEntity,
+    type WorkActivityParticipant,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
-import type {
-    ObservedWorkSurfaceItem,
-    WorkSurfaceChangeBatch,
-    WorkSurfaceNotificationVerificationResult,
-    WorkSurfaceOAuthContext,
+import {
+    ExtractSafeHttpErrorCode,
+    type ObservedWorkSurfaceItem,
+    type WorkSurfaceChangeBatch,
+    type WorkSurfaceNotificationVerificationResult,
+    type WorkSurfaceOAuthContext,
 } from './work-surface-types';
 
 /** Microsoft Graph REST API v1.0 base URL. */
@@ -29,14 +31,20 @@ const CALENDAR_LOOKBACK_HOURS = 2;
 const INITIAL_MAIL_LOOKBACK_HOURS = 24;
 /** Maximum pagination hops followed in a single surface sync pass. */
 const MAX_SYNC_PAGES = 5;
-/** Maximum characters retained from an upstream API error response. */
-const SURFACE_ERROR_DETAIL_MAX_CHARS = 300;
+/**
+ * Microsoft Graph sensitivity values excluded by default on mail and calendar surfaces (F11):
+ * `private`, `confidential`, and `personal`. Note: Microsoft Purview MIP extended sensitivity
+ * labels are not fetched by the standard Graph Mail/Calendar REST endpoints.
+ */
+export const DEFAULT_EXCLUDED_GRAPH_SENSITIVITIES: readonly string[] = DEFAULT_EXCLUDED_SENSITIVITY_LABELS;
 
 class WorkSurfaceHttpError extends Error {
     public readonly StatusCode: number;
 
     constructor(label: string, statusCode: number, detail: string) {
-        super(`${label} failed (${statusCode}): ${detail.slice(0, SURFACE_ERROR_DETAIL_MAX_CHARS)}`);
+        // F13: never embed raw upstream response bodies in error messages; extract at most a safe error code.
+        const safeCode = ExtractSafeHttpErrorCode(detail);
+        super(safeCode ? `${label} failed (HTTP ${statusCode}: ${safeCode})` : `${label} failed (HTTP ${statusCode})`);
         this.name = 'WorkSurfaceHttpError';
         this.StatusCode = statusCode;
     }
@@ -161,6 +169,8 @@ function mapGraphMessage(msg: GraphMessage): ObservedWorkSurfaceItem | null {
         }
     }
     const sensitivity = msg.sensitivity?.trim() || null;
+    // F11: Graph `private`, `confidential`, and `personal` sensitivities are preserved in
+    // SensitivityLabel and dropped by default in EvaluateWorkSurfaceExclusion before summarization.
     return {
         ExternalItemKey: id,
         ExternalThreadKey: msg.conversationId?.trim() || null,

@@ -1,10 +1,13 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
-import { Metadata, RunView } from '@memberjunction/core';
+import { RunView } from '@memberjunction/core';
 import {
+    DEFAULT_SURFACE_DAILY_COST_CAP_USD,
+    MJConversationDetailEntity,
     MJUserConnectedAccountEntity,
     MJUserWorkSurfacePreferenceEntity,
     MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
+    OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
@@ -12,7 +15,7 @@ import {
     type WorkSurfaceExclusionRules,
     type WorkSurfaceSelectedChannel,
 } from '@memberjunction/core-entities';
-import { RegisterClass, SafeJSONParse, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
 /** Display view-model combining a work surface registry row with the user's own opt-in preference. */
@@ -28,6 +31,12 @@ export interface FollowedSurfaceRow {
     DailySpendUSD: number;
     LastSyncedAt: Date | null;
     LastError: string | null;
+    /** Name of the organization administrator who enabled this surface for the user (R1). */
+    AdminOptedInByName: string | null;
+    /** Timestamp when an organization administrator enabled this surface for the user (R1). */
+    AdminOptedInAt: Date | null;
+    /** Timestamp when the user explicitly switched this surface off (R1 sticky opt-out). */
+    UserOptedOutAt: Date | null;
 }
 
 /**
@@ -62,6 +71,12 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     public SurfaceRows: FollowedSurfaceRow[] = [];
     public RecentActivities: MJWorkActivityEntity[] = [];
     public BusyKeys = new Set<string>();
+    /**
+     * Honoring Sponsor Ruling R4: Home Thread notes posted from observed work activity are kept by
+     * default when turning off a surface or disconnecting an account; users can explicitly check
+     * this option to also delete those Home Thread notes.
+     */
+    public DeleteHomeThreadNotesOnDisconnect = false;
 
     public get EnabledSurfaceCount(): number {
         return this.SurfaceRows.filter((r) => r.IsEnabled).length;
@@ -69,6 +84,13 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
     public get ConnectedAccountCount(): number {
         return this.ConnectedAccounts.filter((a) => a.Status === 'Connected').length;
+    }
+
+    /** Enabled work surfaces that were switched on by an organization administrator (R1 visible notice). */
+    public get AdminEnabledSurfaces(): FollowedSurfaceRow[] {
+        return this.SurfaceRows.filter(
+            (r) => r.IsEnabled && Boolean(r.AdminOptedInAt || r.AdminOptedInByName)
+        );
     }
 
     public get FilteredActivities(): MJWorkActivityEntity[] {
@@ -110,7 +132,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
-            const rv = new RunView();
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const [accountsRes, typesRes, prefsRes, activitiesRes] = await rv.RunViews([
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
@@ -176,10 +198,15 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                     IncludeDirectMessages: Boolean(pref?.IncludeDirectMessages),
                     SelectedChannels: Array.isArray(selectedChannels) ? selectedChannels : [],
                     Exclusions: exclusions && typeof exclusions === 'object' ? exclusions : {},
-                    DailyCostCapUSD: Number(pref?.DailyCostCapUSD ?? st.DefaultDailyCostCapUSD ?? 1),
+                    DailyCostCapUSD: Number(
+                        pref?.DailyCostCapUSD ?? st.DefaultDailyCostCapUSD ?? DEFAULT_SURFACE_DAILY_COST_CAP_USD
+                    ),
                     DailySpendUSD: Number(pref?.DailySpendUSD ?? 0),
                     LastSyncedAt: pref?.LastSyncedAt ?? null,
                     LastError: pref?.LastError ?? null,
+                    AdminOptedInByName: pref?.AdminOptedInByUser?.trim() || null,
+                    AdminOptedInAt: pref?.AdminOptedInAt ?? null,
+                    UserOptedOutAt: pref?.UserOptedOutAt ?? null,
                 };
             });
 
@@ -209,14 +236,14 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
-            const md = new Metadata(); // global-provider-ok: Angular browser explorer resource uses default client provider
-            const currentUser = md.CurrentUser;
+            const provider = this.ProviderToUse;
+            const currentUser = provider.CurrentUser;
             if (!currentUser) {
                 throw new Error('No authenticated user session.');
             }
             const pref =
                 row.Preference ??
-                (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+                (await provider.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
                     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME
                 ));
             if (!row.Preference) {
@@ -225,6 +252,12 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 pref.DailyCostCapUSD = row.SurfaceType.DefaultDailyCostCapUSD;
             }
             const nextEnabled = !row.IsEnabled;
+            const noteIdsToDelete =
+                !nextEnabled && this.DeleteHomeThreadNotesOnDisconnect
+                    ? await this.loadObservedHomeThreadNoteIds(
+                          `WorkSurfaceTypeID='${EscapeSQLString(row.SurfaceType.ID)}'`
+                      )
+                    : [];
             pref.IsEnabled = nextEnabled;
             if (nextEnabled && row.ConnectedAccount) {
                 pref.UserConnectedAccountID = row.ConnectedAccount.ID;
@@ -234,7 +267,14 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 this.ErrorMessage =
                     pref.LatestResult?.CompleteMessage ?? 'Unable to update work surface preference.';
             } else {
+                const noteDeleteError =
+                    noteIdsToDelete.length > 0
+                        ? await this.deleteObservedHomeThreadNotes(currentUser.ID, noteIdsToDelete)
+                        : null;
                 await this.LoadData();
+                if (noteDeleteError) {
+                    this.ErrorMessage = noteDeleteError;
+                }
             }
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -254,13 +294,41 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
+            const currentUser = this.ProviderToUse.CurrentUser;
+            if (!currentUser) {
+                throw new Error('No authenticated user session.');
+            }
+            const boundSurfaceIds = Array.from(
+                new Set(
+                    this.SurfaceRows.filter(
+                        (r) =>
+                            r.Preference?.UserConnectedAccountID &&
+                            UUIDsEqual(r.Preference.UserConnectedAccountID, account.ID)
+                    ).map((r) => r.SurfaceType.ID)
+                )
+            );
+            const accountFilterParts = [`UserConnectedAccountID='${EscapeSQLString(account.ID)}'`];
+            if (boundSurfaceIds.length > 0) {
+                const inClause = boundSurfaceIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                accountFilterParts.push(`WorkSurfaceTypeID IN (${inClause})`);
+            }
+            const noteIdsToDelete = this.DeleteHomeThreadNotesOnDisconnect
+                ? await this.loadObservedHomeThreadNoteIds(`(${accountFilterParts.join(' OR ')})`)
+                : [];
             account.Status = 'Disconnected';
             const saved = await account.Save();
             if (!saved) {
                 this.ErrorMessage =
                     account.LatestResult?.CompleteMessage ?? 'Unable to disconnect account.';
             } else {
+                const noteDeleteError =
+                    noteIdsToDelete.length > 0
+                        ? await this.deleteObservedHomeThreadNotes(currentUser.ID, noteIdsToDelete)
+                        : null;
                 await this.LoadData();
+                if (noteDeleteError) {
+                    this.ErrorMessage = noteDeleteError;
+                }
             }
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -305,6 +373,69 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             (exclusions.labels?.length ?? 0) +
             (exclusions.sensitivityLabels?.length ?? 0)
         );
+    }
+
+    public OnDeleteHomeThreadNotesToggle(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.DeleteHomeThreadNotesOnDisconnect = event.target.checked;
+            this.cdr.markForCheck();
+        }
+    }
+
+    private async loadObservedHomeThreadNoteIds(extraFilter: string): Promise<string[]> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const res = await rv.RunView<{ ConversationDetailID: string | null }>({
+            EntityName: WORK_ACTIVITY_ENTITY_NAME,
+            ExtraFilter: `${extraFilter} AND ConversationDetailID IS NOT NULL`,
+            Fields: ['ConversationDetailID'],
+            ResultType: 'simple',
+        });
+        // I2: fail closed before saving the disconnect if the user explicitly requested Home Thread
+        // note deletion and we cannot reliably enumerate the linked notes.
+        if (!res.Success) {
+            throw new Error(
+                `Unable to look up observed Home Thread notes before disconnect: ${
+                    res.ErrorMessage || 'unknown error'
+                }`
+            );
+        }
+        return Array.from(
+            new Set(
+                res.Results.map((r) => r.ConversationDetailID?.trim() ?? '').filter(Boolean)
+            )
+        );
+    }
+
+    private async deleteObservedHomeThreadNotes(
+        currentUserId: string,
+        detailIds: readonly string[]
+    ): Promise<string | null> {
+        const provider = this.ProviderToUse;
+        let failedCount = 0;
+        for (const detailId of detailIds) {
+            const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+                'MJ: Conversation Details'
+            );
+            if (!(await detail.Load(detailId))) {
+                continue;
+            }
+            if (
+                !detail.UserID ||
+                !UUIDsEqual(detail.UserID, currentUserId) ||
+                !detail.SourceTypeID ||
+                !UUIDsEqual(detail.SourceTypeID, OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID)
+            ) {
+                continue;
+            }
+            const deleted = await detail.Delete();
+            if (!deleted) {
+                failedCount++;
+            }
+        }
+        if (failedCount > 0) {
+            return `Disconnected successfully, but unable to delete ${failedCount} of ${detailIds.length} observed Home Thread note(s).`;
+        }
+        return null;
     }
 
     private publishAgentContext(): void {

@@ -175,6 +175,8 @@ export * from './custom/MJUserConnectedAccountEntityServer.server';
 export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
 export * from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 export * from './custom/MJWorkActivityEntityServer.server';
+export * from './custom/workSurfaceCleanup';
+export * from './custom/workSurfaceOperations';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
