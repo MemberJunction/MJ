@@ -48,7 +48,7 @@ import {
 } from './control-path';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, EXCLUDE_IDENTIFIERS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -481,7 +481,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
 
   /** A step the prompt decided: gated, noted, then executed by the framework. */
   private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, prompted: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
-    const decided = AgentControlPath.KeepRunAfterSubAgent<P>(prompted);
+    const decided = AgentControlPath.WithPersonRequest<P>(AgentControlPath.KeepRunAfterSubAgent<P>(prompted), PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages));
     const payload = this.payloadOf(params, decided);
     const facts = await this.LoadControlFacts(params, payload);
     const state = AgentControlPath.StateOf(facts);
@@ -602,10 +602,13 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     }
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
     const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
-    const excluded = identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '';
+    const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
+    const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
+      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
     const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
+    if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
     // The exclusion is an effect replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
     const after = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
     const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale });
@@ -618,6 +621,15 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   public static NearUniqueFieldsOf(json: JsonObject): string[] {
     return (JsonParse.JsonArrayField(json, 'fields') || []).flatMap((f) => {
       if (!JsonParse.IsJsonObject(f) || JsonParse.JsonBoolean(f, 'nearUnique') !== true) return [];
+      const name = JsonParse.JsonString(f, 'name');
+      return name === null ? [] : [name];
+    });
+  }
+
+  /** The field names a recorded profile marks leak suspects by strength alone (`leakSuspect` and not `nearUnique`). */
+  public static StrongLeakFieldsOf(json: JsonObject): string[] {
+    return (JsonParse.JsonArrayField(json, 'fields') || []).flatMap((f) => {
+      if (!JsonParse.IsJsonObject(f) || JsonParse.JsonBoolean(f, 'leakSuspect') !== true || JsonParse.JsonBoolean(f, 'nearUnique') === true) return [];
       const name = JsonParse.JsonString(f, 'name');
       return name === null ? [] : [name];
     });

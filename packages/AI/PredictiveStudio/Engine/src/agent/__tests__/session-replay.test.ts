@@ -644,3 +644,39 @@ describe('Task 14b: a near-unique identifier the profile finds is excluded from 
     expect(table[1].ToolCalls).not.toContain('exclude-identifier-features');
   });
 });
+
+describe('Task 14b: a feature the profile finds implausibly strong alone is excluded from the plan (W3 Status)', () => {
+  /** The plan with the planted leak (`Status`, categorical) beside a real feature, both in the experiment. */
+  const withStatus = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'Status', SourceRef: 'Years', Kind: 'categorical', Why: 'membership status' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Status'], Rationale: 'baseline', Priority: 1 }],
+  });
+  /** A profile marking `Status` a leak suspect by strength alone (not near-unique) while it is still profiled. */
+  const statusLeaks = (features: readonly string[]): ProfileResult => {
+    const base = profileResult('signal');
+    const glm = base.fields[0].improvement;
+    const fields = features.map((name) => ({ name, improvement: glm, nearUnique: false, leakSuspect: name === 'Status' }));
+    return { ...base, fields, leakSuspects: fields.filter((f) => f.leakSuspect).map((f) => f.name) };
+  };
+
+  it('drops it from CandidateFeatures and every FeatureSet, notes the exclusion, profiles again and presents the plan', async () => {
+    profileFor = statusLeaks;
+    const r = await drive('RUN1', null, withStatus());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([expect.objectContaining({ Field: 'Status', Action: 'exclude' })]);
+    expect(table[1].ToolCalls).toContain('exclude-leak-suspects');
+    expect(table[1].Rationale).toContain('Status');
+  });
+
+  it('replay re-applies the exclusion and reproduces every hash', async () => {
+    profileFor = statusLeaks;
+    await drive('RUN1', null, withStatus());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+});

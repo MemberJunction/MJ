@@ -234,13 +234,31 @@ export class AgentControlPath {
    * `exclude` leakage note (an existing note on the field is replaced). Pure; the payload's other slices are kept.
    */
   public static ExcludeIdentifierFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field} has a distinct value on nearly every development row (an identifier): a model gains from it only by memorizing rows, so it is excluded.`);
+  }
+
+  /**
+   * The plan's candidate features among the fields the profile marks leak suspects by strength alone (D6-T14b-12): one
+   * field that recovers half of the outcome's uncertainty on its own is a value recorded with or after the outcome
+   * (W3 `Status`). Near-unique fields are {@link IdentifierFeatures}' rule.
+   */
+  public static LeakSuspectFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures'>, strong: readonly string[]): string[] {
+    const flagged = new Set(strong.map((n) => n.trim().toLowerCase()));
+    return (payload.CandidateFeatures || []).filter((f) => flagged.has(f.Name.trim().toLowerCase())).map((f) => f.Name);
+  }
+
+  /** The plan without the leak suspects `fields`, each with an `exclude` leakage note (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeLeakSuspectFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
+  }
+
+  private static excludeFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[], risk: (field: string) => string): T {
     if (fields.length === 0) return payload;
     const drop = new Set(fields.map((n) => n.trim().toLowerCase()));
     const kept = (name: string): boolean => !drop.has(name.trim().toLowerCase());
-    const notes: ModelingPlanSpec['LeakageNotes'] = fields.map((Field) => ({
-      Field, Action: 'exclude',
-      Risk: `${Field} has a distinct value on nearly every development row (an identifier): a model gains from it only by memorizing rows, so it is excluded.`,
-    }));
+    const notes: ModelingPlanSpec['LeakageNotes'] = fields.map((Field) => ({ Field, Action: 'exclude', Risk: risk(Field) }));
     return {
       ...payload,
       CandidateFeatures: (payload.CandidateFeatures || []).filter((f) => kept(f.Name)),
@@ -398,6 +416,19 @@ export class AgentControlPath {
   /** The session's last message when the draft Action still refuses the plan after the repairs. */
   public static DeclineDraftMessage(refusal: DraftRefusal): string {
     return `I can't present this plan: after ${AgentControlPath.MAX_REPAIRS} attempts to fix it, it is still refused. ${AgentControlPath.DescribeRefusal(refusal)}`;
+  }
+
+  /**
+   * A Goal Analyst call the prompt worded, with the person's request appended verbatim (A7b W3 suite run `50A95E0C`,
+   * D6-T14b-13): the prompt's paraphrase dropped the entity the person named ("PS Truth W3 membership years") and the
+   * Goal Analyst drafted on another world's table. Returns a copy, or the step itself when it is not a Goal Analyst
+   * call, there is no request, or the message already holds it.
+   */
+  public static WithPersonRequest<P>(step: BaseAgentNextStep<P>, personRequest: string | null): BaseAgentNextStep<P> {
+    const sub = step.subAgent;
+    if (step.step !== 'Sub-Agent' || !sub || sub.name !== 'Goal Analyst' || !personRequest) return step;
+    if ((sub.message || '').includes(personRequest)) return step;
+    return { ...step, subAgent: { ...sub, message: `${sub.message || ''}\n\nThe person's request, verbatim: ${personRequest}`.trim() } };
   }
 
   /**

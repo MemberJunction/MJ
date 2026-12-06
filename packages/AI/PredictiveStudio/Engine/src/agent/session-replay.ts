@@ -45,6 +45,8 @@ export const PRESENT_PLAN_CALL = 'present-plan';
 export const CLAIM_CALL = 'claim';
 /** The call a `profile` row carries when its profile found identifier features: `{ Fields }`, dropped from the plan. */
 export const EXCLUDE_IDENTIFIERS_CALL = 'exclude-identifier-features';
+/** The call a `profile` row carries when its profile found features implausibly strong alone: `{ Fields }`, dropped from the plan. */
+export const EXCLUDE_LEAK_SUSPECTS_CALL = 'exclude-leak-suspects';
 
 /** Replay of a session from its decision log. */
 export class AgentSessionReplay {
@@ -108,6 +110,7 @@ export class AgentSessionReplay {
       case PRESENT_PLAN_CALL: return { ...payload, PlanHash: AgentControlPath.PlanHash(payload), PlanId: JsonParse.JsonString(result, 'PlanId') || payload.PlanId };
       case CLAIM_CALL: return { ...payload, BuildClaimID: JsonParse.JsonString(result, 'claimId') || payload.BuildClaimID };
       case EXCLUDE_IDENTIFIERS_CALL: return AgentControlPath.ExcludeIdentifierFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
+      case EXCLUDE_LEAK_SUSPECTS_CALL: return AgentControlPath.ExcludeLeakSuspectFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       default: return payload;
     }
   }

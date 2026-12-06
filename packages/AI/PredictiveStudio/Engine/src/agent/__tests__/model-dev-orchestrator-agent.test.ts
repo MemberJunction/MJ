@@ -292,6 +292,27 @@ describe('attack 21: the gate on prompt decisions', () => {
     expect(ran.subAgent?.terminateAfter).toBe(false);
   });
 
+  // A7b W3 suite run 50A95E0C (leaky-w3-1, agent run A34659A5): the prompt asked the Goal Analyst to "forecast 'Renewed'
+  // membership" and dropped "PS Truth W3"; the Goal Analyst drafted on W1_MembershipYear, empty in that world.
+  it("Task 14b: a Goal Analyst call the prompt words carries the person's request verbatim", async () => {
+    const request = 'Predict Renewed in PS Truth W3 membership years using AutoRenew and Status (variant 1).';
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: "Define the target for forecasting 'Renewed' membership.", terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request], {}), step);
+    const ran = superNext.mock.calls[0][2] as BaseAgentNextStep;
+    expect(ran.subAgent?.message).toContain("Define the target for forecasting 'Renewed' membership.");
+    expect(ran.subAgent?.message).toContain(`The person's request, verbatim: ${request}`);
+  });
+
+  it('a Goal Analyst message that already holds the request, and a Data Scout call, are not changed', async () => {
+    const request = 'Predict Renewed in PS Truth W3 membership years.';
+    const holds: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: `Draft it. ${request}`, terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request], {}), holds);
+    expect((superNext.mock.calls[0][2] as BaseAgentNextStep).subAgent?.message).toBe(`Draft it. ${request}`);
+    const scout = sub('Data Scout');
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request]), scout);
+    expect(superNext.mock.calls[1][2]).toBe(scout);
+  });
+
   // The framework runs a Retry it is handed as the prompt, so a replaced step must go to the control path here: found by
   // G4.1 at runtime (an approved run's prompt kept naming the builder until ProgressStalled paused it).
   it('in request-build, a prompt decision naming the Pipeline Builder goes to the control path: claim, then the code dispatch, no prompt', async () => {
