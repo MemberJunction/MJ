@@ -21,6 +21,18 @@ import {
     RespondToCalendarEventParams,
     UpdateCalendarEventParams,
 } from '@memberjunction/communication-types';
+import {
+    type BrokenDelegatedConnectionInfo,
+    BuildDelegatedProviderCredentials,
+    DefaultUserDelegatedOAuthTokenResolver,
+    type DelegatedCommunicationProviderCredentials,
+    IsDelegatedEmailDomainAllowed,
+    type IUserDelegatedOAuthTokenResolver,
+    RedactOAuthSecrets,
+    type UserDelegatedOAuthToken,
+} from './user-delegated-oauth-resolver';
+import { ReadProviderUserOAuthGates } from './communication-oauth-service';
+import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
 
 
 /**
@@ -31,8 +43,10 @@ export interface MailboxGateDecision {
     Allowed: boolean;
     TargetMailbox: string;
     UsingUtilityMailbox: boolean;
+    UsingDelegatedOAuth?: boolean;
     ScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
     ReasonCode:
+        | 'ALLOWED_USER_DELEGATED_OAUTH'
         | 'ALLOWED_PERSONAL_MAILBOX'
         | 'ALLOWED_UTILITY_MAILBOX'
         | 'MISSING_USER_EMAIL'
@@ -43,6 +57,11 @@ export interface MailboxGateDecision {
     Message: string;
     CanReadMail: boolean;
     CanReadCalendar: boolean;
+    /**
+     * Per-request delegated credentials carrying the user's own OAuth access token.
+     * Internal to execution; NEVER serialize into tool/action output reports.
+     */
+    DelegatedCredentials?: DelegatedCommunicationProviderCredentials;
 }
 
 /**
@@ -72,7 +91,44 @@ export interface ExternalSchedulingAvailabilitySlot {
  *      `EnterpriseScopeMode === 'UtilityMailboxesOnly'`
  *    - `provider.VerifyMailboxAccess` preflight succeeds for the requested channel (`Mail` or `Calendar`).
  */
+const FORBIDDEN_CREDENTIAL_OVERRIDE_PARAM_NAMES = new Set<string>([
+    'accesstoken',
+    'delegatedaccesstoken',
+    'delegatedcredentials',
+    'credentials',
+    'usedelegatedmeendpoint',
+    'disableenvironmentfallback',
+    'refreshtoken',
+    'clientsecret',
+    'clientid',
+    'tenantid',
+    'serviceaccountemail',
+    'targetmailbox',
+    'mailbox',
+    'from',
+]);
+
 export abstract class BaseUserScopedCommunicationAction extends BaseAction {
+    protected validateNoForbiddenOverrideParams(params: RunActionParams): ActionResultSimple | null {
+        for (const param of params.Params) {
+            const key = param.Name.trim().toLowerCase();
+            if (!FORBIDDEN_CREDENTIAL_OVERRIDE_PARAM_NAMES.has(key)) {
+                continue;
+            }
+            const hasValue =
+                param.Value != null &&
+                (typeof param.Value !== 'string' || param.Value.trim().length > 0);
+            if (hasValue) {
+                return {
+                    Success: false,
+                    ResultCode: 'FORBIDDEN_PARAMETER_OVERRIDE',
+                    Message: `Parameter '${param.Name}' is rejected because user-scoped actions cannot accept caller-supplied credentials or mailbox overrides.`,
+                    Params: params.Params,
+                };
+            }
+        }
+        return null;
+    }
     protected getParamValue(params: RunActionParams, name: string): unknown {
         const found = params.Params.find((p) => p.Name.trim().toLowerCase() === name.trim().toLowerCase());
         return found?.Value;
@@ -244,30 +300,71 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             if (res.Success && res.Results.length > 0) {
                 return res.Results[0];
             }
-        } catch {
-            // Non-fatal in environments without bridge rows
+        } catch (error) {
+            LogError(
+                `Non-fatal failure querying MJ: AI Bridge Agent Identities for user ${contextUser.ID}: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
         }
         return null;
     }
 
     public static IsEmailDomainAllowed(email: string, allowedDomainsRaw: string | null | undefined): boolean {
-        if (!allowedDomainsRaw || allowedDomainsRaw.trim().length === 0) {
-            return true;
-        }
-        const atIdx = email.lastIndexOf('@');
-        if (atIdx < 0) {
-            return false;
-        }
-        const userDomain = email.slice(atIdx + 1).trim().toLowerCase();
-        const allowedDomains = allowedDomainsRaw
-            .split(',')
-            .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
-            .filter((d) => d.length > 0);
+        return IsDelegatedEmailDomainAllowed(email, allowedDomainsRaw);
+    }
 
-        if (allowedDomains.length === 0) {
-            return true;
+    /**
+     * Optional injectable resolver for looking up a user's personal delegated OAuth token
+     * (used by tests or host overrides; defaults to {@link DefaultUserDelegatedOAuthTokenResolver}).
+     */
+    public static DelegatedOAuthResolver: IUserDelegatedOAuthTokenResolver | null = null;
+
+    protected resolveCallingAgentId(params: RunActionParams): string | null {
+        return (
+            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+            AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()
+        );
+    }
+
+    protected async resolveDelegatedOAuthToken(
+        providerName: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<UserDelegatedOAuthToken | null> {
+        const resolver =
+            BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
+            new DefaultUserDelegatedOAuthTokenResolver();
+        return resolver.ResolveTokenForCommunicationProvider(providerName, contextUser, metadataProvider);
+    }
+
+    protected async inspectBrokenDelegatedConnection(
+        providerName: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<BrokenDelegatedConnectionInfo | null> {
+        const resolver =
+            BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
+            new DefaultUserDelegatedOAuthTokenResolver();
+        if (typeof resolver.InspectBrokenDelegatedConnection !== 'function') {
+            return null;
         }
-        return allowedDomains.includes(userDomain);
+        return resolver.InspectBrokenDelegatedConnection(providerName, contextUser, metadataProvider);
+    }
+
+    /** Strips sensitive delegated credentials before exposing a gate decision in action output reports. */
+    protected sanitizeGateForReport(gate: MailboxGateDecision): Omit<MailboxGateDecision, 'DelegatedCredentials'> {
+        return {
+            Allowed: gate.Allowed,
+            TargetMailbox: gate.TargetMailbox,
+            UsingUtilityMailbox: gate.UsingUtilityMailbox,
+            UsingDelegatedOAuth: Boolean(gate.UsingDelegatedOAuth),
+            ScopeMode: gate.ScopeMode,
+            ReasonCode: gate.ReasonCode,
+            Message: gate.Message,
+            CanReadMail: gate.CanReadMail,
+            CanReadCalendar: gate.CanReadCalendar,
+        };
     }
 
     protected async evaluateEnterpriseMailboxGate(
@@ -276,13 +373,141 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         contextUser: UserInfo,
         channel: 'Mail' | 'Calendar',
         preferUtilityMailbox: boolean,
-        agentId: string | null
+        agentId: string | null,
+        metadataProvider?: IMetadataProvider
     ): Promise<MailboxGateDecision> {
         const scopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'] =
             providerEntity.EnterpriseScopeMode ?? 'UtilityMailboxesOnly';
         const userEmail = contextUser.Email?.trim().toLowerCase() ?? '';
 
-        const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId);
+        // User-token-first: ONLY active when EnterpriseScopeMode permits personal mailboxes AND
+        // AllowUserDelegatedOAuth === true, enforcing AllowedEmailDomains & AllowedOAuthTenantIDs
+        // BEFORE granting delegated access. Refuses silent org fallback if the user's connected
+        // account refresh failed / became Revoked or Expired (SF2).
+        const oauthGates = ReadProviderUserOAuthGates(providerEntity);
+        if (!preferUtilityMailbox && scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
+            const delegated = await this.resolveDelegatedOAuthToken(
+                providerEntity.Name,
+                contextUser,
+                metadataProvider
+            );
+            if (!delegated) {
+                const broken = await this.inspectBrokenDelegatedConnection(
+                    providerEntity.Name,
+                    contextUser,
+                    metadataProvider
+                );
+                if (broken) {
+                    const brokenMessage =
+                        broken.FailureDetail?.trim() ||
+                        `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in What Is Followed.`;
+                    return {
+                        Allowed: false,
+                        TargetMailbox: userEmail,
+                        UsingUtilityMailbox: false,
+                        UsingDelegatedOAuth: false,
+                        ScopeMode: scopeMode,
+                        ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                        Message: brokenMessage,
+                        CanReadMail: false,
+                        CanReadCalendar: false,
+                    };
+                }
+            } else {
+                const delegatedEmail = delegated.ExternalEmail?.trim().toLowerCase() ?? '';
+                if (
+                    oauthGates.AllowedEmailDomains &&
+                    oauthGates.AllowedEmailDomains.trim().length > 0 &&
+                    (!delegatedEmail || !BaseUserScopedCommunicationAction.IsEmailDomainAllowed(delegatedEmail, oauthGates.AllowedEmailDomains))
+                ) {
+                    return {
+                        Allowed: false,
+                        TargetMailbox: delegatedEmail || userEmail,
+                        UsingUtilityMailbox: false,
+                        UsingDelegatedOAuth: true,
+                        ScopeMode: scopeMode,
+                        ReasonCode: 'DOMAIN_MISMATCH',
+                        Message: `Personal delegated OAuth email '${delegatedEmail || 'unverified'}' does not match provider '${providerEntity.Name}' AllowedEmailDomains (${oauthGates.AllowedEmailDomains}).`,
+                        CanReadMail: false,
+                        CanReadCalendar: false,
+                    };
+                }
+                if (oauthGates.AllowedOAuthTenantIDs && oauthGates.AllowedOAuthTenantIDs.length > 0) {
+                    const normalizedTenantId = delegated.TenantId?.trim().toLowerCase() ?? '';
+                    const tenantAllowed =
+                        normalizedTenantId.length > 0 &&
+                        oauthGates.AllowedOAuthTenantIDs.some(
+                            (allowedTenant) => allowedTenant.trim().toLowerCase() === normalizedTenantId
+                        );
+                    if (!tenantAllowed) {
+                        return {
+                            Allowed: false,
+                            TargetMailbox: delegatedEmail || userEmail,
+                            UsingUtilityMailbox: false,
+                            UsingDelegatedOAuth: true,
+                            ScopeMode: scopeMode,
+                            ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                            Message: `Personal delegated OAuth tenant '${delegated.TenantId ?? 'unknown'}' does not match provider '${providerEntity.Name}' AllowedOAuthTenantIDs policy.`,
+                            CanReadMail: false,
+                            CanReadCalendar: false,
+                        };
+                    }
+                }
+                const targetMailbox = delegatedEmail || userEmail || 'me';
+                const delegatedCredentials = BuildDelegatedProviderCredentials(delegated, { AllowSend: false });
+                if (providerInstance.supportsOperation('VerifyMailboxAccess')) {
+                    const preflight = await providerInstance.VerifyMailboxAccess(
+                        {
+                            Identifier: targetMailbox,
+                            CheckMailRead: channel === 'Mail',
+                            CheckCalendarRead: channel === 'Calendar',
+                        },
+                        delegatedCredentials
+                    );
+                    const channelAllowed = channel === 'Mail' ? preflight.CanReadMail : preflight.CanReadCalendar;
+                    if (!channelAllowed) {
+                        return {
+                            Allowed: false,
+                            TargetMailbox: targetMailbox,
+                            UsingUtilityMailbox: false,
+                            UsingDelegatedOAuth: true,
+                            ScopeMode: scopeMode,
+                            ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                            Message: `Personal delegated OAuth connection for '${providerEntity.Name}' cannot access ${channel.toLowerCase()} for '${targetMailbox}' (${preflight.ErrorMessage ?? 'Required OAuth scope missing or revoked'}).`,
+                            CanReadMail: preflight.CanReadMail,
+                            CanReadCalendar: preflight.CanReadCalendar,
+                        };
+                    }
+                    return {
+                        Allowed: true,
+                        TargetMailbox: targetMailbox,
+                        UsingUtilityMailbox: false,
+                        UsingDelegatedOAuth: true,
+                        ScopeMode: scopeMode,
+                        ReasonCode: 'ALLOWED_USER_DELEGATED_OAUTH',
+                        Message: `Using personal delegated OAuth connection for '${targetMailbox}' (${channel}) via '${providerEntity.Name}'.`,
+                        CanReadMail: preflight.CanReadMail,
+                        CanReadCalendar: preflight.CanReadCalendar,
+                        DelegatedCredentials: delegatedCredentials,
+                    };
+                }
+
+                return {
+                    Allowed: true,
+                    TargetMailbox: targetMailbox,
+                    UsingUtilityMailbox: false,
+                    UsingDelegatedOAuth: true,
+                    ScopeMode: scopeMode,
+                    ReasonCode: 'ALLOWED_USER_DELEGATED_OAUTH',
+                    Message: `Using personal delegated OAuth connection for '${targetMailbox}' (${channel}) via '${providerEntity.Name}'.`,
+                    CanReadMail: true,
+                    CanReadCalendar: Boolean(providerEntity.SupportsCalendar),
+                    DelegatedCredentials: delegatedCredentials,
+                };
+            }
+        }
+
+        const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, metadataProvider);
         const utilityAddress = utilityIdentity?.IdentityValue?.trim().toLowerCase() ?? null;
 
         if (
@@ -417,6 +642,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             SupportsFreeBusy: true,
             EnterpriseScopeMode: 'TenantWide' as const,
             AllowedEmailDomains: existing?.AllowedEmailDomains ?? null,
+            AllowUserDelegatedOAuth: existing?.AllowUserDelegatedOAuth ?? false,
         }) as MJCommunicationProviderEntity;
     }
 
@@ -482,7 +708,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 const instance = this.resolveProviderInstanceByName(candidate.Name);
                 this.lastProviderResolutionNote = null;
                 return { providerEntity: candidate, providerInstance: instance };
-            } catch {
+            } catch (error) {
+                LogError(
+                    `Communication provider '${candidate.Name}' could not be loaded: ${RedactOAuthSecrets(
+                        error instanceof Error ? error.message : String(error)
+                    )}`
+                );
                 unloadable.push(candidate.Name);
             }
         }
@@ -529,7 +760,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             req.Comments = JSON.stringify(payloadDetails, null, 2);
             const saved = await req.Save();
             return saved ? req.ID : null;
-        } catch {
+        } catch (error) {
+            LogError(
+                `Failed to create approval request for user ${contextUser.ID}: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
             return null;
         }
     }
@@ -553,11 +789,15 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 Params: params.Params,
             };
         }
+        const overrideRejection = this.validateNoForbiddenOverrideParams(params);
+        if (overrideRejection) {
+            return overrideRejection;
+        }
 
         try {
             await CommunicationEngine.Instance.Config(false, contextUser);
             const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
-            const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId);
+            const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, params.Provider);
 
             const providerReports: Array<{
                 ProviderName: string;
@@ -574,7 +814,12 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 let instance: BaseCommunicationProvider | null = null;
                 try {
                     instance = this.resolveProviderInstanceByName(prov.Name);
-                } catch {
+                } catch (error) {
+                    LogError(
+                        `VerifyMyCommunicationCapabilities skipping unloadable provider '${prov.Name}': ${RedactOAuthSecrets(
+                            error instanceof Error ? error.message : String(error)
+                        )}`
+                    );
                     instance = null;
                 }
                 if (!instance) continue;
@@ -585,7 +830,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     contextUser,
                     'Mail',
                     policy?.EmailChannelMode === 'SendAsAgent',
-                    agentId
+                    agentId,
+                    params.Provider
                 );
 
                 const calendarGate = prov.SupportsCalendar
@@ -595,7 +841,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                           contextUser,
                           'Calendar',
                           false,
-                          agentId
+                          agentId,
+                          params.Provider
                       )
                     : null;
 
@@ -605,8 +852,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     AllowedEmailDomains: prov.AllowedEmailDomains,
                     SupportsCalendar: prov.SupportsCalendar,
                     SupportsFreeBusy: prov.SupportsFreeBusy,
-                    MailGate: mailGate,
-                    CalendarGate: calendarGate,
+                    MailGate: this.sanitizeGateForReport(mailGate),
+                    CalendarGate: calendarGate ? this.sanitizeGateForReport(calendarGate) : null,
                 });
             }
 
@@ -682,6 +929,10 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 Params: params.Params,
             };
         }
+        const overrideRejection = this.validateNoForbiddenOverrideParams(params);
+        if (overrideRejection) {
+            return overrideRejection;
+        }
 
         try {
             const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
@@ -728,7 +979,8 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 contextUser,
                 'Calendar',
                 false,
-                agentId
+                agentId,
+                params.Provider
             );
             if (!gate.Allowed) {
                 return {
@@ -747,7 +999,9 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                     EndDateTime: endTime,
                     IncludeCancelled: this.getBooleanParam(params, 'IncludeCancelled') ?? false,
                 };
-                const res = await resolved.providerInstance.GetEvents(getEventsParams);
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetEvents(getEventsParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetEvents(getEventsParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -776,7 +1030,9 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                     EndDateTime: endTime,
                     AvailabilityViewIntervalMinutes: this.getNumericParam(params, 'IntervalMinutes') ?? 30,
                 };
-                const res = await resolved.providerInstance.GetFreeBusy(fbParams);
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetFreeBusy(fbParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetFreeBusy(fbParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -805,7 +1061,9 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 DurationMinutes: this.getNumericParam(params, 'DurationMinutes') ?? 30,
                 MaxCandidates: this.getNumericParam(params, 'MaxCandidates') ?? 5,
             };
-            const res = await resolved.providerInstance.FindMeetingTimes(findParams);
+            const res = gate.DelegatedCredentials
+                ? await resolved.providerInstance.FindMeetingTimes(findParams, gate.DelegatedCredentials)
+                : await resolved.providerInstance.FindMeetingTimes(findParams);
             if (!res.Success) {
                 return {
                     Success: false,
@@ -1087,6 +1345,10 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 Params: params.Params,
             };
         }
+        const overrideRejection = this.validateNoForbiddenOverrideParams(params);
+        if (overrideRejection) {
+            return overrideRejection;
+        }
 
         try {
             const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
@@ -1129,7 +1391,8 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 contextUser,
                 'Calendar',
                 false,
-                agentId
+                agentId,
+                params.Provider
             );
             if (!gate.Allowed) {
                 return {
@@ -1140,9 +1403,35 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
 
+            const callingAgentId = this.resolveCallingAgentId(params);
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
+            let approvalVerified = false;
+            if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
+                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const approvalMd =
+                    params.Provider ??
+                    (contextUser.OwningProvider as IMetadataProvider | undefined) ??
+                    Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+                approvalVerified = expectedAgentId
+                    ? await VerifyApprovedAgentRequest(
+                          confirmedApprovalId,
+                          contextUser.ID,
+                          expectedAgentId,
+                          contextUser,
+                          approvalMd
+                      )
+                    : false;
+                if (!approvalVerified) {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
+                        Params: params.Params,
+                    };
+                }
+            }
             const explicitDryRun = this.getBooleanParam(params, 'DryRun') ?? false;
-            const requiresApproval = calEval.verdict === 'RequireApproval' && !confirmedApprovalId;
+            const requiresApproval = calEval.verdict === 'RequireApproval' && !approvalVerified;
             const isDryRun = explicitDryRun || requiresApproval;
 
             if (operation === 'Create') {
@@ -1172,7 +1461,9 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     DryRun: isDryRun,
                 };
 
-                const res = await resolved.providerInstance.CreateCalendarEvent(createParams);
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.CreateCalendarEvent(createParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.CreateCalendarEvent(createParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1244,7 +1535,9 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                             : undefined,
                     DryRun: isDryRun,
                 };
-                const res = await resolved.providerInstance.UpdateCalendarEvent(updateParams);
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.UpdateCalendarEvent(updateParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.UpdateCalendarEvent(updateParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1282,15 +1575,18 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 const responseType =
                     (this.getStringParam(params, 'Response') as RespondToCalendarEventParams['Response'] | null) ??
                     'Accept';
+                const comment = this.getStringParam(params, 'Comment') ?? undefined;
                 const rsvpParams: RespondToCalendarEventParams = {
                     Identifier: gate.TargetMailbox,
                     EventID: eventId,
                     Response: responseType,
-                    Comment: this.getStringParam(params, 'Comment') ?? undefined,
+                    Comment: comment,
                     SendResponse: this.getBooleanParam(params, 'SendResponse') ?? true,
                     DryRun: isDryRun,
                 };
-                const res = await resolved.providerInstance.RespondToCalendarEvent(rsvpParams);
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.RespondToCalendarEvent(rsvpParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.RespondToCalendarEvent(rsvpParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1304,7 +1600,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                         contextUser,
                         agentId,
                         `Approve RSVP '${responseType}' for event ${eventId}`,
-                        { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType },
+                        { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType, Comment: comment ?? null },
                         params.Provider
                     );
                     this.setOutputParam(params, 'ApprovalRequestID', reqId);
@@ -1324,12 +1620,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
             }
 
             // Cancel
-            const cancelRes = await resolved.providerInstance.CancelCalendarEvent({
+            const cancelComment = this.getStringParam(params, 'Comment') ?? undefined;
+            const cancelParams = {
                 Identifier: gate.TargetMailbox,
                 EventID: eventId,
-                Comment: this.getStringParam(params, 'Comment') ?? undefined,
+                Comment: cancelComment,
                 DryRun: isDryRun,
-            });
+            };
+            const cancelRes = gate.DelegatedCredentials
+                ? await resolved.providerInstance.CancelCalendarEvent(cancelParams, gate.DelegatedCredentials)
+                : await resolved.providerInstance.CancelCalendarEvent(cancelParams);
             if (!cancelRes.Success) {
                 return {
                     Success: false,
@@ -1343,7 +1643,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     contextUser,
                     agentId,
                     `Approve cancellation of calendar event ${eventId}`,
-                    { Operation: 'CancelCalendarEvent', EventID: eventId },
+                    { Operation: 'CancelCalendarEvent', EventID: eventId, Comment: cancelComment ?? null },
                     params.Provider
                 );
                 this.setOutputParam(params, 'ApprovalRequestID', reqId);
@@ -1442,6 +1742,10 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 Params: params.Params,
             };
         }
+        const overrideRejection = this.validateNoForbiddenOverrideParams(params);
+        if (overrideRejection) {
+            return overrideRejection;
+        }
 
         try {
             const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
@@ -1479,29 +1783,65 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             const cc = this.parseStringArrayParam(params, 'CCRecipients');
             const messageId = this.getStringParam(params, 'MessageID') ?? '';
 
+            const callingAgentId = this.resolveCallingAgentId(params);
+            const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
+            const approvalMd =
+                params.Provider ??
+                (contextUser.OwningProvider as IMetadataProvider | undefined) ??
+                Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+            let approvalVerified = false;
+
             // Approval comes BEFORE transport. The approval is about the content and the intent; whether
             // a provider can deliver it is a separate question answered after the user has said yes.
             // Checking the provider first meant a blocked mailbox silently prevented the approval from
             // ever being raised, and the agent fell back to pasting a draft into the chat.
-            if (emailEval.verdict === 'RequireApproval' && !this.getStringParam(params, 'ConfirmedApprovalRequestID')) {
-                const fromLabel = this.describeIntendedSender(policy, contextUser);
-                const reqId = await this.createApprovalRequest(
-                    contextUser,
-                    agentId,
-                    `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
-                    { Operation: operation, From: fromLabel, To: to, CCRecipients: cc, Subject: subject, Body: body, MessageID: messageId || null },
-                    params.Provider
-                );
-                this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                return {
-                    Success: true,
-                    ResultCode: 'APPROVAL_REQUIRED',
-                    Message:
-                        `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
-                        `Nothing has been sent. When it is approved, call this action again with the same ` +
-                        `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
-                    Params: params.Params,
-                };
+            if (emailEval.verdict === 'RequireApproval') {
+                if (!confirmedApprovalId) {
+                    const fromLabel = this.describeIntendedSender(policy, contextUser);
+                    const reqId = await this.createApprovalRequest(
+                        contextUser,
+                        agentId,
+                        `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
+                        {
+                            Operation: operation,
+                            From: fromLabel,
+                            To: to,
+                            CCRecipients: cc,
+                            Subject: subject,
+                            Body: body,
+                            MessageID: messageId || null,
+                        },
+                        params.Provider
+                    );
+                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
+                    return {
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message:
+                            `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
+                            `Nothing has been sent. When it is approved, call this action again with the same ` +
+                            `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
+                        Params: params.Params,
+                    };
+                }
+                if (callingAgentId) {
+                    const expectedAgentId = agentId ?? callingAgentId;
+                    approvalVerified = await VerifyApprovedAgentRequest(
+                        confirmedApprovalId,
+                        contextUser.ID,
+                        expectedAgentId,
+                        contextUser,
+                        approvalMd
+                    );
+                    if (!approvalVerified) {
+                        return {
+                            Success: false,
+                            ResultCode: 'APPROVAL_REQUIRED',
+                            Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
+                            Params: params.Params,
+                        };
+                    }
+                }
             }
 
             const resolved = await this.resolveActiveProvider(params, contextUser, false);
@@ -1521,7 +1861,8 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 contextUser,
                 'Mail',
                 preferUtility,
-                agentId
+                agentId,
+                params.Provider
             );
             if (!gate.Allowed) {
                 return {
@@ -1532,13 +1873,38 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 };
             }
 
+            if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !approvalVerified) {
+                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const delegatedApproved =
+                    confirmedApprovalId && expectedAgentId
+                        ? await VerifyApprovedAgentRequest(
+                              confirmedApprovalId,
+                              contextUser.ID,
+                              expectedAgentId,
+                              contextUser,
+                              approvalMd
+                          )
+                        : false;
+                if (!delegatedApproved) {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId ?? ''}' is not a valid approved MJ: AI Agent Requests record for delegated OAuth send.`,
+                        Params: params.Params,
+                    };
+                }
+            }
+
             if (operation === 'ListMessages') {
-                const res = await resolved.providerInstance.GetMessages({
+                const listParams = {
                     Identifier: gate.TargetMailbox,
                     NumMessages: this.getNumericParam(params, 'MaxMessages') ?? 20,
                     UnreadOnly: this.getBooleanParam(params, 'UnreadOnly') ?? false,
                     ContextData: { Email: gate.TargetMailbox },
-                });
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetMessages(listParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetMessages(listParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1559,11 +1925,14 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
 
             if (operation === 'SearchMessages') {
                 const query = this.getStringParam(params, 'Query') ?? '';
-                const res = await resolved.providerInstance.SearchMessages({
+                const searchParams = {
                     Query: query,
                     MaxResults: this.getNumericParam(params, 'MaxMessages') ?? 20,
                     ContextData: { Email: gate.TargetMailbox },
-                });
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.SearchMessages(searchParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.SearchMessages(searchParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1583,8 +1952,8 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             }
 
             if (operation === 'GetSingleMessage') {
-                const messageId = this.getStringParam(params, 'MessageID');
-                if (!messageId) {
+                const singleMessageId = this.getStringParam(params, 'MessageID');
+                if (!singleMessageId) {
                     return {
                         Success: false,
                         ResultCode: 'MISSING_PARAMETERS',
@@ -1592,10 +1961,13 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                         Params: params.Params,
                     };
                 }
-                const res = await resolved.providerInstance.GetSingleMessage({
-                    MessageID: messageId,
+                const singleParams = {
+                    MessageID: singleMessageId,
                     ContextData: { Email: gate.TargetMailbox },
-                });
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetSingleMessage(singleParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetSingleMessage(singleParams);
                 if (!res.Success) {
                     return {
                         Success: false,
@@ -1608,7 +1980,7 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: `Retrieved message '${messageId}' from ${gate.TargetMailbox}.`,
+                    Message: `Retrieved message '${singleMessageId}' from ${gate.TargetMailbox}.`,
                     Params: params.Params,
                 };
             }
@@ -1629,10 +2001,13 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             } as unknown as ProcessedMessage;
 
             if (operation === 'CreateDraft') {
-                const draftRes = await resolved.providerInstance.CreateDraft({
+                const draftParams = {
                     Message: draftMessage,
                     ContextData: { Email: gate.TargetMailbox },
-                });
+                };
+                const draftRes = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.CreateDraft(draftParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.CreateDraft(draftParams);
                 if (!draftRes.Success) {
                     return {
                         Success: false,
@@ -1650,6 +2025,10 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     Params: params.Params,
                 };
             }
+
+            const delegatedSendCreds = gate.DelegatedCredentials
+                ? { ...gate.DelegatedCredentials, allowDelegatedSend: true }
+                : undefined;
 
             if (operation === 'Send') {
                 if (!to) {
@@ -1678,7 +2057,9 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                         };
                     }
                 }
-                const sendRes = await resolved.providerInstance.SendSingleMessage(draftMessage);
+                const sendRes = delegatedSendCreds
+                    ? await resolved.providerInstance.SendSingleMessage(draftMessage, delegatedSendCreds)
+                    : await resolved.providerInstance.SendSingleMessage(draftMessage);
                 if (!sendRes.Success) {
                     return {
                         Success: false,
@@ -1697,11 +2078,14 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             }
 
             if (operation === 'Reply') {
-                const replyRes = await resolved.providerInstance.ReplyToMessage({
+                const replyParams = {
                     MessageID: messageId,
                     Message: draftMessage,
                     ContextData: { Email: gate.TargetMailbox },
-                });
+                };
+                const replyRes = delegatedSendCreds
+                    ? await resolved.providerInstance.ReplyToMessage(replyParams, delegatedSendCreds)
+                    : await resolved.providerInstance.ReplyToMessage(replyParams);
                 if (!replyRes.Success) {
                     return {
                         Success: false,
@@ -1719,12 +2103,16 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             }
 
             // Forward
-            const fwdRes = await resolved.providerInstance.ForwardMessage({
+            const fwdParams = {
                 MessageID: messageId,
                 Message: body,
                 ToRecipients: [to].filter(Boolean),
                 CCRecipients: cc,
-            });
+                ContextData: { Email: gate.TargetMailbox },
+            };
+            const fwdRes = delegatedSendCreds
+                ? await resolved.providerInstance.ForwardMessage(fwdParams, delegatedSendCreds)
+                : await resolved.providerInstance.ForwardMessage(fwdParams);
             if (!fwdRes.Success) {
                 return {
                     Success: false,

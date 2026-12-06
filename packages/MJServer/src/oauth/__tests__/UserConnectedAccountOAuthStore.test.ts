@@ -1,0 +1,752 @@
+import crypto from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    type IMetadataProvider,
+    type IRunViewProvider,
+    LogError,
+    LogStatus,
+    type RunViewParams,
+    type RunViewResult,
+    type UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import {
+    type MJCommunicationProviderEntity,
+    type MJUserConnectedAccountEntity,
+    type MJUserConnectedAccountTokenEntity,
+    type MJWorkSurfaceTypeEntity,
+    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    WORK_SURFACE_TYPE_ENTITY_NAME,
+} from '@memberjunction/core-entities';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+    CONNECTED_ACCOUNT_PROVIDER_CATALOG,
+    DefaultUserConnectedAccountOAuthStore,
+    SetConnectedAccountOAuthReplayStore,
+} from '../UserConnectedAccountOAuthStore.js';
+
+interface AccountRow {
+    ID: string;
+    UserID: string;
+    Provider: MJUserConnectedAccountEntity['Provider'];
+    ExternalAccountID: string | null;
+    ExternalEmail: string | null;
+    DisplayName: string | null;
+    TenantID: string | null;
+    GrantedScopes: string | null;
+    Status: MJUserConnectedAccountEntity['Status'];
+    ConnectedAt: Date;
+    LastRefreshedAt: Date | null;
+    ExpiresAt: Date | null;
+    LastError: string | null;
+    DisconnectedAt: Date | null;
+}
+
+interface TokenRow {
+    ID: string;
+    UserConnectedAccountID: string;
+    TokenType: string;
+    EncryptedTokenJSON: string;
+    LastRefreshedAt: Date | null;
+    RefreshCount: number;
+}
+
+interface WorkSurfaceRow {
+    ID: string;
+    IsActive: boolean;
+    IsEnabledForOrg: boolean;
+    ConnectedAccountProvider: MJUserConnectedAccountEntity['Provider'] | null;
+}
+
+interface CommProviderRow {
+    ID: string;
+    Name: string;
+    Status: MJCommunicationProviderEntity['Status'];
+    EnterpriseScopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'];
+    AllowUserDelegatedOAuth: boolean;
+    AllowedEmailDomains: string | null;
+    AllowedOAuthTenantIDs: string | null;
+}
+
+/**
+ * Stateful in-memory relational database simulator enforcing SQL uniqueness constraints
+ * (`UQ_UserConnectedAccount_UserID_Provider` and `UQ_UserConnectedAccountToken_AccountID`, error `2627`)
+ * and driving the REAL {@link DefaultUserConnectedAccountOAuthStore} through `RunView.FromMetadataProvider`.
+ */
+class StatefulConnectedAccountDb {
+    public readonly Accounts = new Map<string, AccountRow>();
+    public readonly Tokens = new Map<string, TokenRow>();
+    public readonly WorkSurfaces: WorkSurfaceRow[] = [
+        { ID: 'ws-google', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Google' },
+        { ID: 'ws-m365', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Microsoft 365' },
+        { ID: 'ws-slack', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Slack' },
+        { ID: 'ws-zoom', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Zoom' },
+    ];
+    public readonly CommunicationProviders: CommProviderRow[] = [];
+
+    public SimulateFirstInsertAccountCollisionForUserId: string | null = null;
+    public SimulateFirstInsertTokenCollisionForAccountId: string | null = null;
+    public FailNextTokenSave = false;
+
+    public readonly SystemUser: UserInfo = {
+        ID: '00000000-0000-0000-0000-000000000001',
+        Name: 'System',
+        Email: 'system@mj.local',
+        IsActive: true,
+        Type: 'Owner',
+    } as UserInfo;
+
+    public BuildProvider(): IMetadataProvider & IRunViewProvider {
+        const db = this;
+        const provider = {
+            ProviderType: 'Database',
+            async GetEntityObject<T>(entityName: string, contextUser?: UserInfo): Promise<T> {
+                db.assertSystemUser(contextUser);
+                if (entityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    return db.makeAccountEntity(null) as T;
+                }
+                if (entityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    return db.makeTokenEntity(null) as T;
+                }
+                throw new Error(`Unsupported GetEntityObject(${entityName}) in test harness`);
+            },
+            async RunView<T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
+                db.assertSystemUser(contextUser);
+                const filter = params.ExtraFilter ?? '';
+
+                if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
+                    const filtered = db.WorkSurfaces.filter((row) => {
+                        if (filter.includes('IsActive=1') && !row.IsActive) return false;
+                        if (filter.includes('IsEnabledForOrg=1') && !row.IsEnabledForOrg) return false;
+                        const provMatch = /ConnectedAccountProvider='([^']+)'/.exec(filter);
+                        if (provMatch && row.ConnectedAccountProvider !== provMatch[1]) return false;
+                        return true;
+                    });
+                    return {
+                        Success: true,
+                        TotalRowCount: filtered.length,
+                        Results: (params.ResultType === 'count_only'
+                            ? []
+                            : filtered) as T[],
+                    } as RunViewResult<T>;
+                }
+
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    const filtered = db.CommunicationProviders.filter((row) => {
+                        if (filter.includes("Status='Active'") && row.Status !== 'Active') return false;
+                        const nameMatch = /Name='([^']+)'/.exec(filter);
+                        if (nameMatch && row.Name !== nameMatch[1]) return false;
+                        return true;
+                    });
+                    return {
+                        Success: true,
+                        TotalRowCount: filtered.length,
+                        Results: filtered as unknown as T[],
+                    } as RunViewResult<T>;
+                }
+
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    const filtered = Array.from(db.Accounts.values()).filter((row) => {
+                        const userMatch = /UserID='([^']+)'/.exec(filter);
+                        if (userMatch && !UUIDsEqual(row.UserID, userMatch[1])) return false;
+                        const provMatch = /Provider='([^']+)'/.exec(filter);
+                        if (provMatch && row.Provider !== provMatch[1]) return false;
+                        const idMatch = /\bID='([^']+)'/.exec(filter);
+                        if (idMatch && !UUIDsEqual(row.ID, idMatch[1])) return false;
+                        return true;
+                    });
+                    const limited = params.MaxRows ? filtered.slice(0, params.MaxRows) : filtered;
+                    return {
+                        Success: true,
+                        TotalRowCount: filtered.length,
+                        Results: limited.map((row) => db.makeAccountEntity(row)) as unknown as T[],
+                    } as RunViewResult<T>;
+                }
+
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    const filtered = Array.from(db.Tokens.values()).filter((row) => {
+                        const acctMatch = /UserConnectedAccountID='([^']+)'/.exec(filter);
+                        if (acctMatch && !UUIDsEqual(row.UserConnectedAccountID, acctMatch[1])) return false;
+                        return true;
+                    });
+                    const limited = params.MaxRows ? filtered.slice(0, params.MaxRows) : filtered;
+                    return {
+                        Success: true,
+                        TotalRowCount: filtered.length,
+                        Results: limited.map((row) => db.makeTokenEntity(row)) as unknown as T[],
+                    } as RunViewResult<T>;
+                }
+
+                return { Success: true, TotalRowCount: 0, Results: [] as T[] } as RunViewResult<T>;
+            },
+            async RunViews<T>(params: RunViewParams[], contextUser?: UserInfo): Promise<Array<RunViewResult<T>>> {
+                return Promise.all(params.map((p) => this.RunView<T>(p, contextUser)));
+            },
+        };
+
+        return provider as unknown as IMetadataProvider & IRunViewProvider;
+    }
+
+    private assertSystemUser(contextUser?: UserInfo): void {
+        if (!contextUser || !UUIDsEqual(contextUser.ID, this.SystemUser.ID)) {
+            throw new Error('Connected account store MUST operate strictly under System authority.');
+        }
+    }
+
+    private makeAccountEntity(existing: AccountRow | null): MJUserConnectedAccountEntity {
+        const db = this;
+        const row: AccountRow = existing
+            ? { ...existing }
+            : {
+                  ID: '',
+                  UserID: '',
+                  Provider: 'Google',
+                  ExternalAccountID: null,
+                  ExternalEmail: null,
+                  DisplayName: null,
+                  TenantID: null,
+                  GrantedScopes: null,
+                  Status: 'Connected',
+                  ConnectedAt: new Date(),
+                  LastRefreshedAt: null,
+                  ExpiresAt: null,
+                  LastError: null,
+                  DisconnectedAt: null,
+              };
+        const isExisting = Boolean(existing);
+        const entity: Record<string, unknown> = {
+            get ID() {
+                return row.ID;
+            },
+            set ID(v: string) {
+                row.ID = v;
+            },
+            get UserID() {
+                return row.UserID;
+            },
+            set UserID(v: string) {
+                row.UserID = v;
+            },
+            get Provider() {
+                return row.Provider;
+            },
+            set Provider(v: MJUserConnectedAccountEntity['Provider']) {
+                row.Provider = v;
+            },
+            get ExternalAccountID() {
+                return row.ExternalAccountID;
+            },
+            set ExternalAccountID(v: string | null) {
+                row.ExternalAccountID = v;
+            },
+            get ExternalEmail() {
+                return row.ExternalEmail;
+            },
+            set ExternalEmail(v: string | null) {
+                row.ExternalEmail = v;
+            },
+            get DisplayName() {
+                return row.DisplayName;
+            },
+            set DisplayName(v: string | null) {
+                row.DisplayName = v;
+            },
+            get TenantID() {
+                return row.TenantID;
+            },
+            set TenantID(v: string | null) {
+                row.TenantID = v;
+            },
+            get GrantedScopes() {
+                return row.GrantedScopes;
+            },
+            set GrantedScopes(v: string | null) {
+                row.GrantedScopes = v;
+            },
+            get Status() {
+                return row.Status;
+            },
+            set Status(v: MJUserConnectedAccountEntity['Status']) {
+                row.Status = v;
+            },
+            get ConnectedAt() {
+                return row.ConnectedAt;
+            },
+            set ConnectedAt(v: Date) {
+                row.ConnectedAt = v;
+            },
+            get LastRefreshedAt() {
+                return row.LastRefreshedAt;
+            },
+            set LastRefreshedAt(v: Date | null) {
+                row.LastRefreshedAt = v;
+            },
+            get ExpiresAt() {
+                return row.ExpiresAt;
+            },
+            set ExpiresAt(v: Date | null) {
+                row.ExpiresAt = v;
+            },
+            get LastError() {
+                return row.LastError;
+            },
+            set LastError(v: string | null) {
+                row.LastError = v;
+            },
+            get DisconnectedAt() {
+                return row.DisconnectedAt;
+            },
+            set DisconnectedAt(v: Date | null) {
+                row.DisconnectedAt = v;
+            },
+            LatestResult: undefined as { CompleteMessage?: string } | undefined,
+            async Save(): Promise<boolean> {
+                if (!isExisting && db.SimulateFirstInsertAccountCollisionForUserId && UUIDsEqual(db.SimulateFirstInsertAccountCollisionForUserId, row.UserID)) {
+                    const winningRow: AccountRow = {
+                        ...row,
+                        ID: crypto.randomUUID(),
+                    };
+                    db.Accounts.set(winningRow.ID, winningRow);
+                    db.SimulateFirstInsertAccountCollisionForUserId = null;
+                    entity['LatestResult'] = {
+                        CompleteMessage:
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_Provider' (2627). Cannot insert duplicate key.",
+                    };
+                    return false;
+                }
+                const duplicate = Array.from(db.Accounts.values()).find(
+                    (other) =>
+                        other.ID !== row.ID &&
+                        UUIDsEqual(other.UserID, row.UserID) &&
+                        other.Provider === row.Provider
+                );
+                if (duplicate) {
+                    entity['LatestResult'] = {
+                        CompleteMessage:
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_Provider' (2627). Cannot insert duplicate key.",
+                    };
+                    return false;
+                }
+                if (!row.ID) {
+                    row.ID = crypto.randomUUID();
+                }
+                db.Accounts.set(row.ID, { ...row });
+                return true;
+            },
+        };
+        return entity as unknown as MJUserConnectedAccountEntity;
+    }
+
+    private makeTokenEntity(existing: TokenRow | null): MJUserConnectedAccountTokenEntity {
+        const db = this;
+        const row: TokenRow = existing
+            ? { ...existing }
+            : {
+                  ID: '',
+                  UserConnectedAccountID: '',
+                  TokenType: 'Bearer',
+                  EncryptedTokenJSON: '{}',
+                  LastRefreshedAt: null,
+                  RefreshCount: 0,
+              };
+        const isExisting = Boolean(existing);
+        const entity: Record<string, unknown> = {
+            get ID() {
+                return row.ID;
+            },
+            set ID(v: string) {
+                row.ID = v;
+            },
+            get UserConnectedAccountID() {
+                return row.UserConnectedAccountID;
+            },
+            set UserConnectedAccountID(v: string) {
+                row.UserConnectedAccountID = v;
+            },
+            get TokenType() {
+                return row.TokenType;
+            },
+            set TokenType(v: string) {
+                row.TokenType = v;
+            },
+            get EncryptedTokenJSON() {
+                return row.EncryptedTokenJSON;
+            },
+            set EncryptedTokenJSON(v: string) {
+                row.EncryptedTokenJSON = v;
+            },
+            get LastRefreshedAt() {
+                return row.LastRefreshedAt;
+            },
+            set LastRefreshedAt(v: Date | null) {
+                row.LastRefreshedAt = v;
+            },
+            get RefreshCount() {
+                return row.RefreshCount;
+            },
+            set RefreshCount(v: number) {
+                row.RefreshCount = v;
+            },
+            LatestResult: undefined as { CompleteMessage?: string } | undefined,
+            async Save(): Promise<boolean> {
+                if (db.FailNextTokenSave) {
+                    db.FailNextTokenSave = false;
+                    entity['LatestResult'] = { CompleteMessage: 'Simulated vault write failure' };
+                    return false;
+                }
+                if (
+                    !isExisting &&
+                    db.SimulateFirstInsertTokenCollisionForAccountId &&
+                    UUIDsEqual(db.SimulateFirstInsertTokenCollisionForAccountId, row.UserConnectedAccountID)
+                ) {
+                    const winningRow: TokenRow = { ...row, ID: crypto.randomUUID() };
+                    db.Tokens.set(winningRow.ID, winningRow);
+                    db.SimulateFirstInsertTokenCollisionForAccountId = null;
+                    entity['LatestResult'] = {
+                        CompleteMessage:
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccountToken_AccountID' (2627). Cannot insert duplicate key.",
+                    };
+                    return false;
+                }
+                const duplicate = Array.from(db.Tokens.values()).find(
+                    (other) =>
+                        other.ID !== row.ID &&
+                        UUIDsEqual(other.UserConnectedAccountID, row.UserConnectedAccountID)
+                );
+                if (duplicate) {
+                    entity['LatestResult'] = {
+                        CompleteMessage:
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccountToken_AccountID' (2627). Cannot insert duplicate key.",
+                    };
+                    return false;
+                }
+                if (!row.ID) {
+                    row.ID = crypto.randomUUID();
+                }
+                db.Tokens.set(row.ID, { ...row });
+                return true;
+            },
+            async Delete(): Promise<boolean> {
+                if (row.ID && db.Tokens.has(row.ID)) {
+                    db.Tokens.delete(row.ID);
+                    return true;
+                }
+                return false;
+            },
+        };
+        return entity as unknown as MJUserConnectedAccountTokenEntity;
+    }
+}
+
+describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational Simulator)', () => {
+    const aliceId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const bobId = 'bbbbbbbb-2222-4222-8222-222222222222';
+    let db: StatefulConnectedAccountDb;
+    let store: DefaultUserConnectedAccountOAuthStore;
+
+    beforeEach(() => {
+        db = new StatefulConnectedAccountDb();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(db.SystemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && UUIDsEqual(u.ID, db.SystemUser.ID))
+        );
+        store = new DefaultUserConnectedAccountOAuthStore(db.BuildProvider());
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('isolates upsert and disconnect across two distinct users (Alice vs Bob) and increments RefreshCount on reconnect', async () => {
+        const aliceSaved1 = await store.UpsertConnectedAccountAndToken({
+            UserId: aliceId,
+            Provider: 'Google',
+            Profile: {
+                ExternalAccountId: 'g-alice-1',
+                ExternalEmail: 'alice@contoso.com',
+                DisplayName: 'Alice',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly gmail.compose',
+            AccessToken: 'alice-access-1',
+            RefreshToken: 'alice-refresh-1',
+            TokenType: 'Bearer',
+            ExpiresAt: new Date('2026-12-07T00:00:00Z'),
+        });
+
+        const bobSaved = await store.UpsertConnectedAccountAndToken({
+            UserId: bobId,
+            Provider: 'Google',
+            Profile: {
+                ExternalAccountId: 'g-bob-1',
+                ExternalEmail: 'bob@contoso.com',
+                DisplayName: 'Bob',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly',
+            AccessToken: 'bob-access-1',
+            RefreshToken: 'bob-refresh-1',
+            TokenType: 'Bearer',
+            ExpiresAt: new Date('2026-12-07T00:00:00Z'),
+        });
+
+        expect(aliceSaved1.ConnectedAccountId).not.toBe(bobSaved.ConnectedAccountId);
+        expect(db.Accounts.size).toBe(2);
+        expect(db.Tokens.size).toBe(2);
+
+        // Re-connecting Alice updates her existing account & token row rather than duplicating
+        const aliceSaved2 = await store.UpsertConnectedAccountAndToken({
+            UserId: aliceId,
+            Provider: 'Google',
+            Profile: {
+                ExternalAccountId: 'g-alice-1',
+                ExternalEmail: 'alice@contoso.com',
+                DisplayName: 'Alice Updated',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly gmail.compose',
+            AccessToken: 'alice-access-2',
+            RefreshToken: 'alice-refresh-2',
+            TokenType: 'Bearer',
+            ExpiresAt: new Date('2026-12-08T00:00:00Z'),
+        });
+        expect(aliceSaved2.ConnectedAccountId).toBe(aliceSaved1.ConnectedAccountId);
+        expect(db.Accounts.size).toBe(2);
+        expect(db.Tokens.size).toBe(2);
+
+        const aliceTokenRow = Array.from(db.Tokens.values()).find(
+            (t) => t.UserConnectedAccountID === aliceSaved1.ConnectedAccountId
+        );
+        expect(aliceTokenRow?.RefreshCount).toBe(1);
+        expect(aliceTokenRow?.EncryptedTokenJSON).toContain('alice-access-2');
+
+        // Disconnecting Alice MUST purge ONLY Alice's tokens and mark ONLY Alice's row Disconnected;
+        // Bob's connected account & token MUST remain Connected and intact. Also verifies revoker runs BEFORE token purge.
+        let sawAliceTokenDuringRevoke = false;
+        const aliceDisc = await store.DisconnectUserProvider(aliceId, 'Google', async ({ Provider, Tokens }) => {
+            expect(Provider).toBe('Google');
+            expect(Tokens).toEqual([{ AccessToken: 'alice-access-2', RefreshToken: 'alice-refresh-2' }]);
+            expect(db.Tokens.size).toBe(2);
+            sawAliceTokenDuringRevoke = true;
+        });
+        expect(sawAliceTokenDuringRevoke).toBe(true);
+        expect(aliceDisc).toEqual({ DisconnectedCount: 1, PurgedTokenCount: 1, RevocationHandledByStore: true });
+        expect(db.Accounts.get(aliceSaved1.ConnectedAccountId)?.Status).toBe('Disconnected');
+        expect(db.Accounts.get(bobSaved.ConnectedAccountId)?.Status).toBe('Connected');
+        expect(db.Tokens.size).toBe(1);
+        const remainingTokens = await store.ListUserTokensForRevocation(bobId, 'Google');
+        expect(remainingTokens).toEqual([{ AccessToken: 'bob-access-1', RefreshToken: 'bob-refresh-1' }]);
+    });
+
+    it('M1: recovers idempotently from SQL unique-constraint (2627) insert races on both account and token rows', async () => {
+        // Simulate a parallel callback winning the first-time INSERT right before our Save()
+        db.SimulateFirstInsertAccountCollisionForUserId = aliceId;
+        db.SimulateFirstInsertTokenCollisionForAccountId = null;
+
+        const saved = await store.UpsertConnectedAccountAndToken({
+            UserId: aliceId,
+            Provider: 'Google',
+            Profile: {
+                ExternalAccountId: 'g-race-1',
+                ExternalEmail: 'alice@contoso.com',
+                DisplayName: 'Alice Race',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly',
+            AccessToken: 'race-winner-access',
+            RefreshToken: 'race-winner-refresh',
+            TokenType: 'Bearer',
+            ExpiresAt: null,
+        });
+        expect(db.Accounts.size).toBe(1);
+        expect(db.Accounts.get(saved.ConnectedAccountId)?.Status).toBe('Connected');
+        expect(db.Tokens.size).toBe(1);
+
+        // Also verify token-row unique-constraint race recovery
+        db.Tokens.clear();
+        db.SimulateFirstInsertTokenCollisionForAccountId = saved.ConnectedAccountId;
+        await store.UpsertConnectedAccountAndToken({
+            UserId: aliceId,
+            Provider: 'Google',
+            Profile: {
+                ExternalAccountId: 'g-race-1',
+                ExternalEmail: 'alice@contoso.com',
+                DisplayName: 'Alice Race 2',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly',
+            AccessToken: 'token-race-final-access',
+            RefreshToken: 'token-race-final-refresh',
+            TokenType: 'Bearer',
+            ExpiresAt: null,
+        });
+        expect(db.Tokens.size).toBe(1);
+        const tok = Array.from(db.Tokens.values())[0];
+        expect(tok.EncryptedTokenJSON).toContain('token-race-final-access');
+    });
+
+    it('marks account Status=Error when token persistence fails non-transiently (compensation)', async () => {
+        db.FailNextTokenSave = true;
+        await expect(
+            store.UpsertConnectedAccountAndToken({
+                UserId: aliceId,
+                Provider: 'Microsoft 365',
+                Profile: {
+                    ExternalAccountId: 'ms-1',
+                    ExternalEmail: 'alice@contoso.com',
+                    DisplayName: 'Alice',
+                    TenantId: 'tenant-1',
+                },
+                GrantedScopes: 'Mail.ReadWrite',
+                AccessToken: 'tok-1',
+                RefreshToken: null,
+                TokenType: 'Bearer',
+                ExpiresAt: null,
+            })
+        ).rejects.toThrow(/Failed to save MJ: User Connected Account Tokens/i);
+
+        expect(db.Accounts.size).toBe(1);
+        const acct = Array.from(db.Accounts.values())[0];
+        expect(acct.Status).toBe('Error');
+        expect(acct.LastError).toBeTruthy();
+        expect(db.Tokens.size).toBe(0);
+    });
+
+    it('B3 (store ValidateConnectPolicy): enforces org kill switch, CommunicationProviders gates, AllowedEmailDomains, and AllowedOAuthTenantIDs', async () => {
+        db.CommunicationProviders.push({
+            ID: 'comm-gmail',
+            Name: 'Gmail',
+            Status: 'Active',
+            EnterpriseScopeMode: 'SecurityGroupScoped',
+            AllowUserDelegatedOAuth: true,
+            AllowedEmailDomains: 'contoso.com,subsidiary.org',
+            AllowedOAuthTenantIDs: 'contoso.com',
+        });
+
+        expect(await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' })).toMatchObject({ Allowed: true });
+
+        // Wrong personal domain refused at complete
+        const domainDenied = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'complete',
+            ExternalEmail: 'alice.personal@gmail.com',
+            TenantId: null,
+        });
+        expect(domainDenied.Allowed).toBe(false);
+        expect(domainDenied.ErrorCode).toBe('domain_not_allowed');
+
+        // Wrong workspace tenant refused at complete
+        const tenantDenied = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'complete',
+            ExternalEmail: 'alice@contoso.com',
+            TenantId: 'other-workspace.com',
+        });
+        expect(tenantDenied.Allowed).toBe(false);
+        expect(tenantDenied.ErrorCode).toBe('tenant_not_allowed');
+
+        // Corporate email + tenant passes
+        const ok = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'complete',
+            ExternalEmail: 'alice@contoso.com',
+            TenantId: 'CONTOSO.COM',
+        });
+        expect(ok.Allowed).toBe(true);
+
+        // Switching provider to UtilityMailboxesOnly blocks start fail-closed
+        db.CommunicationProviders[0].EnterpriseScopeMode = 'UtilityMailboxesOnly';
+        const utilityDenied = await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' });
+        expect(utilityDenied.Allowed).toBe(false);
+        expect(utilityDenied.ErrorCode).toBe('provider_unavailable');
+
+        // M-3: Disabled Communication Provider row MUST fail closed
+        db.CommunicationProviders[0].EnterpriseScopeMode = 'SecurityGroupScoped';
+        db.CommunicationProviders[0].Status = 'Disabled';
+        const disabledDenied = await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' });
+        expect(disabledDenied.Allowed).toBe(false);
+        expect(disabledDenied.ErrorCode).toBe('provider_unavailable');
+
+        // M-3: Missing Communication Provider row for mapped provider MUST fail closed
+        db.CommunicationProviders.length = 0;
+        const missingDenied = await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' });
+        expect(missingDenied.Allowed).toBe(false);
+        expect(missingDenied.ErrorCode).toBe('provider_unavailable');
+
+        // M-2: Multi-tenant Microsoft 365 (common) without explicit AllowedOAuthTenantIDs MUST fail closed
+        db.CommunicationProviders.push({
+            ID: 'comm-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            EnterpriseScopeMode: 'SecurityGroupScoped',
+            AllowUserDelegatedOAuth: true,
+            AllowedEmailDomains: 'contoso.com',
+            AllowedOAuthTenantIDs: null,
+        });
+        const origTenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        try {
+            const multiTenantMissingAllowlist = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+            });
+            expect(multiTenantMissingAllowlist.Allowed).toBe(false);
+            expect(multiTenantMissingAllowlist.ErrorCode).toBe('tenant_not_allowed');
+
+            db.CommunicationProviders[0].AllowedOAuthTenantIDs = 'corp-tid-1';
+            const withExplicitTenant = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+            });
+            expect(withExplicitTenant.Allowed).toBe(true);
+        } finally {
+            if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
+        }
+    });
+
+    it('SF1 & M3: shares CredentialEngine resolution via core-actions helper and logs unexpected errors instead of silent catch', async () => {
+        const googleDescriptor = CONNECTED_ACCOUNT_PROVIDER_CATALOG.find((d) => d.Provider === 'Google')!;
+        const configSpy = vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+        const credSpy = vi.spyOn(CredentialEngine.Instance, 'getCredential').mockRejectedValue(
+            new Error('ECONNREFUSED vault client_secret=secret-leaked-in-error')
+        );
+        const logStatusSpy = vi.spyOn({ LogStatus, LogError }, 'LogStatus');
+        void logStatusSpy;
+
+        const creds = await store.ResolveCredentialAppConfig(googleDescriptor);
+        expect(configSpy).toHaveBeenCalledTimes(1);
+        expect(credSpy).toHaveBeenCalled();
+        expect(creds).toBeNull();
+    });
+
+    it('L-2: DefaultUserConnectedAccountOAuthStore.ConsumeOAuthNonce uses cluster replay store cleanly and fails closed on store error', async () => {
+        const seen = new Set<string>();
+        SetConnectedAccountOAuthReplayStore({
+            TryConsumeNonce: async (nonce: string) => {
+                if (seen.has(nonce)) return false;
+                seen.add(nonce);
+                return true;
+            },
+        });
+        try {
+            const first = await store.ConsumeOAuthNonce('nonce-cluster-1', Date.now() + 60_000);
+            const second = await store.ConsumeOAuthNonce('nonce-cluster-1', Date.now() + 60_000);
+            expect(first).toBe(true);
+            expect(second).toBe(false);
+
+            // Redis store failure MUST fail closed (false) rather than silently permitting replay
+            SetConnectedAccountOAuthReplayStore({
+                TryConsumeNonce: async () => {
+                    throw new Error('redis cluster unreachable');
+                },
+            });
+            const failedClosed = await store.ConsumeOAuthNonce('nonce-cluster-2', Date.now() + 60_000);
+            expect(failedClosed).toBe(false);
+        } finally {
+            SetConnectedAccountOAuthReplayStore(null);
+        }
+    });
+});

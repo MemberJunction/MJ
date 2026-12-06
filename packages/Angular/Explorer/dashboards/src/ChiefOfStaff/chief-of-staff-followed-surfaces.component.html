@@ -45,6 +45,26 @@
             <h2 class="cos-section__title">
                 <i class="fa-solid fa-plug"></i> Connected Accounts
             </h2>
+            @if (ConnectableProviders.length > 0) {
+                <div class="cos-connect-actions">
+                    @for (option of ConnectableProviders; track option.Slug) {
+                        <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            [disabled]="!option.Available || BusyKeys.has('connect:' + option.Slug)"
+                            [title]="option.Configured ? ('Connect your ' + option.Provider + ' account') : (option.Provider + ' OAuth client credentials are not yet configured by your administrator')"
+                            (click)="ConnectAccount(option)">
+                            <i [class]="option.IconClass"></i>
+                            @if (BusyKeys.has('connect:' + option.Slug)) {
+                                Connecting {{ option.Provider }}...
+                            } @else {
+                                Connect {{ option.Provider }}
+                            }
+                        </button>
+                    }
+                </div>
+            }
             @if (ConnectedAccounts.length === 0) {
                 <p class="cos-empty-text">
                     No external accounts connected yet. Connecting an account does not start following until you switch a surface on below.
@@ -60,7 +80,10 @@
                             <div class="cos-card__meta">
                                 {{ account.ExternalEmail || account.DisplayName || 'Personal account' }}
                             </div>
-                            @if (account.Status === 'Connected') {
+                            @if (account.LastError) {
+                                <div class="cos-card__error">{{ account.LastError }}</div>
+                            }
+                            @if (account.Status !== 'Disconnected') {
                                 <div class="cos-card__actions">
                                     <button
                                         mjButton
