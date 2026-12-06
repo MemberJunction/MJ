@@ -21,11 +21,11 @@ decision not to.
   answers each finding in the next push.
 - A slice is done when its "Done when" list is met **and** both integration suites pass on SQL
   Server and PostgreSQL. A claim in a push note is not evidence; quote the gate's own pass line.
-- Live Model exception (sponsor ruling, 6 Dec, recorded on this PR): a Live Model bundle that fails
-  only for an environmental reason (a vendor key that is off, LM Studio not running, a budget
-  timeout, a network outage) does not hold a slice, provided the PR lists every such bundle with
-  its cause and why it does not involve the slice's files, and every Canon live bundle that ran
-  passed. A failure in a bundle that exercises the slice's code is never covered by this exception.
+- No Live Model exceptions (sponsor ruling, 6 Dec, replacing the earlier exception ruling the same
+  day): every slice runs both suites on both databases with the working vendor keys, and every
+  failing bundle is fixed or shown failing identically on `next` with an issue filed. A missing
+  key, LM Studio not running, or a timeout is something to fix in the environment and rerun, not
+  a reason to skip.
 - The standing rules of the Canon run still apply: no threshold or budget is raised to get green,
   every cap is a recorded setting and hitting it is reported, model calls go through the managed
   prompt runner, server code acts as the calling user, nothing autonomous ships switched on.
