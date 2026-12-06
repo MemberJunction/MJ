@@ -29,6 +29,11 @@ const ON_COLOR_PAIRS: ReadonlyArray<{ fill: string; on: string }> = [
   { fill: '--mj-status-error-hover', on: '--mj-status-on-error' },
   // No info button variant, but solid info badges/chips paint this pair.
   { fill: '--mj-status-info', on: '--mj-status-on-info' },
+  // check-on-color-pairing.sh allows --mj-text-inverse on the brand fill (it flips with the brand
+  // ramp), and many component buttons use it there; this pins that allowance in every state.
+  { fill: '--mj-brand-primary', on: '--mj-text-inverse' },
+  { fill: '--mj-brand-primary-hover', on: '--mj-text-inverse' },
+  { fill: '--mj-brand-primary-active', on: '--mj-text-inverse' },
 ];
 
 function extractVars(block: string): Map<string, string> {
@@ -61,7 +66,7 @@ function resolveHex(name: string, vars: Map<string, string>, seen: string[] = []
 
 function relativeLuminance(hex: string): number {
   const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-  const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const [r, g, b] = channels.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
@@ -74,6 +79,12 @@ describe('design tokens: on-colors clear WCAG AA on their fills in both themes (
   const tokens = readFileSync(resolve(__dirname, '../lib/_tokens.scss'), 'utf8');
   const darkStart = tokens.indexOf('[data-theme="dark"] {');
   const coarseStart = tokens.indexOf('@media (pointer: coarse)');
+  // A missing anchor makes slice() silently read the wrong span (slice(x, -1) runs to the end of
+  // the file), so the contract would measure tokens it never meant to.
+  if (darkStart === -1) throw new Error('_tokens.scss has no `[data-theme="dark"] {` block');
+  if (coarseStart === -1 || coarseStart < darkStart) {
+    throw new Error('_tokens.scss has no `@media (pointer: coarse)` block after the dark block');
+  }
   const rootVars = extractVars(tokens.slice(tokens.indexOf(':root {'), darkStart));
   // Dark inherits every :root declaration it does not re-declare, exactly as the cascade does.
   const darkVars = new Map([...rootVars, ...extractVars(tokens.slice(darkStart, coarseStart))]);
@@ -86,7 +97,8 @@ describe('design tokens: on-colors clear WCAG AA on their fills in both themes (
     for (const { fill, on } of ON_COLOR_PAIRS) {
       it(`${theme}: ${on} on ${fill} >= ${AA_TEXT}:1`, () => {
         const ratio = contrastRatio(resolveHex(on, vars), resolveHex(fill, vars));
-        expect(Math.round(ratio * 100) / 100, `${on} on ${fill} in ${theme}`).toBeGreaterThanOrEqual(AA_TEXT);
+        // Compare the unrounded ratio: rounding would pass 4.496:1, which fails WCAG AA.
+        expect(ratio, `${on} on ${fill} in ${theme}`).toBeGreaterThanOrEqual(AA_TEXT);
       });
     }
   }

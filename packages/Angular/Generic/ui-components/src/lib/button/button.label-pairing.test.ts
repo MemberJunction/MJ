@@ -15,7 +15,8 @@ import { join } from 'node:path';
  *   cannot be measured from tokens at all.
  *
  * Checks read the innermost fallback of each declaration: that is the stock value when no host
- * sets the public `--mj-button-*` override.
+ * sets the public `--mj-button-*` override. This is a source-level contract on `button.scss`,
+ * not a rendered-DOM test: jsdom resolves neither `:hover` nor custom properties.
  */
 const PAIRS: ReadonlyArray<{ variant: string; on: string; rest: string; hover: string; active: string }> = [
   { variant: 'primary', on: '--mj-brand-on-primary', rest: '--mj-brand-primary', hover: '--mj-brand-primary-hover', active: '--mj-brand-primary-active' },
@@ -87,6 +88,15 @@ describe('ui-components stylesheets: filled mjButton labels use the on-color pai
       });
     });
   }
+
+  it('.mj-btn--selected rests on brand-primary and hovers on brand-primary-hover, under --mj-brand-on-primary', () => {
+    const block = variantBlock(scss, '.mj-btn--selected');
+    expect(innermostVar(block, '--_mj-button-bg')).toBe('--mj-brand-primary');
+    expect(innermostVar(block, '--_mj-button-text')).toBe('--mj-brand-on-primary');
+    const hover = stateBlock(block, 'hover');
+    expect(innermostVar(hover, 'background')).toBe('--mj-brand-primary-hover');
+    expect(innermostVar(hover, 'color')).toBe('--mj-brand-on-primary');
+  });
 
   it('.mj-btn--outline fills with brand-primary on hover/active under --mj-brand-on-primary', () => {
     const block = variantBlock(scss, '.mj-btn--outline');
