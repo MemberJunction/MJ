@@ -52,15 +52,8 @@ import {
     type StrategicDivergenceInput,
 } from './strategic-divergence-analyzer';
 import {
-    DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY,
-    DispatchProactiveSmsEscalation,
-    EvaluateCompoundUnreadSignals,
-    ResolveEffectiveProactiveSmsEscalationPolicy,
-    type CompoundSignalItem,
-    type CompoundSignalLlmSynthesizer,
-    type IProactiveSmsEscalationDelivery,
-    type ProactiveSmsEscalationPolicy,
-    type ProactiveSmsEscalationUsageState,
+    RunCompoundSignalEscalationForUser,
+    type WorkActivityCompoundSignalEscalationOptions,
 } from './compound-signal-escalation';
 import { FormatUtcDateKey, SanitizeObservedTextForHomeThread } from './work-surface-types';
 
@@ -142,43 +135,6 @@ export interface WorkActivityProactiveDelegationOptions {
     ) => Promise<StrategicDivergenceInput | null> | StrategicDivergenceInput | null;
     /** Maximum research opportunities evaluated per user per attention pass (default `5`). */
     MaxOpportunitiesPerUser?: number;
-}
-
-/** Optional rolling-window compound unread-signal synthesis and proactive SMS escalation hooks for {@link RunWorkActivityAttentionPass}. */
-export interface WorkActivityCompoundSignalEscalationOptions {
-    /** Resolves the per-user {@link ProactiveSmsEscalationPolicy} (defaults to safe-off `DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY`). */
-    PolicyResolver?: (
-        ownerUser: UserInfo
-    ) => Promise<Partial<ProactiveSmsEscalationPolicy>> | Partial<ProactiveSmsEscalationPolicy>;
-    /** Resolves the user's active policy ceiling including verified SMS channel status (`smsChannelEnabled`). Fails closed when omitted. */
-    UserPolicyCeilingResolver?: (
-        ownerUser: UserInfo,
-        agentId: string
-    ) => Promise<UserPolicyCeilingSnapshot | null> | UserPolicyCeilingSnapshot | null;
-    /** Supplies rolling-window signals for compound evaluation; falls back to activities evaluated in this pass when omitted. */
-    SignalProvider?: (
-        ownerUser: UserInfo,
-        windowStart: Date,
-        now: Date
-    ) => Promise<readonly CompoundSignalItem[]> | readonly CompoundSignalItem[];
-    /** Loads rolling daily SMS count and active deduplication fingerprints for this user. */
-    UsageStateLoader: (
-        ownerUser: UserInfo,
-        now: Date,
-        dedupWindowHours: number
-    ) => Promise<ProactiveSmsEscalationUsageState> | ProactiveSmsEscalationUsageState;
-    /** Optional persistence hook invoked after each dispatched compound SMS escalation. */
-    RecordDispatch?: (params: {
-        ownerUser: UserInfo;
-        fingerprint: string;
-        smsSent: boolean;
-        homeThreadDetailId: string | null;
-        dispatchedAt: Date;
-    }) => Promise<void> | void;
-    /** Injectable SMS + Home Thread delivery adapter. */
-    Delivery: IProactiveSmsEscalationDelivery;
-    /** Optional LLM synthesis hook for refining structurally eligible compound clusters. */
-    LlmSynthesizer?: CompoundSignalLlmSynthesizer;
 }
 
 /** Options controlling {@link RunWorkActivityAttentionPass}. */
@@ -687,14 +643,14 @@ export async function RunWorkActivityAttentionPass(
 
         // 3d. Optional rolling-window compound unread-signal synthesis & proactive owner SMS escalation
         if (options?.CompoundSignalEscalation && effectiveAgentId) {
-            await runCompoundSignalEscalationForUser({
+            await RunCompoundSignalEscalationForUser({
                 ownerUser,
                 effectiveAgentId,
                 evaluatedActivities: evaluatedForProactive,
                 compoundOptions: options.CompoundSignalEscalation,
                 provider: options.Provider,
                 now,
-                result,
+                counters: result,
             });
         }
     }
@@ -885,178 +841,6 @@ async function runProactiveDelegationForUser(params: {
         const msg = error instanceof Error ? error.message : String(error);
         LogError(`Proactive delegation pass failed for user ${ownerUser.ID}: ${msg}`);
         result.Failures.push(`ProactiveDelegation (${ownerUser.ID}): ${msg}`);
-    }
-}
-
-function mapActivityKindToCompoundSourceKind(
-    activityKind: MJWorkActivityEntity['ActivityKind']
-): CompoundSignalItem['sourceKind'] {
-    switch (activityKind) {
-        case 'Email':
-            return 'Email';
-        case 'Chat Message':
-        case 'Mention':
-            return 'ChatMessage';
-        case 'Direct Message':
-            return 'DirectMessage';
-        case 'Calendar Event':
-            return 'CalendarEvent';
-        default:
-            return 'WorkActivity';
-    }
-}
-
-async function runCompoundSignalEscalationForUser(params: {
-    ownerUser: UserInfo;
-    effectiveAgentId: string;
-    evaluatedActivities: ReadonlyArray<{
-        activity: MJWorkActivityEntity;
-        surfaceType: MJWorkSurfaceTypeEntity;
-    }>;
-    compoundOptions: WorkActivityCompoundSignalEscalationOptions;
-    provider?: IMetadataProvider;
-    now: Date;
-    result: WorkActivityAttentionPassResult;
-}): Promise<void> {
-    const {
-        ownerUser,
-        effectiveAgentId,
-        evaluatedActivities,
-        compoundOptions,
-        provider,
-        now,
-        result,
-    } = params;
-
-    try {
-        const rawPolicy = compoundOptions.PolicyResolver
-            ? await compoundOptions.PolicyResolver(ownerUser)
-            : { ...DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY };
-
-        let userPolicyCeiling: UserPolicyCeilingSnapshot | null = null;
-        if (compoundOptions.UserPolicyCeilingResolver) {
-            userPolicyCeiling = await compoundOptions.UserPolicyCeilingResolver(
-                ownerUser,
-                effectiveAgentId
-            );
-        } else {
-            // Fail closed when no explicit verified-SMS-channel ceiling resolver is provided.
-            const lookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
-                effectiveAgentId,
-                ownerUser.ID,
-                ownerUser,
-                { provider }
-            );
-            userPolicyCeiling = lookup.policy
-                ? {
-                      Status: lookup.policy.Status,
-                      CoordinationMode: lookup.policy.CoordinationMode,
-                      smsChannelEnabled: false,
-                  }
-                : null;
-        }
-
-        const effectivePolicy = ResolveEffectiveProactiveSmsEscalationPolicy(
-            userPolicyCeiling,
-            rawPolicy
-        );
-        if (!effectivePolicy.enabled) {
-            return;
-        }
-
-        const windowStart = new Date(now.getTime() - effectivePolicy.windowHours * 60 * 60 * 1000);
-        const signals: readonly CompoundSignalItem[] = compoundOptions.SignalProvider
-            ? await compoundOptions.SignalProvider(ownerUser, windowStart, now)
-            : evaluatedActivities.map(({ activity, surfaceType }) => ({
-                  id: activity.ID,
-                  sourceKind: mapActivityKindToCompoundSourceKind(activity.ActivityKind),
-                  senderName: surfaceType.Name,
-                  senderEmail: null,
-                  department: null,
-                  subject: activity.SubjectOrTitle ?? activity.ActivityKind,
-                  summary: activity.Summary ?? '',
-                  occurredAt:
-                      activity.OccurredAt instanceof Date
-                          ? activity.OccurredAt
-                          : new Date(String(activity.OccurredAt)),
-                  isUnread: true,
-                  deepLinkUrl: activity.DeepLinkURL ?? null,
-              }));
-
-        if (signals.length === 0) {
-            return;
-        }
-
-        const assessments = await EvaluateCompoundUnreadSignals(signals, effectivePolicy, {
-            now,
-            llmSynthesizer: compoundOptions.LlmSynthesizer,
-        });
-        const escalatable = assessments.filter((a) => a.shouldEscalate);
-        if (escalatable.length === 0) {
-            return;
-        }
-
-        await WithUserProactiveDelegationLock(ownerUser.ID, async () => {
-            const loadedUsage = await compoundOptions.UsageStateLoader(
-                ownerUser,
-                now,
-                effectivePolicy.dedupWindowHours
-            );
-            const todayKey = FormatUtcDateKey(now);
-            let smsSentToday =
-                loadedUsage.dateKey === todayKey && Number.isFinite(loadedUsage.smsSentToday)
-                    ? Math.max(0, Math.floor(loadedUsage.smsSentToday))
-                    : 0;
-            const seenFingerprints: Map<string, Date> | Set<string> =
-                typeof (loadedUsage.seenFingerprints as ReadonlyMap<string, Date>).get === 'function'
-                    ? new Map<string, Date>(loadedUsage.seenFingerprints as ReadonlyMap<string, Date>)
-                    : new Set<string>(loadedUsage.seenFingerprints as ReadonlySet<string>);
-
-            for (const assessment of escalatable) {
-                const dispatchRes = await DispatchProactiveSmsEscalation({
-                    ownerUser,
-                    agentId: effectiveAgentId,
-                    assessment,
-                    policy: effectivePolicy,
-                    userPolicyCeiling,
-                    usageState: {
-                        dateKey: todayKey,
-                        smsSentToday,
-                        seenFingerprints,
-                    },
-                    delivery: compoundOptions.Delivery,
-                    now,
-                    onRecordDispatch: async (record) => {
-                        if (compoundOptions.RecordDispatch) {
-                            await compoundOptions.RecordDispatch({
-                                ownerUser,
-                                ...record,
-                            });
-                        }
-                    },
-                });
-
-                if (dispatchRes.smsSent) {
-                    result.CompoundSmsAlertsSent++;
-                    smsSentToday++;
-                    if (seenFingerprints instanceof Map) {
-                        seenFingerprints.set(assessment.fingerprint, now);
-                    } else {
-                        seenFingerprints.add(assessment.fingerprint);
-                    }
-                } else if (dispatchRes.status === 'DeliveryFailed') {
-                    result.Failures.push(
-                        `CompoundSignalEscalation (${ownerUser.ID}): ${dispatchRes.reason}`
-                    );
-                } else if (dispatchRes.status === 'SkippedDailyCap') {
-                    break;
-                }
-            }
-        });
-    } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        LogError(`Compound signal escalation pass failed for user ${ownerUser.ID}: ${msg}`);
-        result.Failures.push(`CompoundSignalEscalation (${ownerUser.ID}): ${msg}`);
     }
 }
 
