@@ -47,6 +47,8 @@ export const CLAIM_CALL = 'claim';
 export const EXCLUDE_IDENTIFIERS_CALL = 'exclude-identifier-features';
 /** The call a `profile` row carries when its profile found features implausibly strong alone: `{ Fields }`, dropped from the plan. */
 export const EXCLUDE_LEAK_SUSPECTS_CALL = 'exclude-leak-suspects';
+/** The call a `profile` row carries when the plan's feature-side names did not resolve: `{ References }`, dropped from the plan. */
+export const DROP_UNRESOLVED_CALL = 'drop-unresolved-names';
 
 /** Replay of a session from its decision log. */
 export class AgentSessionReplay {
@@ -111,6 +113,7 @@ export class AgentSessionReplay {
       case CLAIM_CALL: return { ...payload, BuildClaimID: JsonParse.JsonString(result, 'claimId') || payload.BuildClaimID };
       case EXCLUDE_IDENTIFIERS_CALL: return AgentControlPath.ExcludeIdentifierFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case EXCLUDE_LEAK_SUSPECTS_CALL: return AgentControlPath.ExcludeLeakSuspectFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
+      case DROP_UNRESOLVED_CALL: return AgentControlPath.DropUnresolvedNames(payload, AgentControlPath.ReferencesIn(result));
       default: return payload;
     }
   }

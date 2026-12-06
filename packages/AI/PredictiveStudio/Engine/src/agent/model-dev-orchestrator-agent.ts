@@ -48,7 +48,7 @@ import {
 } from './control-path';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -609,9 +609,13 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
-    // The exclusion is an effect replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
-    const after = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
-    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale });
+    // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
+    const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
+    const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));
+    if (phantoms.length > 0) calls.push({ action: DROP_UNRESOLVED_CALL, paramsHash: hash, result: { References: phantoms.map((r) => ({ path: r.path, name: r.name, kind: r.kind })) } });
+    const dropped = phantoms.length > 0 ? ` Left out, naming nothing the database holds: ${[...new Set(phantoms.map((r) => r.name))].join(', ')}.` : '';
+    const after = phantoms.length > 0 ? AgentControlPath.DropUnresolvedNames(excludedPlan, phantoms) : excludedPlan;
+    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale + dropped });
     if (refused !== null) return refused;
     // The framework's generic `P` is this agent's payload; see `codeStep`.
     return after === payload ? result : { ...result, newPayload: after as P };

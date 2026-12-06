@@ -254,6 +254,50 @@ export class AgentControlPath {
       `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
   }
 
+  /** The plan paths whose unresolved names code drops (D6-T14b-15); a target or unit name keeps the repair-then-decline rule. */
+  public static readonly DROPPABLE_PATHS: readonly string[] = ['CandidateFeatures[', 'ProposedExperiments[', 'CandidateSources[', 'LeakageNotes['];
+
+  /** The references among `refs` that name a feature, an experiment's feature, a source or a leakage note. */
+  public static DroppableReferences(refs: readonly UnresolvedReference[]): UnresolvedReference[] {
+    return refs.filter((r) => AgentControlPath.DROPPABLE_PATHS.some((p) => r.path.startsWith(p)));
+  }
+
+  /**
+   * The plan without the feature-side names that resolve to nothing (A7b W3 suite run `88ED4053`, D6-T14b-15): a
+   * feature the person named that no entity holds (`Premium`), kept by the Experiment Designer through both repairs,
+   * declined the whole plan; so did a query the Data Scout invented. A candidate feature (by its `Name` or `SourceRef`
+   * path) is dropped with every experiment's use of it, an experiment feature from every feature set, a source or a
+   * leakage note by its index. Pure; references outside {@link DROPPABLE_PATHS} are ignored.
+   */
+  public static DropUnresolvedNames<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'CandidateSources' | 'LeakageNotes'>>(payload: T, refs: readonly UnresolvedReference[]): T {
+    const indexOf = (path: string, prefix: string): number | null => {
+      const m = new RegExp(`^${prefix}\\[(\\d+)\\]`).exec(path);
+      return m ? Number(m[1]) : null;
+    };
+    const features = payload.CandidateFeatures || [];
+    const dropNames = new Set<string>();
+    const dropSources = new Set<number>();
+    const dropNotes = new Set<number>();
+    for (const r of refs) {
+      const feature = indexOf(r.path, 'CandidateFeatures');
+      if (feature !== null && features[feature]) dropNames.add(features[feature].Name.trim().toLowerCase());
+      if (r.path.startsWith('ProposedExperiments[') && r.path.includes('.FeatureSet[')) dropNames.add(r.name.trim().toLowerCase());
+      const source = indexOf(r.path, 'CandidateSources');
+      if (source !== null) dropSources.add(source);
+      const note = indexOf(r.path, 'LeakageNotes');
+      if (note !== null) dropNotes.add(note);
+    }
+    if (dropNames.size === 0 && dropSources.size === 0 && dropNotes.size === 0) return payload;
+    const kept = (name: string): boolean => !dropNames.has(name.trim().toLowerCase());
+    return {
+      ...payload,
+      CandidateFeatures: features.filter((f) => kept(f.Name)),
+      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
+      CandidateSources: (payload.CandidateSources || []).filter((_, i) => !dropSources.has(i)),
+      LeakageNotes: (payload.LeakageNotes || []).filter((_, i) => !dropNotes.has(i)),
+    };
+  }
+
   private static excludeFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[], risk: (field: string) => string): T {
     if (fields.length === 0) return payload;
     const drop = new Set(fields.map((n) => n.trim().toLowerCase()));
@@ -630,6 +674,13 @@ export class AgentControlPath {
   /** The strings of a JSON array (other elements dropped). */
   private static stringsOf(value: JsonValue | undefined): string[] {
     return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  }
+
+  /** The unresolved references stored under `References` in a recorded call result (`drop-unresolved-names`). */
+  public static ReferencesIn(result: JsonValue): UnresolvedReference[] {
+    if (!JsonParse.IsJsonObject(result)) return [];
+    const refs = result['References'];
+    return Array.isArray(refs) ? refs.flatMap((r) => AgentControlPath.referenceOf(r)) : [];
   }
 
   /** One unresolved reference of a parsed refusal, or none when the element is not one. */

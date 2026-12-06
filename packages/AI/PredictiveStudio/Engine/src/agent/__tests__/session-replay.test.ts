@@ -171,6 +171,7 @@ function claimRow(): { Load: (id: string) => Promise<boolean> } & Partial<ClaimR
 const provider = {
   GetEntityObject: vi.fn(async (name: string) => (name === AgentDecisionLog.EntityName ? logRow() : claimRow())),
   Entities: [YEARS],
+  Queries: [],
   EntityByName: (n: string) => (n.toLowerCase() === 'years' ? YEARS : undefined),
 } as unknown as IMetadataProvider;
 
@@ -642,6 +643,33 @@ describe('Task 14b: a near-unique identifier the profile finds is excluded from 
     expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
     expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended', 'Region']);
     expect(table[1].ToolCalls).not.toContain('exclude-identifier-features');
+  });
+});
+
+describe('Task 14b: a feature-side name that resolves to nothing is dropped by code (W3 Premium, an invented query)', () => {
+  /** The plan with a feature the person named that no entity holds, in the experiment only, and an invented query source. */
+  const withPhantoms = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Years', Why: 'the rows' }, { Kind: 'Query', Ref: 'Approved Member Engagement Queries', Why: 'engagement' }],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Premium'], Rationale: 'baseline', Priority: 1 }],
+  });
+  // The real validator reads the fake metadata (the suite stubs it to `[]` for the plans every other test drives).
+  beforeEach(() => vi.mocked(PlanMetadataValidator.Validate).mockRestore());
+
+  it('drops them on the profile row and presents the plan without them; no repair, no decline', async () => {
+    profileFor = () => profileResult('signal');
+    const r = await drive('RUN1', null, withPhantoms());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.CandidateSources.map((c) => c.Ref)).toEqual(['Years']);
+    expect(table[1].ToolCalls).toContain('drop-unresolved-names');
+    expect(table[1].Rationale).toContain('Premium');
+  });
+
+  it('replay re-applies the drop and reproduces every hash', async () => {
+    profileFor = () => profileResult('signal');
+    await drive('RUN1', null, withPhantoms());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
   });
 });
 
