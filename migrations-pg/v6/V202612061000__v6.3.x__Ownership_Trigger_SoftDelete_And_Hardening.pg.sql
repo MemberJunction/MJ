@@ -93,16 +93,34 @@ AS $fn$
     );
 $fn$;
 
--- Restrict direct EXECUTE from PUBLIC; service roles with schema EXECUTE grants or mj_rls_bypass
--- invoke this helper through the ownership triggers.
+-- Restrict direct EXECUTE from PUBLIC; explicitly grant EXECUTE only to the roles that write
+-- Conversation-linked child tables (cdp_UI, cdp_Developer, cdp_Integration, mj_rls_bypass, and
+-- any existing non-pg_ role with INSERT/UPDATE privilege on Conversation child tables).
 REVOKE ALL ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) FROM PUBLIC;
 
 DO $$
+DECLARE
+    v_grantee RECORD;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass')
        AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER') THEN
         ALTER FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) OWNER TO mj_rls_bypass;
+        GRANT EXECUTE ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) TO mj_rls_bypass;
     END IF;
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+              OR has_table_privilege(r.oid, '__mj."ConversationDetail"', 'INSERT')
+              OR has_table_privilege(r.oid, '__mj."ConversationDetail"', 'UPDATE')
+              OR has_table_privilege(r.oid, '__mj."AIAgentRun"', 'INSERT')
+              OR has_table_privilege(r.oid, '__mj."AIAgentRun"', 'UPDATE')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) TO %I', v_grantee.rolname);
+    END LOOP;
 END $$;
 
 -- 1. Conversation: immutable ID, UserID, TypeID, AnchorType, LinkedEntityID, LinkedRecordID;

@@ -44,6 +44,7 @@ import {
     SeedOwnedTranscript,
     VerifyAgentChannelSoftDeleteHidden,
     VerifyAgentRunInFlightAndUnownedFirstBind,
+    VerifyPostgreSQLMinimalCdpUIChildWrite,
     VerifySQLServerNoViewDefinitionStillEnforced,
 } from './rls-ownership-fixtures.helpers.js';
 
@@ -318,6 +319,9 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             f.CoreSchema,
             f.Tag
         );
+        if (f.IsPG && admin instanceof PostgreSQLDataProvider) {
+            await VerifyPostgreSQLMinimalCdpUIChildWrite(admin, f.SystemUser, f.UserA, f.ConvA.ID, convToDelete.ID, f.CoreSchema, f.Tag);
+        }
 
         // 7. Owner-only detach (own X -> NULL) & first-bind (NULL -> own active Y) on AIAgentRun (B1 + N2 + SF2)
         const detachOwnRunSQL = f.IsPG

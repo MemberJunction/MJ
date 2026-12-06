@@ -4,7 +4,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import sql from 'mssql';
-import { RLSSessionContext, UserInfo } from '@memberjunction/core';
+import { BuildRLSSessionStamp, RLSSessionContext, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRunEntity,
     MJAgentChannelEntity,
@@ -16,9 +16,14 @@ import {
 } from '@memberjunction/core-entities';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString } from '@memberjunction/global';
+import {
+    BuildFoldedPostgreSQLBeginAndStampSQL,
+    PostgreSQLDataProvider,
+    PostgreSQLProviderConfigData,
+} from '@memberjunction/postgresql-dataprovider';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { Assert } from '@memberjunction/testing-integration';
-import { AssertSpecificDBRejection, PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
+import { AssertRLSBlockOrTriggerRejection, AssertSpecificDBRejection, PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 
 export async function SeedOwnedConversation(
     admin: GenericDatabaseProvider,
@@ -505,5 +510,119 @@ export async function VerifyAgentRunInFlightAndUnownedFirstBind(
             await admin.ExecuteSQL(delSQL, undefined, { description: 'PT4 cleanup in-flight/unowned AIAgentRuns', isMutation: true, ignoreLogging: true }, sysUser).catch(() => undefined);
         });
         admin.EnableRLSSessionStamping = prev;
+    }
+}
+
+/**
+ * PostgreSQL: Verifies that a minimal non-owner login holding ONLY `cdp_UI` membership
+ * (and NO schema-wide `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA __mj`) can write a
+ * `ConversationDetail` into an active owned conversation without `permission denied for function
+ * fn_mj_rls_is_conversation_soft_deleted`, while writes targeting a soft-deleted conversation
+ * are still rejected.
+ */
+export async function VerifyPostgreSQLMinimalCdpUIChildWrite(
+    admin: PostgreSQLDataProvider,
+    sysUser: UserInfo,
+    userA: UserInfo,
+    activeConvId: string,
+    softDeletedConvId: string,
+    coreSchema: string,
+    tag: string
+): Promise<void> {
+    const pool = admin.DatabaseConnection;
+    const minRole = `mj_pt220_cdpui_${tag}`;
+    const minPwd = `MinCdp#${randomBytes(6).toString('hex')}!`;
+    const okDetailId = randomUUID();
+    const blockedDetailId = randomUUID();
+    let minProvider: PostgreSQLDataProvider | undefined;
+
+    try {
+        await pool.query(`CREATE ROLE "${minRole}" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${EscapeSQLString(minPwd)}'`);
+        // Deliberately grant ONLY cdp_UI membership (and table DML on ConversationDetail/Conversation if not inherited)
+        // with ZERO schema-wide GRANT EXECUTE ON ALL FUNCTIONS!
+        await pool.query(`GRANT "cdp_UI" TO "${minRole}"`);
+        await pool.query(`GRANT USAGE ON SCHEMA "${coreSchema}" TO "${minRole}"`);
+        await pool.query(`GRANT SELECT, INSERT, UPDATE ON "${coreSchema}"."ConversationDetail" TO "${minRole}"`);
+        await pool.query(`GRANT SELECT ON "${coreSchema}"."Conversation", "${coreSchema}"."UserRole", "${coreSchema}"."ResourcePermission", "${coreSchema}"."AgentChannelParticipant", "${coreSchema}"."Project", "${coreSchema}"."EntityPermission", "${coreSchema}"."ConversationDetailRating" TO "${minRole}"`);
+
+        const connCfg = admin.ConfigData.ConnectionConfig;
+        minProvider = new PostgreSQLDataProvider();
+        await minProvider.Config(
+            new PostgreSQLProviderConfigData(
+                {
+                    Host: connCfg.Host,
+                    Port: connCfg.Port,
+                    Database: connCfg.Database,
+                    User: minRole,
+                    Password: minPwd,
+                    SSL: connCfg.SSL,
+                    MaxConnections: 1,
+                    MinConnections: 1,
+                },
+                coreSchema,
+                0,
+                undefined,
+                undefined,
+                false
+            ),
+            admin
+        );
+
+        const stamp = BuildRLSSessionStamp(userA);
+        const client = await minProvider.DatabaseConnection.connect();
+        try {
+            const beginSQL = BuildFoldedPostgreSQLBeginAndStampSQL(stamp, s => client.escapeLiteral(s));
+
+            // 1. Positive control: active conversation child INSERT MUST succeed (no permission denied for fn_mj_rls_is_conversation_soft_deleted!)
+            await client.query(beginSQL);
+            await client.query(
+                `INSERT INTO "${coreSchema}"."ConversationDetail" ("ID", "ConversationID", "UserID", "Role", "Message", "HiddenToUser", "IsPinned", "OriginalMessageChanged")
+                 VALUES ($1::uuid, $2::uuid, $3::uuid, 'User', 'minimal cdp_UI active insert', FALSE, FALSE, FALSE)`,
+                [okDetailId, activeConvId, userA.ID]
+            );
+            await client.query('COMMIT;');
+
+            // 2. Negative control: soft-deleted conversation child INSERT MUST be rejected by trigger/RLS (NOT permission denied for function!)
+            let softDelErr: unknown = null;
+            await client.query(beginSQL);
+            try {
+                await client.query(
+                    `INSERT INTO "${coreSchema}"."ConversationDetail" ("ID", "ConversationID", "UserID", "Role", "Message", "HiddenToUser", "IsPinned", "OriginalMessageChanged")
+                     VALUES ($1::uuid, $2::uuid, $3::uuid, 'User', 'minimal cdp_UI soft-deleted insert', FALSE, FALSE, FALSE)`,
+                    [blockedDetailId, softDeletedConvId, userA.ID]
+                );
+                await client.query('COMMIT;');
+            } catch (err) {
+                softDelErr = err;
+                await client.query('ROLLBACK;').catch(() => undefined);
+            }
+            const errMsg = softDelErr instanceof Error ? softDelErr.message : String(softDelErr ?? '');
+            Assert(
+                !errMsg.toLowerCase().includes('permission denied for function'),
+                `PT4 PG minimal cdp_UI write must not fail with permission denied for function: ${errMsg}`
+            );
+            AssertRLSBlockOrTriggerRejection(softDelErr, true, 'PT4 PG minimal cdp_UI write into soft-deleted Conversation');
+        } finally {
+            client.release();
+        }
+    } finally {
+        if (minProvider) await minProvider.Dispose().catch(() => undefined);
+        const prev = admin.EnableRLSSessionStamping;
+        admin.EnableRLSSessionStamping = true;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
+                await admin.ExecuteSQL(
+                    `DELETE FROM "${coreSchema}"."ConversationDetail" WHERE "ID" IN ('${okDetailId}'::uuid, '${blockedDetailId}'::uuid)`,
+                    undefined,
+                    { description: 'PT4 cleanup minimal cdp_UI detail', isMutation: true, ignoreLogging: true },
+                    sysUser
+                ).catch(() => undefined);
+            });
+        } finally {
+            admin.EnableRLSSessionStamping = prev;
+        }
+        await pool.query(`REASSIGN OWNED BY "${minRole}" TO CURRENT_USER`).catch(() => undefined);
+        await pool.query(`DROP OWNED BY "${minRole}"`).catch(() => undefined);
+        await pool.query(`DROP ROLE IF EXISTS "${minRole}"`).catch(() => undefined);
     }
 }

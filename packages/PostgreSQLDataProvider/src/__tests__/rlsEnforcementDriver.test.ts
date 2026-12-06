@@ -473,4 +473,48 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(ddl).toContain("WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
         expect(ddl).toContain('has_table_privilege(r.oid,');
     });
+
+    it('grants EXECUTE on fn_mj_rls_is_conversation_soft_deleted to cdp roles and table DML roles on Conversation child tables', () => {
+        const driver = new PostgreSQLRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversation Details',
+            SchemaName: '__mj',
+            BaseTable: 'ConversationDetail',
+            BaseView: 'vwConversationDetails',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'ConversationID' },
+                { Name: 'UserID' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: 'UI',
+            CanRead: true,
+            CanCreate: true,
+            CanUpdate: true,
+            ReadRLSFilterID: FILTER_SELF_ID,
+            CreateRLSFilterID: FILTER_SELF_ID,
+            UpdateRLSFilterID: FILTER_SELF_ID,
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_SELF_ID,
+            Name: 'UI: Own Details',
+            FilterText: `"UserID" = '{{UserID}}'`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_SELF_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'postgresql'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read', 'Create', 'Update'] });
+        expect(ddl).toContain('fn_mj_rls_is_conversation_soft_deleted');
+        expect(ddl).toContain("r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')");
+        expect(ddl).toContain("r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
+        expect(ddl).toContain("has_table_privilege(r.oid, '\"__mj\".\"ConversationDetail\"', 'INSERT')");
+    });
 });

@@ -25,6 +25,18 @@ const POSTGRESQL_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.fre
     SupportsSecurityInvokerViews: true,
 });
 
+/** Conversation-linked child tables whose SECURITY INVOKER ownership triggers invoke fn_mj_rls_is_conversation_soft_deleted. */
+const CONVERSATION_CHILD_TRIGGER_TABLES = new Set<string>([
+    'ConversationDetail',
+    'ConversationBranch',
+    'ConversationArtifact',
+    'ConversationDetailAttachment',
+    'ConversationDetailArtifact',
+    'ConversationDetailRating',
+    'AIAgentRun',
+    'AgentChannelParticipant',
+]);
+
 const POSTGRESQL_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze<RLSDialectPrimitives>({
     Platform: 'postgresql',
     RenderBypassRoleCheck: (bypassRoleName: string): string => buildPGBypassBranch(escapePGString(bypassRoleName)),
@@ -287,6 +299,35 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             }
 
             statements.push(buildPGDependentViewSecurityInvokerBlock(rules.SchemaName, rules.BaseTable));
+        }
+
+        // Ensure distinct native-RLS service logins and cdp_* roles writing Conversation child tables
+        // hold EXECUTE on fn_mj_rls_is_conversation_soft_deleted (PUBLIC is revoked, triggers are SECURITY INVOKER).
+        if (CONVERSATION_CHILD_TRIGGER_TABLES.has(rules.BaseTable) && (targetOps.has('Create') || targetOps.has('Update'))) {
+            const softDelFnQ = `${schemaQ}."fn_mj_rls_is_conversation_soft_deleted"`;
+            statements.push(
+                [
+                    `DO $mj_rls_softdel_acl$`,
+                    `DECLARE`,
+                    `    v_grantee RECORD;`,
+                    `BEGIN`,
+                    `    IF to_regprocedure('${escapePGString(softDelFnQ)}(uuid)') IS NOT NULL THEN`,
+                    `        FOR v_grantee IN`,
+                    `            SELECT r.rolname`,
+                    `            FROM pg_catalog.pg_roles r`,
+                    `            WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'`,
+                    `              AND (`,
+                    `                  r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')`,
+                    `                  OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'INSERT')`,
+                    `                  OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'UPDATE')`,
+                    `              )`,
+                    `        LOOP`,
+                    `            EXECUTE format('GRANT EXECUTE ON FUNCTION ${escapePGString(softDelFnQ)}(uuid) TO %I', v_grantee.rolname);`,
+                    `        END LOOP;`,
+                    `    END IF;`,
+                    `END $mj_rls_softdel_acl$;`,
+                ].join('\n')
+            );
         }
 
         return statements.join('\n\n');
