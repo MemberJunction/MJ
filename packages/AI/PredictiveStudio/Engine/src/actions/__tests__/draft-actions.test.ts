@@ -125,6 +125,29 @@ describe('A3: a label window needs a decision date (found at runtime, 2026-11-27
     const out = await DraftPredictionUnitAction.Draft(target({ TaskType: VALID_PROPOSAL.TaskType }), { ...unitDeps(), Today: new Date('2026-11-27T00:00:00Z') });
     expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual({ rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-11-28' } });
   });
+
+  // A7b C4/N1c on eb0c1e1465 (sessions 9FE9C552, 5AD264EC): the Goal Analyst's snapshot proposals carried a censoring
+  // cut at "now" (every row decided today is then unresolved: 0 rows, "seeded-random-side-empty"), or the empty and
+  // zero forms of the absent members ("LabelWindowDays must be a positive integer").
+  it('a snapshot proposal\'s own censoring is dropped for the default: every row is decided today', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ TaskType: VALID_PROPOSAL.TaskType, Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } } }), { ...unitDeps(), Today: NOW });
+    expect(out.Kind).toBe('draft');
+    expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual({ rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-11-28' } });
+    expect(out.Kind === 'draft' ? out.DevelopmentRows : 0).toBeGreaterThan(0);
+  });
+
+  it('empty-string and zero members of a snapshot proposal are read as absent', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({
+      TaskType: VALID_PROPOSAL.TaskType, DecisionDateColumn: '', DecisionDateOffsetDays: 0, LabelWindowDays: 0, LabelGapDays: 0, GroupKey: '',
+      Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } },
+    }), { ...unitDeps(), Today: NOW });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+
+  it('a dated proposal keeps its own censoring', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());
+    expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual(VALID_PROPOSAL.Censoring);
+  });
 });
 
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {

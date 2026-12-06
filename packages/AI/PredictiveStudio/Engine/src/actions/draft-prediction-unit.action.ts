@@ -85,7 +85,7 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
    * PR 3's parser and the development-row read.
    */
   public static async Draft(target: DraftUnitTarget, deps: DraftUnitDeps): Promise<UnitDraftOutcome> {
-    const proposal: UnitProposal = target.Unit || {};
+    const proposal: UnitProposal = DraftPredictionUnitAction.NormalizedProposal(target.Unit || {});
     const names = DraftPredictionUnitAction.ResolveNames(target, proposal, deps.Provider);
     if ('references' in names) return DraftPredictionUnitAction.refused({ kind: 'unresolved-reference', references: names.references });
     if (DraftPredictionUnitAction.NeedsCensoring(proposal)) return DraftPredictionUnitAction.refused({ kind: 'censoring-required' });
@@ -106,6 +106,24 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     const preview = await deps.ReadDevelopmentRows(draft);
     if (preview.Status !== 'read') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [preview.Reason] });
     return { Kind: 'draft', Draft: draft, DevelopmentRows: preview.Rows.length, HoldoutRowsExcluded: preview.HoldoutRowsExcluded, HoldoutRowsRead: 0 };
+  }
+
+  /**
+   * The proposal as the Goal Analyst meant it (A7b C4/N1c, D6-T14b-19): an empty-string name and a zero window, gap or
+   * offset are absent members, and a snapshot proposal (no decision-date column) drops its own censoring for the
+   * default, since every row of a snapshot is decided today and a cut at "now" leaves none resolved.
+   */
+  public static NormalizedProposal(proposal: UnitProposal): UnitProposal {
+    const out: UnitProposal = { ...proposal };
+    for (const key of ['GrainEntity', 'LabelColumn', 'DecisionDateColumn', 'GroupKey'] as const) {
+      const value = out[key];
+      if (typeof value === 'string' && value.trim() === '') delete out[key];
+    }
+    for (const key of ['DecisionDateOffsetDays', 'LabelWindowDays', 'LabelGapDays'] as const) {
+      if (out[key] === 0 || out[key] === null) delete out[key];
+    }
+    if (!out.DecisionDateColumn && !out.LabelWindowDays) delete out.Censoring;
+    return out;
   }
 
   /**
