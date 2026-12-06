@@ -189,14 +189,20 @@ async function runCleanups(cleanups: SecurityCleanupFn[], ctx: IntegrationCheckC
     for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
             await cleanups[i]();
-        } catch {
-            // Best-effort reverse-order teardown
+        } catch (err) {
+            console.warn(
+                `[work-surfaces-security] teardown step ${i} failed:`,
+                err instanceof Error ? err.message : String(err)
+            );
         }
     }
     try {
         await UserCache.Instance.Refresh(ctx.Provider as DatabaseProviderBase);
-    } catch {
-        // Ignore refresh error on teardown
+    } catch (err) {
+        console.warn(
+            '[work-surfaces-security] UserCache.Refresh failed during teardown:',
+            err instanceof Error ? err.message : String(err)
+        );
     }
 }
 
@@ -424,6 +430,31 @@ async function checkApiIsolationAndRecordChanges(ctx: IntegrationCheckContext): 
 async function checkRawSqlDatabasePrivileges(ctx: IntegrationCheckContext): Promise<void> {
     const schema = ctx.Schema || '__mj';
     const tag = Date.now().toString(36);
+
+    // 0. SF3 CodeGen-survival guard (both SQL Server & PostgreSQL):
+    // CodeGen's GenerateViewPermissionsForTarget grants view SELECT to every role that has an
+    // EntityPermission row regardless of CanRead. Assert ZERO Developer/Integration EntityPermission
+    // rows exist on MJ: User Work Surface Preferences and MJ: Work Activities so future CodeGen
+    // runs never silently re-grant SELECT on vwUserWorkSurfacePreferences or vwWorkActivities.
+    const epTable = QuoteTable(ctx, 'EntityPermission');
+    const roleTable = QuoteTable(ctx, 'Role');
+    const epEntityCol = QuoteIdent(ctx, 'EntityID');
+    const epRoleCol = QuoteIdent(ctx, 'RoleID');
+    const roleIdCol = QuoteIdent(ctx, 'ID');
+    const roleNameCol = QuoteIdent(ctx, 'Name');
+    const strayEpRows = await ExecDialectSQL<{ Cnt: number | string }>(
+        ctx,
+        `SELECT COUNT(*) AS ${QuoteIdent(ctx, 'Cnt')}
+         FROM ${epTable} ep
+         JOIN ${roleTable} r ON r.${roleIdCol} = ep.${epRoleCol}
+         WHERE ep.${epEntityCol} IN ('FE0748AD-CE46-4B79-AAAC-BD39B752F581', 'C3438C1A-E6C6-44D2-8B6B-C121681388A2')
+           AND r.${roleNameCol} IN ('Developer', 'Integration')`
+    );
+    const strayEpCount = Number(strayEpRows[0]?.Cnt ?? -1);
+    Assert(
+        strayEpCount === 0,
+        `WS2 SF3 CodeGen-survival failure: expected 0 Developer/Integration EntityPermission rows on WorkActivity/UserWorkSurfacePreference, found ${strayEpCount}`
+    );
 
     if (IsPostgresProvider(ctx)) {
         // 1. Verify zero PUBLIC (=X) EXECUTE grants on all 9 work-surface routines
@@ -770,8 +801,16 @@ async function checkRemoteOperationsAndR1Lifecycle(ctx: IntegrationCheckContext)
             admin
         );
         Assert(
-            !adminActView.Success || adminActView.Results.length === 0,
-            'WS3 R1 #4: opting Alice in must grant admin ZERO read access to MJ: Work Activities'
+            adminActView.Success === true && adminActView.Results.length === 0,
+            `WS3 R1 #4: opting Alice in must return 0 MJ: Work Activities rows to admin under owner RLS (got Success=${adminActView.Success}, rows=${adminActView.Results?.length}, err=${adminActView.ErrorMessage})`
+        );
+        const adminActLoad = await ctx.Provider.GetEntityObject<MJWorkActivityEntity>(
+            WORK_ACTIVITY_ENTITY_NAME,
+            admin
+        );
+        Assert(
+            !(await adminActLoad.Load(act.ID)),
+            'WS3 R1 #4: admin direct Load() of Alice WorkActivity must be refused'
         );
 
         // 4b. SF2: Admin supplying ExclusionsJSON on Alice's existing row is refused with fixed error

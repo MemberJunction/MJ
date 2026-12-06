@@ -165,10 +165,9 @@ WHERE
     WHERE
       "Name" = 'UI'
   );
-UPDATE __mj."EntityPermission" SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE, "ReadRLSFilterID" = NULL, "CreateRLSFilterID" = NULL, "UpdateRLSFilterID" = NULL, "DeleteRLSFilterID" = NULL
+DELETE FROM __mj."EntityPermission"
 WHERE
   "EntityID" = 'FE0748AD-CE46-4B79-AAAC-BD39B752F581'
-  AND "Type" = 'Allow'
   AND "RoleID" IN (
     SELECT
       "ID"
@@ -212,10 +211,9 @@ WHERE
     WHERE
       "Name" = 'UI'
   );
-UPDATE __mj."EntityPermission" SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE, "ReadRLSFilterID" = NULL, "CreateRLSFilterID" = NULL, "UpdateRLSFilterID" = NULL, "DeleteRLSFilterID" = NULL
+DELETE FROM __mj."EntityPermission"
 WHERE
   "EntityID" = 'C3438C1A-E6C6-44D2-8B6B-C121681388A2'
-  AND "Type" = 'Allow'
   AND "RoleID" IN (
     SELECT
       "ID"
@@ -826,8 +824,6 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
 GRANT SELECT ON "__mj"."vwUserWorkSurfacePreferences" TO "cdp_UI";
-GRANT SELECT ON "__mj"."vwUserWorkSurfacePreferences" TO "cdp_Developer";
-GRANT SELECT ON "__mj"."vwUserWorkSurfacePreferences" TO "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: User Work Surface Preferences

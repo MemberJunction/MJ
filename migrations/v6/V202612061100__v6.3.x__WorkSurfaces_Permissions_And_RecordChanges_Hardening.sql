@@ -155,17 +155,11 @@ WHERE [EntityID] = 'FE0748AD-CE46-4B79-AAAC-BD39B752F581'
   AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] = N'UI');
 
-UPDATE [${flyway:defaultSchema}].[EntityPermission]
-SET [CanRead] = 0,
-    [CanCreate] = 0,
-    [CanUpdate] = 0,
-    [CanDelete] = 0,
-    [ReadRLSFilterID] = NULL,
-    [CreateRLSFilterID] = NULL,
-    [UpdateRLSFilterID] = NULL,
-    [DeleteRLSFilterID] = NULL
+-- Remove Developer/Integration EntityPermission rows so CodeGen's GenerateViewPermissionsForTarget
+-- (which grants view SELECT to every role with an EntityPermission row regardless of CanRead)
+-- never re-grants SELECT on vwUserWorkSurfacePreferences on future runs.
+DELETE FROM [${flyway:defaultSchema}].[EntityPermission]
 WHERE [EntityID] = 'FE0748AD-CE46-4B79-AAAC-BD39B752F581'
-  AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] IN (N'Developer', N'Integration'));
 
 -- MJ: Work Activities (C3438C1A-E6C6-44D2-8B6B-C121681388A2)
@@ -182,17 +176,10 @@ WHERE [EntityID] = 'C3438C1A-E6C6-44D2-8B6B-C121681388A2'
   AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] = N'UI');
 
-UPDATE [${flyway:defaultSchema}].[EntityPermission]
-SET [CanRead] = 0,
-    [CanCreate] = 0,
-    [CanUpdate] = 0,
-    [CanDelete] = 0,
-    [ReadRLSFilterID] = NULL,
-    [CreateRLSFilterID] = NULL,
-    [UpdateRLSFilterID] = NULL,
-    [DeleteRLSFilterID] = NULL
+-- Remove Developer/Integration EntityPermission rows so CodeGen's GenerateViewPermissionsForTarget
+-- never re-grants SELECT on vwWorkActivities on future runs.
+DELETE FROM [${flyway:defaultSchema}].[EntityPermission]
 WHERE [EntityID] = 'C3438C1A-E6C6-44D2-8B6B-C121681388A2'
-  AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] IN (N'Developer', N'Integration'));
 
 -- Ensure System role has full CRUD on all three entities
@@ -699,7 +686,7 @@ GO
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_Integration]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_UI]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] TO [cdp_UI];
 
 /* Base View Permissions SQL for MJ: User Work Surface Preferences */
 -----------------------------------------------------------------
@@ -714,7 +701,7 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] TO [cdp
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_Integration]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_UI]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] TO [cdp_UI];
 
 /* spCreate SQL for MJ: User Work Surface Preferences */
 -----------------------------------------------------------------

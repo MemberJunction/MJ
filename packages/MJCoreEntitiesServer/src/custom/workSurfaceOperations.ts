@@ -495,9 +495,14 @@ export async function DisconnectWorkSurfacePreferenceForUser(
                     },
                     systemUser
                 );
-                const preExistingCount = preCountRes.Success ? preCountRes.TotalRowCount : 0;
+                if (!preCountRes.Success) {
+                    throw new Error(
+                        `Failed to count existing MJ: Work Activities before disconnect: ${preCountRes.ErrorMessage ?? 'unknown error'}`
+                    );
+                }
+                const preExistingCount = preCountRes.TotalRowCount;
 
-                let preCollectedDetailIds: string[] = [];
+                const detailIdsToDelete = new Set<string>();
                 if (params.DeleteHomeThreadNotes) {
                     const rows = await LoadAllMatchingWorkActivities(
                         provider,
@@ -505,7 +510,11 @@ export async function DisconnectWorkSurfacePreferenceForUser(
                         systemUser,
                         'WorkActivity ConversationDetailIDs for disconnect'
                     );
-                    preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
+                    for (const row of rows) {
+                        if (row.ConversationDetailID) {
+                            detailIdsToDelete.add(row.ConversationDetailID);
+                        }
+                    }
                 }
 
                 pref.IsEnabled = false;
@@ -531,21 +540,37 @@ export async function DisconnectWorkSurfacePreferenceForUser(
                     };
                 }
 
+                if (params.DeleteHomeThreadNotes) {
+                    const remainingRows = await LoadAllMatchingWorkActivities(
+                        provider,
+                        `${activityFilter} AND ConversationDetailID IS NOT NULL`,
+                        systemUser,
+                        'Remaining WorkActivity ConversationDetailIDs for disconnect'
+                    );
+                    for (const row of remainingRows) {
+                        if (row.ConversationDetailID) {
+                            detailIdsToDelete.add(row.ConversationDetailID);
+                        }
+                    }
+                }
+
+                // Pass DeleteHomeThreadNotes: false here and purge the deduplicated set once below
+                // so Home Thread notes are never double-deleted or double-counted.
                 const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
                     UserID: pref.UserID,
                     WorkSurfaceTypeID: pref.WorkSurfaceTypeID,
                     SubscriptionID: previousSubscriptionId,
-                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+                    DeleteHomeThreadNotes: false,
                 });
 
-                let deletedNotes = purged.DeletedHomeThreadNotes;
-                if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
-                    deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
-                        UserID: pref.UserID,
-                        ConversationDetailIDs: preCollectedDetailIds,
-                        SystemUser: systemUser,
-                    });
-                }
+                const deletedNotes =
+                    params.DeleteHomeThreadNotes && detailIdsToDelete.size > 0
+                        ? await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                              UserID: pref.UserID,
+                              ConversationDetailIDs: Array.from(detailIdsToDelete),
+                              SystemUser: systemUser,
+                          })
+                        : 0;
 
                 const totalDeletedActivities = Math.max(
                     purged.DeletedActivities,

@@ -941,6 +941,16 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             })),
         };
         const slackStore = makeStore();
+        // F13 / I3: SlackSurface verifies non-DM channel metadata via conversations.info before history
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ok: true,
+                    channel: { id: 'C_HIST', name: 'history', is_im: false, is_mpim: false },
+                }),
+                { status: 200 }
+            )
+        );
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -959,7 +969,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         });
         expect(slackRes.Status).toBe('Synced');
         expect(slackRes.ItemsRecorded).toBe(1);
-        const slackUrl = String(fetchMock.mock.calls[1][0]);
+        const slackHistoryCall = fetchMock.mock.calls.find((c) => String(c[0]).includes('conversations.history'));
+        const slackUrl = String(slackHistoryCall?.[0] ?? '');
         expect(slackUrl).toContain(`oldest=${expectedSlackOldest}`);
         expect(slackUrl).toContain(`latest=${expectedSlackLatest}`);
         expect(slackPref.SyncCursor).toBe(`slack-v3:${expectedSlackLatest}`);
