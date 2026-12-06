@@ -237,6 +237,11 @@ import { Component, Input, Output, EventEmitter } from '@angular/core';
       color: var(--mj-status-on-error);
       border-color: var(--mj-status-error);
     }
+    /* Without this, .mj-btn:hover (0,2,0) turns the danger fill neutral gray under its dark label. */
+    .mj-btn--danger:hover {
+      background: var(--mj-status-error-hover);
+      border-color: var(--mj-status-error-hover);
+    }
 
     @media (max-width: 767px) {
       .mj-dialog-container {
