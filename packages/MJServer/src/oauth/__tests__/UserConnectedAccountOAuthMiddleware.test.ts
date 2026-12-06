@@ -380,10 +380,14 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
         }
     });
 
-    it('MountPublicCoreRoutes installs strict credentialed allowlist CORS on /oauth/connected-accounts from MJ_EXPLORER_URL', async () => {
+    it('MountPublicCoreRoutes installs strict credentialed allowlist CORS on /oauth/connected-accounts from MJ_EXPLORER_URL and excludes API publicUrl / magicLink.allowedRedirectOrigins (SF-7)', async () => {
+        mockConfigState.configInfo.magicLink = {
+            explorerUrl: 'https://explorer.example.com',
+            allowedRedirectOrigins: ['https://redirect-only.example.com'],
+        };
         const app: Application = express();
         const log = { LogIf: () => undefined };
-        const mounted = MountPublicCoreRoutes(app, 'http://localhost:4000/', log);
+        const mounted = MountPublicCoreRoutes(app, 'https://api-public.example.com/', log);
         expect(mounted.OAuthCors).toBeTruthy();
 
         const server = app.listen(0, '127.0.0.1');
@@ -400,6 +404,19 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
             expect(res.status).toBe(204);
             expect(res.headers.get('access-control-allow-origin')).toBe('https://explorer.example.com');
             expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+
+            // SF-7: API's own publicUrl and magicLink.allowedRedirectOrigins MUST NOT be permitted as Explorer postMessage/CORS origins
+            for (const disallowed of ['https://api-public.example.com', 'https://redirect-only.example.com']) {
+                const blockedRes = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/google/start`, {
+                    method: 'OPTIONS',
+                    headers: {
+                        Origin: disallowed,
+                        'Access-Control-Request-Method': 'POST',
+                    },
+                });
+                expect(blockedRes.headers.get('access-control-allow-origin')).toBeNull();
+                expect(blockedRes.headers.get('access-control-allow-credentials')).toBeNull();
+            }
         } finally {
             server.close();
         }

@@ -315,4 +315,39 @@ describe('GmailProvider Per-User Delegated Access Token', () => {
         expect(mockSetCredentials).toHaveBeenCalledTimes(1);
         expect(mockSetCredentials).toHaveBeenCalledWith({ access_token: 'caller-supplied-oauth-token' });
     });
+
+    it('preserves explicit shared CalendarID / Identifier for non-delegated { accessToken } callers while forcing primary for delegatedAccessToken or useDelegatedMeEndpoint', async () => {
+        const sharedCalendarId = 'exec-team-shared@group.calendar.google.com';
+        await provider.GetEvents(
+            { Identifier: sharedCalendarId, NumEvents: 5 },
+            { accessToken: 'app-scoped-access-token' }
+        );
+        expect(mockEventsList).toHaveBeenLastCalledWith(
+            expect.objectContaining({ calendarId: sharedCalendarId })
+        );
+
+        await provider.SyncEvents(
+            {
+                Target: { Identifier: 'alice@contoso.com', CalendarID: sharedCalendarId },
+                WindowStart: new Date('2026-12-06T00:00:00Z'),
+                WindowEnd: new Date('2026-12-07T00:00:00Z'),
+            },
+            { accessToken: 'app-scoped-access-token' }
+        );
+        expect(mockEventsList).toHaveBeenLastCalledWith(
+            expect.objectContaining({ calendarId: sharedCalendarId })
+        );
+
+        await provider.SyncEvents(
+            {
+                Target: { Identifier: 'alice@contoso.com', CalendarID: sharedCalendarId },
+                WindowStart: new Date('2026-12-06T00:00:00Z'),
+                WindowEnd: new Date('2026-12-07T00:00:00Z'),
+            },
+            { accessToken: 'opt-in-me-token', useDelegatedMeEndpoint: true }
+        );
+        expect(mockEventsList).toHaveBeenLastCalledWith(
+            expect.objectContaining({ calendarId: 'primary' })
+        );
+    });
 });

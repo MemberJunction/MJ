@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import { type IMetadataProvider, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
 import {
+    type ConnectedAccountRevocationToken,
+    RegisterConnectedAccountProviderRevoker,
+} from '@memberjunction/core-entities-server';
+import {
     IsMultiTenantEntraAuthority,
     IsValidMicrosoftTenantId,
     RedactOAuthSecrets,
@@ -9,6 +13,7 @@ import {
 import { SafeJSONParse, TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
     AssertOAuthStateSecretConfigured,
+    BuildSanitizedProviderAuthorizeRedirectUrl,
     FLOW_EXPIRATION_WINDOW_MS,
     GenerateBrowserBindingNonce,
     GeneratePkcePair,
@@ -33,13 +38,19 @@ import {
 
 export {
     AssertOAuthStateSecretConfigured,
+    BuildSanitizedProviderAuthorizeRedirectUrl,
     COOKIE_EXPIRATION_SECONDS,
+    GenerateBrowserBindingNonce,
     GeneratePkcePair,
+    IsNonLoopbackPublicUrl,
+    RequiresConfiguredOAuthStateSecret,
+    VerifyBrowserBindingNonce,
 } from './connectedAccountStateCrypto.js';
 export {
     CONNECTED_ACCOUNT_PROVIDER_CATALOG,
     DefaultUserConnectedAccountOAuthStore,
     NormalizeConnectedAccountProvider,
+    ValidateConnectedAccountClusterConfiguration,
     type ConnectedAccountProviderDescriptor,
     type ConnectedAccountProviderName,
     type ConnectedAccountProviderSlug,
@@ -146,12 +157,6 @@ const MAX_CONSUMED_NONCES = 50_000;
 const LAUNCH_TICKET_REPLAY_CEILING = 50_000;
 /** Timeout (ms) applied to all outbound OAuth token, revoke, and profile fetches (L-6). */
 const OAUTH_HTTP_TIMEOUT_MS = 15_000;
-const ALLOWED_EXTERNAL_OAUTH_HOSTS = new Set<string>([
-    'login.microsoftonline.com',
-    'accounts.google.com',
-    'slack.com',
-    'zoom.us',
-]);
 
 interface PendingPkceEntry {
     CodeVerifier: string;
@@ -314,7 +319,9 @@ export class UserConnectedAccountOAuthService {
         this.evictExpiredFlowsAndNonces(nowMs);
 
         const { CodeVerifier, CodeChallenge } = GeneratePkcePair();
-        const { Nonce: browserBindingNonce, Digest: browserBindingHash } = GenerateBrowserBindingNonce();
+        const { Nonce: browserBindingNonce, Digest: browserBindingHash } = GenerateBrowserBindingNonce(
+            this.hmacSecretOverride
+        );
         const nonce = crypto.randomBytes(STATE_NONCE_BYTE_LENGTH).toString('base64url');
         const expiresAtMs = nowMs + FLOW_EXPIRATION_WINDOW_MS;
         const origin = options?.Origin?.trim() || null;
@@ -405,24 +412,14 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
-        try {
-            const parsedTarget = new URL(verified.AuthorizeUrl);
-            if (parsedTarget.protocol !== 'https:' || !ALLOWED_EXTERNAL_OAUTH_HOSTS.has(parsedTarget.hostname.toLowerCase())) {
-                return {
-                    Ok: false,
-                    Provider: descriptor.Provider,
-                    Slug: descriptor.Slug,
-                    ErrorCode: 'invalid_ticket',
-                    ErrorMessage: 'Untrusted OAuth launch target host.',
-                };
-            }
-        } catch {
+        const sanitizedAuthorizeUrl = BuildSanitizedProviderAuthorizeRedirectUrl(descriptor.Slug, verified.AuthorizeUrl);
+        if (!sanitizedAuthorizeUrl) {
             return {
                 Ok: false,
                 Provider: descriptor.Provider,
                 Slug: descriptor.Slug,
                 ErrorCode: 'invalid_ticket',
-                ErrorMessage: 'Malformed OAuth launch target URL.',
+                ErrorMessage: 'Untrusted OAuth launch target host.',
             };
         }
 
@@ -512,7 +509,7 @@ export class UserConnectedAccountOAuthService {
         }
 
         // Security (B1): Tie callback strictly to the initiating browser's HttpOnly cookie.
-        if (!VerifyBrowserBindingNonce(browserBindingNonce, verified.BrowserBindingHash)) {
+        if (!VerifyBrowserBindingNonce(browserBindingNonce, verified.BrowserBindingHash, this.hmacSecretOverride)) {
             return {
                 Ok: false,
                 Provider: descriptor.Provider,
@@ -708,7 +705,38 @@ export class UserConnectedAccountOAuthService {
         }
     }
 
-    /** Disconnects the authenticated user's own connected account for `rawProvider`, best-effort revokes tokens at the provider, and purges vault rows. */
+    /** Registers this service's provider-revocation callback as the canonical server-side handler for `MJCoreEntitiesServer` (`N2`). */
+    public RegisterServerProviderRevoker(): void {
+        RegisterConnectedAccountProviderRevoker(async ({ Provider, Tokens }) => {
+            await this.RevokeTokensForProviderBestEffort(Provider, Tokens);
+        });
+    }
+
+    /** Best-effort upstream revocation for `providerName` across Google, Slack, and Zoom (non-blocking on failure). */
+    public async RevokeTokensForProviderBestEffort(
+        providerName: ConnectedAccountProviderName,
+        tokens: ReadonlyArray<ConnectedAccountRevocationToken>
+    ): Promise<void> {
+        const descriptor = NormalizeConnectedAccountProvider(providerName);
+        if (!descriptor || tokens.length === 0) {
+            return;
+        }
+        let creds: { ClientId: string; ClientSecret: string; TenantId: string } | null = null;
+        if (descriptor.Provider === 'Zoom') {
+            try {
+                creds = await this.resolveProviderCredentialsOnly(descriptor);
+            } catch (error) {
+                LogError(
+                    `[UserConnectedAccountOAuth] Failed to resolve credentials for revocation (${descriptor.Provider}): ${RedactSensitiveOAuthText(
+                        error instanceof Error ? error.message : String(error)
+                    )}`
+                );
+            }
+        }
+        await this.revokeProviderTokensBestEffort(descriptor, tokens, creds);
+    }
+
+    /** Disconnects the authenticated user's own connected account through the unified server disconnect operation (`N2`). */
     public async DisconnectAccount(
         rawProvider: string,
         user: UserInfo
@@ -719,6 +747,18 @@ export class UserConnectedAccountOAuthService {
         const descriptor = NormalizeConnectedAccountProvider(rawProvider);
         if (!descriptor) {
             throw new Error(`Unsupported OAuth provider '${rawProvider}'.`);
+        }
+
+        if (this.store instanceof DefaultUserConnectedAccountOAuthStore) {
+            const unified = await this.store.DisconnectUserProvider(user.ID, descriptor.Provider, async ({ Tokens }) => {
+                await this.RevokeTokensForProviderBestEffort(descriptor.Provider, Tokens);
+            });
+            return {
+                Success: true,
+                Provider: descriptor.Provider,
+                DisconnectedCount: unified.DisconnectedCount,
+                PurgedTokenCount: unified.PurgedTokenCount,
+            };
         }
 
         if (typeof this.store.ListUserTokensForRevocation === 'function') {
@@ -733,17 +773,7 @@ export class UserConnectedAccountOAuthService {
                 );
             }
             if (storedTokens.length > 0) {
-                let creds: { ClientId: string; ClientSecret: string; TenantId: string } | null = null;
-                try {
-                    creds = await this.resolveProviderCredentialsOnly(descriptor);
-                } catch (error) {
-                    LogError(
-                        `[UserConnectedAccountOAuth] Failed to resolve credentials for revocation (${descriptor.Provider}): ${RedactSensitiveOAuthText(
-                            error instanceof Error ? error.message : String(error)
-                        )}`
-                    );
-                }
-                await this.revokeProviderTokensBestEffort(descriptor, storedTokens, creds);
+                await this.RevokeTokensForProviderBestEffort(descriptor.Provider, storedTokens);
             }
         }
 
@@ -783,7 +813,7 @@ export class UserConnectedAccountOAuthService {
 
     private async revokeProviderTokensBestEffort(
         descriptor: ConnectedAccountProviderDescriptor,
-        tokens: Array<{ AccessToken?: string | null; RefreshToken?: string | null }>,
+        tokens: ReadonlyArray<{ AccessToken?: string | null; RefreshToken?: string | null }>,
         creds: { ClientId: string; ClientSecret: string; TenantId: string } | null
     ): Promise<void> {
         // Entra v2 does not offer an unprivileged individual-token revocation endpoint; local purge clears vault access immediately.

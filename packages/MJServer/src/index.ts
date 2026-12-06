@@ -106,7 +106,7 @@ import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, Star
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
 import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
-import { SetConnectedAccountOAuthReplayStore } from './oauth/UserConnectedAccountOAuthStore.js';
+import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
@@ -678,6 +678,9 @@ const setupComplete$ = new ReplaySubject(1);
     });
     const safeRedisUrl = (process.env.REDIS_URL ?? '').replace(/:\/\/[^@]+@/, '://***@');
     startupLog.LogIf('verbose', `Redis cache provider connected: ${safeRedisUrl}`);
+    ValidateConnectedAccountClusterConfiguration(true);
+  } else {
+    ValidateConnectedAccountClusterConfiguration(false);
   }
   const effectiveStorageProvider = sharedCache
     ? WrapSharedCacheWithL1(sharedCache, configInfo.cacheSettings)

@@ -440,7 +440,7 @@ class StatefulConnectedAccountDb {
     }
 }
 
-describe('DefaultUserConnectedAccountOAuthStore Integration', () => {
+describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational Simulator)', () => {
     const aliceId = 'aaaaaaaa-1111-4111-8111-111111111111';
     const bobId = 'bbbbbbbb-2222-4222-8222-222222222222';
     let db: StatefulConnectedAccountDb;
@@ -449,6 +449,9 @@ describe('DefaultUserConnectedAccountOAuthStore Integration', () => {
     beforeEach(() => {
         db = new StatefulConnectedAccountDb();
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(db.SystemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && UUIDsEqual(u.ID, db.SystemUser.ID))
+        );
         store = new DefaultUserConnectedAccountOAuthStore(db.BuildProvider());
     });
 
@@ -520,9 +523,16 @@ describe('DefaultUserConnectedAccountOAuthStore Integration', () => {
         expect(aliceTokenRow?.EncryptedTokenJSON).toContain('alice-access-2');
 
         // Disconnecting Alice MUST purge ONLY Alice's tokens and mark ONLY Alice's row Disconnected;
-        // Bob's connected account & token MUST remain Connected and intact.
-        const aliceDisc = await store.DisconnectUserProvider(aliceId, 'Google');
-        expect(aliceDisc).toEqual({ DisconnectedCount: 1, PurgedTokenCount: 1 });
+        // Bob's connected account & token MUST remain Connected and intact. Also verifies revoker runs BEFORE token purge.
+        let sawAliceTokenDuringRevoke = false;
+        const aliceDisc = await store.DisconnectUserProvider(aliceId, 'Google', async ({ Provider, Tokens }) => {
+            expect(Provider).toBe('Google');
+            expect(Tokens).toEqual([{ AccessToken: 'alice-access-2', RefreshToken: 'alice-refresh-2' }]);
+            expect(db.Tokens.size).toBe(2);
+            sawAliceTokenDuringRevoke = true;
+        });
+        expect(sawAliceTokenDuringRevoke).toBe(true);
+        expect(aliceDisc).toEqual({ DisconnectedCount: 1, PurgedTokenCount: 1, RevocationHandledByStore: true });
         expect(db.Accounts.get(aliceSaved1.ConnectedAccountId)?.Status).toBe('Disconnected');
         expect(db.Accounts.get(bobSaved.ConnectedAccountId)?.Status).toBe('Connected');
         expect(db.Tokens.size).toBe(1);

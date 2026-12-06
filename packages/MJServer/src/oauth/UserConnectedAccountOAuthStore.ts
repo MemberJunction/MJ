@@ -25,6 +25,10 @@ import {
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import {
+    type ConnectedAccountProviderRevoker,
+    DisconnectUserConnectedAccounts,
+} from '@memberjunction/core-entities-server';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
@@ -90,8 +94,30 @@ export interface IUserConnectedAccountOAuthStore {
     ): Promise<Array<{ AccessToken?: string | null; RefreshToken?: string | null }>>;
     DisconnectUserProvider(
         userId: string,
-        provider: ConnectedAccountProviderName
-    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number }>;
+        provider: ConnectedAccountProviderName,
+        revokeAtProvider?: ConnectedAccountProviderRevoker | null
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
+}
+
+/**
+ * Validates Redis/shared-store availability at startup (`SF-3`): fails closed if
+ * `MJ_MULTI_INSTANCE=true` without a shared Redis store, otherwise emits a startup warning.
+ */
+export function ValidateConnectedAccountClusterConfiguration(hasSharedRedisStore: boolean): {
+    SingleInstanceOnly: boolean;
+} {
+    if (hasSharedRedisStore) {
+        return { SingleInstanceOnly: false };
+    }
+    if (process.env['MJ_MULTI_INSTANCE']?.trim().toLowerCase() === 'true') {
+        throw new Error(
+            'MJ_MULTI_INSTANCE=true requires REDIS_URL so connected-account OAuth replay protection and token refresh locks work across MJAPI instances.'
+        );
+    }
+    console.warn(
+        '[MJServer] REDIS_URL is not configured; connected-account OAuth replay protection and token refresh locks are single-instance only. Configure REDIS_URL for multi-instance deployments.'
+    );
+    return { SingleInstanceOnly: true };
 }
 
 /** CredentialEngine audit subsystem name for per-user OAuth app credential lookups. */
@@ -605,67 +631,27 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
 
     public async DisconnectUserProvider(
         userId: string,
-        providerName: ConnectedAccountProviderName
-    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number }> {
+        providerName: ConnectedAccountProviderName,
+        revokeAtProvider?: ConnectedAccountProviderRevoker | null
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }> {
         if (!userId?.trim()) {
             throw new Error('Authenticated user ID is required to disconnect an account.');
         }
         const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-        const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Provider='${EscapeSQLString(providerName)}'`,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!lookup.Success) {
-            throw new Error(`Failed to load connected accounts for disconnect: ${lookup.ErrorMessage}`);
+        const md = this.resolveMetadataProvider(systemUser);
+        const result = await DisconnectUserConnectedAccounts(md, systemUser, {
+            UserID: userId,
+            Provider: providerName,
+            RevokeAtProvider: revokeAtProvider,
+        });
+        if (!result.Success) {
+            throw new Error(result.ErrorMessage ?? 'Failed to disconnect connected account.');
         }
-
-        let disconnectedCount = 0;
-        let purgedTokenCount = 0;
-        for (const account of lookup.Results) {
-            if (!UUIDsEqual(account.UserID, userId)) {
-                continue;
-            }
-            const tokenLookup = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
-                    ResultType: 'entity_object',
-                },
-                systemUser
-            );
-            if (!tokenLookup.Success) {
-                throw new Error(`Failed to query connected account tokens for purge: ${tokenLookup.ErrorMessage}`);
-            }
-            for (const tokenRow of tokenLookup.Results) {
-                const deleted = await tokenRow.Delete();
-                if (!deleted) {
-                    throw new Error(
-                        `Failed to delete token row ${tokenRow.ID}: ${tokenRow.LatestResult?.CompleteMessage ?? 'unknown error'}`
-                    );
-                }
-                purgedTokenCount++;
-            }
-
-            if (account.Status !== 'Disconnected') {
-                account.Status = 'Disconnected';
-                account.DisconnectedAt = new Date();
-                account.LastError = null;
-                const saved = await account.Save();
-                if (!saved) {
-                    throw new Error(
-                        `Failed to mark connected account ${account.ID} disconnected: ${account.LatestResult?.CompleteMessage ?? 'unknown error'}`
-                    );
-                }
-            }
-            disconnectedCount++;
-        }
-
-        return { DisconnectedCount: disconnectedCount, PurgedTokenCount: purgedTokenCount };
+        return {
+            DisconnectedCount: result.DisconnectedCount,
+            PurgedTokenCount: result.PurgedTokenCount,
+            RevocationHandledByStore: true,
+        };
     }
 
     private resolveMetadataProvider(systemUser: UserInfo): IMetadataProvider {

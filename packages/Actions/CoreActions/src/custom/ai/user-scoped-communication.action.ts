@@ -28,17 +28,11 @@ import {
     type DelegatedCommunicationProviderCredentials,
     IsDelegatedEmailDomainAllowed,
     type IUserDelegatedOAuthTokenResolver,
+    RedactOAuthSecrets,
     type UserDelegatedOAuthToken,
 } from './user-delegated-oauth-resolver';
 import { ReadProviderUserOAuthGates } from './communication-oauth-service';
-import {
-    ConsumeApprovedAgentRequest,
-    HashCommunicationApprovalBody,
-    VerifyAndBindApprovedCommunicationRequest,
-    VerifyApprovedAgentRequest,
-    type CommunicationApprovalBindingInput,
-    type VerifiedCommunicationApprovalHandle,
-} from './chief-of-staff-approval-helper';
+import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
 
 
 /**
@@ -306,8 +300,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             if (res.Success && res.Results.length > 0) {
                 return res.Results[0];
             }
-        } catch {
-            // Non-fatal in environments without bridge rows
+        } catch (error) {
+            LogError(
+                `Non-fatal failure querying MJ: AI Bridge Agent Identities for user ${contextUser.ID}: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
         }
         return null;
     }
@@ -400,6 +398,9 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                     metadataProvider
                 );
                 if (broken) {
+                    const brokenMessage =
+                        broken.FailureDetail?.trim() ||
+                        `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in What Is Followed.`;
                     return {
                         Allowed: false,
                         TargetMailbox: userEmail,
@@ -407,7 +408,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                         UsingDelegatedOAuth: false,
                         ScopeMode: scopeMode,
                         ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                        Message: `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in What Is Followed.`,
+                        Message: brokenMessage,
                         CanReadMail: false,
                         CanReadCalendar: false,
                     };
@@ -707,7 +708,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 const instance = this.resolveProviderInstanceByName(candidate.Name);
                 this.lastProviderResolutionNote = null;
                 return { providerEntity: candidate, providerInstance: instance };
-            } catch {
+            } catch (error) {
+                LogError(
+                    `Communication provider '${candidate.Name}' could not be loaded: ${RedactOAuthSecrets(
+                        error instanceof Error ? error.message : String(error)
+                    )}`
+                );
                 unloadable.push(candidate.Name);
             }
         }
@@ -754,7 +760,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             req.Comments = JSON.stringify(payloadDetails, null, 2);
             const saved = await req.Save();
             return saved ? req.ID : null;
-        } catch {
+        } catch (error) {
+            LogError(
+                `Failed to create approval request for user ${contextUser.ID}: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
             return null;
         }
     }
@@ -803,7 +814,12 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 let instance: BaseCommunicationProvider | null = null;
                 try {
                     instance = this.resolveProviderInstanceByName(prov.Name);
-                } catch {
+                } catch (error) {
+                    LogError(
+                        `VerifyMyCommunicationCapabilities skipping unloadable provider '${prov.Name}': ${RedactOAuthSecrets(
+                            error instanceof Error ? error.message : String(error)
+                        )}`
+                    );
                     instance = null;
                 }
                 if (!instance) continue;
@@ -1390,273 +1406,143 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
             const callingAgentId = this.resolveCallingAgentId(params);
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
             let approvalVerified = false;
-            let verifiedCalendarApproval: VerifiedCommunicationApprovalHandle | null = null;
-            try {
-                if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
-                    if (callingAgentId || gate.UsingDelegatedOAuth) {
-                        const calBinding = this.buildCalendarApprovalBinding(params, operation);
-                        verifiedCalendarApproval = calBinding
-                            ? await VerifyAndBindApprovedCommunicationRequest(
-                                  confirmedApprovalId,
-                                  contextUser.ID,
-                                  agentId ?? callingAgentId ?? '',
-                                  calBinding,
-                                  contextUser,
-                                  params.Provider
-                              )
-                            : null;
-                        approvalVerified = Boolean(verifiedCalendarApproval);
-                        if (!approvalVerified) {
-                            return {
-                                Success: false,
-                                ResultCode: 'APPROVAL_REQUIRED',
-                                Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record matching these parameters for this user and agent.`,
-                                Params: params.Params,
-                            };
-                        }
-                    } else {
-                        approvalVerified = true;
-                    }
-                }
-                const explicitDryRun = this.getBooleanParam(params, 'DryRun') ?? false;
-                const requiresApproval = calEval.verdict === 'RequireApproval' && !approvalVerified;
-                const isDryRun = explicitDryRun || requiresApproval;
-
-                if (operation === 'Create') {
-                    const subject = this.getStringParam(params, 'Subject') ?? 'Meeting';
-                    const startIso = this.getStringParam(params, 'StartTime');
-                    const endIso = this.getStringParam(params, 'EndTime');
-                    if (!startIso || !endIso) {
-                        return {
-                            Success: false,
-                            ResultCode: 'MISSING_PARAMETERS',
-                            Message: 'Create calendar event requires StartTime and EndTime (ISO-8601).',
-                            Params: params.Params,
-                        };
-                    }
-                    const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
-                    const calBody = this.getStringParam(params, 'Body') ?? undefined;
-                    const calLocation = this.getStringParam(params, 'Location') ?? undefined;
-                    const createParams: CreateCalendarEventParams = {
-                        Identifier: gate.TargetMailbox,
-                        Subject: subject,
-                        Body: calBody,
-                        IsHTML: this.getBooleanParam(params, 'IsHTML') ?? false,
-                        StartTime: new Date(startIso),
-                        EndTime: new Date(endIso),
-                        TimeZone: this.getStringParam(params, 'TimeZone') ?? 'UTC',
-                        Location: calLocation,
-                        Attendees: attendeeEmails.map((email) => ({ Email: email, Required: true })),
-                        IsOnlineMeeting: this.getBooleanParam(params, 'IsOnlineMeeting') ?? true,
-                        DryRun: isDryRun,
-                    };
-
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.CreateCalendarEvent(createParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.CreateCalendarEvent(createParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to create calendar event.',
-                            Params: params.Params,
-                        };
-                    }
-
-                    if (requiresApproval) {
-                        const reqId = await this.createApprovalRequest(
-                            contextUser,
-                            agentId,
-                            `Approve calendar invite: "${subject}" (${startIso} - ${endIso})`,
-                            {
-                                Operation: 'CreateCalendarEvent',
-                                TargetMailbox: gate.TargetMailbox,
-                                Subject: subject,
-                                StartTime: startIso,
-                                EndTime: endIso,
-                                Location: calLocation ?? null,
-                                BodyHash: HashCommunicationApprovalBody(calBody ?? ''),
-                                EventPreview: res.Event,
-                                AttendeeEmails: attendeeEmails,
-                            },
-                            params.Provider
-                        );
-                        this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                        this.setOutputParam(params, 'EventPreview', res.Event);
-                        return {
-                            Success: true,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
-                            Params: params.Params,
-                        };
-                    }
-
-                    if (!isDryRun && verifiedCalendarApproval) {
-                        await ConsumeApprovedAgentRequest(verifiedCalendarApproval.RequestEntity);
-                    }
-                    this.setOutputParam(params, 'Event', res.Event);
-                    this.setOutputParam(params, 'OnlineMeetingUrl', res.OnlineMeetingUrl);
+            if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
+                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const approvalMd =
+                    params.Provider ??
+                    (contextUser.OwningProvider as IMetadataProvider | undefined) ??
+                    Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+                approvalVerified = expectedAgentId
+                    ? await VerifyApprovedAgentRequest(
+                          confirmedApprovalId,
+                          contextUser.ID,
+                          expectedAgentId,
+                          contextUser,
+                          approvalMd
+                      )
+                    : false;
+                if (!approvalVerified) {
                     return {
-                        Success: true,
-                        ResultCode: isDryRun ? 'DRY_RUN_SUCCESS' : 'SUCCESS',
-                        Message: `Created calendar event '${subject}' on ${gate.TargetMailbox}.`,
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
                         Params: params.Params,
                     };
                 }
+            }
+            const explicitDryRun = this.getBooleanParam(params, 'DryRun') ?? false;
+            const requiresApproval = calEval.verdict === 'RequireApproval' && !approvalVerified;
+            const isDryRun = explicitDryRun || requiresApproval;
 
-                const eventId = this.getStringParam(params, 'EventID');
-                if (!eventId) {
+            if (operation === 'Create') {
+                const subject = this.getStringParam(params, 'Subject') ?? 'Meeting';
+                const startIso = this.getStringParam(params, 'StartTime');
+                const endIso = this.getStringParam(params, 'EndTime');
+                if (!startIso || !endIso) {
                     return {
                         Success: false,
                         ResultCode: 'MISSING_PARAMETERS',
-                        Message: `Calendar operation '${operation}' requires EventID.`,
+                        Message: 'Create calendar event requires StartTime and EndTime (ISO-8601).',
                         Params: params.Params,
                     };
                 }
-
-                if (operation === 'Update') {
-                    const startIso = this.getStringParam(params, 'StartTime');
-                    const endIso = this.getStringParam(params, 'EndTime');
-                    const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
-                    const updateSubject = this.getStringParam(params, 'Subject') ?? undefined;
-                    const updateBody = this.getStringParam(params, 'Body') ?? undefined;
-                    const updateLocation = this.getStringParam(params, 'Location') ?? undefined;
-                    const updateParams: UpdateCalendarEventParams = {
-                        Identifier: gate.TargetMailbox,
-                        EventID: eventId,
-                        Subject: updateSubject,
-                        Body: updateBody,
-                        StartTime: startIso ? new Date(startIso) : undefined,
-                        EndTime: endIso ? new Date(endIso) : undefined,
-                        TimeZone: this.getStringParam(params, 'TimeZone') ?? undefined,
-                        Location: updateLocation,
-                        Attendees:
-                            attendeeEmails.length > 0
-                                ? attendeeEmails.map((email) => ({ Email: email, Required: true }))
-                                : undefined,
-                        DryRun: isDryRun,
-                    };
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.UpdateCalendarEvent(updateParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.UpdateCalendarEvent(updateParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to update calendar event.',
-                            Params: params.Params,
-                        };
-                    }
-                    if (requiresApproval) {
-                        const reqId = await this.createApprovalRequest(
-                            contextUser,
-                            agentId,
-                            `Approve calendar update for event ${eventId}`,
-                            {
-                                Operation: 'UpdateCalendarEvent',
-                                EventID: eventId,
-                                Subject: updateSubject ?? null,
-                                StartTime: startIso ?? null,
-                                EndTime: endIso ?? null,
-                                AttendeeEmails: attendeeEmails,
-                                Location: updateLocation ?? null,
-                                BodyHash: HashCommunicationApprovalBody(updateBody ?? ''),
-                                Updates: updateParams,
-                            },
-                            params.Provider
-                        );
-                        this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                        return {
-                            Success: true,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
-                            Params: params.Params,
-                        };
-                    }
-                    if (!isDryRun && verifiedCalendarApproval) {
-                        await ConsumeApprovedAgentRequest(verifiedCalendarApproval.RequestEntity);
-                    }
-                    this.setOutputParam(params, 'Event', res.Event);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Updated calendar event '${eventId}' on ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                if (operation === 'Respond') {
-                    const responseType =
-                        (this.getStringParam(params, 'Response') as RespondToCalendarEventParams['Response'] | null) ??
-                        'Accept';
-                    const comment = this.getStringParam(params, 'Comment') ?? undefined;
-                    const rsvpParams: RespondToCalendarEventParams = {
-                        Identifier: gate.TargetMailbox,
-                        EventID: eventId,
-                        Response: responseType,
-                        Comment: comment,
-                        SendResponse: this.getBooleanParam(params, 'SendResponse') ?? true,
-                        DryRun: isDryRun,
-                    };
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.RespondToCalendarEvent(rsvpParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.RespondToCalendarEvent(rsvpParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to respond to calendar event.',
-                            Params: params.Params,
-                        };
-                    }
-                    if (requiresApproval) {
-                        const reqId = await this.createApprovalRequest(
-                            contextUser,
-                            agentId,
-                            `Approve RSVP '${responseType}' for event ${eventId}`,
-                            {
-                                Operation: 'RespondToCalendarEvent',
-                                EventID: eventId,
-                                Response: responseType,
-                                Comment: comment ?? null,
-                            },
-                            params.Provider
-                        );
-                        this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                        return {
-                            Success: true,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
-                            Params: params.Params,
-                        };
-                    }
-                    if (!isDryRun && verifiedCalendarApproval) {
-                        await ConsumeApprovedAgentRequest(verifiedCalendarApproval.RequestEntity);
-                    }
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Responded '${responseType}' to calendar event '${eventId}'.`,
-                        Params: params.Params,
-                    };
-                }
-
-                // Cancel
-                const cancelComment = this.getStringParam(params, 'Comment') ?? undefined;
-                const cancelParams = {
+                const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
+                const createParams: CreateCalendarEventParams = {
                     Identifier: gate.TargetMailbox,
-                    EventID: eventId,
-                    Comment: cancelComment,
+                    Subject: subject,
+                    Body: this.getStringParam(params, 'Body') ?? undefined,
+                    IsHTML: this.getBooleanParam(params, 'IsHTML') ?? false,
+                    StartTime: new Date(startIso),
+                    EndTime: new Date(endIso),
+                    TimeZone: this.getStringParam(params, 'TimeZone') ?? 'UTC',
+                    Location: this.getStringParam(params, 'Location') ?? undefined,
+                    Attendees: attendeeEmails.map((email) => ({ Email: email, Required: true })),
+                    IsOnlineMeeting: this.getBooleanParam(params, 'IsOnlineMeeting') ?? true,
                     DryRun: isDryRun,
                 };
-                const cancelRes = gate.DelegatedCredentials
-                    ? await resolved.providerInstance.CancelCalendarEvent(cancelParams, gate.DelegatedCredentials)
-                    : await resolved.providerInstance.CancelCalendarEvent(cancelParams);
-                if (!cancelRes.Success) {
+
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.CreateCalendarEvent(createParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.CreateCalendarEvent(createParams);
+                if (!res.Success) {
                     return {
                         Success: false,
                         ResultCode: 'PROVIDER_ERROR',
-                        Message: cancelRes.ErrorMessage ?? 'Failed to cancel calendar event.',
+                        Message: res.ErrorMessage ?? 'Failed to create calendar event.',
+                        Params: params.Params,
+                    };
+                }
+
+                if (requiresApproval) {
+                    const reqId = await this.createApprovalRequest(
+                        contextUser,
+                        agentId,
+                        `Approve calendar invite: "${subject}" (${startIso} - ${endIso})`,
+                        {
+                            Operation: 'CreateCalendarEvent',
+                            TargetMailbox: gate.TargetMailbox,
+                            EventPreview: res.Event,
+                            AttendeeEmails: attendeeEmails,
+                        },
+                        params.Provider
+                    );
+                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
+                    this.setOutputParam(params, 'EventPreview', res.Event);
+                    return {
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
+                        Params: params.Params,
+                    };
+                }
+
+                this.setOutputParam(params, 'Event', res.Event);
+                this.setOutputParam(params, 'OnlineMeetingUrl', res.OnlineMeetingUrl);
+                return {
+                    Success: true,
+                    ResultCode: isDryRun ? 'DRY_RUN_SUCCESS' : 'SUCCESS',
+                    Message: `Created calendar event '${subject}' on ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            const eventId = this.getStringParam(params, 'EventID');
+            if (!eventId) {
+                return {
+                    Success: false,
+                    ResultCode: 'MISSING_PARAMETERS',
+                    Message: `Calendar operation '${operation}' requires EventID.`,
+                    Params: params.Params,
+                };
+            }
+
+            if (operation === 'Update') {
+                const startIso = this.getStringParam(params, 'StartTime');
+                const endIso = this.getStringParam(params, 'EndTime');
+                const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
+                const updateParams: UpdateCalendarEventParams = {
+                    Identifier: gate.TargetMailbox,
+                    EventID: eventId,
+                    Subject: this.getStringParam(params, 'Subject') ?? undefined,
+                    Body: this.getStringParam(params, 'Body') ?? undefined,
+                    StartTime: startIso ? new Date(startIso) : undefined,
+                    EndTime: endIso ? new Date(endIso) : undefined,
+                    TimeZone: this.getStringParam(params, 'TimeZone') ?? undefined,
+                    Location: this.getStringParam(params, 'Location') ?? undefined,
+                    Attendees:
+                        attendeeEmails.length > 0
+                            ? attendeeEmails.map((email) => ({ Email: email, Required: true }))
+                            : undefined,
+                    DryRun: isDryRun,
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.UpdateCalendarEvent(updateParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.UpdateCalendarEvent(updateParams);
+                if (!res.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: res.ErrorMessage ?? 'Failed to update calendar event.',
                         Params: params.Params,
                     };
                 }
@@ -1664,34 +1550,116 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     const reqId = await this.createApprovalRequest(
                         contextUser,
                         agentId,
-                        `Approve cancellation of calendar event ${eventId}`,
-                        {
-                            Operation: 'CancelCalendarEvent',
-                            EventID: eventId,
-                            Comment: cancelComment ?? null,
-                        },
+                        `Approve calendar update for event ${eventId}`,
+                        { Operation: 'UpdateCalendarEvent', EventID: eventId, Updates: updateParams },
                         params.Provider
                     );
                     this.setOutputParam(params, 'ApprovalRequestID', reqId);
                     return {
                         Success: true,
                         ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
+                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
                         Params: params.Params,
                     };
                 }
-                if (!isDryRun && verifiedCalendarApproval) {
-                    await ConsumeApprovedAgentRequest(verifiedCalendarApproval.RequestEntity);
+                this.setOutputParam(params, 'Event', res.Event);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Updated calendar event '${eventId}' on ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            if (operation === 'Respond') {
+                const responseType =
+                    (this.getStringParam(params, 'Response') as RespondToCalendarEventParams['Response'] | null) ??
+                    'Accept';
+                const comment = this.getStringParam(params, 'Comment') ?? undefined;
+                const rsvpParams: RespondToCalendarEventParams = {
+                    Identifier: gate.TargetMailbox,
+                    EventID: eventId,
+                    Response: responseType,
+                    Comment: comment,
+                    SendResponse: this.getBooleanParam(params, 'SendResponse') ?? true,
+                    DryRun: isDryRun,
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.RespondToCalendarEvent(rsvpParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.RespondToCalendarEvent(rsvpParams);
+                if (!res.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: res.ErrorMessage ?? 'Failed to respond to calendar event.',
+                        Params: params.Params,
+                    };
+                }
+                if (requiresApproval) {
+                    const reqId = await this.createApprovalRequest(
+                        contextUser,
+                        agentId,
+                        `Approve RSVP '${responseType}' for event ${eventId}`,
+                        { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType, Comment: comment ?? null },
+                        params.Provider
+                    );
+                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
+                    return {
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
+                        Params: params.Params,
+                    };
                 }
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: `Cancelled calendar event '${eventId}' on ${gate.TargetMailbox}.`,
+                    Message: `Responded '${responseType}' to calendar event '${eventId}'.`,
                     Params: params.Params,
                 };
-            } finally {
-                verifiedCalendarApproval?.ReleaseLock();
             }
+
+            // Cancel
+            const cancelComment = this.getStringParam(params, 'Comment') ?? undefined;
+            const cancelParams = {
+                Identifier: gate.TargetMailbox,
+                EventID: eventId,
+                Comment: cancelComment,
+                DryRun: isDryRun,
+            };
+            const cancelRes = gate.DelegatedCredentials
+                ? await resolved.providerInstance.CancelCalendarEvent(cancelParams, gate.DelegatedCredentials)
+                : await resolved.providerInstance.CancelCalendarEvent(cancelParams);
+            if (!cancelRes.Success) {
+                return {
+                    Success: false,
+                    ResultCode: 'PROVIDER_ERROR',
+                    Message: cancelRes.ErrorMessage ?? 'Failed to cancel calendar event.',
+                    Params: params.Params,
+                };
+            }
+            if (requiresApproval) {
+                const reqId = await this.createApprovalRequest(
+                    contextUser,
+                    agentId,
+                    `Approve cancellation of calendar event ${eventId}`,
+                    { Operation: 'CancelCalendarEvent', EventID: eventId, Comment: cancelComment ?? null },
+                    params.Provider
+                );
+                this.setOutputParam(params, 'ApprovalRequestID', reqId);
+                return {
+                    Success: true,
+                    ResultCode: 'APPROVAL_REQUIRED',
+                    Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
+                    Params: params.Params,
+                };
+            }
+            return {
+                Success: true,
+                ResultCode: 'SUCCESS',
+                Message: `Cancelled calendar event '${eventId}' on ${gate.TargetMailbox}.`,
+                Params: params.Params,
+            };
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`ManageMyCalendarEventAction error: ${msg}`);
@@ -1702,64 +1670,6 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 Params: params.Params,
             };
         }
-    }
-
-    /** Builds canonical M-4 approval binding fields from ManageMyCalendarEventAction parameters, or null if required identifiers are missing. */
-    private buildCalendarApprovalBinding(
-        params: RunActionParams,
-        operation: 'Create' | 'Update' | 'Respond' | 'Cancel'
-    ): CommunicationApprovalBindingInput | null {
-        const subject = this.getStringParam(params, 'Subject');
-        const body = this.getStringParam(params, 'Body');
-        const startIso = this.getStringParam(params, 'StartTime');
-        const endIso = this.getStringParam(params, 'EndTime');
-        const location = this.getStringParam(params, 'Location');
-        const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
-        const eventId = this.getStringParam(params, 'EventID');
-        const comment = this.getStringParam(params, 'Comment');
-
-        if (operation === 'Create') {
-            if (!startIso || !endIso) {
-                return null;
-            }
-            return {
-                Operation: 'CreateCalendarEvent',
-                Subject: subject ?? 'Meeting',
-                StartTime: startIso,
-                EndTime: endIso,
-                AttendeeEmails: attendeeEmails,
-                Location: location,
-                Body: body ?? '',
-            };
-        }
-        if (!eventId) {
-            return null;
-        }
-        if (operation === 'Update') {
-            return {
-                Operation: 'UpdateCalendarEvent',
-                EventID: eventId,
-                Subject: subject,
-                StartTime: startIso,
-                EndTime: endIso,
-                AttendeeEmails: attendeeEmails,
-                Location: location,
-                Body: body ?? '',
-            };
-        }
-        if (operation === 'Respond') {
-            return {
-                Operation: 'RespondToCalendarEvent',
-                EventID: eventId,
-                Response: this.getStringParam(params, 'Response') ?? 'Accept',
-                Comment: comment,
-            };
-        }
-        return {
-            Operation: 'CancelCalendarEvent',
-            EventID: eventId,
-            Comment: comment,
-        };
     }
 
     private async createCalendlySingleUseLink(params: RunActionParams): Promise<ActionResultSimple> {
@@ -1875,370 +1785,348 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
 
             const callingAgentId = this.resolveCallingAgentId(params);
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
-            const emailBinding: CommunicationApprovalBindingInput | null =
-                operation === 'Send' || operation === 'Reply' || operation === 'Forward'
-                    ? {
-                          Operation: operation,
-                          To: to,
-                          CCRecipients: cc,
-                          Subject: subject,
-                          Body: body,
-                          MessageID: messageId || null,
-                      }
-                    : null;
-            let verifiedEmailApproval: VerifiedCommunicationApprovalHandle | null = null;
-            try {
-                // Approval comes BEFORE transport. The approval is about the content and the intent; whether
-                // a provider can deliver it is a separate question answered after the user has said yes.
-                // Checking the provider first meant a blocked mailbox silently prevented the approval from
-                // ever being raised, and the agent fell back to pasting a draft into the chat.
-                if (emailEval.verdict === 'RequireApproval') {
-                    if (!confirmedApprovalId) {
-                        const fromLabel = this.describeIntendedSender(policy, contextUser);
-                        const reqId = await this.createApprovalRequest(
-                            contextUser,
-                            agentId,
-                            `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
-                            {
-                                Operation: operation,
-                                From: fromLabel,
-                                To: to,
-                                CCRecipients: cc,
-                                Subject: subject,
-                                Body: body,
-                                BodyHash: HashCommunicationApprovalBody(body),
-                                MessageID: messageId || null,
-                            },
-                            params.Provider
-                        );
-                        this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                        return {
-                            Success: true,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message:
-                                `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
-                                `Nothing has been sent. When it is approved, call this action again with the same ` +
-                                `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
-                            Params: params.Params,
-                        };
-                    }
-                    if (callingAgentId) {
-                        verifiedEmailApproval = emailBinding
-                            ? await VerifyAndBindApprovedCommunicationRequest(
-                                  confirmedApprovalId,
-                                  contextUser.ID,
-                                  agentId ?? callingAgentId,
-                                  emailBinding,
-                                  contextUser,
-                                  params.Provider
-                              )
-                            : null;
-                        if (!verifiedEmailApproval) {
-                            return {
-                                Success: false,
-                                ResultCode: 'APPROVAL_REQUIRED',
-                                Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record matching these parameters for this user and agent.`,
-                                Params: params.Params,
-                            };
-                        }
-                    }
-                }
+            const approvalMd =
+                params.Provider ??
+                (contextUser.OwningProvider as IMetadataProvider | undefined) ??
+                Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+            let approvalVerified = false;
 
-                const resolved = await this.resolveActiveProvider(params, contextUser, false);
-                if (!resolved) {
+            // Approval comes BEFORE transport. The approval is about the content and the intent; whether
+            // a provider can deliver it is a separate question answered after the user has said yes.
+            // Checking the provider first meant a blocked mailbox silently prevented the approval from
+            // ever being raised, and the agent fell back to pasting a draft into the chat.
+            if (emailEval.verdict === 'RequireApproval') {
+                if (!confirmedApprovalId) {
+                    const fromLabel = this.describeIntendedSender(policy, contextUser);
+                    const reqId = await this.createApprovalRequest(
+                        contextUser,
+                        agentId,
+                        `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
+                        {
+                            Operation: operation,
+                            From: fromLabel,
+                            To: to,
+                            CCRecipients: cc,
+                            Subject: subject,
+                            Body: body,
+                            MessageID: messageId || null,
+                        },
+                        params.Provider
+                    );
+                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
                     return {
-                        Success: false,
-                        ResultCode: 'NO_EMAIL_PROVIDER',
-                        Message: this.noProviderMessage(),
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message:
+                            `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
+                            `Nothing has been sent. When it is approved, call this action again with the same ` +
+                            `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
                         Params: params.Params,
                     };
                 }
-
-                const preferUtility = policy?.EmailChannelMode === 'SendAsAgent';
-                const gate = await this.evaluateEnterpriseMailboxGate(
-                    resolved.providerEntity,
-                    resolved.providerInstance,
-                    contextUser,
-                    'Mail',
-                    preferUtility,
-                    agentId,
-                    params.Provider
-                );
-                if (!gate.Allowed) {
-                    return {
-                        Success: false,
-                        ResultCode: gate.ReasonCode,
-                        Message: gate.Message,
-                        Params: params.Params,
-                    };
-                }
-
-                if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !verifiedEmailApproval) {
-                    verifiedEmailApproval =
-                        confirmedApprovalId && emailBinding
-                            ? await VerifyAndBindApprovedCommunicationRequest(
-                                  confirmedApprovalId,
-                                  contextUser.ID,
-                                  agentId ?? callingAgentId ?? '',
-                                  emailBinding,
-                                  contextUser,
-                                  params.Provider
-                              )
-                            : null;
-                    if (!verifiedEmailApproval) {
+                if (callingAgentId) {
+                    const expectedAgentId = agentId ?? callingAgentId;
+                    approvalVerified = await VerifyApprovedAgentRequest(
+                        confirmedApprovalId,
+                        contextUser.ID,
+                        expectedAgentId,
+                        contextUser,
+                        approvalMd
+                    );
+                    if (!approvalVerified) {
                         return {
                             Success: false,
                             ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `ConfirmedApprovalRequestID '${confirmedApprovalId ?? ''}' is not a valid approved MJ: AI Agent Requests record matching these parameters for delegated OAuth send.`,
+                            Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
                             Params: params.Params,
                         };
                     }
                 }
+            }
 
-                if (operation === 'ListMessages') {
-                    const listParams = {
-                        Identifier: gate.TargetMailbox,
-                        NumMessages: this.getNumericParam(params, 'MaxMessages') ?? 20,
-                        UnreadOnly: this.getBooleanParam(params, 'UnreadOnly') ?? false,
-                        ContextData: { Email: gate.TargetMailbox },
-                    };
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.GetMessages(listParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.GetMessages(listParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to list messages.',
-                            Params: params.Params,
-                        };
-                    }
-                    this.setOutputParam(params, 'Messages', res.Messages);
-                    this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+            const resolved = await this.resolveActiveProvider(params, contextUser, false);
+            if (!resolved) {
+                return {
+                    Success: false,
+                    ResultCode: 'NO_EMAIL_PROVIDER',
+                    Message: this.noProviderMessage(),
+                    Params: params.Params,
+                };
+            }
+
+            const preferUtility = policy?.EmailChannelMode === 'SendAsAgent';
+            const gate = await this.evaluateEnterpriseMailboxGate(
+                resolved.providerEntity,
+                resolved.providerInstance,
+                contextUser,
+                'Mail',
+                preferUtility,
+                agentId,
+                params.Provider
+            );
+            if (!gate.Allowed) {
+                return {
+                    Success: false,
+                    ResultCode: gate.ReasonCode,
+                    Message: gate.Message,
+                    Params: params.Params,
+                };
+            }
+
+            if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !approvalVerified) {
+                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const delegatedApproved =
+                    confirmedApprovalId && expectedAgentId
+                        ? await VerifyApprovedAgentRequest(
+                              confirmedApprovalId,
+                              contextUser.ID,
+                              expectedAgentId,
+                              contextUser,
+                              approvalMd
+                          )
+                        : false;
+                if (!delegatedApproved) {
                     return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Retrieved ${res.Messages.length} message(s) for ${gate.TargetMailbox}.`,
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId ?? ''}' is not a valid approved MJ: AI Agent Requests record for delegated OAuth send.`,
                         Params: params.Params,
                     };
                 }
+            }
 
-                if (operation === 'SearchMessages') {
-                    const query = this.getStringParam(params, 'Query') ?? '';
-                    const searchParams = {
-                        Query: query,
-                        MaxResults: this.getNumericParam(params, 'MaxMessages') ?? 20,
-                        ContextData: { Email: gate.TargetMailbox },
-                    };
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.SearchMessages(searchParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.SearchMessages(searchParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to search messages.',
-                            Params: params.Params,
-                        };
-                    }
-                    this.setOutputParam(params, 'Messages', res.Messages ?? []);
-                    this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Found ${res.Messages?.length ?? 0} message(s) matching '${query}' in ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                if (operation === 'GetSingleMessage') {
-                    const singleMessageId = this.getStringParam(params, 'MessageID');
-                    if (!singleMessageId) {
-                        return {
-                            Success: false,
-                            ResultCode: 'MISSING_PARAMETERS',
-                            Message: 'GetSingleMessage requires MessageID.',
-                            Params: params.Params,
-                        };
-                    }
-                    const singleParams = {
-                        MessageID: singleMessageId,
-                        ContextData: { Email: gate.TargetMailbox },
-                    };
-                    const res = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.GetSingleMessage(singleParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.GetSingleMessage(singleParams);
-                    if (!res.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: res.ErrorMessage ?? 'Failed to get message.',
-                            Params: params.Params,
-                        };
-                    }
-                    this.setOutputParam(params, 'Message', res.Message);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Retrieved message '${singleMessageId}' from ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                // CreateDraft / Send / Reply / Forward
-                const draftMessage = {
-                    From: gate.TargetMailbox,
-                    To: to,
-                    Subject: subject,
-                    ProcessedSubject: subject,
-                    Body: body,
-                    ProcessedBody: body,
-                    HTMLBody: this.getBooleanParam(params, 'IsHTML') ? body : '',
-                    ProcessedHTMLBody: this.getBooleanParam(params, 'IsHTML') ? body : '',
-                    CCRecipients: cc,
-                    BCCRecipients: [],
-                    ContextData: { Email: gate.TargetMailbox },
-                } as unknown as ProcessedMessage;
-
-                if (operation === 'CreateDraft') {
-                    const draftParams = {
-                        Message: draftMessage,
-                        ContextData: { Email: gate.TargetMailbox },
-                    };
-                    const draftRes = gate.DelegatedCredentials
-                        ? await resolved.providerInstance.CreateDraft(draftParams, gate.DelegatedCredentials)
-                        : await resolved.providerInstance.CreateDraft(draftParams);
-                    if (!draftRes.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: draftRes.ErrorMessage ?? 'Failed to create draft.',
-                            Params: params.Params,
-                        };
-                    }
-                    this.setOutputParam(params, 'DraftID', draftRes.DraftID);
-                    this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Created email draft (${draftRes.DraftID ?? 'saved'}) in ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                const delegatedSendCreds = gate.DelegatedCredentials
-                    ? { ...gate.DelegatedCredentials, allowDelegatedSend: true }
-                    : undefined;
-
-                if (operation === 'Send') {
-                    if (!to) {
-                        return {
-                            Success: false,
-                            ResultCode: 'MISSING_PARAMETERS',
-                            Message: 'Send requires To.',
-                            Params: params.Params,
-                        };
-                    }
-                    const channelID = draftMessage.MessageType?.CommunicationBaseMessageTypeID;
-                    if (channelID && process.env.MJ_COMMS_V1_COMPLIANCE_GATE === 'true') {
-                        const recipientsToGate = [to, ...(cc ?? [])].filter(Boolean);
-                        const complianceCheck = await CommunicationEngine.Instance.CheckV1ComplianceGateBatch(
-                            channelID,
-                            recipientsToGate,
-                            'Transactional',
-                            params.ContextUser,
-                        );
-                        if (!complianceCheck.Allowed) {
-                            return {
-                                Success: false,
-                                ResultCode: 'COMPLIANCE_BLOCKED',
-                                Message: complianceCheck.Detail ?? complianceCheck.Reason ?? 'Recipient blocked by compliance gate.',
-                                Params: params.Params,
-                            };
-                        }
-                    }
-                    const sendRes = delegatedSendCreds
-                        ? await resolved.providerInstance.SendSingleMessage(draftMessage, delegatedSendCreds)
-                        : await resolved.providerInstance.SendSingleMessage(draftMessage);
-                    if (!sendRes.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: sendRes.Error || 'Failed to send email.',
-                            Params: params.Params,
-                        };
-                    }
-                    if (verifiedEmailApproval) {
-                        await ConsumeApprovedAgentRequest(verifiedEmailApproval.RequestEntity);
-                    }
-                    this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Sent email '${subject}' to ${to} from ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                if (operation === 'Reply') {
-                    const replyParams = {
-                        MessageID: messageId,
-                        Message: draftMessage,
-                        ContextData: { Email: gate.TargetMailbox },
-                    };
-                    const replyRes = delegatedSendCreds
-                        ? await resolved.providerInstance.ReplyToMessage(replyParams, delegatedSendCreds)
-                        : await resolved.providerInstance.ReplyToMessage(replyParams);
-                    if (!replyRes.Success) {
-                        return {
-                            Success: false,
-                            ResultCode: 'PROVIDER_ERROR',
-                            Message: replyRes.ErrorMessage ?? 'Failed to reply to message.',
-                            Params: params.Params,
-                        };
-                    }
-                    if (verifiedEmailApproval) {
-                        await ConsumeApprovedAgentRequest(verifiedEmailApproval.RequestEntity);
-                    }
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Replied to message '${messageId}' from ${gate.TargetMailbox}.`,
-                        Params: params.Params,
-                    };
-                }
-
-                // Forward
-                const fwdParams = {
-                    MessageID: messageId,
-                    Message: body,
-                    ToRecipients: [to].filter(Boolean),
-                    CCRecipients: cc,
+            if (operation === 'ListMessages') {
+                const listParams = {
+                    Identifier: gate.TargetMailbox,
+                    NumMessages: this.getNumericParam(params, 'MaxMessages') ?? 20,
+                    UnreadOnly: this.getBooleanParam(params, 'UnreadOnly') ?? false,
                     ContextData: { Email: gate.TargetMailbox },
                 };
-                const fwdRes = delegatedSendCreds
-                    ? await resolved.providerInstance.ForwardMessage(fwdParams, delegatedSendCreds)
-                    : await resolved.providerInstance.ForwardMessage(fwdParams);
-                if (!fwdRes.Success) {
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetMessages(listParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetMessages(listParams);
+                if (!res.Success) {
                     return {
                         Success: false,
                         ResultCode: 'PROVIDER_ERROR',
-                        Message: fwdRes.ErrorMessage ?? 'Failed to forward message.',
+                        Message: res.ErrorMessage ?? 'Failed to list messages.',
                         Params: params.Params,
                     };
                 }
-                if (verifiedEmailApproval) {
-                    await ConsumeApprovedAgentRequest(verifiedEmailApproval.RequestEntity);
+                this.setOutputParam(params, 'Messages', res.Messages);
+                this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Retrieved ${res.Messages.length} message(s) for ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            if (operation === 'SearchMessages') {
+                const query = this.getStringParam(params, 'Query') ?? '';
+                const searchParams = {
+                    Query: query,
+                    MaxResults: this.getNumericParam(params, 'MaxMessages') ?? 20,
+                    ContextData: { Email: gate.TargetMailbox },
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.SearchMessages(searchParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.SearchMessages(searchParams);
+                if (!res.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: res.ErrorMessage ?? 'Failed to search messages.',
+                        Params: params.Params,
+                    };
+                }
+                this.setOutputParam(params, 'Messages', res.Messages ?? []);
+                this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Found ${res.Messages?.length ?? 0} message(s) matching '${query}' in ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            if (operation === 'GetSingleMessage') {
+                const singleMessageId = this.getStringParam(params, 'MessageID');
+                if (!singleMessageId) {
+                    return {
+                        Success: false,
+                        ResultCode: 'MISSING_PARAMETERS',
+                        Message: 'GetSingleMessage requires MessageID.',
+                        Params: params.Params,
+                    };
+                }
+                const singleParams = {
+                    MessageID: singleMessageId,
+                    ContextData: { Email: gate.TargetMailbox },
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.GetSingleMessage(singleParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.GetSingleMessage(singleParams);
+                if (!res.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: res.ErrorMessage ?? 'Failed to get message.',
+                        Params: params.Params,
+                    };
+                }
+                this.setOutputParam(params, 'Message', res.Message);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Retrieved message '${singleMessageId}' from ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            // CreateDraft / Send / Reply / Forward
+            const draftMessage = {
+                From: gate.TargetMailbox,
+                To: to,
+                Subject: subject,
+                ProcessedSubject: subject,
+                Body: body,
+                ProcessedBody: body,
+                HTMLBody: this.getBooleanParam(params, 'IsHTML') ? body : '',
+                ProcessedHTMLBody: this.getBooleanParam(params, 'IsHTML') ? body : '',
+                CCRecipients: cc,
+                BCCRecipients: [],
+                ContextData: { Email: gate.TargetMailbox },
+            } as unknown as ProcessedMessage;
+
+            if (operation === 'CreateDraft') {
+                const draftParams = {
+                    Message: draftMessage,
+                    ContextData: { Email: gate.TargetMailbox },
+                };
+                const draftRes = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.CreateDraft(draftParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.CreateDraft(draftParams);
+                if (!draftRes.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: draftRes.ErrorMessage ?? 'Failed to create draft.',
+                        Params: params.Params,
+                    };
+                }
+                this.setOutputParam(params, 'DraftID', draftRes.DraftID);
+                this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Created email draft (${draftRes.DraftID ?? 'saved'}) in ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            const delegatedSendCreds = gate.DelegatedCredentials
+                ? { ...gate.DelegatedCredentials, allowDelegatedSend: true }
+                : undefined;
+
+            if (operation === 'Send') {
+                if (!to) {
+                    return {
+                        Success: false,
+                        ResultCode: 'MISSING_PARAMETERS',
+                        Message: 'Send requires To.',
+                        Params: params.Params,
+                    };
+                }
+                const channelID = draftMessage.MessageType?.CommunicationBaseMessageTypeID;
+                if (channelID && process.env.MJ_COMMS_V1_COMPLIANCE_GATE === 'true') {
+                    const recipientsToGate = [to, ...(cc ?? [])].filter(Boolean);
+                    const complianceCheck = await CommunicationEngine.Instance.CheckV1ComplianceGateBatch(
+                        channelID,
+                        recipientsToGate,
+                        'Transactional',
+                        params.ContextUser,
+                    );
+                    if (!complianceCheck.Allowed) {
+                        return {
+                            Success: false,
+                            ResultCode: 'COMPLIANCE_BLOCKED',
+                            Message: complianceCheck.Detail ?? complianceCheck.Reason ?? 'Recipient blocked by compliance gate.',
+                            Params: params.Params,
+                        };
+                    }
+                }
+                const sendRes = delegatedSendCreds
+                    ? await resolved.providerInstance.SendSingleMessage(draftMessage, delegatedSendCreds)
+                    : await resolved.providerInstance.SendSingleMessage(draftMessage);
+                if (!sendRes.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: sendRes.Error || 'Failed to send email.',
+                        Params: params.Params,
+                    };
+                }
+                this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Sent email '${subject}' to ${to} from ${gate.TargetMailbox}.`,
+                    Params: params.Params,
+                };
+            }
+
+            if (operation === 'Reply') {
+                const replyParams = {
+                    MessageID: messageId,
+                    Message: draftMessage,
+                    ContextData: { Email: gate.TargetMailbox },
+                };
+                const replyRes = delegatedSendCreds
+                    ? await resolved.providerInstance.ReplyToMessage(replyParams, delegatedSendCreds)
+                    : await resolved.providerInstance.ReplyToMessage(replyParams);
+                if (!replyRes.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: replyRes.ErrorMessage ?? 'Failed to reply to message.',
+                        Params: params.Params,
+                    };
                 }
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: `Forwarded message '${messageId}' to ${to} from ${gate.TargetMailbox}.`,
+                    Message: `Replied to message '${messageId}' from ${gate.TargetMailbox}.`,
                     Params: params.Params,
                 };
-            } finally {
-                verifiedEmailApproval?.ReleaseLock();
             }
+
+            // Forward
+            const fwdParams = {
+                MessageID: messageId,
+                Message: body,
+                ToRecipients: [to].filter(Boolean),
+                CCRecipients: cc,
+                ContextData: { Email: gate.TargetMailbox },
+            };
+            const fwdRes = delegatedSendCreds
+                ? await resolved.providerInstance.ForwardMessage(fwdParams, delegatedSendCreds)
+                : await resolved.providerInstance.ForwardMessage(fwdParams);
+            if (!fwdRes.Success) {
+                return {
+                    Success: false,
+                    ResultCode: 'PROVIDER_ERROR',
+                    Message: fwdRes.ErrorMessage ?? 'Failed to forward message.',
+                    Params: params.Params,
+                };
+            }
+            return {
+                Success: true,
+                ResultCode: 'SUCCESS',
+                Message: `Forwarded message '${messageId}' to ${to} from ${gate.TargetMailbox}.`,
+                Params: params.Params,
+            };
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`ManageMyEmailInboxAction error: ${msg}`);

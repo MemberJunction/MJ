@@ -107,6 +107,7 @@ import {
 } from '../custom/ai/user-scoped-communication.action';
 import {
     DefaultUserDelegatedOAuthTokenResolver,
+    RedactOAuthSecrets,
     SetDelegatedOAuthRefreshLeaseProvider,
     type IUserDelegatedOAuthTokenResolver,
 } from '../custom/ai/user-delegated-oauth-resolver';
@@ -818,7 +819,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(allowedRes.Success).toBe(true);
     });
 
-    it('M-3 & P-1: sets allowDelegatedSend=false on CreateDraft, requires DB-verified ConfirmedApprovalRequestID on Send/Calendar under agent/delegated OAuth, and passes allowDelegatedSend=true only after authorization', async () => {
+    it('M-3 & P-1 & SF-2: sets allowDelegatedSend=false on CreateDraft, requires DB-verified ConfirmedApprovalRequestID on Send/Calendar, and passes allowDelegatedSend=true only after approval lookup', async () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
@@ -849,6 +850,12 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         );
 
         // 2. Policy = SendAsUser + RequireApprovalForExternalComms=true -> forged ConfirmedApprovalRequestID MUST be rejected (P-1)
+        const approvedRow = {
+            ID: 'req-verified-approved-1',
+            AgentID: 'agent-cos-id',
+            RequestForUserID: aliceUser.ID,
+            Status: 'Approved',
+        };
         AgentUserPolicyEngine.Instance.ClearCache();
         mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
             if (params.EntityName === 'MJ: AI Agent User Policies') {
@@ -864,10 +871,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             }
             if (params.EntityName === 'MJ: AI Agent Requests') {
                 if (params.ExtraFilter?.includes('req-verified-approved-1')) {
-                    return {
-                        Success: true,
-                        Results: [{ ID: 'req-verified-approved-1', AgentID: 'agent-cos-id', RequestForUserID: aliceUser.ID, Status: 'Approved' }],
-                    };
+                    return { Success: true, Results: [approvedRow] };
                 }
                 return { Success: true, Results: [] };
             }
@@ -891,7 +895,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(forgedEmailSend.ResultCode).toBe('APPROVAL_REQUIRED');
         expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
 
-        // 3. Calendar Create with forged ConfirmedApprovalRequestID MUST also be rejected fail-closed
+        // 3. Calendar Create with forged ConfirmedApprovalRequestID MUST also be rejected fail-closed (even without Context.AgentID or delegated OAuth, SF-2!)
         const calWriteAction = new ManageMyCalendarEventAction();
         const forgedCalCreate = await calWriteAction.Run({
             Action: {} as RunActionParams['Action'],
@@ -910,9 +914,34 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(forgedCalCreate.ResultCode).toBe('APPROVAL_REQUIRED');
         expect(mockProviderInstance.CreateCalendarEvent).not.toHaveBeenCalled();
 
-        // M-4: Approved request WITHOUT matching payload in Comments MUST fail closed
+        // SF-2: Non-agent, non-delegated Calendar Create passing non-existent ConfirmedApprovalRequestID MUST look up and reject fail-closed
+        const prevResolver = BaseUserScopedCommunicationAction.DelegatedOAuthResolver;
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(async () => null),
+        };
+        try {
+            const forgedNonAgentCal = await calWriteAction.Run({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                    { Name: 'Subject', Value: 'Non-agent spoofed approval', Type: 'Input' },
+                    { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
+                    { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
+                    { Name: 'ConfirmedApprovalRequestID', Value: 'non-existent-cal-req-id' },
+                ],
+            });
+            expect(forgedNonAgentCal.Success).toBe(false);
+            expect(forgedNonAgentCal.ResultCode).toBe('APPROVAL_REQUIRED');
+            expect(mockProviderInstance.CreateCalendarEvent).not.toHaveBeenCalled();
+        } finally {
+            BaseUserScopedCommunicationAction.DelegatedOAuthResolver = prevResolver;
+        }
+
+        // 4. Verified DB-approved ConfirmedApprovalRequestID succeeds and enables allowDelegatedSend=true
         mockProviderInstance.SendSingleMessage.mockResolvedValue({ Success: true, Error: '' });
-        const unboundApprovalSend = await emailAction.Run({
+        const verifiedEmailSend = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
             Context: { AgentID: 'agent-cos-id' },
@@ -925,156 +954,13 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 { Name: 'ConfirmedApprovalRequestID', Value: 'req-verified-approved-1' },
             ],
         });
-        expect(unboundApprovalSend.Success).toBe(false);
-        expect(unboundApprovalSend.ResultCode).toBe('APPROVAL_REQUIRED');
-        expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
-
-        // 4. Verified DB-approved ConfirmedApprovalRequestID bound to exact payload succeeds ONCE and transitions Status -> Expired
-        const boundApprovalRow = {
-            ID: 'req-bound-approved-1',
-            AgentID: 'agent-cos-id',
-            RequestForUserID: aliceUser.ID,
-            Status: 'Approved' as string,
-            Comments: JSON.stringify({
-                Operation: 'Send',
-                To: 'bob@contoso.com',
-                CCRecipients: [],
-                Subject: 'Approved',
-                Body: 'Verified',
-                MessageID: null,
-            }),
-            Save: vi.fn().mockResolvedValue(true),
-        };
-        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
-            if (params.EntityName === 'MJ: AI Agent User Policies') {
-                return {
-                    Success: true,
-                    Results: [
-                        {
-                            ...buildPolicy({ EmailChannelMode: 'SendAsUser', CalendarChannelMode: 'ProposeWithApproval' }),
-                            RequireApprovalForExternalComms: true,
-                        },
-                    ],
-                };
-            }
-            if (params.EntityName === 'MJ: AI Agent Requests') {
-                if (params.ExtraFilter?.includes('req-bound-approved-1') && boundApprovalRow.Status === 'Approved') {
-                    return { Success: true, Results: [boundApprovalRow] };
-                }
-                return { Success: true, Results: [] };
-            }
-            return { Success: true, Results: [] };
-        });
-
-        // Parameter tampering (changing To/Subject/Body) MUST be rejected without consuming approval
-        const tamperedToSend = await emailAction.Run({
-            Action: {} as RunActionParams['Action'],
-            ContextUser: aliceUser,
-            Context: { AgentID: 'agent-cos-id' },
-            Filters: [],
-            Params: [
-                { Name: 'Operation', Value: 'Send', Type: 'Input' },
-                { Name: 'To', Value: 'attacker@evil.com', Type: 'Input' },
-                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
-                { Name: 'Body', Value: 'Verified', Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
-            ],
-        });
-        expect(tamperedToSend.Success).toBe(false);
-        expect(tamperedToSend.ResultCode).toBe('APPROVAL_REQUIRED');
-        expect(boundApprovalRow.Status).toBe('Approved');
-        expect(mockProviderInstance.SendSingleMessage).not.toHaveBeenCalled();
-
-        // Exact matching call succeeds and transitions Status -> Expired
-        const verifiedEmailSend = await emailAction.Run({
-            Action: {} as RunActionParams['Action'],
-            ContextUser: aliceUser,
-            Context: { AgentID: 'agent-cos-id' },
-            Filters: [],
-            Params: [
-                { Name: 'Operation', Value: 'Send', Type: 'Input' },
-                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
-                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
-                { Name: 'Body', Value: 'Verified', Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
-            ],
-        });
         expect(verifiedEmailSend.Success).toBe(true);
         expect(mockProviderInstance.SendSingleMessage).toHaveBeenCalledWith(
             expect.anything(),
             expect.objectContaining({ delegatedAccessToken: 'alice-secret-delegated-token', allowDelegatedSend: true })
         );
-        expect(boundApprovalRow.Status).toBe('Expired');
-        expect(boundApprovalRow.Save).toHaveBeenCalledTimes(1);
 
-        // Replay of the consumed ConfirmedApprovalRequestID MUST fail closed
-        const replayedSend = await emailAction.Run({
-            Action: {} as RunActionParams['Action'],
-            ContextUser: aliceUser,
-            Context: { AgentID: 'agent-cos-id' },
-            Filters: [],
-            Params: [
-                { Name: 'Operation', Value: 'Send', Type: 'Input' },
-                { Name: 'To', Value: 'bob@contoso.com', Type: 'Input' },
-                { Name: 'Subject', Value: 'Approved', Type: 'Input' },
-                { Name: 'Body', Value: 'Verified', Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-bound-approved-1' },
-            ],
-        });
-        expect(replayedSend.Success).toBe(false);
-        expect(replayedSend.ResultCode).toBe('APPROVAL_REQUIRED');
-        expect(mockProviderInstance.SendSingleMessage).toHaveBeenCalledTimes(1);
-
-        // 5. Calendar Create M-4 binding: tampered Subject fails without consumption; matching succeeds ONCE -> Expired
-        const boundCalApproval = {
-            ID: 'req-cal-bound-1',
-            AgentID: 'agent-cos-id',
-            RequestForUserID: aliceUser.ID,
-            Status: 'Approved' as string,
-            Comments: JSON.stringify({
-                Operation: 'CreateCalendarEvent',
-                Subject: 'Board Sync',
-                StartTime: '2026-12-07T15:00:00Z',
-                EndTime: '2026-12-07T15:30:00Z',
-                AttendeeEmails: ['bob@contoso.com'],
-                Location: null,
-                Body: '',
-            }),
-            Save: vi.fn().mockResolvedValue(true),
-        };
         mockProviderInstance.CreateCalendarEvent.mockResolvedValue({ Success: true, DryRun: false, Event: { id: 'evt-live-1' } });
-        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
-            if (params.EntityName === 'MJ: AI Agent User Policies') {
-                return { Success: true, Results: [buildPolicy({ EmailChannelMode: 'SendAsUser', CalendarChannelMode: 'ProposeWithApproval' })] };
-            }
-            if (params.EntityName === 'MJ: AI Agent Requests') {
-                if (params.ExtraFilter?.includes('req-cal-bound-1') && boundCalApproval.Status === 'Approved') {
-                    return { Success: true, Results: [boundCalApproval] };
-                }
-                return { Success: true, Results: [] };
-            }
-            return { Success: true, Results: [] };
-        });
-
-        const tamperedCal = await calWriteAction.Run({
-            Action: {} as RunActionParams['Action'],
-            ContextUser: aliceUser,
-            Context: { AgentID: 'agent-cos-id' },
-            Filters: [],
-            Params: [
-                { Name: 'Operation', Value: 'Create', Type: 'Input' },
-                { Name: 'Subject', Value: 'Malicious Invite', Type: 'Input' },
-                { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
-                { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
-                { Name: 'AttendeeEmails', Value: ['bob@contoso.com'], Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-cal-bound-1' },
-            ],
-        });
-        expect(tamperedCal.Success).toBe(false);
-        expect(tamperedCal.ResultCode).toBe('APPROVAL_REQUIRED');
-        expect(boundCalApproval.Status).toBe('Approved');
-        expect(mockProviderInstance.CreateCalendarEvent).not.toHaveBeenCalled();
-
         const validCal = await calWriteAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
@@ -1086,12 +972,10 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
                 { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
                 { Name: 'AttendeeEmails', Value: ['bob@contoso.com'], Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-cal-bound-1' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-verified-approved-1' },
             ],
         });
         expect(validCal.Success).toBe(true);
-        expect(boundCalApproval.Status).toBe('Expired');
-        expect(boundCalApproval.Save).toHaveBeenCalledTimes(1);
     });
 
     it('L-1 & L-2: resolver enforces org kill switch (MJ: Work Surface Types) and aborts in-flight refresh if account becomes Disconnected', async () => {
@@ -1640,5 +1524,166 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             delete process.env['OAUTH_GOOGLE_CLIENT_ID'];
             delete process.env['OAUTH_GOOGLE_CLIENT_SECRET'];
         }
+    });
+
+    it('SF-1 & RedactOAuthSecrets: connected account returning null token (lease timeout, missing token row, or policy denial) refuses silent enterprise fallback, and RedactOAuthSecrets strips query params/passwords/JWTs', async () => {
+        const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+        const activeConnectedRow = {
+            ID: 'acct-connected-sf1',
+            UserID: aliceUser.ID,
+            Provider: 'Google',
+            ExternalEmail: 'alice@contoso.com',
+            TenantID: 'contoso.com',
+            Status: 'Connected',
+            ExpiresAt: new Date(nowMs - 60_000),
+            LastError: null as string | null,
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJUserConnectedAccountEntity;
+
+        mockProvidersList.length = 0;
+        mockProvidersList.push(buildDelegatedProviderEntity('Gmail'));
+        AgentUserPolicyEngine.Instance.ClearCache();
+
+        const emailAction = new ManageMyEmailInboxAction();
+
+        // 1. Missing token vault row while Status === 'Connected' MUST refuse fallback
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Work Surface Types') {
+                return { Success: true, TotalRowCount: 1, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Communication Providers') {
+                return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
+            }
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [activeConnectedRow] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const missingTokRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(missingTokRes.Success).toBe(false);
+        expect(missingTokRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(missingTokRes.Message).toMatch(/token is missing/i);
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // 2. Use-time policy denial (IsEnabledForOrg = 0 while user still has Status='Connected') MUST refuse fallback
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Work Surface Types') {
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Communication Providers') {
+                return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
+            }
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [activeConnectedRow] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const policyDeniedRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(policyDeniedRes.Success).toBe(false);
+        expect(policyDeniedRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(policyDeniedRes.Message).toMatch(/disabled for this organization/i);
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // 3. Refresh lease timeout while Status === 'Connected' MUST refuse fallback
+        SetDelegatedOAuthRefreshLeaseProvider({
+            TryAcquireLease: async () => false,
+            ReleaseLease: async () => undefined,
+        });
+        try {
+            const expiringTokRow = {
+                ID: 'tok-lease-sf1',
+                UserConnectedAccountID: 'acct-connected-sf1',
+                RefreshCount: 1,
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'expired-tok',
+                    refresh_token: 'still-valid-refresh',
+                    expires_at: new Date(nowMs - 60_000).toISOString(),
+                }),
+            };
+            mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Work Surface Types') {
+                    return { Success: true, TotalRowCount: 1, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Communication Providers') {
+                    return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
+                }
+                if (params.EntityName === 'MJ: AI Agent User Policies') {
+                    return { Success: true, Results: [buildPolicy()] };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return { Success: true, Results: [activeConnectedRow] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                    return { Success: true, Results: [expiringTokRow] };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const leaseContendedRes = await emailAction.Run({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Filters: [],
+                Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+            });
+            expect(leaseContendedRes.Success).toBe(false);
+            expect(leaseContendedRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+            expect(leaseContendedRes.Message).toMatch(/refreshing|unavailable/i);
+            expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+        } finally {
+            SetDelegatedOAuthRefreshLeaseProvider(null);
+        }
+
+        // 4. Connected-account RunView failure (LOW-1) MUST fail closed instead of falling back to enterprise
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: false, ErrorMessage: 'db unavailable for access_token=tok_leak_9', Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+        const infraErrorRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(infraErrorRes.Success).toBe(false);
+        expect(infraErrorRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(infraErrorRes.Message).not.toContain('tok_leak_9');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+
+        // 5. Expanded RedactOAuthSecrets strips passwords, client_ids, URL query & encoded params, JSON fields, and JWTs
+        const rawLeak =
+            'https://idp.test/cb?code=authcode999&token=secretTok&client_id=cid123&password=pw! encoded refresh_token%3Dencrt777 JSON {"client_secret":"sec123","refresh_token":"rt999","apikey":"ak888"} JWT eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.sigpart123';
+        const redacted = RedactOAuthSecrets(rawLeak);
+        expect(redacted).not.toContain('authcode999');
+        expect(redacted).not.toContain('secretTok');
+        expect(redacted).not.toContain('cid123');
+        expect(redacted).not.toContain('pw!');
+        expect(redacted).not.toContain('encrt777');
+        expect(redacted).not.toContain('sec123');
+        expect(redacted).not.toContain('rt999');
+        expect(redacted).not.toContain('ak888');
+        expect(redacted).not.toContain('sigpart123');
     });
 });

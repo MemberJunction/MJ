@@ -23,7 +23,9 @@ import {
 } from '../custom/MJTranscriptEntityServer.server';
 import {
     type ConnectedAccountFieldState,
+    DisconnectUserConnectedAccounts,
     PurgeConnectedAccountTokens,
+    RegisterConnectedAccountProviderRevoker,
     RegisterUserConnectedAccountReadSecurityHook,
     SERVER_MANAGED_CONNECTED_ACCOUNT_FIELDS,
     ValidateUserConnectedAccountClientMutation,
@@ -395,5 +397,87 @@ describe('ADV-1: Both SQL Server and PostgreSQL migrations revoke all non-System
         expect(pgSql).toContain(
             'REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";'
         );
+    });
+});
+
+describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operation', () => {
+    afterEach(() => {
+        RegisterConnectedAccountProviderRevoker(null);
+        vi.restoreAllMocks();
+    });
+
+    it('invokes registered provider revoker before deleting tokens, survives revoker failure, and refuses cross-user disconnects', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const aliceUser = makeUser(USER_A_ID, 'User', ['UI']);
+        const bobUser = makeUser(USER_B_ID, 'User', ['UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            u => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+
+        let tokenDeleted = false;
+        let accountSavedDisconnected = false;
+        const callOrder: string[] = [];
+
+        const accountEntity = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            UserID: USER_A_ID,
+            Provider: 'Google',
+            Status: 'Connected',
+            DisconnectedAt: null as Date | null,
+            LastError: 'stale' as string | null,
+            Save: vi.fn(async () => {
+                accountSavedDisconnected = true;
+                callOrder.push('save_disconnected');
+                return true;
+            }),
+        };
+        const tokenEntity = {
+            ID: '44444444-4444-4444-8444-444444444444',
+            UserConnectedAccountID: accountEntity.ID,
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'g-access', refresh_token: 'g-refresh' }),
+            Delete: vi.fn(async () => {
+                tokenDeleted = true;
+                callOrder.push('delete_token');
+                return true;
+            }),
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    return { Success: true, TotalRowCount: 1, Results: [accountEntity] };
+                }
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    const remaining = tokenDeleted ? [] : [tokenEntity];
+                    return { Success: true, TotalRowCount: remaining.length, Results: remaining };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        RegisterConnectedAccountProviderRevoker(async ({ Provider, Tokens }) => {
+            callOrder.push(`revoke:${Provider}:${Tokens.length}`);
+            expect(tokenDeleted).toBe(false);
+            throw new Error('upstream revocation transient failure');
+        });
+
+        // Cross-user disconnect attempt by Bob MUST fail closed before any purge or revoke
+        await expect(
+            DisconnectUserConnectedAccounts(provider, bobUser, { UserID: USER_A_ID, Provider: 'Google' })
+        ).rejects.toThrow(/own connected accounts/i);
+
+        // Self-disconnect by Alice invokes registered revoker BEFORE purging token, ignores revoker error, and saves Disconnected
+        const result = await DisconnectUserConnectedAccounts(provider, aliceUser, { Provider: 'Google' });
+        expect(result.Success).toBe(true);
+        expect(result.DisconnectedCount).toBe(1);
+        expect(result.PurgedTokenCount).toBe(1);
+        expect(result.RevocationAttempted).toBe(true);
+        expect(tokenDeleted).toBe(true);
+        expect(accountSavedDisconnected).toBe(true);
+        expect(accountEntity.Status).toBe('Disconnected');
+        expect(accountEntity.LastError).toBeNull();
+        expect(callOrder).toEqual(['revoke:Google:1', 'delete_token', 'save_disconnected']);
     });
 });

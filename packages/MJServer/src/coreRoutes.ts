@@ -131,7 +131,7 @@ function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: Route
     log.LogIf('verbose', `[LocalDevAuth] Local dev auth routes enabled at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/dev-login (localhost only)`);
 }
 
-function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
+function collectAllowedConnectedAccountOrigins(): string[] {
     const origins = new Set<string>();
     const addCandidate = (raw: string | undefined): void => {
         const trimmed = raw?.trim();
@@ -152,14 +152,11 @@ function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
         }
     };
 
-    addCandidate(publicUrl);
+    // SF-7: Strictly allowlist Explorer frontend origins (never API publicUrl or magic-link redirect targets).
     addCandidate(configInfo.magicLink?.explorerUrl);
     addCandidate(process.env['MJ_MAGIC_LINK_EXPLORER_URL']);
     addCandidate(process.env['MJ_EXPLORER_URL']);
     addCandidate(process.env['MJ_EXPLORER_PUBLIC_URL']);
-    for (const candidate of configInfo.magicLink?.allowedRedirectOrigins ?? []) {
-        addCandidate(candidate);
-    }
     for (const candidate of configInfo.cors?.allowedOrigins ?? []) {
         addCandidate(candidate);
     }
@@ -191,7 +188,7 @@ function mountOAuthCallback(
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
-    const connectedAccountAllowedOrigins = collectAllowedConnectedAccountOrigins(publicUrl);
+    const connectedAccountAllowedOrigins = collectAllowedConnectedAccountOrigins();
     const oAuthCors = CreateOAuthCorsMiddleware(connectedAccountAllowedOrigins);
     const rateLimits = {
         Callback: configInfo.rateLimiting?.routes?.oauthCallback,
@@ -208,6 +205,7 @@ function mountOAuthCallback(
     const connectedAccounts = CreateUserConnectedAccountOAuthRouters({
         ResolveRedirectUri: (slug) => ApiRoute(`/oauth/connected-accounts/${slug}/callback`, { absolute: true }),
         AllowedFrontendOrigins: connectedAccountAllowedOrigins,
+        PublicUrl: publicUrl,
         RateLimits: rateLimits,
     });
 

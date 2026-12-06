@@ -114,6 +114,12 @@ export interface GmailCredentials extends ProviderCredentialsBase {
    * `ReplyToMessage`, `ForwardMessage`) when authenticating with `delegatedAccessToken`.
    */
   allowDelegatedSend?: boolean;
+  /**
+   * When true, Google Calendar calls route to `'primary'` instead of `Identifier` / `CalendarID`.
+   * Defaults to `true` only when `delegatedAccessToken` is provided; plain `accessToken` callers
+   * preserve explicit `CalendarID` / `Identifier` targeting unless opting in.
+   */
+  useDelegatedMeEndpoint?: boolean;
 }
 
 /**
@@ -129,6 +135,8 @@ interface ResolvedGmailCredentials {
   accessToken?: string;
   /** True when caller supplied a per-user `delegatedAccessToken`. */
   isExplicitDelegatedToken?: boolean;
+  /** True when Calendar operations route to `'primary'` rather than explicit target/CalendarID. */
+  usePrimaryCalendar?: boolean;
   /** Explicit opt-in required before delegated tokens may call send/reply/forward. */
   allowDelegatedSend?: boolean;
 }
@@ -234,6 +242,7 @@ export class GmailProvider extends BaseCommunicationProvider {
     const delegatedToken = credentials?.delegatedAccessToken?.trim();
     const explicitAccessToken = credentials?.accessToken?.trim();
     const accessToken = delegatedToken || explicitAccessToken;
+    const usePrimaryCalendar = credentials?.useDelegatedMeEndpoint ?? Boolean(delegatedToken);
 
     if (accessToken) {
       // Never inherit environment GMAIL_REFRESH_TOKEN or client secrets when using per-request delegated/access tokens.
@@ -245,6 +254,7 @@ export class GmailProvider extends BaseCommunicationProvider {
         serviceAccountEmail: credentials?.serviceAccountEmail?.trim() || '',
         accessToken,
         isExplicitDelegatedToken: Boolean(delegatedToken),
+        usePrimaryCalendar,
         allowDelegatedSend: Boolean(credentials?.allowDelegatedSend)
       };
     }
@@ -1038,7 +1048,7 @@ export class GmailProvider extends BaseCommunicationProvider {
     try {
       const creds = this.resolveCredentials(credentials);
       const calendar = this.createCalendarClient(creds);
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
       const expand = Boolean(params.StartDateTime && params.EndDateTime);
@@ -1146,7 +1156,7 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<CreateCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
 
@@ -1231,7 +1241,7 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<UpdateCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
 
@@ -1299,7 +1309,7 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<RespondToCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
 
@@ -1368,7 +1378,7 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<CancelCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
 
@@ -1443,7 +1453,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       if (checkCalendar) {
         try {
           const calendar = this.createCalendarClient(creds);
-          await calendar.calendars.get({ calendarId: creds.accessToken ? 'primary' : identifier });
+          await calendar.calendars.get({ calendarId: creds.usePrimaryCalendar ? 'primary' : identifier });
           canReadCalendar = true;
         } catch (calEx) {
           calendarErrorMessage = calEx instanceof Error ? calEx.message : String(calEx);
@@ -1610,7 +1620,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
       cached.calendar ??= googleApis.google.calendar({ version: 'v3', auth: cached.auth });
-      const calendarId = creds.accessToken
+      const calendarId = creds.usePrimaryCalendar
         ? 'primary'
         : (target.CalendarID?.trim() || target.Identifier.trim());
       return await work(cached.calendar, calendarId);

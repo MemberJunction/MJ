@@ -28,21 +28,89 @@ const STATE_SIGNING_HKDF_INFO = 'mj-connected-account-state-v1';
 const PKCE_BOX_HKDF_INFO = 'mj-connected-account-pkce-box-v1';
 const LAUNCH_SIGNING_HKDF_INFO = 'mj-connected-account-launch-sig-v1';
 const LAUNCH_BOX_HKDF_INFO = 'mj-connected-account-launch-box-v1';
+const COOKIE_BINDING_HKDF_INFO = 'mj-connected-account-cbb-v1';
 
-const ALLOWED_AUTHORIZE_TARGET_HOSTS = new Set<string>([
-    'login.microsoftonline.com',
-    'accounts.google.com',
-    'slack.com',
-    'zoom.us',
-]);
-
-function isAllowedAuthorizeTargetUrl(rawUrl: string): boolean {
+/** Maps each OAuth slug to its fixed HTTPS authorize origin and required path pattern. */
+export function BuildSanitizedProviderAuthorizeRedirectUrl(
+    slug: ConnectedAccountProviderSlug,
+    rawUrl: string
+): string | null {
+    let literalOrigin: string;
+    let requiredPathPattern: RegExp;
+    switch (slug) {
+        case 'microsoft365':
+            literalOrigin = 'https://login.microsoftonline.com';
+            requiredPathPattern = /^\/[a-zA-Z0-9._-]+\/oauth2\/v2\.0\/authorize$/;
+            break;
+        case 'google':
+            literalOrigin = 'https://accounts.google.com';
+            requiredPathPattern = /^\/o\/oauth2\/(?:v2\/auth|auth)$/;
+            break;
+        case 'slack':
+            literalOrigin = 'https://slack.com';
+            requiredPathPattern = /^\/oauth\/(?:v2\/)?authorize$/;
+            break;
+        case 'zoom':
+            literalOrigin = 'https://zoom.us';
+            requiredPathPattern = /^\/oauth\/authorize$/;
+            break;
+        default:
+            return null;
+    }
     try {
         const parsed = new URL(rawUrl);
-        return parsed.protocol === 'https:' && ALLOWED_AUTHORIZE_TARGET_HOSTS.has(parsed.hostname.toLowerCase());
+        const expected = new URL(literalOrigin);
+        if (
+            parsed.protocol !== 'https:' ||
+            parsed.username !== '' ||
+            parsed.password !== '' ||
+            (parsed.port !== '' && parsed.port !== '443') ||
+            parsed.hostname.toLowerCase() !== expected.hostname ||
+            !requiredPathPattern.test(parsed.pathname)
+        ) {
+            return null;
+        }
+        return `${literalOrigin}${parsed.pathname}${parsed.search}`;
     } catch {
+        return null;
+    }
+}
+
+/** Returns `true` when `rawUrl` parses to a non-loopback host (requiring a persistent HMAC secret, SF-4). */
+export function IsNonLoopbackPublicUrl(rawUrl?: string | null): boolean {
+    const candidate = (rawUrl ?? '').trim();
+    if (!candidate) {
         return false;
     }
+    try {
+        const parsed = new URL(candidate);
+        const host = parsed.hostname.toLowerCase();
+        if (
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host === '::1' ||
+            host === '[::1]' ||
+            host === '0.0.0.0' ||
+            host.endsWith('.localhost')
+        ) {
+            return false;
+        }
+        return true;
+    } catch {
+        return true;
+    }
+}
+
+/** Returns `true` when `NODE_ENV=production`, `MJ_MULTI_INSTANCE=true`, or `MJAPI_PUBLIC_URL` / `publicUrlOverride` is non-loopback. */
+export function RequiresConfiguredOAuthStateSecret(publicUrlOverride?: string): boolean {
+    if (process.env['NODE_ENV']?.trim().toLowerCase() === 'production') {
+        return true;
+    }
+    if (process.env['MJ_MULTI_INSTANCE']?.trim().toLowerCase() === 'true') {
+        return true;
+    }
+    const candidateUrl = (publicUrlOverride ?? process.env['MJAPI_PUBLIC_URL'] ?? '').trim();
+    return IsNonLoopbackPublicUrl(candidateUrl);
 }
 
 interface SignedLaunchTicketPayload {
@@ -88,23 +156,32 @@ export function GeneratePkcePair(): { CodeVerifier: string; CodeChallenge: strin
     return { CodeVerifier: pkceValue, CodeChallenge: codeChallenge };
 }
 
-/** Generates a high-entropy CSPRNG browser-binding cookie value and its SHA-256 base64url digest (`cbh`). */
-export function GenerateBrowserBindingNonce(): { Nonce: string; Digest: string } {
+/** Generates a high-entropy CSPRNG browser-binding cookie value and its HKDF/HMAC-SHA256 base64url digest (`cbh`). */
+export function GenerateBrowserBindingNonce(
+    hmacSecretOverride?: string,
+    publicUrlOverride?: string
+): { Nonce: string; Digest: string } {
     const rawValue = crypto.randomBytes(BROWSER_BINDING_BYTE_LENGTH).toString('base64url');
-    const digest = crypto.createHash('sha256').update(rawValue, 'utf8').digest('base64url');
+    const masterKey = ResolveStateHmacSecret(hmacSecretOverride, publicUrlOverride);
+    const bindingKey = deriveHkdfKey(masterKey, COOKIE_BINDING_HKDF_INFO);
+    const digest = crypto.createHmac('sha256', bindingKey).update(rawValue, 'utf8').digest('base64url');
     return { Nonce: rawValue, Digest: digest };
 }
 
-/** Constant-time verification that `rawCookieValue` hashes to `expectedDigest` (`cbh`). */
+/** Constant-time HKDF/HMAC-SHA256 verification tying `rawCookieValue` to `expectedDigest` (`cbh`). */
 export function VerifyBrowserBindingNonce(
     rawCookieValue: string | null | undefined,
-    expectedDigest: string
+    expectedDigest: string,
+    hmacSecretOverride?: string,
+    publicUrlOverride?: string
 ): boolean {
     const trimmed = rawCookieValue?.trim() ?? '';
     if (!trimmed || !expectedDigest) {
         return false;
     }
-    const actualDigest = crypto.createHash('sha256').update(trimmed, 'utf8').digest('base64url');
+    const masterKey = ResolveStateHmacSecret(hmacSecretOverride, publicUrlOverride);
+    const bindingKey = deriveHkdfKey(masterKey, COOKIE_BINDING_HKDF_INFO);
+    const actualDigest = crypto.createHmac('sha256', bindingKey).update(trimmed, 'utf8').digest('base64url');
     const actualBuf = Buffer.from(actualDigest, 'utf8');
     const expectedBuf = Buffer.from(expectedDigest, 'utf8');
     return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
@@ -112,9 +189,10 @@ export function VerifyBrowserBindingNonce(
 
 /**
  * Validates at startup/mount time that `MJ_OAUTH_STATE_HMAC_SECRET` is configured and meets
- * the minimum 256-bit length requirement in production. Never shares `MJ_COMMS_HMAC_SECRET`.
+ * the minimum 256-bit length requirement whenever running in production, multi-instance mode,
+ * or behind a non-loopback `MJAPI_PUBLIC_URL` (`SF-4`). Never shares `MJ_COMMS_HMAC_SECRET`.
  */
-export function AssertOAuthStateSecretConfigured(): void {
+export function AssertOAuthStateSecretConfigured(publicUrlOverride?: string): void {
     const configured = process.env['MJ_OAUTH_STATE_HMAC_SECRET']?.trim();
     if (configured) {
         if (configured.length < MIN_HMAC_SECRET_LENGTH) {
@@ -124,15 +202,15 @@ export function AssertOAuthStateSecretConfigured(): void {
         }
         return;
     }
-    if (process.env['NODE_ENV'] === 'production') {
+    if (RequiresConfiguredOAuthStateSecret(publicUrlOverride)) {
         throw new Error(
-            'MJ_OAUTH_STATE_HMAC_SECRET is required in production for connected-account OAuth state signing.'
+            'MJ_OAUTH_STATE_HMAC_SECRET is required in production or non-localhost deployments for connected-account OAuth state signing.'
         );
     }
 }
 
 /** Resolves the OAuth state master key (strictly dedicated `MJ_OAUTH_STATE_HMAC_SECRET`, never shared). */
-export function ResolveStateHmacSecret(overrideSecret?: string): string {
+export function ResolveStateHmacSecret(overrideSecret?: string, publicUrlOverride?: string): string {
     const override = overrideSecret?.trim();
     if (override) {
         if (override.length < MIN_HMAC_SECRET_LENGTH) {
@@ -151,9 +229,9 @@ export function ResolveStateHmacSecret(overrideSecret?: string): string {
         }
         return configured;
     }
-    if (process.env['NODE_ENV'] === 'production') {
+    if (RequiresConfiguredOAuthStateSecret(publicUrlOverride)) {
         throw new Error(
-            'MJ_OAUTH_STATE_HMAC_SECRET is required in production for OAuth state signing.'
+            'MJ_OAUTH_STATE_HMAC_SECRET is required in production or non-localhost deployments for OAuth state signing.'
         );
     }
     if (!ephemeralFallbackSecret) {
@@ -162,7 +240,7 @@ export function ResolveStateHmacSecret(overrideSecret?: string): string {
     if (!warnedEphemeralSecret) {
         warnedEphemeralSecret = true;
         LogError(
-            '[UserConnectedAccountOAuth] MJ_OAUTH_STATE_HMAC_SECRET is not set; using an ephemeral per-process fallback secret in non-production mode (single-instance dev only). Configure MJ_OAUTH_STATE_HMAC_SECRET in production.'
+            '[UserConnectedAccountOAuth] MJ_OAUTH_STATE_HMAC_SECRET is not set; using an ephemeral per-process fallback secret in localhost dev mode (single-instance dev only). Configure MJ_OAUTH_STATE_HMAC_SECRET in production.'
         );
     }
     return ephemeralFallbackSecret;
@@ -412,18 +490,19 @@ export function SealSignedLaunchTicket(params: {
     AuthorizeUrl: string;
     BrowserBindingValue: string;
 }): string {
-    if (!isAllowedAuthorizeTargetUrl(params.AuthorizeUrl)) {
+    const sanitizedAuthorizeUrl = BuildSanitizedProviderAuthorizeRedirectUrl(params.Slug, params.AuthorizeUrl);
+    if (!sanitizedAuthorizeUrl) {
         throw new Error('Unsafe OAuth authorization target URL for launch ticket.');
     }
     const masterKey = ResolveStateHmacSecret(params.HmacSecretOverride);
-    const aad = Buffer.from(`${params.UserId}|${params.Slug}|${params.Nonce}|${params.AuthorizeUrl}`, 'utf8');
+    const aad = Buffer.from(`${params.UserId}|${params.Slug}|${params.Nonce}|${sanitizedAuthorizeUrl}`, 'utf8');
     const cbBox = encryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, params.BrowserBindingValue, aad);
     const payload: SignedLaunchTicketPayload = {
         userId: params.UserId,
         slug: params.Slug,
         nonce: params.Nonce,
         exp: params.ExpiresAtMs,
-        authUrl: params.AuthorizeUrl,
+        authUrl: sanitizedAuthorizeUrl,
         cbBox,
     };
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -464,10 +543,11 @@ export function OpenAndVerifySignedLaunchTicket(params: {
     if (typeof payload.exp !== 'number' || payload.exp <= params.NowMs) {
         return { Ok: false, ErrorCode: 'ticket_expired', ErrorMessage: 'OAuth launch ticket expired. Please try connecting again.' };
     }
-    if (!isAllowedAuthorizeTargetUrl(payload.authUrl)) {
+    const sanitizedAuthorizeUrl = BuildSanitizedProviderAuthorizeRedirectUrl(params.ExpectedSlug, payload.authUrl);
+    if (!sanitizedAuthorizeUrl) {
         return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Untrusted OAuth launch target host.' };
     }
-    const aad = Buffer.from(`${payload.userId}|${payload.slug}|${payload.nonce}|${payload.authUrl}`, 'utf8');
+    const aad = Buffer.from(`${payload.userId}|${payload.slug}|${payload.nonce}|${sanitizedAuthorizeUrl}`, 'utf8');
     const cbValue = decryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, payload.cbBox, aad);
     if (!cbValue) {
         return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Failed to decrypt OAuth launch ticket.' };
@@ -478,7 +558,7 @@ export function OpenAndVerifySignedLaunchTicket(params: {
         Slug: payload.slug,
         Nonce: payload.nonce,
         ExpiresAtMs: payload.exp,
-        AuthorizeUrl: payload.authUrl,
+        AuthorizeUrl: sanitizedAuthorizeUrl,
         BrowserBindingValue: cbValue,
     };
 }

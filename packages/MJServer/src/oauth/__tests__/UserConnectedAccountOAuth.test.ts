@@ -4,9 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
 import {
+    AssertOAuthStateSecretConfigured,
+    BuildSanitizedProviderAuthorizeRedirectUrl,
+    GenerateBrowserBindingNonce,
     GeneratePkcePair,
     NormalizeConnectedAccountProvider,
     UserConnectedAccountOAuthService,
+    ValidateConnectedAccountClusterConfiguration,
+    VerifyBrowserBindingNonce,
     type ConnectedAccountProviderName,
     type IUserConnectedAccountOAuthStore,
     type PersistedConnectedAccountTokenInput,
@@ -475,6 +480,8 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
     const savedEnv: Record<string, string | undefined> = {};
     const envKeys = [
         'NODE_ENV',
+        'MJAPI_PUBLIC_URL',
+        'MJ_MULTI_INSTANCE',
         'MJ_OAUTH_STATE_HMAC_SECRET',
         'MJ_COMMS_HMAC_SECRET',
         'OAUTH_MICROSOFT365_CLIENT_ID',
@@ -995,8 +1002,9 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
         const app = mountRouters(service, ['https://explorer.example.com']);
         await withServer(app, async (base) => {
             const started = await service.StartConnectFlow('google', aliceUser, { Origin: 'https://explorer.example.com' });
-            const cbh = crypto.createHash('sha256').update(started.BrowserBindingNonce, 'utf8').digest('base64url');
-            expect(cbh.length).toBeGreaterThan(10);
+            const pair = GenerateBrowserBindingNonce(TEST_HMAC_SECRET);
+            expect(VerifyBrowserBindingNonce(pair.Nonce, pair.Digest, TEST_HMAC_SECRET)).toBe(true);
+            expect(VerifyBrowserBindingNonce('wrong-nonce', pair.Digest, TEST_HMAC_SECRET)).toBe(false);
             const cbRes = await fetch(
                 `${base}/google/callback?code=${encodeURIComponent('</script><script>alert(1)</script>')}&state=${encodeURIComponent(started.State)}`,
                 { headers: { Cookie: `mj_oauth_cb=${encodeURIComponent(started.BrowserBindingNonce)}` } }
@@ -1354,5 +1362,61 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
             delete process.env['OAUTH_ZOOM_CLIENT_ID'];
             delete process.env['OAUTH_ZOOM_CLIENT_SECRET'];
         }
+    });
+
+    it('CodeQL #1010, SF-3, & SF-4: reconstructs compile-time provider authorize URLs per slug, enforces non-localhost OAuth secret, and enforces multi-instance Redis guard', () => {
+        // 1. Per-provider authorize URL reconstruction refuses cross-provider hosts, userinfo, non-443 ports, and wrong paths
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl(
+                'google',
+                'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=xyz'
+            )
+        ).toBe('https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=xyz');
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl('google', 'https://zoom.us/oauth/authorize?client_id=abc')
+        ).toBeNull();
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl(
+                'google',
+                'https://user:pass@accounts.google.com/o/oauth2/v2/auth'
+            )
+        ).toBeNull();
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl('slack', 'https://slack.com/evil/path?foo=bar')
+        ).toBeNull();
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl(
+                'microsoft365',
+                'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=abc&state=xyz'
+            )
+        ).toBe('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=abc&state=xyz');
+        expect(
+            BuildSanitizedProviderAuthorizeRedirectUrl('microsoft365', 'https://login.microsoftonline.com/evil/redirect')
+        ).toBeNull();
+
+        // 2. SF-4: Non-loopback MJAPI_PUBLIC_URL MUST require MJ_OAUTH_STATE_HMAC_SECRET even when NODE_ENV is not production
+        process.env['NODE_ENV'] = 'development';
+        delete process.env['MJ_OAUTH_STATE_HMAC_SECRET'];
+        process.env['MJAPI_PUBLIC_URL'] = 'https://api.customer.example.com';
+        expect(() => AssertOAuthStateSecretConfigured()).toThrow(/MJ_OAUTH_STATE_HMAC_SECRET/i);
+        expect(() =>
+            CreateUserConnectedAccountOAuthRouters({
+                AllowedFrontendOrigins: ['https://explorer.example.com'],
+            })
+        ).toThrow(/MJ_OAUTH_STATE_HMAC_SECRET/i);
+
+        // Localhost MJAPI_PUBLIC_URL without NODE_ENV=production remains allowed for local single-instance dev
+        process.env['MJAPI_PUBLIC_URL'] = 'http://localhost:4000';
+        expect(() => AssertOAuthStateSecretConfigured()).not.toThrow();
+
+        // 3. SF-3: Multi-instance mode without shared Redis fails loudly; single-instance warns and returns SingleInstanceOnly=true
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        delete process.env['MJ_MULTI_INSTANCE'];
+        expect(ValidateConnectedAccountClusterConfiguration(false)).toEqual({ SingleInstanceOnly: true });
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/REDIS_URL/i));
+
+        process.env['MJ_MULTI_INSTANCE'] = 'true';
+        expect(() => ValidateConnectedAccountClusterConfiguration(false)).toThrow(/REDIS_URL/i);
+        expect(ValidateConnectedAccountClusterConfiguration(true)).toEqual({ SingleInstanceOnly: false });
     });
 });

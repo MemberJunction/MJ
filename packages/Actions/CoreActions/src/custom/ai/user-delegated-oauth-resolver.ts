@@ -109,20 +109,28 @@ export interface ConnectedAccountOAuthAppCredentials {
     readonly TenantId: string;
 }
 
-/** Broken/revoked/expired connected account summary returned when token resolution fails and fallback must be refused. */
+/** Non-disconnected connected account summary returned when delegated token resolution fails and fallback must be refused (`SF-1` / `SF2`). */
 export interface BrokenDelegatedConnectionInfo {
     readonly ConnectedAccountID: string;
     readonly Provider: MJUserConnectedAccountEntity['Provider'];
-    readonly Status: Extract<MJUserConnectedAccountEntity['Status'], 'Error' | 'Expired' | 'Revoked'>;
+    readonly Status: Extract<MJUserConnectedAccountEntity['Status'], 'Connected' | 'Error' | 'Expired' | 'Revoked'>;
     readonly LastError: string | null;
+    readonly FailureDetail?: string | null;
 }
 
-/** Redacts tokens, client secrets, PKCE verifiers, and Authorization headers before writing to logs or DB `LastError`. */
+/** Redacts tokens, client secrets, passwords, query secrets (raw & URL-encoded), JWTs, and Authorization headers before logging or saving `LastError`. */
 export function RedactOAuthSecrets(raw: string): string {
     return raw
-        .replace(/((?:access_token|refresh_token|client_secret|code_verifier|id_token)=)[^\s&"']+/gi, '$1[REDACTED]')
+        .replace(
+            /((?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)(?:=|%3d))[^\s&"'#%]+/gi,
+            '$1[REDACTED]'
+        )
         .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-        .replace(/("(?:access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2');
+        .replace(
+            /("(?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)"\s*:\s*")[^"]*(")/gi,
+            '$1[REDACTED]$2'
+        )
+        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_JWT]');
 }
 
 /** Validates Microsoft Entra ID authority tenant segments (`common`, `organizations`, domain, or tenant GUID) against SSRF/path traversal. */
@@ -414,34 +422,116 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
         const systemUser = await this.resolveSystemUser(metadataProvider);
         if (!systemUser) {
-            return null;
+            return {
+                ConnectedAccountID: '',
+                Provider: connectedProvider,
+                Status: 'Error',
+                LastError: null,
+                FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth status because the server System user is unavailable; refusing silent organization fallback.`,
+            };
         }
         try {
             const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+            // Security (SF-1): Inspect ANY non-Disconnected connected account so a connected user NEVER
+            // falls back to an organization or utility mailbox when token resolution returns null
+            // (policy denial, missing token row, refresh lease contention, or Error/Expired/Revoked).
             const res = await rv.RunView<MJUserConnectedAccountEntity>(
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Provider='${EscapeSQLString(connectedProvider)}' AND Status IN ('Error','Expired','Revoked')`,
+                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Provider='${EscapeSQLString(connectedProvider)}' AND Status <> 'Disconnected'`,
                     MaxRows: 1,
                     ResultType: 'entity_object',
                 },
                 systemUser
             );
-            if (!res.Success || res.Results.length === 0) {
+            if (!res.Success) {
+                return {
+                    ConnectedAccountID: '',
+                    Provider: connectedProvider,
+                    Status: 'Error',
+                    LastError: null,
+                    FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth connection state (${RedactOAuthSecrets(res.ErrorMessage ?? 'query failed')}); refusing silent organization fallback.`,
+                };
+            }
+            if (res.Results.length === 0) {
                 return null;
             }
             const acct = res.Results[0];
-            if (!UUIDsEqual(acct.UserID, contextUser.ID)) {
+            if (!UUIDsEqual(acct.UserID, contextUser.ID) || acct.Status === 'Disconnected') {
                 return null;
             }
-            if (acct.Status !== 'Error' && acct.Status !== 'Expired' && acct.Status !== 'Revoked') {
-                return null;
+            if (acct.Status === 'Error' || acct.Status === 'Expired' || acct.Status === 'Revoked') {
+                return {
+                    ConnectedAccountID: acct.ID,
+                    Provider: connectedProvider,
+                    Status: acct.Status,
+                    LastError: acct.LastError?.trim() || null,
+                    FailureDetail: null,
+                };
             }
+
+            const orgEnabledRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
+                {
+                    EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
+                    ExtraFilter: `IsActive=1 AND IsEnabledForOrg=1 AND ConnectedAccountProvider='${EscapeSQLString(connectedProvider)}'`,
+                    ResultType: 'count_only',
+                },
+                systemUser
+            );
+            if (!orgEnabledRes.Success || (orgEnabledRes.TotalRowCount ?? 0) === 0) {
+                return {
+                    ConnectedAccountID: acct.ID,
+                    Provider: connectedProvider,
+                    Status: 'Connected',
+                    LastError: acct.LastError?.trim() || null,
+                    FailureDetail: `Use of personal '${connectedProvider}' OAuth connections is disabled for this organization.`,
+                };
+            }
+
+            const policyAllowed = await this.verifyCommunicationProviderUsePolicy(
+                rv,
+                connectedProvider,
+                acct,
+                systemUser,
+                metadataProvider
+            );
+            if (!policyAllowed) {
+                return {
+                    ConnectedAccountID: acct.ID,
+                    Provider: connectedProvider,
+                    Status: 'Connected',
+                    LastError: acct.LastError?.trim() || null,
+                    FailureDetail: `Your connected '${connectedProvider}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                };
+            }
+
+            const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(acct.ID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            const tokenRow = tokenRes.Success ? tokenRes.Results[0] : undefined;
+            const parsedPayload = tokenRow ? SafeJSONParse<StoredOAuthTokenPayload>(tokenRow.EncryptedTokenJSON) : null;
+            if (!tokenRow || !parsedPayload) {
+                return {
+                    ConnectedAccountID: acct.ID,
+                    Provider: connectedProvider,
+                    Status: 'Connected',
+                    LastError: acct.LastError?.trim() || null,
+                    FailureDetail: `Your personal '${connectedProvider}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in What Is Followed.`,
+                };
+            }
+
             return {
                 ConnectedAccountID: acct.ID,
                 Provider: connectedProvider,
-                Status: acct.Status,
+                Status: 'Connected',
                 LastError: acct.LastError?.trim() || null,
+                FailureDetail: `Your personal '${connectedProvider}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in What Is Followed.`,
             };
         } catch (error) {
             LogError(
@@ -449,7 +539,13 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                     error instanceof Error ? error.message : String(error)
                 )}`
             );
-            return null;
+            return {
+                ConnectedAccountID: '',
+                Provider: connectedProvider,
+                Status: 'Error',
+                LastError: null,
+                FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth connection status cleanly; refusing silent organization fallback.`,
+            };
         }
     }
 

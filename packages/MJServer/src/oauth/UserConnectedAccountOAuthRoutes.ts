@@ -8,6 +8,7 @@ import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import { ResolveAllowedConnectedAccountOrigin } from './connectedAccountOrigins.js';
 import {
     AssertOAuthStateSecretConfigured,
+    BuildSanitizedProviderAuthorizeRedirectUrl,
     type ConnectedAccountProviderSlug,
     COOKIE_EXPIRATION_SECONDS,
     NormalizeConnectedAccountProvider,
@@ -20,6 +21,7 @@ export interface UserConnectedAccountOAuthRoutesOptions {
     Service?: UserConnectedAccountOAuthService;
     ResolveRedirectUri?: (slug: ConnectedAccountProviderSlug) => string;
     AllowedFrontendOrigins: readonly string[];
+    PublicUrl?: string;
     RateLimits?: {
         Callback?: Partial<RouteRateLimitSettings>;
         Authenticated?: Partial<RouteRateLimitSettings>;
@@ -336,15 +338,18 @@ function readSingleQueryParam(
 export function CreateUserConnectedAccountOAuthRouters(
     options: UserConnectedAccountOAuthRoutesOptions
 ): UserConnectedAccountOAuthRouters {
-    // Security (SF5): Fail loudly at router mount/boot in production if MJ_OAUTH_STATE_HMAC_SECRET is unset or too short.
+    // Security (SF5 / SF-4): Fail loudly at router mount/boot in production or non-localhost setups if MJ_OAUTH_STATE_HMAC_SECRET is unset or too short.
     if (!options.Service) {
-        AssertOAuthStateSecretConfigured();
+        AssertOAuthStateSecretConfigured(options.PublicUrl);
     }
     const service =
         options.Service ??
         new UserConnectedAccountOAuthService({
             ResolveRedirectUri: options.ResolveRedirectUri,
         });
+    if (!options.Service) {
+        service.RegisterServerProviderRevoker();
+    }
     const publicRouter = express.Router();
     const authenticatedRouter = express.Router();
 
@@ -591,6 +596,21 @@ export function CreateUserConnectedAccountOAuthRouters(
             });
             return;
         }
+        const safeAuthorizeRedirectUrl = BuildSanitizedProviderAuthorizeRedirectUrl(
+            descriptor.Slug,
+            redeemed.AuthorizeUrl
+        );
+        if (!safeAuthorizeRedirectUrl) {
+            sendCallbackHtml(res, 400, {
+                Status: 'error',
+                Provider: descriptor.Provider,
+                Slug: descriptor.Slug,
+                ErrorCode: 'invalid_ticket',
+                ErrorMessage: 'Untrusted OAuth authorization launch target.',
+                TargetOrigin: null,
+            });
+            return;
+        }
         res.setHeader(
             'Set-Cookie',
             formatCallbackBindingCookie({
@@ -600,7 +620,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                 Secure: shouldSetSecureCookie(req, options.ResolveRedirectUri?.(descriptor.Slug)),
             })
         );
-        res.redirect(302, redeemed.AuthorizeUrl);
+        res.redirect(302, safeAuthorizeRedirectUrl);
     });
 
     // GET /oauth/connected-accounts/:provider/callback (unauthenticated; authenticated via HMAC-signed state + HttpOnly browser-binding cookie)
