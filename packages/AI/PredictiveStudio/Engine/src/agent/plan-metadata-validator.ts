@@ -196,26 +196,40 @@ export class PlanMetadataValidator {
 
   /**
    * The unresolved target names the person asked for that the database holds nowhere (A7b W1 suite run `F7E1D106`,
-   * D6-T14b-17): a reference at a {@link REQUESTABLE_TARGET_PATHS} path whose name the request contains as a whole word,
-   * and that resolves to no entity (an entity reference) or to no field of any entity (a field reference). Such a name
-   * cannot be repaired without substituting something the person did not ask for, so the session declines on it. A
-   * column that exists on another entity is not one: the drafted entity is wrong, and a repair fixes it.
+   * D6-T14b-17): a reference at a {@link REQUESTABLE_TARGET_PATHS} path that resolves to no entity (an entity reference
+   * the request contains as a whole word) or to no field of any entity (a field reference the request presents as a
+   * column or field: "using column X", "the X column", "field `X`"). Such a name cannot be repaired without
+   * substituting something the person did not ask for, so the session declines on it. Not one: a column that exists on
+   * another entity (the drafted entity is wrong, and a repair fixes it), and an outcome the request only describes
+   * ("predicting RenewalFlag", W2), which a repair maps onto the column that records it.
    */
   public static RequestedMissing(refs: readonly UnresolvedReference[], personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): UnresolvedReference[] {
     if (!personRequest) return [];
     return refs.filter((r) => PlanMetadataValidator.REQUESTABLE_TARGET_PATHS.includes(r.path)
-      && PlanMetadataValidator.namesWholeWord(personRequest, r.name)
       && (r.kind === 'entity'
-        ? !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
-        : !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
+        ? PlanMetadataValidator.namesWholeWord(personRequest, r.name) && !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
+        : PlanMetadataValidator.namesAsColumn(personRequest, r.name) && !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
   }
 
-  /** True when `text` contains `name` (trimmed, case-insensitive) bounded by non-word characters. */
-  private static namesWholeWord(text: string, name: string): boolean {
+  /** `name` (trimmed) escaped for a regular expression, or null when it is empty. */
+  private static escaped(name: string): string | null {
     const wanted = (name || '').trim();
-    if (!wanted) return false;
-    const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(^|[^A-Za-z0-9_])${escaped}($|[^A-Za-z0-9_])`, 'i').test(text);
+    return wanted ? wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+  }
+
+  /** True when `text` contains `name` (case-insensitive) bounded by non-word characters. */
+  private static namesWholeWord(text: string, name: string): boolean {
+    const n = PlanMetadataValidator.escaped(name);
+    return n !== null && new RegExp(`(^|[^A-Za-z0-9_])${n}($|[^A-Za-z0-9_])`, 'i').test(text);
+  }
+
+  /** True when `text` presents `name` as a column or field: "column X", "field `X`", "the X column". */
+  private static namesAsColumn(text: string, name: string): boolean {
+    const n = PlanMetadataValidator.escaped(name);
+    if (n === null) return false;
+    const quoted = `[\`'"]?${n}[\`'"]?`;
+    return new RegExp(`\\b(column|field)s?\\s+${quoted}($|[^A-Za-z0-9_])`, 'i').test(text)
+      || new RegExp(`(^|[^A-Za-z0-9_])${quoted}\\s+(column|field)\\b`, 'i').test(text);
   }
 
   public static HasField(entity: EntityInfo | null | undefined, name: string): boolean {

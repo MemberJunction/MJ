@@ -290,6 +290,21 @@ describe('Task 14b: RequestedMissing — target names the person asked for that 
     expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'ChurnFlag', 'field')], REQUEST, ValidatorProvider())).toEqual([]);
   });
 
+  it('leaves out an outcome the request describes rather than names as a column (W2: "predicting RenewalFlag" maps onto Renewed)', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'RenewalFlag', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Build a model predicting RenewalFlag for PS Truth W2 membership years using all available member columns.', ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Train and prepare a RenewalFlag classifier on PS Truth W2 membership years and report lift.', ValidatorProvider())).toEqual([]);
+  });
+
+  it.each([
+    'Predict churn from the RenewalFlag column.',
+    'Use the field `RenewalFlag` as the outcome.',
+    "Build it on column 'RenewalFlag'.",
+  ])('keeps a missing column the request presents as a column or field: %s', (request) => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'RenewalFlag', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, request, ValidatorProvider())).toEqual(refs);
+  });
+
   it('leaves out non-target paths and answers [] with no request', () => {
     const feature = ref('CandidateFeatures[0].Name', 'PhantomOutcomeScore', 'field');
     expect(PlanMetadataValidator.RequestedMissing([feature], REQUEST, ValidatorProvider())).toEqual([]);
