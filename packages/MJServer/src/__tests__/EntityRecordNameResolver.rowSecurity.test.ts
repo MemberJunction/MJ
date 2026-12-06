@@ -39,6 +39,20 @@ function clientsEntity(): EntityInfo {
     });
 }
 
+const CONTRACTS_ID = 'E0000000-0000-0000-0000-0000000000C2';
+
+/** `Contracts`: no role the manager holds may read it. */
+function contractsEntity(): EntityInfo {
+    return new EntityInfo({
+        ID: CONTRACTS_ID, Name: 'Contracts', SchemaName: 'dbo', BaseTable: 'Contract', BaseView: 'vwContracts',
+        Permissions: [],
+        Fields: [
+            { ID: 'ct-id', EntityID: CONTRACTS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, NeedsQuotes: true },
+            { ID: 'ct-name', EntityID: CONTRACTS_ID, Sequence: 2, Name: 'Name', Type: 'nvarchar', IsNameField: true, NeedsQuotes: true },
+        ],
+    });
+}
+
 interface SentQuery {
     SQL: string;
     Parameters: unknown[] | undefined;
@@ -47,7 +61,7 @@ interface SentQuery {
 /** A SQL Server-shaped provider over `Clients`, whose database answers every query with one row. */
 class RecordingProvider extends DatabaseProviderBase {
     public Sent: SentQuery[] = [];
-    private readonly entities = [clientsEntity()];
+    private readonly entities = [clientsEntity(), contractsEntity()];
 
     public override get Entities(): EntityInfo[] {
         return this.entities;
@@ -133,6 +147,22 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
         expect(results.map(r => r.Success)).toEqual([true]);
         expect(provider.Sent.map(q => q.SQL)).toEqual([`SELECT [Name] FROM [dbo].[vwClients] WHERE [ID]=@p0 AND (${rowFilter})`]);
+    });
+
+    it('answers an unreadable entity\'s item as not found and still resolves the rest of the batch', async () => {
+        const results = await resolver.GetEntityRecordNames([
+            { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'Contracts', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context);
+
+        expect(results.map(r => [r.EntityName, r.Success])).toEqual([['Clients', true], ['Contracts', false]]);
+        expect(results[1].RecordName).toBeUndefined();
+        expect(results[1].Status).not.toMatch(/permission/i);
+        expect(provider.Sent.map(q => q.SQL)).toEqual([expect.stringContaining('[vwClients]')]);
+    });
+
+    it('still refuses the single-record query for an entity the user cannot read', async () => {
+        await expect(resolver.GetEntityRecordName('Contracts', key('ID', CLIENT_ID_VALUE), context)).rejects.toThrow(/does not have read permissions/);
     });
 
     it('refuses a key field that is not a primary key, without querying', async () => {
