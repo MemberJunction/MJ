@@ -160,6 +160,7 @@ WHERE [EntityID] = 'FE0748AD-CE46-4B79-AAAC-BD39B752F581'
 -- never re-grants SELECT on vwUserWorkSurfacePreferences on future runs.
 DELETE FROM [${flyway:defaultSchema}].[EntityPermission]
 WHERE [EntityID] = 'FE0748AD-CE46-4B79-AAAC-BD39B752F581'
+  AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] IN (N'Developer', N'Integration'));
 
 -- MJ: Work Activities (C3438C1A-E6C6-44D2-8B6B-C121681388A2)
@@ -180,6 +181,7 @@ WHERE [EntityID] = 'C3438C1A-E6C6-44D2-8B6B-C121681388A2'
 -- never re-grants SELECT on vwWorkActivities on future runs.
 DELETE FROM [${flyway:defaultSchema}].[EntityPermission]
 WHERE [EntityID] = 'C3438C1A-E6C6-44D2-8B6B-C121681388A2'
+  AND [Type] = N'Allow'
   AND [RoleID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[Role] WHERE [Name] IN (N'Developer', N'Integration'));
 
 -- Ensure System role has full CRUD on all three entities

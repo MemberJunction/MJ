@@ -8,6 +8,14 @@ CREATE SCHEMA IF NOT EXISTS __mj;
 SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
+-- Explicit base-table privileges so security_invoker views (vwUserWorkSurfacePreferences,
+-- vwWorkActivities) never depend on ALTER DEFAULT PRIVILEGES from whichever role built the DB.
+REVOKE ALL ON TABLE "__mj"."UserWorkSurfacePreference" FROM PUBLIC, "cdp_Developer", "cdp_Integration";
+REVOKE ALL ON TABLE "__mj"."WorkActivity" FROM PUBLIC, "cdp_Developer", "cdp_Integration";
+GRANT SELECT ON TABLE "__mj"."UserWorkSurfacePreference" TO "cdp_UI";
+GRANT SELECT ON TABLE "__mj"."WorkActivity" TO "cdp_UI";
+GRANT SELECT ON TABLE "__mj"."WorkSurfaceType" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
+
 REVOKE SELECT ON "__mj"."vwUserWorkSurfacePreferences" FROM PUBLIC;
 REVOKE SELECT ON "__mj"."vwUserWorkSurfacePreferences" FROM "cdp_Developer", "cdp_Integration";
 REVOKE SELECT ON "__mj"."vwWorkActivities" FROM PUBLIC;

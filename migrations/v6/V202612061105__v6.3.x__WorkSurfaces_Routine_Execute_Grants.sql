@@ -6,13 +6,21 @@
 -- spCreateUserWorkSurfacePreference, and spUpdateUserWorkSurfacePreference (for
 -- AdminOptedInByUserID, AdminOptedInAt, UserOptedOutAt).
 -- 1. Strips SELECT on vwUserWorkSurfacePreferences and vwWorkActivities from
---    PUBLIC, cdp_Developer, and cdp_Integration (retaining cdp_UI only) so
---    Developer/Integration logins cannot read user preferences or observed
---    activities via raw SQL even when native database RLS is disabled.
+--    PUBLIC, cdp_Developer, and cdp_Integration (retaining cdp_UI only) and
+--    explicitly revokes base-table privileges on UserWorkSurfacePreference and
+--    WorkActivity from PUBLIC, cdp_Developer, and cdp_Integration (SQL Server
+--    views use ownership chaining so cdp_UI needs no base-table SELECT on SQL
+--    Server; the PostgreSQL counterpart explicitly grants base-table SELECT to
+--    cdp_UI for security_invoker views).
 -- 2. Strips default PUBLIC EXECUTE (required on PostgreSQL where new functions
 --    grant EXECUTE to PUBLIC by default) and aligns role EXECUTE privileges
 --    strictly with EntityPermission on both SQL Server and PostgreSQL.
 -- =============================================================================
+
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[UserWorkSurfacePreference] FROM PUBLIC;
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[UserWorkSurfacePreference] FROM [cdp_Developer], [cdp_Integration];
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[WorkActivity] FROM PUBLIC;
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[WorkActivity] FROM [cdp_Developer], [cdp_Integration];
 
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM PUBLIC;
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserWorkSurfacePreferences] FROM [cdp_Developer], [cdp_Integration];
