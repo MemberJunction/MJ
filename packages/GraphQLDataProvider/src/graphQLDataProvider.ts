@@ -1422,7 +1422,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         kernel: SharedTabKernelClient,
         items: ReadonlyArray<{ Eligible: boolean; CacheKey: string; EntityNames: string[] }>,
         executeSubset: (indices: number[]) => Promise<TResult[]>,
-        failureOf: (result: TResult) => string | null
+        isCacheable: (result: TResult) => boolean
     ): Promise<TResult[]> {
         const results = new Array<TResult>(items.length);
         const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
@@ -1499,20 +1499,17 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     const execMeta = executeEpochs.get(origIndex);
                     const itemMeta = items[origIndex];
                     if (execMeta && itemMeta.Eligible) {
-                        // A failed view is never published as data: the server fails every view of
-                        // a batch it could not run, so the failure may belong to another view in it.
-                        // Completing the slot as a failure caches nothing, and tabs waiting on it run
-                        // the request themselves (#6278).
-                        const failure = itemResult === undefined || itemResult === null
-                            ? 'no result for this view'
-                            : failureOf(itemResult);
+                        // A failed view still goes to the tabs waiting on it, but is never written
+                        // to L1: the server fails every view of a batch it could not run, so the
+                        // failure may belong to another view, and caching it would answer the
+                        // caller's own re-run and later tabs with it (#6278).
                         kernel.CompleteRunViewSlot(
                             execMeta.RequestId,
                             itemMeta.CacheKey,
                             itemMeta.EntityNames,
-                            true,
+                            itemResult !== undefined && itemResult !== null && isCacheable(itemResult),
                             execMeta.Epoch,
-                            failure === null ? { Success: true, Data: itemResult } : { Success: false, ErrorMessage: failure }
+                            { Success: true, Data: itemResult }
                         );
                     }
                 }
@@ -1968,7 +1965,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         }
                         return subsetResults;
                     },
-                    (result) => result.Success === false ? (result.ErrorMessage || 'view failed') : null
+                    (result) => result.Success !== false
                 );
             }
 
@@ -2211,7 +2208,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         }
                         return res.results;
                     },
-                    (result) => result.status === 'error' ? (result.errorMessage || 'view failed') : null
+                    (result) => result.status !== 'error'
                 );
                 for (let i = 0; i < coalesced.length; i++) {
                     if (coalesced[i]) {
@@ -4061,6 +4058,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             ) {
                 result = results?.find(
                     (r) =>
+                        !!r &&
                         r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
                         ((!unique.compositeKey && !r.CompositeKey) ||
                             (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))

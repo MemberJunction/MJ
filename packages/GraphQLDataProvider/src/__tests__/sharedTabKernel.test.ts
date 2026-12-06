@@ -1187,6 +1187,95 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(rolesAlone[0].Results[0].Name).toBe('Admin');
     });
 
+    it('a tab waiting on a failed view keeps its other views, and the failure is not cached for the next ask (#6278)', async () => {
+        const wsRegistry = new FakeWsServerRegistry();
+        const host = new SharedTabKernelHost({
+            CreateWsClient: wsRegistry.CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+            RunViewL1TtlMs: 5_000,
+        });
+        hostsToDispose.push(host);
+        const tabs = [0, 1].map((i) => {
+            const t = createTestTabProvider({ sessionId: `rv-wait-tab-${i}`, kernelEnv: createKernelWorkerEnv(host) });
+            providersToDispose.push(t);
+            t.SubscribeToCacheInvalidation();
+            return t;
+        });
+        await Promise.all(tabs.map((t) => t.SharedTabKernel!.WaitUntilReady()));
+        await flushMicrotasksAndTimers(20);
+
+        const batchFailure = { Success: false, RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Results: [], ErrorMessage: 'Invalid ExtraFilter' };
+        const roleRow = (name: string) => ({ Success: true, RowCount: 1, TotalRowCount: 1, ExecutionTime: 2, Results: [{ PrimaryKey: [], EntityID: 'r-entity', Data: JSON.stringify({ ID: `role-${name}`, Name: name }) }] });
+        let releaseBackend!: (val: unknown) => void;
+        GraphQLWire.EnqueueResponder(() => new Promise((resolve) => { releaseBackend = resolve; }));
+        GraphQLWire.EnqueueResponse({ RunViews: [roleRow('Second')] });
+
+        const tab0 = tabs[0].CallInternalRunViews([
+            { EntityName: 'Users', ExtraFilter: "Name = 'x' --" },
+            { EntityName: 'Roles', ExtraFilter: '1=1' },
+        ]);
+        await flushMicrotasksAndTimers(15);
+        const tab1 = tabs[1].CallInternalRunViews<{ ID: string; Name: string }>([
+            { EntityName: 'Roles', ExtraFilter: '1=1' },
+            { EntityName: 'Roles', ExtraFilter: '2=2' },
+        ]);
+        await flushMicrotasksAndTimers(15);
+        releaseBackend({ RunViews: [batchFailure, batchFailure] });
+
+        const [tab0Outcome, tab1Outcome] = await Promise.allSettled([tab0, tab1]);
+        expect(tab0Outcome.status).toBe('fulfilled');
+        // The waiting tab is never rejected as a whole: its own view still runs and succeeds.
+        expect(tab1Outcome.status).toBe('fulfilled');
+        const tab1Results = (tab1Outcome as PromiseFulfilledResult<Awaited<typeof tab1>>).value;
+        expect(tab1Results[1].Success).toBe(true);
+        expect(tab1Results[1].Results[0].Name).toBe('Second');
+        expect(GraphQLWire.Requests).toHaveLength(2);
+
+        // The failure it borrowed was not cached: asking again reaches the server.
+        GraphQLWire.Reset();
+        GraphQLWire.EnqueueResponse({ RunViews: [roleRow('Admin')] });
+        const again = await tabs[1].CallInternalRunViews<{ ID: string; Name: string }>([{ EntityName: 'Roles', ExtraFilter: '1=1' }]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        expect(again[0].Results[0].Name).toBe('Admin');
+    });
+
+    it('never caches a cache-check item that failed, so the next tab asks the server (#6278)', async () => {
+        const wsRegistry = new FakeWsServerRegistry();
+        const host = new SharedTabKernelHost({
+            CreateWsClient: wsRegistry.CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+            RunViewL1TtlMs: 5_000,
+        });
+        hostsToDispose.push(host);
+        const tabs = [0, 1].map((i) => {
+            const t = createTestTabProvider({ sessionId: `cc-fail-tab-${i}`, kernelEnv: createKernelWorkerEnv(host) });
+            providersToDispose.push(t);
+            t.SubscribeToCacheInvalidation();
+            return t;
+        });
+        await Promise.all(tabs.map((t) => t.SharedTabKernel!.WaitUntilReady()));
+        await flushMicrotasksAndTimers(20);
+
+        GraphQLWire.EnqueueResponse({
+            RunViewsWithCacheCheck: { success: true, results: [{ viewIndex: 0, status: 'error', errorMessage: 'Invalid ExtraFilter' }] },
+        });
+        const failed = await tabs[0].RunViewsWithCacheCheck([{ params: { EntityName: 'Entities', ExtraFilter: '1=1' } }]);
+        expect(failed.results[0].status).toBe('error');
+
+        GraphQLWire.Reset();
+        GraphQLWire.EnqueueResponse({
+            RunViewsWithCacheCheck: {
+                success: true,
+                results: [{ viewIndex: 0, status: 'stale', maxUpdatedAt: '2026-12-01T10:00:00Z', rowCount: 1,
+                    Results: [{ PrimaryKey: [], EntityID: 'e-ent', Data: JSON.stringify({ ID: 'e-1', Name: 'Contacts' }) }] }],
+            },
+        });
+        const fresh = await tabs[1].RunViewsWithCacheCheck<{ ID: string; Name: string }>([{ params: { EntityName: 'Entities', ExtraFilter: '1=1' } }]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        expect(fresh.results[0].status).toBe('stale');
+        expect(fresh.results[0].results?.[0].Name).toBe('Contacts');
+    });
+
     it('routes 10 tabs through a single IDB owner with RAM L1 hits, read coalescing, write deduplication, and reference isolation', async () => {
         const storage = new InstrumentedStorageProvider();
         const host = new SharedTabKernelHost({
