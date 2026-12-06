@@ -21,6 +21,11 @@ decision not to.
   answers each finding in the next push.
 - A slice is done when its "Done when" list is met **and** both integration suites pass on SQL
   Server and PostgreSQL. A claim in a push note is not evidence; quote the gate's own pass line.
+- Live Model exception (sponsor ruling, 6 Dec, recorded on this PR): a Live Model bundle that fails
+  only for an environmental reason (a vendor key that is off, LM Studio not running, a budget
+  timeout, a network outage) does not hold a slice, provided the PR lists every such bundle with
+  its cause and why it does not involve the slice's files, and every Canon live bundle that ran
+  passed. A failure in a bundle that exercises the slice's code is never covered by this exception.
 - The standing rules of the Canon run still apply: no threshold or budget is raised to get green,
   every cap is a recorded setting and hitting it is reported, model calls go through the managed
   prompt runner, server code acts as the calling user, nothing autonomous ships switched on.
@@ -218,10 +223,29 @@ Done when: a manually dispatched run of the workflow on the branch is green, wit
 - Sponsor confirmation of A44 to A74 recorded row by row (C11).
 - Documents that still say PostgreSQL 14 corrected to 16 (C5).
 
+### Slice 10. Who may change Canon caps
+
+Problem: on `MJ: Application Settings` the Developer and Integration roles (including any
+Integration API key) hold full create, update and delete, so any holder can raise
+`canon.learning.maxDreamCycleCostUSD`, `canon.memoryTools.maxCallsPerTurn`,
+`canon.nearDuplicate.maxDirectDbscanConcepts` and the other `canon.*` limits for the whole host.
+Slice 1 documents this; the sponsor ruled (6 Dec) that it should be narrowed.
+
+- Restrict create, update and delete of `canon.*` rows to administrators, using MJ's own mechanism
+  (an RLS filter on the entity permission, or a Canon settings role), not a check in Canon code.
+  Reads stay as they are.
+- The rows' "Who may change" text and the guide say the new rule.
+
+Done when:
+- A test with a Developer user and one with an Integration API key fail to change a `canon.*` row
+  and succeed on a non-Canon setting; an administrator can change both.
+- The change ships as metadata (and a migration only if the permission model needs DDL), with the
+  PostgreSQL twin when there is one.
+
 ## Order and dependencies
 
 1 → 2 → 3 → 7 (7 needs 2 and 3). 4, 5, 6 and 8 are independent of each other and of 2 and 3. 9 is
-last. Q2 gates slice 1; Q6 gates 2; Q7 gates 4; Q3 and Q4 gate 5; Q5 gates 6; Q1 gates 7.
+last. 10 starts after 1 merges and is independent of the rest. Q2 gates slice 1; Q6 gates 2; Q7 gates 4; Q3 and Q4 gate 5; Q5 gates 6; Q1 gates 7.
 
 ## Out of scope
 
