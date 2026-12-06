@@ -1,4 +1,4 @@
-name: UI design tokens — hardcoded colors + focus-ring misuse
+name: UI design tokens — hardcoded colors, focus-ring misuse, on-color pairing
 
 on:
   pull_request:
@@ -10,6 +10,7 @@ on:
       - 'packages/Angular/**/*.ts'
       - '.github/scripts/check-css-hex-tokens.sh'
       - '.github/scripts/check-focus-ring.sh'
+      - '.github/scripts/check-on-color-pairing.sh'
       - '.github/scripts/ci/hex-allowlist.txt'
       - '.github/workflows/ci-ui-tokens.yml'
 
@@ -49,3 +50,9 @@ jobs:
       - name: Check changed files for --mj-focus-ring outline misuse
         run: |
           ./.github/scripts/check-focus-ring.sh --base "$BASE_REF"
+
+      # A solid --mj-status-* fill keeps its 500 tone in both themes; --mj-text-inverse flips,
+      # so the pair fails WCAG AA in one theme (MJ#3372). Labels must use --mj-status-on-*.
+      - name: Check changed files for status fill / label pairing
+        run: |
+          ./.github/scripts/check-on-color-pairing.sh --base "$BASE_REF"
