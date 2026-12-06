@@ -321,6 +321,25 @@ describe('attack 21: the gate on prompt decisions', () => {
     expect(ran.subAgent?.message).toContain(`The person's request, verbatim: ${request}`);
   });
 
+  // A7b W1 suite run on 01337b69a0 (session 3FAD0A0C): the framework appends `[You delegated …]`, sub-agent results and
+  // `<mj-runtime-state>` as user-role messages, so the newest user message on a later turn is not the person's.
+  it("Task 14b: the person's request is the newest user message of the run's first turn, not a framework-added one", async () => {
+    const request = 'Build a predictive model for W1 Unlisted Partner Referrals using column PhantomOutcomeScore.';
+    const p = params([request], {});
+    superNext.mockResolvedValueOnce({ step: 'Sub-Agent', terminate: false, subAgent: { name: 'Data Scout', message: 'scout it', terminateAfter: false }, newPayload: {} } as BaseAgentNextStep);
+    const o = new TestOrchestrator(facts({ PlanComplete: false }));
+    await o.Next(p, null);
+    p.conversationMessages.push(
+      { role: 'user', content: '[You delegated this task to the "Data Scout" agent. Reason: scout it]' },
+      { role: 'user', content: '<mj-runtime-state> ## Current Date/Time </mj-runtime-state>' },
+    );
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: 'Define the target.', terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await o.Next(p, step);
+    const ran = superNext.mock.calls[superNext.mock.calls.length - 1][2] as BaseAgentNextStep;
+    expect(ran.subAgent?.message).toContain(`The person's request, verbatim: ${request}`);
+    expect(ran.subAgent?.message).not.toContain('mj-runtime-state');
+  });
+
   it('a Goal Analyst message that already holds the request, and a Data Scout call, are not changed', async () => {
     const request = 'Predict Renewed in PS Truth W3 membership years.';
     const holds: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: `Draft it. ${request}`, terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;

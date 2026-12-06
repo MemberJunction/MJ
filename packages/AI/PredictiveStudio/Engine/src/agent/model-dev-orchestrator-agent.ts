@@ -98,6 +98,12 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private readonly codeSteps = new WeakSet<BaseAgentNextStep>();
   /** The approval resolved for this run, once (the request is answered before the run that reads it starts). */
   private resolvedApproval: BuildApproval | AgentBuildApprovalRefusal | null | undefined = undefined;
+  /**
+   * The person's request, read on the run's first turn (undefined before it): later the framework appends delegation
+   * notes, sub-agent results and `<mj-runtime-state>` as user-role messages, so the newest user message is no longer
+   * the person's (A7b W1 session `3FAD0A0C`, D6-T14b-18).
+   */
+  private firstTurnRequest: string | null | undefined = undefined;
   /** The claim this run took and dispatched its build under, when it did. */
   private dispatchedClaimId: string | null = null;
   /** Database clock minus process clock, read under the session lock (liveness is measured on the database clock). */
@@ -129,7 +135,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     previousDecision: BaseAgentNextStep<P> | null,
     stepCount: number = 0,
   ): Promise<BaseAgentNextStep<P>> {
-    if (previousDecision === null) return this.firstTurn<P>(params, config, stepCount);
+    if (previousDecision === null) {
+      this.firstTurnRequest = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+      return this.firstTurn<P>(params, config, stepCount);
+    }
     const halted = await this.haltOnRunGuardrail<P>(params, previousDecision);
     if (halted !== null) return halted;
     if (this.codeSteps.has(previousDecision)) return this.executeCodeStep<P>(params, config, previousDecision, stepCount);
@@ -374,7 +383,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private requestedMissing(params: ExecuteAgentParams, refs: readonly UnresolvedReference[]): UnresolvedReference[] {
     const provider = this.ProviderToUse;
     if (refs.length === 0 || !provider || !Array.isArray(provider.Entities)) return [];
-    return PlanMetadataValidator.RequestedMissing(refs, PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages), provider);
+    return PlanMetadataValidator.RequestedMissing(refs, this.personRequestOf(params), provider);
   }
 
   private async unresolvedNames(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<UnresolvedReference[]> {
@@ -489,7 +498,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
 
   /** A step the prompt decided: gated, noted, then executed by the framework. */
   private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, prompted: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
-    const decided = AgentControlPath.WithPersonRequest<P>(AgentControlPath.KeepRunAfterSubAgent<P>(prompted), PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages));
+    const decided = AgentControlPath.WithPersonRequest<P>(AgentControlPath.KeepRunAfterSubAgent<P>(prompted), this.personRequestOf(params));
     const payload = this.payloadOf(params, decided);
     const facts = await this.LoadControlFacts(params, payload);
     const state = AgentControlPath.StateOf(facts);
@@ -930,7 +939,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private goalAnalystInPlaceOfChat<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, decided: BaseAgentNextStep<P>, facts: AgentControlFacts): BaseAgentNextStep<P> | null {
     if (this.goalAnalystConsulted || !CHAT_ONLY_STEPS.includes(String(decided.step))) return null;
     if (payload.TargetDefinition || AgentControlPath.StateOf(facts) !== 'gather') return null;
-    const request = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+    const request = this.personRequestOf(params);
     if (!request) return null;
     this.goalAnalystConsulted = true;
     const step = this.codeStep<P>({
@@ -942,6 +951,11 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The text of the person's newest message, or null (a run with no user message has nothing to hand over). */
+  /** The person's request: the one read on this run's first turn, else the newest user message (a run with no first turn here). */
+  private personRequestOf(params: ExecuteAgentParams): string | null {
+    return this.firstTurnRequest !== undefined ? this.firstTurnRequest : PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+  }
+
   public static PersonRequest(messages: readonly ChatMessage[] | undefined): string | null {
     const newest = [...(messages || [])].reverse().find((m) => m.role === 'user');
     if (!newest) return null;
