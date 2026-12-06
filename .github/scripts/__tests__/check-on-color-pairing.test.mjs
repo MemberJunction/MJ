@@ -36,7 +36,19 @@ function check(css, ext = 'css') {
         .map((line) => line.match(/:(\d+): /))
         .filter((match) => match !== null)
         .map((match) => Number(match[1]));
-    return { status: result.status, flagged };
+    return { status: result.status, flagged, stderr: result.stderr };
+}
+
+/** Runs the gate once over several files (repeated --file) and returns stdout. */
+function checkMany(sources) {
+    const args = [SCRIPT];
+    for (const [css, ext] of sources) {
+        counter += 1;
+        const file = join(dir, `case-${counter}.${ext}`);
+        writeFileSync(file, css);
+        args.push('--file', file);
+    }
+    return spawnSync('bash', args, { encoding: 'utf8' });
 }
 
 describe('labels on solid status fills', () => {
@@ -115,5 +127,75 @@ describe('labels on the brand fill', () => {
 
     it('passes white on a brand tint (not the solid fill)', () => {
         expect(check('.a { background: var(--mj-brand-primary-light); color: white; }\n').status).toBe(0);
+    });
+});
+
+describe('review round 1 (PR #7259): shapes the first gate missed', () => {
+    it('checks inline styles in .html templates', () => {
+        const html = '<span style="background: var(--mj-status-info); color: var(--mj-text-inverse)">x</span>\n';
+        expect(check(html, 'html').status).toBe(1);
+        expect(check('<i style="background:var(--mj-brand-primary);color:#fff">x</i>\n', 'html').status).toBe(1);
+    });
+
+    it('checks single-quoted style attributes', () => {
+        const ts = "const html = `<span style='background: var(--mj-status-error); color: var(--mj-text-inverse)'>x</span>`;\n";
+        expect(check(ts, 'ts').status).toBe(1);
+    });
+
+    it('fails a fixed or inverse label on a --mj-status-*-hover fill', () => {
+        expect(check('.a { background: var(--mj-status-success-hover); color: white; }\n').status).toBe(1);
+        expect(check('.a { background: var(--mj-status-error-hover); color: var(--mj-text-inverse); }\n').status).toBe(1);
+    });
+
+    it('fails a gradient that uses a solid status fill', () => {
+        const css = '.a { background: linear-gradient(135deg, var(--mj-status-success) 0%, var(--mj-status-success-hover) 100%); color: var(--mj-text-inverse); }\n';
+        expect(check(css).status).toBe(1);
+    });
+
+    it('fails a status fill reached through a nested var() fallback', () => {
+        expect(check('.a { background: var(--x-bg, var(--mj-status-error)); color: var(--mj-text-inverse); }\n').status).toBe(1);
+    });
+
+    it('treats rgb(255, 255, 255) as a fixed white label', () => {
+        expect(check('.a { background: var(--mj-status-success); color: rgb(255, 255, 255); }\n').status).toBe(1);
+        expect(check('.a { background: var(--mj-brand-primary); color: rgba(255,255,255,1); }\n').status).toBe(1);
+    });
+
+    it('ignores // line comments in .scss and .ts', () => {
+        const scss = '// .a { background: var(--mj-status-success); color: var(--mj-text-inverse); }\n.b { color: red; }\n';
+        expect(check(scss, 'scss').status).toBe(0);
+        expect(check('  // style="background: var(--mj-status-error); color: white"\nconst x = 1;\n', 'ts').status).toBe(0);
+    });
+
+    it('still reads a url with // as code, not a comment', () => {
+        const css = '.a { background: var(--mj-status-success) url(https://x.test/a.png); color: white; }\n';
+        expect(check(css).status).toBe(1);
+    });
+
+    it('names the brand on-color, not the status one, when a brand fill fails', () => {
+        const { status, stderr } = check('.a { background: var(--mj-brand-primary); color: white; }\n');
+        expect(status).toBe(1);
+        expect(stderr).toContain('--mj-brand-on-primary');
+        expect(stderr).not.toContain('solid --mj-status-* fill');
+    });
+
+    it('fails a hover/press that darkens a brand or status fill with black', () => {
+        expect(check('.a:hover { background: color-mix(in srgb, var(--mj-brand-primary) 85%, black); }\n').status).toBe(1);
+        expect(check('.a { &:active { background-color: color-mix(in srgb, var(--mj-status-error) 80%, #000); } }\n', 'scss').status).toBe(1);
+        expect(check('.a { background: color-mix(in srgb, var(--mj-brand-primary) 88%, black); color: var(--mj-text-inverse); }\n').status).toBe(1);
+    });
+
+    it('passes a darkened fill with no label and no interactive state (a chart tile)', () => {
+        expect(check('.tile-1 { background: color-mix(in srgb, var(--mj-brand-primary) 90%, black); }\n').status).toBe(0);
+    });
+
+    it('checks every --file in one run', () => {
+        const r = checkMany([
+            ['.a { background: var(--mj-status-success); color: white; }\n', 'css'],
+            ['.b { background: var(--mj-status-error); color: var(--mj-status-on-error); }\n', 'css'],
+            ['<b style="background: var(--mj-status-warning); color: white">x</b>\n', 'html'],
+        ]);
+        expect(r.status).toBe(1);
+        expect(r.stdout.match(/case-\d+\.(css|html):\d+:/g)).toHaveLength(2);
     });
 });

@@ -8,6 +8,8 @@ on:
       - 'packages/Angular/**/*.css'
       - 'packages/Angular/**/*.scss'
       - 'packages/Angular/**/*.ts'
+      # check-on-color-pairing.sh also reads inline styles in templates
+      - 'packages/Angular/**/*.html'
       - '.github/scripts/check-css-hex-tokens.sh'
       - '.github/scripts/check-focus-ring.sh'
       - '.github/scripts/check-on-color-pairing.sh'
