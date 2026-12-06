@@ -8,5 +8,6 @@ export * from './proactive-delegation-policy';
 export * from './proactive-delegation-store';
 export * from './proactive-sub-agent-runner';
 export * from './strategic-divergence-analyzer';
+export * from './compound-signal-escalation';
 export * from './proactive-delegation-service';
 export * from './work-activity-attention-pass';
