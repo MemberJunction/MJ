@@ -161,8 +161,12 @@ export class AgentControlPath {
   /** Repairs a run sends back to the prompt before it declines (§5.1: at most two). */
   public static readonly MAX_REPAIRS = 2; // design §5.1: unresolved names go back to the owning sub-agent at most twice
 
-  /** The states whose transition is decided in code once the plan is complete (no prompt runs in them unless a repair is sent). */
-  public static readonly CODE_STATES: readonly AgentControlState[] = ['draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan'];
+  /**
+   * The states whose transition is decided in code once the plan is complete (no prompt runs in them unless a repair is
+   * sent). `request-build` is one: a resolved approval is claimed and the build dispatched whatever the prompt replied
+   * (A7b W3 session 5ABFD79A: a terminal Chat on the approval turn ended the run with nothing built, D6-T14b-16).
+   */
+  public static readonly CODE_STATES: readonly AgentControlState[] = ['draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan', 'request-build'];
 
   /** The step kinds a prompt may choose without an effect (asking, finishing, thinking again). */
   private static readonly neutralSteps: readonly string[] = ['Chat', 'Success', 'Failed', 'Retry'];

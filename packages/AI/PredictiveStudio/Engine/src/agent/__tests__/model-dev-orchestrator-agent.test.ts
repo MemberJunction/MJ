@@ -162,6 +162,24 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
   });
 
+  // Task 14b (A7b W3 suite run 88ED4053, session 5ABFD79A): on the approval turn the prompt replied with a terminal
+  // Chat ("the Pipeline Builder is taking over") and the run ended with nothing built.
+  it.each(['Chat', 'Success', 'Plan'])('an approval turn whose prompt replies with a terminal %s claims and dispatches the build by code', async (step) => {
+    superNext.mockResolvedValueOnce({ step, terminate: true, message: 'The Pipeline Builder is taking over.' } as BaseAgentNextStep);
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const s = await o.Next(params(), null);
+    expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
+    expect(dispatchesBuilder(s)).toBe(true);
+    expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build']);
+    expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
+  });
+
+  it('a Retry-turn prompt that chats while an approval is resolved is replaced by the build dispatch', async () => {
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const s = await o.Next(params(), { step: 'Chat', terminate: false, message: 'Shall I build it?' } as BaseAgentNextStep);
+    expect(dispatchesBuilder(s)).toBe(true);
+  });
+
   it('a Retry turn whose prompt completes the plan and ends the run presents it by code', async () => {
     const o = new TestOrchestrator(facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } }));
     superNext.mockImplementationOnce(async () => {
