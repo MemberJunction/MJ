@@ -281,7 +281,7 @@ button {
 /* Search highlighting in section names */
 .collapsible-title h3 .search-highlight {
   background-color: var(--mj-status-warning);
-  color: var(--mj-text-primary);
+  color: var(--mj-status-on-warning);
   padding: 2px 4px;
   border-radius: 3px;
   font-weight: 700;

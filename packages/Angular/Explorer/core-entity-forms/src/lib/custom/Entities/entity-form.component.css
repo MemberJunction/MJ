@@ -701,7 +701,7 @@
 
 .flag-badge.pk {
     background: var(--mj-status-warning);
-    color: var(--mj-bg-surface);
+    color: var(--mj-status-on-warning);
 }
 
 .flag-badge.fk {

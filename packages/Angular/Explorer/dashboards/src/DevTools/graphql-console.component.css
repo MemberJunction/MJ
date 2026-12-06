@@ -41,7 +41,7 @@
     position: relative;
 }
 .gc-splitter:hover { background: var(--mj-brand-primary); }
-.gc-splitter:active { background: color-mix(in srgb, var(--mj-brand-primary) 80%, black); }
+.gc-splitter:active { background: var(--mj-brand-primary-active); }
 .gc-splitter--vert {
     width: 4px;
     cursor: col-resize;

@@ -703,8 +703,8 @@ img.mj-profile__avatar { background: var(--mj-bg-surface-card); }
     border-color: var(--mj-brand-primary);
 }
 .mj-profile__btn--primary:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .mj-profile__btn--danger {
     color: var(--mj-status-error);

@@ -253,7 +253,7 @@
 .status-badge[data-status="warning"],
 .status-badge[data-status="pending"] {
   background-color: var(--mj-status-warning);
-  color: var(--mj-color-warning-800);
+  color: var(--mj-status-on-warning);
 }
 
 .status-badge[data-status="info"],

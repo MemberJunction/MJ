@@ -98,8 +98,8 @@
     align-items: center;
     gap: 8px;
     padding: 10px 20px;
-    background: linear-gradient(135deg, var(--mj-status-success) 0%, var(--mj-color-success-600) 100%);
-    color: var(--mj-text-inverse);
+    background: linear-gradient(135deg, var(--mj-status-success) 0%, var(--mj-status-success-hover) 100%);
+    color: var(--mj-status-on-success);
     border: none;
     border-radius: 8px;
     font-weight: 600;

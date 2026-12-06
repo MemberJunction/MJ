@@ -386,7 +386,7 @@
 
 .at-danger-btn:hover:not(:disabled) {
     background: var(--mj-status-error-hover);
-    border-color: var(--mj-status-error-text);
+    border-color: var(--mj-status-error-hover);
 }
 
 /* Feed items */

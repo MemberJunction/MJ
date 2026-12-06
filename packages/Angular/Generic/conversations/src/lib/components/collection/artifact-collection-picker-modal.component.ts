@@ -556,8 +556,8 @@ interface SaveResult {
     }
     .preview-thumb {
       width: 38px; height: 38px; border-radius: 9px; flex-shrink: 0;
-      background: linear-gradient(135deg, var(--mj-color-accent-400), var(--mj-brand-primary));
-      color: #fff; display:flex; align-items:center; justify-content:center;
+      background: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary); display:flex; align-items:center; justify-content:center;
       font-size: 14px;
     }
     .preview-meta { flex: 1; min-width: 0; display:flex; flex-direction: column; gap: 4px; }
