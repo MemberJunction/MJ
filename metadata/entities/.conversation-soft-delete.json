@@ -2,10 +2,12 @@
   {
     "fields": {
       "Name": "MJ: Conversations",
-      "DeleteType": "Soft"
+      "DeleteType": "Soft",
+      "CascadeDeletes": false,
+      "AllowRecordMerge": true
     },
     "primaryKey": {
-      "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
+      "ID": "13248F34-2837-EF11-86D4-6045BDEE16E6"
     }
   }
 ]

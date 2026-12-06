@@ -47,8 +47,10 @@ import {
 } from '@memberjunction/core-entities';
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 import {
     DeleteRecordChangesForEntityRecord,
     DeleteRecordChangesForUser,
@@ -270,12 +272,21 @@ export async function CreateWave5User(
             ctx,
             `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
         );
-        // F1 (R6): MJ: Conversations uses MJ Core soft-delete (__mj_DeletedAt), so purge
-        // soft-deleted test conversations owned by this temporary user before deleting User row.
-        await ExecDialectSQL(
-            ctx,
-            `DELETE FROM ${QuoteTable(ctx, 'Conversation')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}' AND ${QuoteIdent(ctx, '__mj_DeletedAt')} IS NOT NULL`,
-        );
+        // F1 / B2 (R6): MJ: Conversations uses true MJ Core soft-delete (__mj_DeletedAt, CascadeDeletes=false),
+        // so purge soft-deleted test conversations and all their children before deleting the temporary User row.
+        if (ctx.Provider instanceof GenericDatabaseProvider) {
+            const schema = ctx.Provider.ConfigData.MJCoreSchemaName || '__mj';
+            const isPG = ctx.Provider.PlatformKey === 'postgresql';
+            const uidCol = ctx.Provider.QuoteIdentifier('UserID');
+            const delCol = ctx.Provider.QuoteIdentifier('__mj_DeletedAt');
+            await PurgeSoftDeletedTestConversations(
+                ctx.Provider,
+                ctx.User,
+                isPG,
+                schema,
+                `${uidCol} = '${EscapeSQLString(userEntity.ID)}' AND ${delCol} IS NOT NULL`,
+            );
+        }
         await DeleteRecordChangesForUser(ctx, userEntity.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
         await userEntity.Delete();

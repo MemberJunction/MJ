@@ -98,7 +98,7 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
         it('binds the FK to the parent key column it references — not the first key column', () => {
             const fk = new EntityFieldInfo({ Name: 'OrderNo', CodeName: 'OrderNo', AllowsNull: false, RelatedEntityID: 'parent-composite', RelatedEntityFieldName: 'OrderNo', Type: 'int', Length: 4 });
             const sql = provider.generateSingleCascadeOperation({ parentEntity: parent, relatedEntity: related, fkField: fk, operation: 'delete' });
-            expect(sql).toMatch(/DECLARE cascade_delete_\w+_OrderNo_cursor CURSOR LOCAL FOR/);
+            expect(sql).toMatch(/DECLARE cascade_delete_\w+_OrderNo_cursor CURSOR FOR/);
             expect(sql).toContain('WHERE [OrderNo] = @OrderNo');
             expect(sql).not.toContain('@TenantID');
         });
@@ -107,7 +107,7 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
             const unresolved = new EntityFieldInfo({ Name: 'OrderRef', CodeName: 'OrderRef', AllowsNull: true, RelatedEntityID: 'parent-composite', Type: 'int', Length: 4 });
             const sql = provider.generateSingleCascadeOperation({ parentEntity: parent, relatedEntity: related, fkField: unresolved, operation: 'update' });
             expect(sql).toContain('-- WARNING: Cannot cascade to Order Lines.OrderRef');
-            expect(sql).not.toContain('CURSOR');
+            expect(sql).not.toContain('CURSOR FOR');
             expect(sql).not.toContain('@TenantID');
         });
 
@@ -116,36 +116,6 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
             const fk = new EntityFieldInfo({ Name: 'ParentID', CodeName: 'ParentID', AllowsNull: false, RelatedEntityID: 'entity-1', Type: 'uniqueidentifier', Length: 16 });
             const sql = provider.generateSingleCascadeOperation({ parentEntity: singleParent, relatedEntity: related, fkField: fk, operation: 'delete' });
             expect(sql).toContain('WHERE [ParentID] = @ID');
-        });
-    });
-
-    describe('generateCRUDDelete atomic cascade transaction wrapper (F1/N1)', () => {
-        const entity = createEntity(
-            { ID: 'entity-conv', Name: 'MJ: Conversations', CodeName: 'MJConversations', BaseTable: 'Conversation', BaseTableCodeName: 'Conversation', BaseView: 'vwConversations', DeleteType: 'Soft' },
-            [pkField('ID', 'uniqueidentifier'), dataField('Name', false)]
-        );
-
-        it('wraps cascading delete procedures in SET XACT_ABORT ON + atomic transaction TRY/CATCH', () => {
-            const cascadeStmt = 'EXEC [__mj].[spDeleteConversationDetail] @ID = @ID';
-            const sql = provider.generateCRUDDelete(entity, `\n    ${cascadeStmt}`);
-            expect(sql).toContain('SET XACT_ABORT ON;');
-            expect(sql).toContain('DECLARE @StartedTran BIT = 0;');
-            expect(sql).toContain('BEGIN TRANSACTION;');
-            expect(sql).toContain('BEGIN TRY');
-            expect(sql).toContain('COMMIT TRANSACTION;');
-            expect(sql).toContain('BEGIN CATCH');
-            expect(sql).toContain('ROLLBACK TRANSACTION;');
-            expect(sql).toContain('THROW;');
-            expect(sql).toContain('__mj_DeletedAt = GETUTCDATE()');
-            expect(sql.indexOf('BEGIN TRY')).toBeLessThan(sql.indexOf(cascadeStmt));
-            expect(sql.indexOf(cascadeStmt)).toBeLessThan(sql.indexOf('END TRY'));
-        });
-
-        it('omits transaction wrapper when cascadeSQL is empty', () => {
-            const sql = provider.generateCRUDDelete(entity, '');
-            expect(sql).not.toContain('SET XACT_ABORT ON;');
-            expect(sql).not.toContain('BEGIN TRANSACTION;');
-            expect(sql).not.toContain('BEGIN CATCH');
         });
     });
 

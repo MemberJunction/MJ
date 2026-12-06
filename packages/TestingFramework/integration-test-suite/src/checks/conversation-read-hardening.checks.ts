@@ -15,6 +15,7 @@ import {
     RunView,
     type UserInfo,
 } from '@memberjunction/core';
+import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 import {
     BUILT_IN_COMMENT_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
@@ -158,8 +159,8 @@ async function safeDelete(ctx: IntegrationCheckContext, entityName: string, id: 
         if (await entity.InnerLoad(CompositeKey.FromID(id))) {
             await entity.Delete();
         }
-        // F1 (R6): Physically purge soft-deleted test Conversation rows so subsequent parent
-        // teardown deletes (MJ: Projects, MJ: Users) do not fail on foreign-key constraints.
+        // F1 / B2 (R6): Physically purge soft-deleted test Conversation rows + their children so subsequent
+        // parent teardown deletes (MJ: Projects, MJ: Users) do not fail on foreign-key constraints.
         if (
             (entityName === 'MJ: Conversations' ||
                 entityName === 'MJ: Agent Channels' ||
@@ -168,14 +169,15 @@ async function safeDelete(ctx: IntegrationCheckContext, entityName: string, id: 
             ctx.Provider instanceof GenericDatabaseProvider
         ) {
             const schema = ctx.Provider.ConfigData.MJCoreSchemaName || '__mj';
-            const convTable = ctx.Provider.PlatformKey === 'postgresql' ? `"${schema}"."Conversation"` : `[${schema}].[Conversation]`;
+            const isPG = ctx.Provider.PlatformKey === 'postgresql';
             const idCol = ctx.Provider.QuoteIdentifier('ID');
             const delCol = ctx.Provider.QuoteIdentifier('__mj_DeletedAt');
-            await ctx.Provider.ExecuteSQL(
-                `DELETE FROM ${convTable} WHERE ${idCol} = '${EscapeSQLString(id)}' AND ${delCol} IS NOT NULL`,
-                undefined,
-                { description: 'IT216 purge soft-deleted Conversation', isMutation: true, ignoreLogging: true },
-                ctx.User
+            await PurgeSoftDeletedTestConversations(
+                ctx.Provider,
+                ctx.User,
+                isPG,
+                schema,
+                `${idCol} = '${EscapeSQLString(id)}' AND ${delCol} IS NOT NULL`
             );
         }
     } catch {
@@ -488,17 +490,18 @@ const lifecycle: BundleLifecycle = {
         for (const urId of f.UserRoleIds) {
             await safeDelete(ctx, 'MJ: User Roles', urId);
         }
-        // F1 (R6): MJ: Conversations uses MJ Core soft-delete (__mj_DeletedAt), so purge
-        // soft-deleted test conversations owned by temporary fixture users before deleting User rows.
+        // F1 / B2 (R6): MJ: Conversations uses true MJ Core soft-delete (__mj_DeletedAt, CascadeDeletes=false),
+        // so purge soft-deleted test conversations + children before deleting temporary User rows.
         if (ctx.Provider instanceof GenericDatabaseProvider) {
             const coreSchema = ctx.Provider.ConfigData.MJCoreSchemaName || '__mj';
-            const convTable = `${ctx.Provider.QuoteIdentifier(coreSchema)}.${ctx.Provider.QuoteIdentifier('Conversation')}`;
+            const isPG = ctx.Provider.Dialect.PlatformKey === 'postgresql';
             for (const uId of f.UserRecordIds) {
-                await ctx.Provider.ExecuteSQL(
-                    `DELETE FROM ${convTable} WHERE ${ctx.Provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(uId)}' AND ${ctx.Provider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`,
-                    undefined,
-                    { description: 'CRH cleanup soft-deleted Conversation', isMutation: true, ignoreLogging: true },
-                    ctx.User
+                await PurgeSoftDeletedTestConversations(
+                    ctx.Provider,
+                    ctx.User,
+                    isPG,
+                    coreSchema,
+                    `${ctx.Provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(uId)}' AND ${ctx.Provider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`
                 );
             }
         }

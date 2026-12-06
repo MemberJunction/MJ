@@ -1,3 +1,4 @@
+-- @mj-pg-provenance: split-bake v1 source=V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql source-sha256=6c3e49ab22e8ed2b42f9b08a69f9b71cbc0608d93bccf33b387f95b27f9740fb mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -5,14 +6,23 @@
 -- and CodeGen objects (views/sprocs/triggers/grants) baked natively from `mj codegen`.
 -- Applies standalone via `mj migrate` — no deploy codegen.
 --
--- F1 (R6): Enable MJ Core soft-delete (DeleteType = 'Soft', __mj_DeletedAt) on
---   MJ: Conversations and align AIAgentRun.ConversationID / NotetakerSession.TranscriptID
---   triggers so caller-owned detach (own X -> NULL) and initial bind (NULL -> own active X)
---   succeed while cross-owner binding/detaching and direct X -> Y reassignment are rejected.
--- F2: Explicitly reject primary-key ID modifications in all 18 ownership triggers and restrict
---   Conversation.__mj_DeletedAt (soft-delete/restore) to the conversation owner across all rows.
--- F3: Gate all 18 triggers via fn_mj_rls_is_table_enforced (after bypass/system short-circuit)
---   so triggers remain inert when no native RLS policy is enabled (rlsEnforcement.mode = 'off').
+-- F1 / B1 / B2 (R6): Enable MJ Core true soft-delete (DeleteType = 'Soft',
+--   CascadeDeletes = FALSE, AllowRecordMerge = TRUE, __mj_DeletedAt) on
+--   MJ: Conversations so owner deletes preserve all child conversation records
+--   intact and hide them via vwConversations and child RLS filters (restore
+--   brings everything back). Partial index IDX_RLS_Conversation_UserID_CreatedAt_Active
+--   is built offline (standard for transactional migrations). Align AIAgentRun
+--   and NotetakerSession triggers so caller-owned detach (own X -> NULL) and
+--   caller-owned first-bind (NULL -> own active X, checking both child and target
+--   parent ownership per SF2) succeed while direct X -> Y reassignment and
+--   cross-owner bind/detach are rejected.
+-- SF1: Block updates to soft-deleted Conversation rows (except owner restore)
+--   and block inserts/updates on Conversation-linked child tables targeting a
+--   soft-deleted Conversation.
+-- F2: Explicitly reject primary-key ID modifications in all 18 ownership triggers
+--   and restrict Conversation.__mj_DeletedAt (soft-delete/restore) to the owner.
+-- F3: Gate all 18 triggers via fn_mj_rls_is_table_enforced (after bypass/system
+--   short-circuit) so triggers remain inert when no native RLS policy is enabled.
 -- ============================================================================
 
 CREATE SCHEMA IF NOT EXISTS __mj;
@@ -22,9 +32,12 @@ SET standard_conforming_strings = on;
 ALTER TABLE __mj."Conversation"
 ADD COLUMN "__mj_DeletedAt" TIMESTAMPTZ NULL;
 
-COMMENT ON COLUMN __mj."Conversation"."__mj_DeletedAt" IS 'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.';
+COMMENT ON COLUMN __mj."Conversation"."__mj_DeletedAt" IS 'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.';
 
-UPDATE __mj."Entity" SET "DeleteType" = 'Soft'
+UPDATE __mj."Entity"
+SET "DeleteType" = 'Soft',
+    "CascadeDeletes" = FALSE,
+    "AllowRecordMerge" = TRUE
 WHERE
   "Name" = 'MJ: Conversations';
 
@@ -32,13 +45,13 @@ WHERE
 -- now that vwConversations filters WHERE __mj_DeletedAt IS NULL.
 CREATE INDEX IF NOT EXISTS "IDX_RLS_Conversation_UserID_CreatedAt_Active"
     ON __mj."Conversation" ("UserID", "__mj_CreatedAt" DESC)
-    INCLUDE ("Name", "AnchorType", "LinkedEntityID", "LinkedRecordID", "TypeID", "ParentID", "ProjectID", "__mj_DeletedAt")
+    INCLUDE ("Name", "AnchorType", "LinkedEntityID", "LinkedRecordID", "TypeID", "ParentID", "ProjectID", "AdditionalData", "ExternalID", "__mj_DeletedAt")
     WHERE ("__mj_DeletedAt" IS NULL);
 
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '81a5fa9c-2305-4dfa-bd47-e8b3c4970368' OR ("EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = '__mj_DeletedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('81a5fa9c-2305-4dfa-bd47-e8b3c4970368', '13248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'), '__mj_DeletedAt', 'Deleted At', 'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('81a5fa9c-2305-4dfa-bd47-e8b3c4970368', '13248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'), '__mj_DeletedAt', 'Deleted At', 'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -62,6 +75,33 @@ AS $fn$
 $fn$;
 
 GRANT EXECUTE ON FUNCTION __mj."fn_mj_rls_is_table_enforced"(TEXT) TO PUBLIC;
+
+-- SF1: Fast PK-seek helper (SECURITY DEFINER) returning TRUE iff the specified
+-- Conversation row is soft-deleted (__mj_DeletedAt IS NOT NULL).
+CREATE OR REPLACE FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(p_conversation_id UUID)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, __mj, pg_temp
+AS $fn$
+    SELECT p_conversation_id IS NOT NULL AND EXISTS (
+        SELECT 1
+        FROM __mj."Conversation" c
+        WHERE c."ID" = p_conversation_id
+          AND c."__mj_DeletedAt" IS NOT NULL
+    );
+$fn$;
+
+GRANT EXECUTE ON FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) TO PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass')
+       AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER') THEN
+        ALTER FUNCTION __mj."fn_mj_rls_is_conversation_soft_deleted"(UUID) OWNER TO mj_rls_bypass;
+    END IF;
+END $$;
 
 -- 1. Conversation: immutable ID, UserID, TypeID, AnchorType, LinkedEntityID, LinkedRecordID;
 --    owner-only __mj_DeletedAt (soft-delete/restore) across all conversations (F2/B2);
@@ -105,6 +145,12 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
+    -- SF1: Reject any modification to an already soft-deleted Conversation unless the owner is restoring it (__mj_DeletedAt -> NULL).
+    IF OLD."__mj_DeletedAt" IS NOT NULL AND NEW."__mj_DeletedAt" IS NOT NULL THEN
+        RAISE EXCEPTION 'Soft-deleted Conversation rows cannot be modified unless being restored by the owner.'
+            USING ERRCODE = '42501';
+    END IF;
+
     IF OLD."AnchorType" = 'Field' THEN
         IF LOWER(COALESCE(OLD."UserID"::text, '')) <> v_caller_uid THEN
             IF NEW."Name" IS DISTINCT FROM OLD."Name"
@@ -144,22 +190,29 @@ BEFORE UPDATE ON __mj."Conversation"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversation_ImmutableOwnership_func"();
 
--- 2. ConversationDetail: immutable ID, ConversationID, UserID
+-- 2. ConversationDetail: immutable ID, ConversationID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationDetail_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID"
-       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationDetail') THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -173,26 +226,33 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationDetail_ImmutableOwnership" ON __mj."ConversationDetail";
 CREATE TRIGGER "trgConversationDetail_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationDetail"
+BEFORE INSERT OR UPDATE ON __mj."ConversationDetail"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationDetail_ImmutableOwnership_func"();
 
--- 3. ConversationBranch: immutable ID, ConversationID, UserID
+-- 3. ConversationBranch: immutable ID, ConversationID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationBranch_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID"
-       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationBranch') THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -206,25 +266,32 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationBranch_ImmutableOwnership" ON __mj."ConversationBranch";
 CREATE TRIGGER "trgConversationBranch_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationBranch"
+BEFORE INSERT OR UPDATE ON __mj."ConversationBranch"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationBranch_ImmutableOwnership_func"();
 
--- 4. ConversationArtifact: immutable ID, ConversationID
+-- 4. ConversationArtifact: immutable ID, ConversationID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationArtifact_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationArtifact') THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -238,25 +305,37 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationArtifact_ImmutableOwnership" ON __mj."ConversationArtifact";
 CREATE TRIGGER "trgConversationArtifact_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationArtifact"
+BEFORE INSERT OR UPDATE ON __mj."ConversationArtifact"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationArtifact_ImmutableOwnership_func"();
 
--- 5. ConversationDetailAttachment: immutable ID, ConversationDetailID
+-- 5. ConversationDetailAttachment: immutable ID, ConversationDetailID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationDetailAttachment_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationDetailAttachment') THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM __mj."ConversationDetail" cd
+        WHERE cd."ID" = NEW."ConversationDetailID"
+          AND __mj."fn_mj_rls_is_conversation_soft_deleted"(cd."ConversationID")
+    ) THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -270,25 +349,37 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationDetailAttachment_ImmutableOwnership" ON __mj."ConversationDetailAttachment";
 CREATE TRIGGER "trgConversationDetailAttachment_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationDetailAttachment"
+BEFORE INSERT OR UPDATE ON __mj."ConversationDetailAttachment"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationDetailAttachment_ImmutableOwnership_func"();
 
--- 6. ConversationDetailArtifact: immutable ID, ConversationDetailID
+-- 6. ConversationDetailArtifact: immutable ID, ConversationDetailID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationDetailArtifact_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationDetailArtifact') THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM __mj."ConversationDetail" cd
+        WHERE cd."ID" = NEW."ConversationDetailID"
+          AND __mj."fn_mj_rls_is_conversation_soft_deleted"(cd."ConversationID")
+    ) THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -302,26 +393,38 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationDetailArtifact_ImmutableOwnership" ON __mj."ConversationDetailArtifact";
 CREATE TRIGGER "trgConversationDetailArtifact_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationDetailArtifact"
+BEFORE INSERT OR UPDATE ON __mj."ConversationDetailArtifact"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationDetailArtifact_ImmutableOwnership_func"();
 
--- 7. ConversationDetailRating: immutable ID, ConversationDetailID, UserID
+-- 7. ConversationDetailRating: immutable ID, ConversationDetailID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgConversationDetailRating_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID"
-       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('ConversationDetailRating') THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM __mj."ConversationDetail" cd
+        WHERE cd."ID" = NEW."ConversationDetailID"
+          AND __mj."fn_mj_rls_is_conversation_soft_deleted"(cd."ConversationID")
+    ) THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."ConversationDetailID" IS NOT DISTINCT FROM OLD."ConversationDetailID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -335,12 +438,13 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgConversationDetailRating_ImmutableOwnership" ON __mj."ConversationDetailRating";
 CREATE TRIGGER "trgConversationDetailRating_ImmutableOwnership"
-BEFORE UPDATE ON __mj."ConversationDetailRating"
+BEFORE INSERT OR UPDATE ON __mj."ConversationDetailRating"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgConversationDetailRating_ImmutableOwnership_func"();
 
--- 8. AIAgentRun: immutable ID and UserID; ConversationID permits caller-owned initial bind (NULL -> own active X)
---    and caller-owned parent-delete detach (own X -> NULL) while rejecting reassignment to a different non-null conversation (F1/B1/N2).
+-- 8. AIAgentRun: immutable ID and UserID; block INSERT/UPDATE targeting soft-deleted Conversation (SF1);
+--    ConversationID permits caller-owned first-bind (NULL -> own active X, checking both child UserID and
+--    target Conversation.UserID per SF2) and caller-owned detach (own X -> NULL), rejecting X -> Y reassignment (F1/B1/N2).
 CREATE OR REPLACE FUNCTION __mj."trgAIAgentRun_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -349,15 +453,17 @@ AS $fn$
 DECLARE
     v_caller_uid TEXT;
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID"
-       AND NEW."ConversationID" IS NOT DISTINCT FROM OLD."ConversationID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('AIAgentRun') THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NEW."ConversationID" IS NOT NULL AND __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+            RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+                USING ERRCODE = '42501';
+        END IF;
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -382,7 +488,10 @@ BEGIN
         END IF;
     END IF;
     IF OLD."ConversationID" IS NULL AND NEW."ConversationID" IS NOT NULL THEN
-        IF NOT EXISTS (
+        IF OLD."UserID" IS NULL
+           OR v_caller_uid = ''
+           OR LOWER(OLD."UserID"::text) <> v_caller_uid
+           OR NOT EXISTS (
             SELECT 1
             FROM __mj."Conversation" c
             WHERE c."ID" = NEW."ConversationID"
@@ -393,13 +502,17 @@ BEGIN
                 USING ERRCODE = '42501';
         END IF;
     END IF;
+    IF NEW."ConversationID" IS NOT NULL AND __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."ConversationID") THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
     RETURN NEW;
 END;
 $fn$;
 
 DROP TRIGGER IF EXISTS "trgAIAgentRun_ImmutableOwnership" ON __mj."AIAgentRun";
 CREATE TRIGGER "trgAIAgentRun_ImmutableOwnership"
-BEFORE UPDATE ON __mj."AIAgentRun"
+BEFORE INSERT OR UPDATE ON __mj."AIAgentRun"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgAIAgentRun_ImmutableOwnership_func"();
 
@@ -467,22 +580,29 @@ BEFORE UPDATE ON __mj."AIPromptRun"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgAIPromptRun_ImmutableOwnership_func"();
 
--- 11. AgentChannelParticipant: immutable ID, AgentChannelID, UserID
+-- 11. AgentChannelParticipant: immutable ID, AgentChannelID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR REPLACE FUNCTION __mj."trgAgentChannelParticipant_ImmutableOwnership_func"()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, __mj, pg_temp
 AS $fn$
 BEGIN
-    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
-       AND NEW."AgentChannelID" IS NOT DISTINCT FROM OLD."AgentChannelID"
-       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
-        RETURN NEW;
-    END IF;
     IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
         RETURN NEW;
     END IF;
     IF NOT __mj."fn_mj_rls_is_table_enforced"('AgentChannelParticipant') THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_conversation_soft_deleted"(NEW."AgentChannelID") THEN
+        RAISE EXCEPTION 'Cannot write records referencing a soft-deleted Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."AgentChannelID" IS NOT DISTINCT FROM OLD."AgentChannelID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID" THEN
         RETURN NEW;
     END IF;
     IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
@@ -496,7 +616,7 @@ $fn$;
 
 DROP TRIGGER IF EXISTS "trgAgentChannelParticipant_ImmutableOwnership" ON __mj."AgentChannelParticipant";
 CREATE TRIGGER "trgAgentChannelParticipant_ImmutableOwnership"
-BEFORE UPDATE ON __mj."AgentChannelParticipant"
+BEFORE INSERT OR UPDATE ON __mj."AgentChannelParticipant"
 FOR EACH ROW
 EXECUTE FUNCTION __mj."trgAgentChannelParticipant_ImmutableOwnership_func"();
 
@@ -640,7 +760,10 @@ BEGIN
         END IF;
     END IF;
     IF OLD."TranscriptID" IS NULL AND NEW."TranscriptID" IS NOT NULL THEN
-        IF NOT EXISTS (
+        IF OLD."OwnerUserID" IS NULL
+           OR v_caller_uid = ''
+           OR LOWER(OLD."OwnerUserID"::text) <> v_caller_uid
+           OR NOT EXISTS (
             SELECT 1
             FROM __mj."Transcript" t
             WHERE t."ID" = NEW."TranscriptID"
@@ -1988,173 +2111,9 @@ CREATE OR REPLACE FUNCTION "__mj"."spDeleteConversation"(
 #variable_conflict use_column
 DECLARE
     v_affected_count INTEGER;
-    v_rec RECORD;
 BEGIN
-    -- Cascade: Set MJ: AI Agent Examples.SourceConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentExample"
-        WHERE "SourceConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentExample"
-        SET "SourceConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: AI Agent Notes.SourceConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentNote"
-        WHERE "SourceConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentNote"
-        SET "SourceConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: AI Agent Runs.ConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentRun"
-        WHERE "ConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentRun"
-        SET "ConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: AI Agent Sessions.ConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentSession"
-        WHERE "ConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentSession"
-        SET "ConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: AI Agent User Policies.HomeConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AIAgentUserPolicy"
-        WHERE "HomeConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."AIAgentUserPolicy"
-        SET "HomeConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Delete MJ: Agent Channels records via ID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."AgentChannel"
-        WHERE "ID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteAgentChannel"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Comments records via ID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Comment"
-        WHERE "ID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteComment"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Conversation Artifacts records via ConversationID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ConversationArtifact"
-        WHERE "ConversationID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteConversationArtifact"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Conversation Branches records via ConversationID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ConversationBranch"
-        WHERE "ConversationID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteConversationBranch"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Conversation Details records via ConversationID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ConversationDetail"
-        WHERE "ConversationID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteConversationDetail"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Delete MJ: Conversation Skills records via ConversationID
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."ConversationSkill"
-        WHERE "ConversationID" = p_id
-    LOOP
-        PERFORM "__mj"."spDeleteConversationSkill"(v_rec."ID");
-    END LOOP;
-
-        -- Cascade: Set MJ: Conversations.LastConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Conversation"
-        WHERE "LastConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."Conversation"
-        SET "LastConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: Conversations.ParentID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Conversation"
-        WHERE "ParentID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."Conversation"
-        SET "ParentID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: Meetings.ConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."Meeting"
-        WHERE "ConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."Meeting"
-        SET "ConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-        -- Cascade: Set MJ: User Routines.ConversationID to NULL
-    FOR v_rec IN
-        SELECT "ID"
-        FROM "__mj"."UserRoutine"
-        WHERE "ConversationID" = p_id
-    LOOP
-        -- Update related record to set FK to NULL
-        UPDATE "__mj"."UserRoutine"
-        SET "ConversationID" = NULL
-        WHERE "ID" = v_rec."ID";
-    END LOOP;
-
-    
     UPDATE "__mj"."Conversation"
-    SET "__mj_DeletedAt" = NOW() AT TIME ZONE 'UTC'
+    SET "__mj_DeletedAt" = NOW()
     WHERE "ID" = p_id
         AND "__mj_DeletedAt" IS NULL;
 

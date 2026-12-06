@@ -1,16 +1,23 @@
 -- =============================================================================
--- Ownership Trigger Alignment, Soft-Delete for Conversations, and Hardening
--- (Post-Merge Fixes F1, F2, F3)
+-- Ownership Trigger Alignment, True Soft-Delete for Conversations, and Hardening
+-- (Post-Merge Fixes F1–F3, B1–B2, SF1–SF2)
 --
--- F1 (R6): Enable MJ Core soft-delete (DeleteType = 'Soft', __mj_DeletedAt) on
---   MJ: Conversations so owner deletes retain the conversation shell and detach
---   surviving AIAgentRun records (ConversationID -> NULL) while CascadeDeletes
---   continues to clean up child conversation rows inside an atomic transaction.
+-- F1 / B1 / B2 (R6): Enable MJ Core true soft-delete (DeleteType = 'Soft',
+--   CascadeDeletes = 0, AllowRecordMerge = 1, __mj_DeletedAt) on MJ: Conversations
+--   so owner deletes preserve all child conversation records intact and hide them
+--   via vwConversations and child RLS filters (restore brings everything back).
 --   Inline UPDATE Entity is required here because the baked vwConversations and
---   spDeleteConversation definitions below depend on DeleteType = 'Soft'. Align
---   AIAgentRun and NotetakerSession triggers so caller-owned detach (own X -> NULL)
---   and caller-owned initial bind (NULL -> own active X) succeed while direct
---   X -> Y reassignment and cross-owner bind/detach are rejected.
+--   spDeleteConversation definitions below depend on DeleteType = 'Soft' and
+--   CascadeDeletes = 0. Filtered index IDX_RLS_Conversation_UserID_CreatedAt_Active
+--   is built offline (standard for Flyway transactional migrations; plan a brief
+--   write lock on very large Conversation tables).
+--   Align AIAgentRun and NotetakerSession triggers so caller-owned detach
+--   (own X -> NULL) and caller-owned first-bind (NULL -> own active X, verifying
+--   both child and target parent ownership per SF2) succeed while direct X -> Y
+--   reassignment and cross-owner bind/detach are rejected.
+-- SF1: Block updates to soft-deleted Conversation rows (except owner restore) and
+--   block inserts/updates on Conversation-linked child tables targeting a
+--   soft-deleted Conversation.
 -- F2: Explicitly reject primary-key ID modifications in all 18 SQL Server
 --   ownership triggers, and restrict __mj_DeletedAt mutations on Conversation
 --   to the conversation owner (or bypass/System) for all conversations.
@@ -33,14 +40,16 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.',
+    @value = N'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = N'Conversation',
     @level2type = N'COLUMN', @level2name = N'__mj_DeletedAt';
 GO
 
 UPDATE [${flyway:defaultSchema}].[Entity]
-   SET [DeleteType] = N'Soft'
+   SET [DeleteType] = N'Soft',
+       [CascadeDeletes] = 0,
+       [AllowRecordMerge] = 1
  WHERE [Name] = N'MJ: Conversations';
 GO
 
@@ -50,7 +59,7 @@ SET QUOTED_IDENTIFIER ON;
 GO
 CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_UserID_CreatedAt_Active]
     ON [${flyway:defaultSchema}].[Conversation] ([UserID], [__mj_CreatedAt] DESC)
-    INCLUDE ([Name], [AnchorType], [LinkedEntityID], [LinkedRecordID], [TypeID], [ParentID], [ProjectID], [__mj_DeletedAt])
+    INCLUDE ([Name], [AnchorType], [LinkedEntityID], [LinkedRecordID], [TypeID], [ParentID], [ProjectID], [AdditionalData], [ExternalID], [__mj_DeletedAt])
     WHERE ([__mj_DeletedAt] IS NULL);
 GO
 
@@ -81,6 +90,45 @@ GO
 GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced] TO PUBLIC;
 GO
 
+-- SF1: Fast PK-seek helper (WITH EXECUTE AS OWNER) returning 1 iff the specified
+-- Conversation row is soft-deleted (__mj_DeletedAt IS NOT NULL). Running as OWNER
+-- performs a single clustered PK seek without re-evaluating Conversation's multi-branch
+-- RLS filter predicate on every child INSERT/UPDATE.
+CREATE OR ALTER FUNCTION [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](@ConversationID UNIQUEIDENTIFIER)
+RETURNS BIT
+WITH EXECUTE AS OWNER
+AS
+BEGIN
+    IF @ConversationID IS NULL RETURN CAST(0 AS BIT);
+    IF EXISTS (
+        SELECT 1
+        FROM [${flyway:defaultSchema}].[Conversation]
+        WHERE [ID] = @ConversationID
+          AND [__mj_DeletedAt] IS NOT NULL
+    )
+        RETURN CAST(1 AS BIT);
+    RETURN CAST(0 AS BIT);
+END
+GO
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted] TO PUBLIC;
+GO
+
+-- SF1: Metadata helper (WITH EXECUTE AS OWNER) resolving the object_id of a schema trigger
+-- so least-privilege EXECUTE-only callers (e.g., cdp_UI calling spDeleteConversation without
+-- direct table grants or VIEW DEFINITION) still resolve trgUpdate* for TRIGGER_NESTLEVEL checks.
+CREATE OR ALTER FUNCTION [${flyway:defaultSchema}].[fn_mj_rls_trigger_object_id](@TriggerName NVARCHAR(128))
+RETURNS INT
+WITH EXECUTE AS OWNER
+AS
+BEGIN
+    RETURN OBJECT_ID(N'[${flyway:defaultSchema}].' + QUOTENAME(@TriggerName), N'TR');
+END
+GO
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_trigger_object_id] TO PUBLIC;
+GO
+
 -- 1. Conversation: immutable ID, UserID, TypeID, AnchorType, LinkedEntityID, LinkedRecordID;
 --    owner-only __mj_DeletedAt (soft-delete/restore) across all conversations (F2/B2);
 --    non-owner field-anchored updates restricted to resolution/status columns only.
@@ -91,6 +139,11 @@ AS
 BEGIN
     SET NOCOUNT ON;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
+    -- Skip nested re-entry from CodeGen's AFTER UPDATE timestamp trigger (trgUpdateConversation)
+    -- so soft-delete (__mj_DeletedAt: NULL -> non-NULL) does not self-reject when __mj_UpdatedAt is stamped.
+    DECLARE @tsTrigId INT = [${flyway:defaultSchema}].[fn_mj_rls_trigger_object_id](N'trgUpdateConversation');
+    IF @tsTrigId IS NOT NULL AND TRIGGER_NESTLEVEL(@tsTrigId) > 0
+        RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
        OR CHARINDEX(
@@ -136,6 +189,18 @@ BEGIN
         THROW 51002, N'Only the conversation owner may soft-delete or restore a Conversation.', 1;
     END
 
+    -- SF1: Reject any modification to an already soft-deleted Conversation unless the owner is restoring it (__mj_DeletedAt -> NULL).
+    IF EXISTS (
+        SELECT 1
+        FROM inserted i
+        INNER JOIN deleted d ON i.[ID] = d.[ID]
+        WHERE d.[__mj_DeletedAt] IS NOT NULL
+          AND i.[__mj_DeletedAt] IS NOT NULL
+    )
+    BEGIN
+        THROW 51002, N'Soft-deleted Conversation rows cannot be modified unless being restored by the owner.', 1;
+    END
+
     -- On field-anchored conversations, non-owners may only update resolution/status columns.
     IF EXISTS (
         SELECT 1
@@ -172,14 +237,13 @@ BEGIN
 END
 GO
 
--- 2. ConversationDetail: immutable ID, ConversationID, UserID
+-- 2. ConversationDetail: immutable ID, ConversationID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationDetail_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationDetail]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationID]) OR UPDATE([UserID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -187,6 +251,16 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationDetail') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -204,14 +278,13 @@ BEGIN
 END
 GO
 
--- 3. ConversationBranch: immutable ID, ConversationID, UserID
+-- 3. ConversationBranch: immutable ID, ConversationID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationBranch_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationBranch]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationID]) OR UPDATE([UserID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -219,6 +292,16 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationBranch') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -236,14 +319,13 @@ BEGIN
 END
 GO
 
--- 4. ConversationArtifact: immutable ID, ConversationID
+-- 4. ConversationArtifact: immutable ID, ConversationID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationArtifact_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationArtifact]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -251,6 +333,16 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationArtifact') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -267,14 +359,13 @@ BEGIN
 END
 GO
 
--- 5. ConversationDetailAttachment: immutable ID, ConversationDetailID
+-- 5. ConversationDetailAttachment: immutable ID, ConversationDetailID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationDetailAttachment_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationDetailAttachment]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationDetailID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -282,6 +373,18 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationDetailAttachment') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1
+        FROM inserted i
+        INNER JOIN [${flyway:defaultSchema}].[ConversationDetail] cd ON cd.[ID] = i.[ConversationDetailID]
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](cd.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -298,14 +401,13 @@ BEGIN
 END
 GO
 
--- 6. ConversationDetailArtifact: immutable ID, ConversationDetailID
+-- 6. ConversationDetailArtifact: immutable ID, ConversationDetailID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationDetailArtifact_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationDetailArtifact]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationDetailID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -313,6 +415,18 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationDetailArtifact') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1
+        FROM inserted i
+        INNER JOIN [${flyway:defaultSchema}].[ConversationDetail] cd ON cd.[ID] = i.[ConversationDetailID]
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](cd.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -329,14 +443,13 @@ BEGIN
 END
 GO
 
--- 7. ConversationDetailRating: immutable ID, ConversationDetailID, UserID
+-- 7. ConversationDetailRating: immutable ID, ConversationDetailID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationDetailRating_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[ConversationDetailRating]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([ConversationDetailID]) OR UPDATE([UserID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -344,6 +457,18 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'ConversationDetailRating') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1
+        FROM inserted i
+        INNER JOIN [${flyway:defaultSchema}].[ConversationDetail] cd ON cd.[ID] = i.[ConversationDetailID]
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](cd.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -361,22 +486,41 @@ BEGIN
 END
 GO
 
--- 8. AIAgentRun: immutable ID and UserID; ConversationID permits caller-owned initial bind (NULL -> own active X)
---    and caller-owned parent-delete detach (own X -> NULL) while rejecting reassignment to a different non-null conversation (F1/B1/N2).
+-- 8. AIAgentRun: immutable ID and UserID; block INSERT/UPDATE targeting soft-deleted Conversation (SF1);
+--    ConversationID permits caller-owned first-bind (NULL -> own active X, checking both child UserID and
+--    target Conversation.UserID per SF2) and caller-owned detach (own X -> NULL), rejecting X -> Y reassignment (F1/B1/N2).
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgAIAgentRun_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[AIAgentRun]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([UserID]) OR UPDATE([ConversationID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
+    -- Skip nested re-entry from CodeGen's AFTER UPDATE timestamp trigger (trgUpdateAIAgentRun)
+    -- so outer UPDATE validation (including first-bind checks) runs with original deleted/inserted state.
+    DECLARE @tsTrigId INT = [${flyway:defaultSchema}].[fn_mj_rls_trigger_object_id](N'trgUpdateAIAgentRun');
+    IF @tsTrigId IS NOT NULL AND TRIGGER_NESTLEVEL(@tsTrigId) > 0
+        RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
        OR CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'AIAgentRun') = 0 RETURN;
+
+    -- SF1: Reject INSERT of an AIAgentRun pointing at a soft-deleted Conversation.
+    IF NOT EXISTS (SELECT 1 FROM deleted)
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM inserted i
+            WHERE i.[ConversationID] IS NOT NULL
+              AND [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+        )
+        BEGIN
+            THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+        END
+        RETURN;
+    END
 
     IF UPDATE([ID])
     BEGIN
@@ -412,23 +556,38 @@ BEGIN
         THROW 51002, N'ConversationID on AIAgentRun may only be detached by the owner of the bound Conversation.', 1;
     END
 
-    -- F1 (B1): Binding a previously NULL ConversationID requires an active Conversation owned by the current user.
+    -- F1 (B1 + SF2): Binding a previously NULL ConversationID requires the caller to own BOTH this AIAgentRun
+    -- and an active (non-soft-deleted) target Conversation.
     IF EXISTS (
         SELECT 1
         FROM inserted i
         INNER JOIN deleted d ON i.[ID] = d.[ID]
         WHERE d.[ConversationID] IS NULL
           AND i.[ConversationID] IS NOT NULL
-          AND NOT EXISTS (
-              SELECT 1
-              FROM [${flyway:defaultSchema}].[Conversation] c
-              WHERE c.[ID] = i.[ConversationID]
-                AND LOWER(CONVERT(NVARCHAR(36), c.[UserID])) = @callerUserId
-                AND c.[__mj_DeletedAt] IS NULL
+          AND (
+              d.[UserID] IS NULL
+              OR @callerUserId = N''
+              OR LOWER(CONVERT(NVARCHAR(36), d.[UserID])) <> @callerUserId
+              OR NOT EXISTS (
+                  SELECT 1
+                  FROM [${flyway:defaultSchema}].[Conversation] c
+                  WHERE c.[ID] = i.[ConversationID]
+                    AND LOWER(CONVERT(NVARCHAR(36), c.[UserID])) = @callerUserId
+                    AND c.[__mj_DeletedAt] IS NULL
+              )
           )
     )
     BEGIN
         THROW 51002, N'ConversationID on AIAgentRun may only be bound to an active Conversation owned by the current user.', 1;
+    END
+
+    -- SF1: Reject updates to an AIAgentRun that remains attached to a soft-deleted Conversation.
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[ConversationID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
     END
 END
 GO
@@ -495,14 +654,13 @@ BEGIN
 END
 GO
 
--- 11. AgentChannelParticipant: immutable ID, AgentChannelID, UserID
+-- 11. AgentChannelParticipant: immutable ID, AgentChannelID, UserID; block writes targeting soft-deleted Conversation (SF1)
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgAgentChannelParticipant_ImmutableOwnership]
 ON [${flyway:defaultSchema}].[AgentChannelParticipant]
-AFTER UPDATE
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE([ID]) OR UPDATE([AgentChannelID]) OR UPDATE([UserID])) RETURN;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
     IF IS_MEMBER(N'mj_rls_bypass') = 1
        OR IS_MEMBER(N'db_owner') = 1
@@ -510,6 +668,16 @@ BEGIN
         RETURN;
 
     IF [${flyway:defaultSchema}].[fn_mj_rls_is_table_enforced](N'AgentChannelParticipant') = 0 RETURN;
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE [${flyway:defaultSchema}].[fn_mj_rls_is_conversation_soft_deleted](i.[AgentChannelID]) = 1
+    )
+    BEGIN
+        THROW 51002, N'Cannot write records referencing a soft-deleted Conversation.', 1;
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     IF UPDATE([ID])
     BEGIN
@@ -672,18 +840,24 @@ BEGIN
         THROW 51002, N'TranscriptID on NotetakerSession may only be detached by the owner of the bound Transcript.', 1;
     END
 
-    -- F1 (B1): Binding a previously NULL TranscriptID requires a Transcript owned by the current user.
+    -- F1 (B1 + SF2): Binding a previously NULL TranscriptID requires the caller to own BOTH this NotetakerSession
+    -- and the target Transcript.
     IF EXISTS (
         SELECT 1
         FROM inserted i
         INNER JOIN deleted d ON i.[ID] = d.[ID]
         WHERE d.[TranscriptID] IS NULL
           AND i.[TranscriptID] IS NOT NULL
-          AND NOT EXISTS (
-              SELECT 1
-              FROM [${flyway:defaultSchema}].[Transcript] t
-              WHERE t.[ID] = i.[TranscriptID]
-                AND LOWER(CONVERT(NVARCHAR(36), t.[OwnerUserID])) = @callerUserId
+          AND (
+              d.[OwnerUserID] IS NULL
+              OR @callerUserId = N''
+              OR LOWER(CONVERT(NVARCHAR(36), d.[OwnerUserID])) <> @callerUserId
+              OR NOT EXISTS (
+                  SELECT 1
+                  FROM [${flyway:defaultSchema}].[Transcript] t
+                  WHERE t.[ID] = i.[TranscriptID]
+                    AND LOWER(CONVERT(NVARCHAR(36), t.[OwnerUserID])) = @callerUserId
+              )
           )
     )
     BEGIN
@@ -890,7 +1064,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6'),
             '__mj_DeletedAt',
             'Deleted At',
-            'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.',
+            'UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.',
             'datetimeoffset',
             10,
             34,
@@ -1457,594 +1631,6 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteConversation]
 AS
 BEGIN
     SET NOCOUNT ON;
-    SET XACT_ABORT ON;
-    DECLARE @StartedTran BIT = 0;
-    IF @@TRANCOUNT = 0
-    BEGIN
-        BEGIN TRANSACTION;
-        SET @StartedTran = 1;
-    END
-    BEGIN TRY
-    -- Cascade update on AIAgentExample using cursor to call spUpdateAIAgentExample
-    DECLARE @MJAIAgentExamples_SourceConversationIDID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_AgentID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_UserID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_CompanyID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_Type nvarchar(20)
-    DECLARE @MJAIAgentExamples_SourceConversationID_ExampleInput nvarchar(MAX)
-    DECLARE @MJAIAgentExamples_SourceConversationID_ExampleOutput nvarchar(MAX)
-    DECLARE @MJAIAgentExamples_SourceConversationID_IsAutoGenerated bit
-    DECLARE @MJAIAgentExamples_SourceConversationID_SourceConversationID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_SourceConversationDetailID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_SourceAIAgentRunID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_SuccessScore decimal(5, 2)
-    DECLARE @MJAIAgentExamples_SourceConversationID_Comments nvarchar(MAX)
-    DECLARE @MJAIAgentExamples_SourceConversationID_Status nvarchar(20)
-    DECLARE @MJAIAgentExamples_SourceConversationID_EmbeddingVector nvarchar(MAX)
-    DECLARE @MJAIAgentExamples_SourceConversationID_EmbeddingModelID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_PrimaryScopeEntityID uniqueidentifier
-    DECLARE @MJAIAgentExamples_SourceConversationID_PrimaryScopeRecordID nvarchar(100)
-    DECLARE @MJAIAgentExamples_SourceConversationID_SecondaryScopes nvarchar(MAX)
-    DECLARE @MJAIAgentExamples_SourceConversationID_LastAccessedAt datetimeoffset
-    DECLARE @MJAIAgentExamples_SourceConversationID_AccessCount int
-    DECLARE @MJAIAgentExamples_SourceConversationID_ExpiresAt datetimeoffset
-    DECLARE @MJAIAgentExamples_SourceConversationID_EmbeddingVectorBinary varbinary(MAX)
-    DECLARE cascade_update_MJAIAgentExamples_SourceConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [AgentID], [UserID], [CompanyID], [Type], [ExampleInput], [ExampleOutput], [IsAutoGenerated], [SourceConversationID], [SourceConversationDetailID], [SourceAIAgentRunID], [SuccessScore], [Comments], [Status], [EmbeddingVector], [EmbeddingModelID], [PrimaryScopeEntityID], [PrimaryScopeRecordID], [SecondaryScopes], [LastAccessedAt], [AccessCount], [ExpiresAt], [EmbeddingVectorBinary]
-        FROM [${flyway:defaultSchema}].[AIAgentExample]
-        WHERE [SourceConversationID] = @ID
-
-    OPEN cascade_update_MJAIAgentExamples_SourceConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentExamples_SourceConversationID_cursor INTO @MJAIAgentExamples_SourceConversationIDID, @MJAIAgentExamples_SourceConversationID_AgentID, @MJAIAgentExamples_SourceConversationID_UserID, @MJAIAgentExamples_SourceConversationID_CompanyID, @MJAIAgentExamples_SourceConversationID_Type, @MJAIAgentExamples_SourceConversationID_ExampleInput, @MJAIAgentExamples_SourceConversationID_ExampleOutput, @MJAIAgentExamples_SourceConversationID_IsAutoGenerated, @MJAIAgentExamples_SourceConversationID_SourceConversationID, @MJAIAgentExamples_SourceConversationID_SourceConversationDetailID, @MJAIAgentExamples_SourceConversationID_SourceAIAgentRunID, @MJAIAgentExamples_SourceConversationID_SuccessScore, @MJAIAgentExamples_SourceConversationID_Comments, @MJAIAgentExamples_SourceConversationID_Status, @MJAIAgentExamples_SourceConversationID_EmbeddingVector, @MJAIAgentExamples_SourceConversationID_EmbeddingModelID, @MJAIAgentExamples_SourceConversationID_PrimaryScopeEntityID, @MJAIAgentExamples_SourceConversationID_PrimaryScopeRecordID, @MJAIAgentExamples_SourceConversationID_SecondaryScopes, @MJAIAgentExamples_SourceConversationID_LastAccessedAt, @MJAIAgentExamples_SourceConversationID_AccessCount, @MJAIAgentExamples_SourceConversationID_ExpiresAt, @MJAIAgentExamples_SourceConversationID_EmbeddingVectorBinary
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJAIAgentExamples_SourceConversationID_SourceConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentExample] @ID = @MJAIAgentExamples_SourceConversationIDID, @AgentID = @MJAIAgentExamples_SourceConversationID_AgentID, @UserID = @MJAIAgentExamples_SourceConversationID_UserID, @CompanyID = @MJAIAgentExamples_SourceConversationID_CompanyID, @Type = @MJAIAgentExamples_SourceConversationID_Type, @ExampleInput = @MJAIAgentExamples_SourceConversationID_ExampleInput, @ExampleOutput = @MJAIAgentExamples_SourceConversationID_ExampleOutput, @IsAutoGenerated = @MJAIAgentExamples_SourceConversationID_IsAutoGenerated, @SourceConversationID_Clear = 1, @SourceConversationID = @MJAIAgentExamples_SourceConversationID_SourceConversationID, @SourceConversationDetailID = @MJAIAgentExamples_SourceConversationID_SourceConversationDetailID, @SourceAIAgentRunID = @MJAIAgentExamples_SourceConversationID_SourceAIAgentRunID, @SuccessScore = @MJAIAgentExamples_SourceConversationID_SuccessScore, @Comments = @MJAIAgentExamples_SourceConversationID_Comments, @Status = @MJAIAgentExamples_SourceConversationID_Status, @EmbeddingVector = @MJAIAgentExamples_SourceConversationID_EmbeddingVector, @EmbeddingModelID = @MJAIAgentExamples_SourceConversationID_EmbeddingModelID, @PrimaryScopeEntityID = @MJAIAgentExamples_SourceConversationID_PrimaryScopeEntityID, @PrimaryScopeRecordID = @MJAIAgentExamples_SourceConversationID_PrimaryScopeRecordID, @SecondaryScopes = @MJAIAgentExamples_SourceConversationID_SecondaryScopes, @LastAccessedAt = @MJAIAgentExamples_SourceConversationID_LastAccessedAt, @AccessCount = @MJAIAgentExamples_SourceConversationID_AccessCount, @ExpiresAt = @MJAIAgentExamples_SourceConversationID_ExpiresAt, @EmbeddingVectorBinary = @MJAIAgentExamples_SourceConversationID_EmbeddingVectorBinary
-
-        FETCH NEXT FROM cascade_update_MJAIAgentExamples_SourceConversationID_cursor INTO @MJAIAgentExamples_SourceConversationIDID, @MJAIAgentExamples_SourceConversationID_AgentID, @MJAIAgentExamples_SourceConversationID_UserID, @MJAIAgentExamples_SourceConversationID_CompanyID, @MJAIAgentExamples_SourceConversationID_Type, @MJAIAgentExamples_SourceConversationID_ExampleInput, @MJAIAgentExamples_SourceConversationID_ExampleOutput, @MJAIAgentExamples_SourceConversationID_IsAutoGenerated, @MJAIAgentExamples_SourceConversationID_SourceConversationID, @MJAIAgentExamples_SourceConversationID_SourceConversationDetailID, @MJAIAgentExamples_SourceConversationID_SourceAIAgentRunID, @MJAIAgentExamples_SourceConversationID_SuccessScore, @MJAIAgentExamples_SourceConversationID_Comments, @MJAIAgentExamples_SourceConversationID_Status, @MJAIAgentExamples_SourceConversationID_EmbeddingVector, @MJAIAgentExamples_SourceConversationID_EmbeddingModelID, @MJAIAgentExamples_SourceConversationID_PrimaryScopeEntityID, @MJAIAgentExamples_SourceConversationID_PrimaryScopeRecordID, @MJAIAgentExamples_SourceConversationID_SecondaryScopes, @MJAIAgentExamples_SourceConversationID_LastAccessedAt, @MJAIAgentExamples_SourceConversationID_AccessCount, @MJAIAgentExamples_SourceConversationID_ExpiresAt, @MJAIAgentExamples_SourceConversationID_EmbeddingVectorBinary
-    END
-
-    CLOSE cascade_update_MJAIAgentExamples_SourceConversationID_cursor
-    DEALLOCATE cascade_update_MJAIAgentExamples_SourceConversationID_cursor
-    
-    -- Cascade update on AIAgentNote using cursor to call spUpdateAIAgentNote
-    DECLARE @MJAIAgentNotes_SourceConversationIDID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_AgentID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_AgentNoteTypeID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_Note nvarchar(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_UserID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_Type nvarchar(20)
-    DECLARE @MJAIAgentNotes_SourceConversationID_IsAutoGenerated bit
-    DECLARE @MJAIAgentNotes_SourceConversationID_Comments nvarchar(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_Status nvarchar(20)
-    DECLARE @MJAIAgentNotes_SourceConversationID_SourceConversationID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_SourceConversationDetailID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_SourceAIAgentRunID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_CompanyID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_EmbeddingVector nvarchar(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_EmbeddingModelID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_PrimaryScopeEntityID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_PrimaryScopeRecordID nvarchar(100)
-    DECLARE @MJAIAgentNotes_SourceConversationID_SecondaryScopes nvarchar(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_LastAccessedAt datetimeoffset
-    DECLARE @MJAIAgentNotes_SourceConversationID_AccessCount int
-    DECLARE @MJAIAgentNotes_SourceConversationID_ExpiresAt datetimeoffset
-    DECLARE @MJAIAgentNotes_SourceConversationID_ConsolidatedIntoNoteID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_ConsolidationCount int
-    DECLARE @MJAIAgentNotes_SourceConversationID_DerivedFromNoteIDs nvarchar(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_ProtectionTier nvarchar(20)
-    DECLARE @MJAIAgentNotes_SourceConversationID_ImportanceScore decimal(5, 2)
-    DECLARE @MJAIAgentNotes_SourceConversationID_AuthorType nvarchar(20)
-    DECLARE @MJAIAgentNotes_SourceConversationID_EmbeddingVectorBinary varbinary(MAX)
-    DECLARE @MJAIAgentNotes_SourceConversationID_IsCanonical bit
-    DECLARE @MJAIAgentNotes_SourceConversationID_CanonApprovedByUserID uniqueidentifier
-    DECLARE @MJAIAgentNotes_SourceConversationID_CanonApprovedAt datetimeoffset
-    DECLARE @MJAIAgentNotes_SourceConversationID_OriginProposalID uniqueidentifier
-    DECLARE cascade_update_MJAIAgentNotes_SourceConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [AgentID], [AgentNoteTypeID], [Note], [UserID], [Type], [IsAutoGenerated], [Comments], [Status], [SourceConversationID], [SourceConversationDetailID], [SourceAIAgentRunID], [CompanyID], [EmbeddingVector], [EmbeddingModelID], [PrimaryScopeEntityID], [PrimaryScopeRecordID], [SecondaryScopes], [LastAccessedAt], [AccessCount], [ExpiresAt], [ConsolidatedIntoNoteID], [ConsolidationCount], [DerivedFromNoteIDs], [ProtectionTier], [ImportanceScore], [AuthorType], [EmbeddingVectorBinary], [IsCanonical], [CanonApprovedByUserID], [CanonApprovedAt], [OriginProposalID]
-        FROM [${flyway:defaultSchema}].[AIAgentNote]
-        WHERE [SourceConversationID] = @ID
-
-    OPEN cascade_update_MJAIAgentNotes_SourceConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentNotes_SourceConversationID_cursor INTO @MJAIAgentNotes_SourceConversationIDID, @MJAIAgentNotes_SourceConversationID_AgentID, @MJAIAgentNotes_SourceConversationID_AgentNoteTypeID, @MJAIAgentNotes_SourceConversationID_Note, @MJAIAgentNotes_SourceConversationID_UserID, @MJAIAgentNotes_SourceConversationID_Type, @MJAIAgentNotes_SourceConversationID_IsAutoGenerated, @MJAIAgentNotes_SourceConversationID_Comments, @MJAIAgentNotes_SourceConversationID_Status, @MJAIAgentNotes_SourceConversationID_SourceConversationID, @MJAIAgentNotes_SourceConversationID_SourceConversationDetailID, @MJAIAgentNotes_SourceConversationID_SourceAIAgentRunID, @MJAIAgentNotes_SourceConversationID_CompanyID, @MJAIAgentNotes_SourceConversationID_EmbeddingVector, @MJAIAgentNotes_SourceConversationID_EmbeddingModelID, @MJAIAgentNotes_SourceConversationID_PrimaryScopeEntityID, @MJAIAgentNotes_SourceConversationID_PrimaryScopeRecordID, @MJAIAgentNotes_SourceConversationID_SecondaryScopes, @MJAIAgentNotes_SourceConversationID_LastAccessedAt, @MJAIAgentNotes_SourceConversationID_AccessCount, @MJAIAgentNotes_SourceConversationID_ExpiresAt, @MJAIAgentNotes_SourceConversationID_ConsolidatedIntoNoteID, @MJAIAgentNotes_SourceConversationID_ConsolidationCount, @MJAIAgentNotes_SourceConversationID_DerivedFromNoteIDs, @MJAIAgentNotes_SourceConversationID_ProtectionTier, @MJAIAgentNotes_SourceConversationID_ImportanceScore, @MJAIAgentNotes_SourceConversationID_AuthorType, @MJAIAgentNotes_SourceConversationID_EmbeddingVectorBinary, @MJAIAgentNotes_SourceConversationID_IsCanonical, @MJAIAgentNotes_SourceConversationID_CanonApprovedByUserID, @MJAIAgentNotes_SourceConversationID_CanonApprovedAt, @MJAIAgentNotes_SourceConversationID_OriginProposalID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJAIAgentNotes_SourceConversationID_SourceConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentNote] @ID = @MJAIAgentNotes_SourceConversationIDID, @AgentID = @MJAIAgentNotes_SourceConversationID_AgentID, @AgentNoteTypeID = @MJAIAgentNotes_SourceConversationID_AgentNoteTypeID, @Note = @MJAIAgentNotes_SourceConversationID_Note, @UserID = @MJAIAgentNotes_SourceConversationID_UserID, @Type = @MJAIAgentNotes_SourceConversationID_Type, @IsAutoGenerated = @MJAIAgentNotes_SourceConversationID_IsAutoGenerated, @Comments = @MJAIAgentNotes_SourceConversationID_Comments, @Status = @MJAIAgentNotes_SourceConversationID_Status, @SourceConversationID_Clear = 1, @SourceConversationID = @MJAIAgentNotes_SourceConversationID_SourceConversationID, @SourceConversationDetailID = @MJAIAgentNotes_SourceConversationID_SourceConversationDetailID, @SourceAIAgentRunID = @MJAIAgentNotes_SourceConversationID_SourceAIAgentRunID, @CompanyID = @MJAIAgentNotes_SourceConversationID_CompanyID, @EmbeddingVector = @MJAIAgentNotes_SourceConversationID_EmbeddingVector, @EmbeddingModelID = @MJAIAgentNotes_SourceConversationID_EmbeddingModelID, @PrimaryScopeEntityID = @MJAIAgentNotes_SourceConversationID_PrimaryScopeEntityID, @PrimaryScopeRecordID = @MJAIAgentNotes_SourceConversationID_PrimaryScopeRecordID, @SecondaryScopes = @MJAIAgentNotes_SourceConversationID_SecondaryScopes, @LastAccessedAt = @MJAIAgentNotes_SourceConversationID_LastAccessedAt, @AccessCount = @MJAIAgentNotes_SourceConversationID_AccessCount, @ExpiresAt = @MJAIAgentNotes_SourceConversationID_ExpiresAt, @ConsolidatedIntoNoteID = @MJAIAgentNotes_SourceConversationID_ConsolidatedIntoNoteID, @ConsolidationCount = @MJAIAgentNotes_SourceConversationID_ConsolidationCount, @DerivedFromNoteIDs = @MJAIAgentNotes_SourceConversationID_DerivedFromNoteIDs, @ProtectionTier = @MJAIAgentNotes_SourceConversationID_ProtectionTier, @ImportanceScore = @MJAIAgentNotes_SourceConversationID_ImportanceScore, @AuthorType = @MJAIAgentNotes_SourceConversationID_AuthorType, @EmbeddingVectorBinary = @MJAIAgentNotes_SourceConversationID_EmbeddingVectorBinary, @IsCanonical = @MJAIAgentNotes_SourceConversationID_IsCanonical, @CanonApprovedByUserID = @MJAIAgentNotes_SourceConversationID_CanonApprovedByUserID, @CanonApprovedAt = @MJAIAgentNotes_SourceConversationID_CanonApprovedAt, @OriginProposalID = @MJAIAgentNotes_SourceConversationID_OriginProposalID
-
-        FETCH NEXT FROM cascade_update_MJAIAgentNotes_SourceConversationID_cursor INTO @MJAIAgentNotes_SourceConversationIDID, @MJAIAgentNotes_SourceConversationID_AgentID, @MJAIAgentNotes_SourceConversationID_AgentNoteTypeID, @MJAIAgentNotes_SourceConversationID_Note, @MJAIAgentNotes_SourceConversationID_UserID, @MJAIAgentNotes_SourceConversationID_Type, @MJAIAgentNotes_SourceConversationID_IsAutoGenerated, @MJAIAgentNotes_SourceConversationID_Comments, @MJAIAgentNotes_SourceConversationID_Status, @MJAIAgentNotes_SourceConversationID_SourceConversationID, @MJAIAgentNotes_SourceConversationID_SourceConversationDetailID, @MJAIAgentNotes_SourceConversationID_SourceAIAgentRunID, @MJAIAgentNotes_SourceConversationID_CompanyID, @MJAIAgentNotes_SourceConversationID_EmbeddingVector, @MJAIAgentNotes_SourceConversationID_EmbeddingModelID, @MJAIAgentNotes_SourceConversationID_PrimaryScopeEntityID, @MJAIAgentNotes_SourceConversationID_PrimaryScopeRecordID, @MJAIAgentNotes_SourceConversationID_SecondaryScopes, @MJAIAgentNotes_SourceConversationID_LastAccessedAt, @MJAIAgentNotes_SourceConversationID_AccessCount, @MJAIAgentNotes_SourceConversationID_ExpiresAt, @MJAIAgentNotes_SourceConversationID_ConsolidatedIntoNoteID, @MJAIAgentNotes_SourceConversationID_ConsolidationCount, @MJAIAgentNotes_SourceConversationID_DerivedFromNoteIDs, @MJAIAgentNotes_SourceConversationID_ProtectionTier, @MJAIAgentNotes_SourceConversationID_ImportanceScore, @MJAIAgentNotes_SourceConversationID_AuthorType, @MJAIAgentNotes_SourceConversationID_EmbeddingVectorBinary, @MJAIAgentNotes_SourceConversationID_IsCanonical, @MJAIAgentNotes_SourceConversationID_CanonApprovedByUserID, @MJAIAgentNotes_SourceConversationID_CanonApprovedAt, @MJAIAgentNotes_SourceConversationID_OriginProposalID
-    END
-
-    CLOSE cascade_update_MJAIAgentNotes_SourceConversationID_cursor
-    DEALLOCATE cascade_update_MJAIAgentNotes_SourceConversationID_cursor
-    
-    -- Cascade update on AIAgentRun using cursor to call spUpdateAIAgentRun
-    DECLARE @MJAIAgentRuns_ConversationIDID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_AgentID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_ParentRunID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_Status nvarchar(50)
-    DECLARE @MJAIAgentRuns_ConversationID_StartedAt datetimeoffset
-    DECLARE @MJAIAgentRuns_ConversationID_CompletedAt datetimeoffset
-    DECLARE @MJAIAgentRuns_ConversationID_Success bit
-    DECLARE @MJAIAgentRuns_ConversationID_ErrorMessage nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_ConversationID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_UserID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_Result nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_AgentState nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_TotalTokensUsed int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCost decimal(19, 8)
-    DECLARE @MJAIAgentRuns_ConversationID_TotalPromptTokensUsed int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsed int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalTokensUsedRollup int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalPromptTokensUsedRollup int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsedRollup int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCostRollup decimal(19, 8)
-    DECLARE @MJAIAgentRuns_ConversationID_ConversationDetailID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_ConversationDetailSequence int
-    DECLARE @MJAIAgentRuns_ConversationID_CancellationReason nvarchar(30)
-    DECLARE @MJAIAgentRuns_ConversationID_FinalStep nvarchar(30)
-    DECLARE @MJAIAgentRuns_ConversationID_FinalPayload nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_Message nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_LastRunID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_StartingPayload nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_TotalPromptIterations int
-    DECLARE @MJAIAgentRuns_ConversationID_ConfigurationID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_OverrideModelID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_OverrideVendorID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_Data nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_Verbose bit
-    DECLARE @MJAIAgentRuns_ConversationID_EffortLevel int
-    DECLARE @MJAIAgentRuns_ConversationID_RunName nvarchar(255)
-    DECLARE @MJAIAgentRuns_ConversationID_Comments nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_ScheduledJobRunID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_TestRunID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_PrimaryScopeEntityID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_PrimaryScopeRecordID nvarchar(100)
-    DECLARE @MJAIAgentRuns_ConversationID_SecondaryScopes nvarchar(MAX)
-    DECLARE @MJAIAgentRuns_ConversationID_ExternalReferenceID nvarchar(200)
-    DECLARE @MJAIAgentRuns_ConversationID_CompanyID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCacheReadTokensUsed int
-    DECLARE @MJAIAgentRuns_ConversationID_TotalCacheWriteTokensUsed int
-    DECLARE @MJAIAgentRuns_ConversationID_LastHeartbeatAt datetimeoffset
-    DECLARE @MJAIAgentRuns_ConversationID_AgentSessionID uniqueidentifier
-    DECLARE @MJAIAgentRuns_ConversationID_PlanMode bit
-    DECLARE @MJAIAgentRuns_ConversationID_ExternalSessionID nvarchar(255)
-    DECLARE @MJAIAgentRuns_ConversationID_ContinuationDepth int
-    DECLARE @MJAIAgentRuns_ConversationID_BoundActionParams nvarchar(MAX)
-    DECLARE cascade_update_MJAIAgentRuns_ConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [AgentID], [ParentRunID], [Status], [StartedAt], [CompletedAt], [Success], [ErrorMessage], [ConversationID], [UserID], [Result], [AgentState], [TotalTokensUsed], [TotalCost], [TotalPromptTokensUsed], [TotalCompletionTokensUsed], [TotalTokensUsedRollup], [TotalPromptTokensUsedRollup], [TotalCompletionTokensUsedRollup], [TotalCostRollup], [ConversationDetailID], [ConversationDetailSequence], [CancellationReason], [FinalStep], [FinalPayload], [Message], [LastRunID], [StartingPayload], [TotalPromptIterations], [ConfigurationID], [OverrideModelID], [OverrideVendorID], [Data], [Verbose], [EffortLevel], [RunName], [Comments], [ScheduledJobRunID], [TestRunID], [PrimaryScopeEntityID], [PrimaryScopeRecordID], [SecondaryScopes], [ExternalReferenceID], [CompanyID], [TotalCacheReadTokensUsed], [TotalCacheWriteTokensUsed], [LastHeartbeatAt], [AgentSessionID], [PlanMode], [ExternalSessionID], [ContinuationDepth], [BoundActionParams]
-        FROM [${flyway:defaultSchema}].[AIAgentRun]
-        WHERE [ConversationID] = @ID
-
-    OPEN cascade_update_MJAIAgentRuns_ConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentRuns_ConversationID_cursor INTO @MJAIAgentRuns_ConversationIDID, @MJAIAgentRuns_ConversationID_AgentID, @MJAIAgentRuns_ConversationID_ParentRunID, @MJAIAgentRuns_ConversationID_Status, @MJAIAgentRuns_ConversationID_StartedAt, @MJAIAgentRuns_ConversationID_CompletedAt, @MJAIAgentRuns_ConversationID_Success, @MJAIAgentRuns_ConversationID_ErrorMessage, @MJAIAgentRuns_ConversationID_ConversationID, @MJAIAgentRuns_ConversationID_UserID, @MJAIAgentRuns_ConversationID_Result, @MJAIAgentRuns_ConversationID_AgentState, @MJAIAgentRuns_ConversationID_TotalTokensUsed, @MJAIAgentRuns_ConversationID_TotalCost, @MJAIAgentRuns_ConversationID_TotalPromptTokensUsed, @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsed, @MJAIAgentRuns_ConversationID_TotalTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalPromptTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalCostRollup, @MJAIAgentRuns_ConversationID_ConversationDetailID, @MJAIAgentRuns_ConversationID_ConversationDetailSequence, @MJAIAgentRuns_ConversationID_CancellationReason, @MJAIAgentRuns_ConversationID_FinalStep, @MJAIAgentRuns_ConversationID_FinalPayload, @MJAIAgentRuns_ConversationID_Message, @MJAIAgentRuns_ConversationID_LastRunID, @MJAIAgentRuns_ConversationID_StartingPayload, @MJAIAgentRuns_ConversationID_TotalPromptIterations, @MJAIAgentRuns_ConversationID_ConfigurationID, @MJAIAgentRuns_ConversationID_OverrideModelID, @MJAIAgentRuns_ConversationID_OverrideVendorID, @MJAIAgentRuns_ConversationID_Data, @MJAIAgentRuns_ConversationID_Verbose, @MJAIAgentRuns_ConversationID_EffortLevel, @MJAIAgentRuns_ConversationID_RunName, @MJAIAgentRuns_ConversationID_Comments, @MJAIAgentRuns_ConversationID_ScheduledJobRunID, @MJAIAgentRuns_ConversationID_TestRunID, @MJAIAgentRuns_ConversationID_PrimaryScopeEntityID, @MJAIAgentRuns_ConversationID_PrimaryScopeRecordID, @MJAIAgentRuns_ConversationID_SecondaryScopes, @MJAIAgentRuns_ConversationID_ExternalReferenceID, @MJAIAgentRuns_ConversationID_CompanyID, @MJAIAgentRuns_ConversationID_TotalCacheReadTokensUsed, @MJAIAgentRuns_ConversationID_TotalCacheWriteTokensUsed, @MJAIAgentRuns_ConversationID_LastHeartbeatAt, @MJAIAgentRuns_ConversationID_AgentSessionID, @MJAIAgentRuns_ConversationID_PlanMode, @MJAIAgentRuns_ConversationID_ExternalSessionID, @MJAIAgentRuns_ConversationID_ContinuationDepth, @MJAIAgentRuns_ConversationID_BoundActionParams
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJAIAgentRuns_ConversationID_ConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentRun] @ID = @MJAIAgentRuns_ConversationIDID, @AgentID = @MJAIAgentRuns_ConversationID_AgentID, @ParentRunID = @MJAIAgentRuns_ConversationID_ParentRunID, @Status = @MJAIAgentRuns_ConversationID_Status, @StartedAt = @MJAIAgentRuns_ConversationID_StartedAt, @CompletedAt = @MJAIAgentRuns_ConversationID_CompletedAt, @Success = @MJAIAgentRuns_ConversationID_Success, @ErrorMessage = @MJAIAgentRuns_ConversationID_ErrorMessage, @ConversationID_Clear = 1, @ConversationID = @MJAIAgentRuns_ConversationID_ConversationID, @UserID = @MJAIAgentRuns_ConversationID_UserID, @Result = @MJAIAgentRuns_ConversationID_Result, @AgentState = @MJAIAgentRuns_ConversationID_AgentState, @TotalTokensUsed = @MJAIAgentRuns_ConversationID_TotalTokensUsed, @TotalCost = @MJAIAgentRuns_ConversationID_TotalCost, @TotalPromptTokensUsed = @MJAIAgentRuns_ConversationID_TotalPromptTokensUsed, @TotalCompletionTokensUsed = @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsed, @TotalTokensUsedRollup = @MJAIAgentRuns_ConversationID_TotalTokensUsedRollup, @TotalPromptTokensUsedRollup = @MJAIAgentRuns_ConversationID_TotalPromptTokensUsedRollup, @TotalCompletionTokensUsedRollup = @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsedRollup, @TotalCostRollup = @MJAIAgentRuns_ConversationID_TotalCostRollup, @ConversationDetailID = @MJAIAgentRuns_ConversationID_ConversationDetailID, @ConversationDetailSequence = @MJAIAgentRuns_ConversationID_ConversationDetailSequence, @CancellationReason = @MJAIAgentRuns_ConversationID_CancellationReason, @FinalStep = @MJAIAgentRuns_ConversationID_FinalStep, @FinalPayload = @MJAIAgentRuns_ConversationID_FinalPayload, @Message = @MJAIAgentRuns_ConversationID_Message, @LastRunID = @MJAIAgentRuns_ConversationID_LastRunID, @StartingPayload = @MJAIAgentRuns_ConversationID_StartingPayload, @TotalPromptIterations = @MJAIAgentRuns_ConversationID_TotalPromptIterations, @ConfigurationID = @MJAIAgentRuns_ConversationID_ConfigurationID, @OverrideModelID = @MJAIAgentRuns_ConversationID_OverrideModelID, @OverrideVendorID = @MJAIAgentRuns_ConversationID_OverrideVendorID, @Data = @MJAIAgentRuns_ConversationID_Data, @Verbose = @MJAIAgentRuns_ConversationID_Verbose, @EffortLevel = @MJAIAgentRuns_ConversationID_EffortLevel, @RunName = @MJAIAgentRuns_ConversationID_RunName, @Comments = @MJAIAgentRuns_ConversationID_Comments, @ScheduledJobRunID = @MJAIAgentRuns_ConversationID_ScheduledJobRunID, @TestRunID = @MJAIAgentRuns_ConversationID_TestRunID, @PrimaryScopeEntityID = @MJAIAgentRuns_ConversationID_PrimaryScopeEntityID, @PrimaryScopeRecordID = @MJAIAgentRuns_ConversationID_PrimaryScopeRecordID, @SecondaryScopes = @MJAIAgentRuns_ConversationID_SecondaryScopes, @ExternalReferenceID = @MJAIAgentRuns_ConversationID_ExternalReferenceID, @CompanyID = @MJAIAgentRuns_ConversationID_CompanyID, @TotalCacheReadTokensUsed = @MJAIAgentRuns_ConversationID_TotalCacheReadTokensUsed, @TotalCacheWriteTokensUsed = @MJAIAgentRuns_ConversationID_TotalCacheWriteTokensUsed, @LastHeartbeatAt = @MJAIAgentRuns_ConversationID_LastHeartbeatAt, @AgentSessionID = @MJAIAgentRuns_ConversationID_AgentSessionID, @PlanMode = @MJAIAgentRuns_ConversationID_PlanMode, @ExternalSessionID = @MJAIAgentRuns_ConversationID_ExternalSessionID, @ContinuationDepth = @MJAIAgentRuns_ConversationID_ContinuationDepth, @BoundActionParams = @MJAIAgentRuns_ConversationID_BoundActionParams
-
-        FETCH NEXT FROM cascade_update_MJAIAgentRuns_ConversationID_cursor INTO @MJAIAgentRuns_ConversationIDID, @MJAIAgentRuns_ConversationID_AgentID, @MJAIAgentRuns_ConversationID_ParentRunID, @MJAIAgentRuns_ConversationID_Status, @MJAIAgentRuns_ConversationID_StartedAt, @MJAIAgentRuns_ConversationID_CompletedAt, @MJAIAgentRuns_ConversationID_Success, @MJAIAgentRuns_ConversationID_ErrorMessage, @MJAIAgentRuns_ConversationID_ConversationID, @MJAIAgentRuns_ConversationID_UserID, @MJAIAgentRuns_ConversationID_Result, @MJAIAgentRuns_ConversationID_AgentState, @MJAIAgentRuns_ConversationID_TotalTokensUsed, @MJAIAgentRuns_ConversationID_TotalCost, @MJAIAgentRuns_ConversationID_TotalPromptTokensUsed, @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsed, @MJAIAgentRuns_ConversationID_TotalTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalPromptTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalCompletionTokensUsedRollup, @MJAIAgentRuns_ConversationID_TotalCostRollup, @MJAIAgentRuns_ConversationID_ConversationDetailID, @MJAIAgentRuns_ConversationID_ConversationDetailSequence, @MJAIAgentRuns_ConversationID_CancellationReason, @MJAIAgentRuns_ConversationID_FinalStep, @MJAIAgentRuns_ConversationID_FinalPayload, @MJAIAgentRuns_ConversationID_Message, @MJAIAgentRuns_ConversationID_LastRunID, @MJAIAgentRuns_ConversationID_StartingPayload, @MJAIAgentRuns_ConversationID_TotalPromptIterations, @MJAIAgentRuns_ConversationID_ConfigurationID, @MJAIAgentRuns_ConversationID_OverrideModelID, @MJAIAgentRuns_ConversationID_OverrideVendorID, @MJAIAgentRuns_ConversationID_Data, @MJAIAgentRuns_ConversationID_Verbose, @MJAIAgentRuns_ConversationID_EffortLevel, @MJAIAgentRuns_ConversationID_RunName, @MJAIAgentRuns_ConversationID_Comments, @MJAIAgentRuns_ConversationID_ScheduledJobRunID, @MJAIAgentRuns_ConversationID_TestRunID, @MJAIAgentRuns_ConversationID_PrimaryScopeEntityID, @MJAIAgentRuns_ConversationID_PrimaryScopeRecordID, @MJAIAgentRuns_ConversationID_SecondaryScopes, @MJAIAgentRuns_ConversationID_ExternalReferenceID, @MJAIAgentRuns_ConversationID_CompanyID, @MJAIAgentRuns_ConversationID_TotalCacheReadTokensUsed, @MJAIAgentRuns_ConversationID_TotalCacheWriteTokensUsed, @MJAIAgentRuns_ConversationID_LastHeartbeatAt, @MJAIAgentRuns_ConversationID_AgentSessionID, @MJAIAgentRuns_ConversationID_PlanMode, @MJAIAgentRuns_ConversationID_ExternalSessionID, @MJAIAgentRuns_ConversationID_ContinuationDepth, @MJAIAgentRuns_ConversationID_BoundActionParams
-    END
-
-    CLOSE cascade_update_MJAIAgentRuns_ConversationID_cursor
-    DEALLOCATE cascade_update_MJAIAgentRuns_ConversationID_cursor
-    
-    -- Cascade update on AIAgentSession using cursor to call spUpdateAIAgentSession
-    DECLARE @MJAIAgentSessions_ConversationIDID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_AgentID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_UserID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_Status nvarchar(20)
-    DECLARE @MJAIAgentSessions_ConversationID_ConversationID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_LastSessionID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_HostInstanceID nvarchar(200)
-    DECLARE @MJAIAgentSessions_ConversationID_Config nvarchar(MAX)
-    DECLARE @MJAIAgentSessions_ConversationID_LastActiveAt datetimeoffset
-    DECLARE @MJAIAgentSessions_ConversationID_ClosedAt datetimeoffset
-    DECLARE @MJAIAgentSessions_ConversationID_CloseReason nvarchar(20)
-    DECLARE @MJAIAgentSessions_ConversationID_RecordingStartedAt datetimeoffset
-    DECLARE @MJAIAgentSessions_ConversationID_LinkedEntityID uniqueidentifier
-    DECLARE @MJAIAgentSessions_ConversationID_LinkedRecordID nvarchar(500)
-    DECLARE cascade_update_MJAIAgentSessions_ConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [AgentID], [UserID], [Status], [ConversationID], [LastSessionID], [HostInstanceID], [Config], [LastActiveAt], [ClosedAt], [CloseReason], [RecordingStartedAt], [LinkedEntityID], [LinkedRecordID]
-        FROM [${flyway:defaultSchema}].[AIAgentSession]
-        WHERE [ConversationID] = @ID
-
-    OPEN cascade_update_MJAIAgentSessions_ConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentSessions_ConversationID_cursor INTO @MJAIAgentSessions_ConversationIDID, @MJAIAgentSessions_ConversationID_AgentID, @MJAIAgentSessions_ConversationID_UserID, @MJAIAgentSessions_ConversationID_Status, @MJAIAgentSessions_ConversationID_ConversationID, @MJAIAgentSessions_ConversationID_LastSessionID, @MJAIAgentSessions_ConversationID_HostInstanceID, @MJAIAgentSessions_ConversationID_Config, @MJAIAgentSessions_ConversationID_LastActiveAt, @MJAIAgentSessions_ConversationID_ClosedAt, @MJAIAgentSessions_ConversationID_CloseReason, @MJAIAgentSessions_ConversationID_RecordingStartedAt, @MJAIAgentSessions_ConversationID_LinkedEntityID, @MJAIAgentSessions_ConversationID_LinkedRecordID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJAIAgentSessions_ConversationID_ConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentSession] @ID = @MJAIAgentSessions_ConversationIDID, @AgentID = @MJAIAgentSessions_ConversationID_AgentID, @UserID = @MJAIAgentSessions_ConversationID_UserID, @Status = @MJAIAgentSessions_ConversationID_Status, @ConversationID_Clear = 1, @ConversationID = @MJAIAgentSessions_ConversationID_ConversationID, @LastSessionID = @MJAIAgentSessions_ConversationID_LastSessionID, @HostInstanceID = @MJAIAgentSessions_ConversationID_HostInstanceID, @Config = @MJAIAgentSessions_ConversationID_Config, @LastActiveAt = @MJAIAgentSessions_ConversationID_LastActiveAt, @ClosedAt = @MJAIAgentSessions_ConversationID_ClosedAt, @CloseReason = @MJAIAgentSessions_ConversationID_CloseReason, @RecordingStartedAt = @MJAIAgentSessions_ConversationID_RecordingStartedAt, @LinkedEntityID = @MJAIAgentSessions_ConversationID_LinkedEntityID, @LinkedRecordID = @MJAIAgentSessions_ConversationID_LinkedRecordID
-
-        FETCH NEXT FROM cascade_update_MJAIAgentSessions_ConversationID_cursor INTO @MJAIAgentSessions_ConversationIDID, @MJAIAgentSessions_ConversationID_AgentID, @MJAIAgentSessions_ConversationID_UserID, @MJAIAgentSessions_ConversationID_Status, @MJAIAgentSessions_ConversationID_ConversationID, @MJAIAgentSessions_ConversationID_LastSessionID, @MJAIAgentSessions_ConversationID_HostInstanceID, @MJAIAgentSessions_ConversationID_Config, @MJAIAgentSessions_ConversationID_LastActiveAt, @MJAIAgentSessions_ConversationID_ClosedAt, @MJAIAgentSessions_ConversationID_CloseReason, @MJAIAgentSessions_ConversationID_RecordingStartedAt, @MJAIAgentSessions_ConversationID_LinkedEntityID, @MJAIAgentSessions_ConversationID_LinkedRecordID
-    END
-
-    CLOSE cascade_update_MJAIAgentSessions_ConversationID_cursor
-    DEALLOCATE cascade_update_MJAIAgentSessions_ConversationID_cursor
-    
-    -- Cascade update on AIAgentUserPolicy using cursor to call spUpdateAIAgentUserPolicy
-    DECLARE @MJAIAgentUserPolicies_HomeConversationIDID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AgentID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_UserID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride nvarchar(100)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_Status nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt datetimeoffset
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode nvarchar(20)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode nvarchar(30)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold decimal(18, 2)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules nvarchar(MAX)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules nvarchar(MAX)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride nvarchar(MAX)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold decimal(5, 4)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes nvarchar(MAX)
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox bit
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox bit
-    DECLARE cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [AgentID], [UserID], [DisplayNameOverride], [PreferredPersonaID], [Status], [OnboardingStatus], [OnboardedAt], [CoordinationMode], [DefaultDataAccessMode], [EmailChannelMode], [PhoneChannelMode], [MessagingChannelMode], [CalendarChannelMode], [AllowInterAgentCoordination], [RequireApprovalForExternalComms], [RequireApprovalForFinancials], [RequireApprovalForDestructiveActions], [AutoApproveAmountThreshold], [EntityAccessRules], [ActionPolicyRules], [InstructionsOverride], [HomeConversationID], [AutoApplyOwnTaskSuggestions], [AutoApplyConfidenceThreshold], [AutoApplyAllowedChangeTypes], [MonitorOwnMailbox], [MonitorAgentMailbox]
-        FROM [${flyway:defaultSchema}].[AIAgentUserPolicy]
-        WHERE [HomeConversationID] = @ID
-
-    OPEN cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicy] @ID = @MJAIAgentUserPolicies_HomeConversationIDID, @AgentID = @MJAIAgentUserPolicies_HomeConversationID_AgentID, @UserID = @MJAIAgentUserPolicies_HomeConversationID_UserID, @DisplayNameOverride = @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @PreferredPersonaID = @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @Status = @MJAIAgentUserPolicies_HomeConversationID_Status, @OnboardingStatus = @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @OnboardedAt = @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @CoordinationMode = @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @DefaultDataAccessMode = @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @EmailChannelMode = @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @PhoneChannelMode = @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MessagingChannelMode = @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @CalendarChannelMode = @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @AllowInterAgentCoordination = @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @RequireApprovalForExternalComms = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @RequireApprovalForFinancials = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @RequireApprovalForDestructiveActions = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @AutoApproveAmountThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @EntityAccessRules = @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @ActionPolicyRules = @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @InstructionsOverride = @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @HomeConversationID_Clear = 1, @HomeConversationID = @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @AutoApplyOwnTaskSuggestions = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @AutoApplyConfidenceThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @AutoApplyAllowedChangeTypes = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MonitorOwnMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MonitorAgentMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
-
-        FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
-    END
-
-    CLOSE cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor
-    DEALLOCATE cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor
-    
-    -- Cascade delete from AgentChannel using cursor to call spDeleteAgentChannel
-    DECLARE @MJAgentChannels_IDID uniqueidentifier
-    DECLARE cascade_delete_MJAgentChannels_ID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[AgentChannel]
-        WHERE [ID] = @ID
-    
-    OPEN cascade_delete_MJAgentChannels_ID_cursor
-    FETCH NEXT FROM cascade_delete_MJAgentChannels_ID_cursor INTO @MJAgentChannels_IDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteAgentChannel] @ID = @MJAgentChannels_IDID
-        
-        FETCH NEXT FROM cascade_delete_MJAgentChannels_ID_cursor INTO @MJAgentChannels_IDID
-    END
-    
-    CLOSE cascade_delete_MJAgentChannels_ID_cursor
-    DEALLOCATE cascade_delete_MJAgentChannels_ID_cursor
-    
-    -- Cascade delete from Comment using cursor to call spDeleteComment
-    DECLARE @MJComments_IDID uniqueidentifier
-    DECLARE cascade_delete_MJComments_ID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[Comment]
-        WHERE [ID] = @ID
-    
-    OPEN cascade_delete_MJComments_ID_cursor
-    FETCH NEXT FROM cascade_delete_MJComments_ID_cursor INTO @MJComments_IDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteComment] @ID = @MJComments_IDID
-        
-        FETCH NEXT FROM cascade_delete_MJComments_ID_cursor INTO @MJComments_IDID
-    END
-    
-    CLOSE cascade_delete_MJComments_ID_cursor
-    DEALLOCATE cascade_delete_MJComments_ID_cursor
-    
-    -- Cascade delete from ConversationArtifact using cursor to call spDeleteConversationArtifact
-    DECLARE @MJConversationArtifacts_ConversationIDID uniqueidentifier
-    DECLARE cascade_delete_MJConversationArtifacts_ConversationID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[ConversationArtifact]
-        WHERE [ConversationID] = @ID
-    
-    OPEN cascade_delete_MJConversationArtifacts_ConversationID_cursor
-    FETCH NEXT FROM cascade_delete_MJConversationArtifacts_ConversationID_cursor INTO @MJConversationArtifacts_ConversationIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteConversationArtifact] @ID = @MJConversationArtifacts_ConversationIDID
-        
-        FETCH NEXT FROM cascade_delete_MJConversationArtifacts_ConversationID_cursor INTO @MJConversationArtifacts_ConversationIDID
-    END
-    
-    CLOSE cascade_delete_MJConversationArtifacts_ConversationID_cursor
-    DEALLOCATE cascade_delete_MJConversationArtifacts_ConversationID_cursor
-    
-    -- Cascade delete from ConversationBranch using cursor to call spDeleteConversationBranch
-    DECLARE @MJConversationBranches_ConversationIDID uniqueidentifier
-    DECLARE cascade_delete_MJConversationBranches_ConversationID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[ConversationBranch]
-        WHERE [ConversationID] = @ID
-    
-    OPEN cascade_delete_MJConversationBranches_ConversationID_cursor
-    FETCH NEXT FROM cascade_delete_MJConversationBranches_ConversationID_cursor INTO @MJConversationBranches_ConversationIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteConversationBranch] @ID = @MJConversationBranches_ConversationIDID
-        
-        FETCH NEXT FROM cascade_delete_MJConversationBranches_ConversationID_cursor INTO @MJConversationBranches_ConversationIDID
-    END
-    
-    CLOSE cascade_delete_MJConversationBranches_ConversationID_cursor
-    DEALLOCATE cascade_delete_MJConversationBranches_ConversationID_cursor
-    
-    -- Cascade delete from ConversationDetail using cursor to call spDeleteConversationDetail
-    DECLARE @MJConversationDetails_ConversationIDID uniqueidentifier
-    DECLARE cascade_delete_MJConversationDetails_ConversationID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[ConversationDetail]
-        WHERE [ConversationID] = @ID
-    
-    OPEN cascade_delete_MJConversationDetails_ConversationID_cursor
-    FETCH NEXT FROM cascade_delete_MJConversationDetails_ConversationID_cursor INTO @MJConversationDetails_ConversationIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteConversationDetail] @ID = @MJConversationDetails_ConversationIDID
-        
-        FETCH NEXT FROM cascade_delete_MJConversationDetails_ConversationID_cursor INTO @MJConversationDetails_ConversationIDID
-    END
-    
-    CLOSE cascade_delete_MJConversationDetails_ConversationID_cursor
-    DEALLOCATE cascade_delete_MJConversationDetails_ConversationID_cursor
-    
-    -- Cascade delete from ConversationSkill using cursor to call spDeleteConversationSkill
-    DECLARE @MJConversationSkills_ConversationIDID uniqueidentifier
-    DECLARE cascade_delete_MJConversationSkills_ConversationID_cursor CURSOR LOCAL FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[ConversationSkill]
-        WHERE [ConversationID] = @ID
-    
-    OPEN cascade_delete_MJConversationSkills_ConversationID_cursor
-    FETCH NEXT FROM cascade_delete_MJConversationSkills_ConversationID_cursor INTO @MJConversationSkills_ConversationIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteConversationSkill] @ID = @MJConversationSkills_ConversationIDID
-        
-        FETCH NEXT FROM cascade_delete_MJConversationSkills_ConversationID_cursor INTO @MJConversationSkills_ConversationIDID
-    END
-    
-    CLOSE cascade_delete_MJConversationSkills_ConversationID_cursor
-    DEALLOCATE cascade_delete_MJConversationSkills_ConversationID_cursor
-    
-    -- Cascade update on Conversation using cursor to call spUpdateConversation
-    DECLARE @MJConversations_LastConversationIDID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_UserID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_ExternalID nvarchar(500)
-    DECLARE @MJConversations_LastConversationID_Name nvarchar(255)
-    DECLARE @MJConversations_LastConversationID_Description nvarchar(MAX)
-    DECLARE @MJConversations_LastConversationID_IsArchived bit
-    DECLARE @MJConversations_LastConversationID_LinkedEntityID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_LinkedRecordID nvarchar(500)
-    DECLARE @MJConversations_LastConversationID_DataContextID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_Status nvarchar(20)
-    DECLARE @MJConversations_LastConversationID_EnvironmentID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_ProjectID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_IsPinned bit
-    DECLARE @MJConversations_LastConversationID_TestRunID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_ApplicationScope nvarchar(20)
-    DECLARE @MJConversations_LastConversationID_ApplicationID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_DefaultAgentID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_AdditionalData nvarchar(MAX)
-    DECLARE @MJConversations_LastConversationID_RecordingFileID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_EgressID nvarchar(255)
-    DECLARE @MJConversations_LastConversationID_VisitorKey nvarchar(255)
-    DECLARE @MJConversations_LastConversationID_LastConversationID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_AnchorType nvarchar(30)
-    DECLARE @MJConversations_LastConversationID_AnchorKey nvarchar(255)
-    DECLARE @MJConversations_LastConversationID_AnchorMetadata nvarchar(MAX)
-    DECLARE @MJConversations_LastConversationID_IsResolved bit
-    DECLARE @MJConversations_LastConversationID_ResolvedByUserID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_ResolvedAt datetimeoffset
-    DECLARE @MJConversations_LastConversationID_TypeID uniqueidentifier
-    DECLARE @MJConversations_LastConversationID_ParentID uniqueidentifier
-    DECLARE cascade_update_MJConversations_LastConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [UserID], [ExternalID], [Name], [Description], [IsArchived], [LinkedEntityID], [LinkedRecordID], [DataContextID], [Status], [EnvironmentID], [ProjectID], [IsPinned], [TestRunID], [ApplicationScope], [ApplicationID], [DefaultAgentID], [AdditionalData], [RecordingFileID], [EgressID], [VisitorKey], [LastConversationID], [AnchorType], [AnchorKey], [AnchorMetadata], [IsResolved], [ResolvedByUserID], [ResolvedAt], [TypeID], [ParentID]
-        FROM [${flyway:defaultSchema}].[Conversation]
-        WHERE [LastConversationID] = @ID
-
-    OPEN cascade_update_MJConversations_LastConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJConversations_LastConversationID_cursor INTO @MJConversations_LastConversationIDID, @MJConversations_LastConversationID_UserID, @MJConversations_LastConversationID_ExternalID, @MJConversations_LastConversationID_Name, @MJConversations_LastConversationID_Description, @MJConversations_LastConversationID_IsArchived, @MJConversations_LastConversationID_LinkedEntityID, @MJConversations_LastConversationID_LinkedRecordID, @MJConversations_LastConversationID_DataContextID, @MJConversations_LastConversationID_Status, @MJConversations_LastConversationID_EnvironmentID, @MJConversations_LastConversationID_ProjectID, @MJConversations_LastConversationID_IsPinned, @MJConversations_LastConversationID_TestRunID, @MJConversations_LastConversationID_ApplicationScope, @MJConversations_LastConversationID_ApplicationID, @MJConversations_LastConversationID_DefaultAgentID, @MJConversations_LastConversationID_AdditionalData, @MJConversations_LastConversationID_RecordingFileID, @MJConversations_LastConversationID_EgressID, @MJConversations_LastConversationID_VisitorKey, @MJConversations_LastConversationID_LastConversationID, @MJConversations_LastConversationID_AnchorType, @MJConversations_LastConversationID_AnchorKey, @MJConversations_LastConversationID_AnchorMetadata, @MJConversations_LastConversationID_IsResolved, @MJConversations_LastConversationID_ResolvedByUserID, @MJConversations_LastConversationID_ResolvedAt, @MJConversations_LastConversationID_TypeID, @MJConversations_LastConversationID_ParentID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJConversations_LastConversationID_LastConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversation] @ID = @MJConversations_LastConversationIDID, @UserID = @MJConversations_LastConversationID_UserID, @ExternalID = @MJConversations_LastConversationID_ExternalID, @Name = @MJConversations_LastConversationID_Name, @Description = @MJConversations_LastConversationID_Description, @IsArchived = @MJConversations_LastConversationID_IsArchived, @LinkedEntityID = @MJConversations_LastConversationID_LinkedEntityID, @LinkedRecordID = @MJConversations_LastConversationID_LinkedRecordID, @DataContextID = @MJConversations_LastConversationID_DataContextID, @Status = @MJConversations_LastConversationID_Status, @EnvironmentID = @MJConversations_LastConversationID_EnvironmentID, @ProjectID = @MJConversations_LastConversationID_ProjectID, @IsPinned = @MJConversations_LastConversationID_IsPinned, @TestRunID = @MJConversations_LastConversationID_TestRunID, @ApplicationScope = @MJConversations_LastConversationID_ApplicationScope, @ApplicationID = @MJConversations_LastConversationID_ApplicationID, @DefaultAgentID = @MJConversations_LastConversationID_DefaultAgentID, @AdditionalData = @MJConversations_LastConversationID_AdditionalData, @RecordingFileID = @MJConversations_LastConversationID_RecordingFileID, @EgressID = @MJConversations_LastConversationID_EgressID, @VisitorKey = @MJConversations_LastConversationID_VisitorKey, @LastConversationID_Clear = 1, @LastConversationID = @MJConversations_LastConversationID_LastConversationID, @AnchorType = @MJConversations_LastConversationID_AnchorType, @AnchorKey = @MJConversations_LastConversationID_AnchorKey, @AnchorMetadata = @MJConversations_LastConversationID_AnchorMetadata, @IsResolved = @MJConversations_LastConversationID_IsResolved, @ResolvedByUserID = @MJConversations_LastConversationID_ResolvedByUserID, @ResolvedAt = @MJConversations_LastConversationID_ResolvedAt, @TypeID = @MJConversations_LastConversationID_TypeID, @ParentID = @MJConversations_LastConversationID_ParentID
-
-        FETCH NEXT FROM cascade_update_MJConversations_LastConversationID_cursor INTO @MJConversations_LastConversationIDID, @MJConversations_LastConversationID_UserID, @MJConversations_LastConversationID_ExternalID, @MJConversations_LastConversationID_Name, @MJConversations_LastConversationID_Description, @MJConversations_LastConversationID_IsArchived, @MJConversations_LastConversationID_LinkedEntityID, @MJConversations_LastConversationID_LinkedRecordID, @MJConversations_LastConversationID_DataContextID, @MJConversations_LastConversationID_Status, @MJConversations_LastConversationID_EnvironmentID, @MJConversations_LastConversationID_ProjectID, @MJConversations_LastConversationID_IsPinned, @MJConversations_LastConversationID_TestRunID, @MJConversations_LastConversationID_ApplicationScope, @MJConversations_LastConversationID_ApplicationID, @MJConversations_LastConversationID_DefaultAgentID, @MJConversations_LastConversationID_AdditionalData, @MJConversations_LastConversationID_RecordingFileID, @MJConversations_LastConversationID_EgressID, @MJConversations_LastConversationID_VisitorKey, @MJConversations_LastConversationID_LastConversationID, @MJConversations_LastConversationID_AnchorType, @MJConversations_LastConversationID_AnchorKey, @MJConversations_LastConversationID_AnchorMetadata, @MJConversations_LastConversationID_IsResolved, @MJConversations_LastConversationID_ResolvedByUserID, @MJConversations_LastConversationID_ResolvedAt, @MJConversations_LastConversationID_TypeID, @MJConversations_LastConversationID_ParentID
-    END
-
-    CLOSE cascade_update_MJConversations_LastConversationID_cursor
-    DEALLOCATE cascade_update_MJConversations_LastConversationID_cursor
-    
-    -- Cascade update on Conversation using cursor to call spUpdateConversation
-    DECLARE @MJConversations_ParentIDID uniqueidentifier
-    DECLARE @MJConversations_ParentID_UserID uniqueidentifier
-    DECLARE @MJConversations_ParentID_ExternalID nvarchar(500)
-    DECLARE @MJConversations_ParentID_Name nvarchar(255)
-    DECLARE @MJConversations_ParentID_Description nvarchar(MAX)
-    DECLARE @MJConversations_ParentID_IsArchived bit
-    DECLARE @MJConversations_ParentID_LinkedEntityID uniqueidentifier
-    DECLARE @MJConversations_ParentID_LinkedRecordID nvarchar(500)
-    DECLARE @MJConversations_ParentID_DataContextID uniqueidentifier
-    DECLARE @MJConversations_ParentID_Status nvarchar(20)
-    DECLARE @MJConversations_ParentID_EnvironmentID uniqueidentifier
-    DECLARE @MJConversations_ParentID_ProjectID uniqueidentifier
-    DECLARE @MJConversations_ParentID_IsPinned bit
-    DECLARE @MJConversations_ParentID_TestRunID uniqueidentifier
-    DECLARE @MJConversations_ParentID_ApplicationScope nvarchar(20)
-    DECLARE @MJConversations_ParentID_ApplicationID uniqueidentifier
-    DECLARE @MJConversations_ParentID_DefaultAgentID uniqueidentifier
-    DECLARE @MJConversations_ParentID_AdditionalData nvarchar(MAX)
-    DECLARE @MJConversations_ParentID_RecordingFileID uniqueidentifier
-    DECLARE @MJConversations_ParentID_EgressID nvarchar(255)
-    DECLARE @MJConversations_ParentID_VisitorKey nvarchar(255)
-    DECLARE @MJConversations_ParentID_LastConversationID uniqueidentifier
-    DECLARE @MJConversations_ParentID_AnchorType nvarchar(30)
-    DECLARE @MJConversations_ParentID_AnchorKey nvarchar(255)
-    DECLARE @MJConversations_ParentID_AnchorMetadata nvarchar(MAX)
-    DECLARE @MJConversations_ParentID_IsResolved bit
-    DECLARE @MJConversations_ParentID_ResolvedByUserID uniqueidentifier
-    DECLARE @MJConversations_ParentID_ResolvedAt datetimeoffset
-    DECLARE @MJConversations_ParentID_TypeID uniqueidentifier
-    DECLARE @MJConversations_ParentID_ParentID uniqueidentifier
-    DECLARE cascade_update_MJConversations_ParentID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [UserID], [ExternalID], [Name], [Description], [IsArchived], [LinkedEntityID], [LinkedRecordID], [DataContextID], [Status], [EnvironmentID], [ProjectID], [IsPinned], [TestRunID], [ApplicationScope], [ApplicationID], [DefaultAgentID], [AdditionalData], [RecordingFileID], [EgressID], [VisitorKey], [LastConversationID], [AnchorType], [AnchorKey], [AnchorMetadata], [IsResolved], [ResolvedByUserID], [ResolvedAt], [TypeID], [ParentID]
-        FROM [${flyway:defaultSchema}].[Conversation]
-        WHERE [ParentID] = @ID
-
-    OPEN cascade_update_MJConversations_ParentID_cursor
-    FETCH NEXT FROM cascade_update_MJConversations_ParentID_cursor INTO @MJConversations_ParentIDID, @MJConversations_ParentID_UserID, @MJConversations_ParentID_ExternalID, @MJConversations_ParentID_Name, @MJConversations_ParentID_Description, @MJConversations_ParentID_IsArchived, @MJConversations_ParentID_LinkedEntityID, @MJConversations_ParentID_LinkedRecordID, @MJConversations_ParentID_DataContextID, @MJConversations_ParentID_Status, @MJConversations_ParentID_EnvironmentID, @MJConversations_ParentID_ProjectID, @MJConversations_ParentID_IsPinned, @MJConversations_ParentID_TestRunID, @MJConversations_ParentID_ApplicationScope, @MJConversations_ParentID_ApplicationID, @MJConversations_ParentID_DefaultAgentID, @MJConversations_ParentID_AdditionalData, @MJConversations_ParentID_RecordingFileID, @MJConversations_ParentID_EgressID, @MJConversations_ParentID_VisitorKey, @MJConversations_ParentID_LastConversationID, @MJConversations_ParentID_AnchorType, @MJConversations_ParentID_AnchorKey, @MJConversations_ParentID_AnchorMetadata, @MJConversations_ParentID_IsResolved, @MJConversations_ParentID_ResolvedByUserID, @MJConversations_ParentID_ResolvedAt, @MJConversations_ParentID_TypeID, @MJConversations_ParentID_ParentID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJConversations_ParentID_ParentID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversation] @ID = @MJConversations_ParentIDID, @UserID = @MJConversations_ParentID_UserID, @ExternalID = @MJConversations_ParentID_ExternalID, @Name = @MJConversations_ParentID_Name, @Description = @MJConversations_ParentID_Description, @IsArchived = @MJConversations_ParentID_IsArchived, @LinkedEntityID = @MJConversations_ParentID_LinkedEntityID, @LinkedRecordID = @MJConversations_ParentID_LinkedRecordID, @DataContextID = @MJConversations_ParentID_DataContextID, @Status = @MJConversations_ParentID_Status, @EnvironmentID = @MJConversations_ParentID_EnvironmentID, @ProjectID = @MJConversations_ParentID_ProjectID, @IsPinned = @MJConversations_ParentID_IsPinned, @TestRunID = @MJConversations_ParentID_TestRunID, @ApplicationScope = @MJConversations_ParentID_ApplicationScope, @ApplicationID = @MJConversations_ParentID_ApplicationID, @DefaultAgentID = @MJConversations_ParentID_DefaultAgentID, @AdditionalData = @MJConversations_ParentID_AdditionalData, @RecordingFileID = @MJConversations_ParentID_RecordingFileID, @EgressID = @MJConversations_ParentID_EgressID, @VisitorKey = @MJConversations_ParentID_VisitorKey, @LastConversationID = @MJConversations_ParentID_LastConversationID, @AnchorType = @MJConversations_ParentID_AnchorType, @AnchorKey = @MJConversations_ParentID_AnchorKey, @AnchorMetadata = @MJConversations_ParentID_AnchorMetadata, @IsResolved = @MJConversations_ParentID_IsResolved, @ResolvedByUserID = @MJConversations_ParentID_ResolvedByUserID, @ResolvedAt = @MJConversations_ParentID_ResolvedAt, @TypeID = @MJConversations_ParentID_TypeID, @ParentID_Clear = 1, @ParentID = @MJConversations_ParentID_ParentID
-
-        FETCH NEXT FROM cascade_update_MJConversations_ParentID_cursor INTO @MJConversations_ParentIDID, @MJConversations_ParentID_UserID, @MJConversations_ParentID_ExternalID, @MJConversations_ParentID_Name, @MJConversations_ParentID_Description, @MJConversations_ParentID_IsArchived, @MJConversations_ParentID_LinkedEntityID, @MJConversations_ParentID_LinkedRecordID, @MJConversations_ParentID_DataContextID, @MJConversations_ParentID_Status, @MJConversations_ParentID_EnvironmentID, @MJConversations_ParentID_ProjectID, @MJConversations_ParentID_IsPinned, @MJConversations_ParentID_TestRunID, @MJConversations_ParentID_ApplicationScope, @MJConversations_ParentID_ApplicationID, @MJConversations_ParentID_DefaultAgentID, @MJConversations_ParentID_AdditionalData, @MJConversations_ParentID_RecordingFileID, @MJConversations_ParentID_EgressID, @MJConversations_ParentID_VisitorKey, @MJConversations_ParentID_LastConversationID, @MJConversations_ParentID_AnchorType, @MJConversations_ParentID_AnchorKey, @MJConversations_ParentID_AnchorMetadata, @MJConversations_ParentID_IsResolved, @MJConversations_ParentID_ResolvedByUserID, @MJConversations_ParentID_ResolvedAt, @MJConversations_ParentID_TypeID, @MJConversations_ParentID_ParentID
-    END
-
-    CLOSE cascade_update_MJConversations_ParentID_cursor
-    DEALLOCATE cascade_update_MJConversations_ParentID_cursor
-    
-    -- Cascade update on Meeting using cursor to call spUpdateMeeting
-    DECLARE @MJMeetings_ConversationIDID uniqueidentifier
-    DECLARE @MJMeetings_ConversationID_Title nvarchar(255)
-    DECLARE @MJMeetings_ConversationID_Description nvarchar(MAX)
-    DECLARE @MJMeetings_ConversationID_HostUserID uniqueidentifier
-    DECLARE @MJMeetings_ConversationID_RoomName nvarchar(255)
-    DECLARE @MJMeetings_ConversationID_Status nvarchar(20)
-    DECLARE @MJMeetings_ConversationID_ScheduledStartAt datetimeoffset
-    DECLARE @MJMeetings_ConversationID_ScheduledEndAt datetimeoffset
-    DECLARE @MJMeetings_ConversationID_StartedAt datetimeoffset
-    DECLARE @MJMeetings_ConversationID_EndedAt datetimeoffset
-    DECLARE @MJMeetings_ConversationID_AllowPhoneDialIn bit
-    DECLARE @MJMeetings_ConversationID_DialInPhoneNumberID uniqueidentifier
-    DECLARE @MJMeetings_ConversationID_DialInCode nvarchar(20)
-    DECLARE @MJMeetings_ConversationID_RecordingPolicy nvarchar(20)
-    DECLARE @MJMeetings_ConversationID_ConversationID uniqueidentifier
-    DECLARE cascade_update_MJMeetings_ConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [Title], [Description], [HostUserID], [RoomName], [Status], [ScheduledStartAt], [ScheduledEndAt], [StartedAt], [EndedAt], [AllowPhoneDialIn], [DialInPhoneNumberID], [DialInCode], [RecordingPolicy], [ConversationID]
-        FROM [${flyway:defaultSchema}].[Meeting]
-        WHERE [ConversationID] = @ID
-
-    OPEN cascade_update_MJMeetings_ConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJMeetings_ConversationID_cursor INTO @MJMeetings_ConversationIDID, @MJMeetings_ConversationID_Title, @MJMeetings_ConversationID_Description, @MJMeetings_ConversationID_HostUserID, @MJMeetings_ConversationID_RoomName, @MJMeetings_ConversationID_Status, @MJMeetings_ConversationID_ScheduledStartAt, @MJMeetings_ConversationID_ScheduledEndAt, @MJMeetings_ConversationID_StartedAt, @MJMeetings_ConversationID_EndedAt, @MJMeetings_ConversationID_AllowPhoneDialIn, @MJMeetings_ConversationID_DialInPhoneNumberID, @MJMeetings_ConversationID_DialInCode, @MJMeetings_ConversationID_RecordingPolicy, @MJMeetings_ConversationID_ConversationID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJMeetings_ConversationID_ConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateMeeting] @ID = @MJMeetings_ConversationIDID, @Title = @MJMeetings_ConversationID_Title, @Description = @MJMeetings_ConversationID_Description, @HostUserID = @MJMeetings_ConversationID_HostUserID, @RoomName = @MJMeetings_ConversationID_RoomName, @Status = @MJMeetings_ConversationID_Status, @ScheduledStartAt = @MJMeetings_ConversationID_ScheduledStartAt, @ScheduledEndAt = @MJMeetings_ConversationID_ScheduledEndAt, @StartedAt = @MJMeetings_ConversationID_StartedAt, @EndedAt = @MJMeetings_ConversationID_EndedAt, @AllowPhoneDialIn = @MJMeetings_ConversationID_AllowPhoneDialIn, @DialInPhoneNumberID = @MJMeetings_ConversationID_DialInPhoneNumberID, @DialInCode = @MJMeetings_ConversationID_DialInCode, @RecordingPolicy = @MJMeetings_ConversationID_RecordingPolicy, @ConversationID_Clear = 1, @ConversationID = @MJMeetings_ConversationID_ConversationID
-
-        FETCH NEXT FROM cascade_update_MJMeetings_ConversationID_cursor INTO @MJMeetings_ConversationIDID, @MJMeetings_ConversationID_Title, @MJMeetings_ConversationID_Description, @MJMeetings_ConversationID_HostUserID, @MJMeetings_ConversationID_RoomName, @MJMeetings_ConversationID_Status, @MJMeetings_ConversationID_ScheduledStartAt, @MJMeetings_ConversationID_ScheduledEndAt, @MJMeetings_ConversationID_StartedAt, @MJMeetings_ConversationID_EndedAt, @MJMeetings_ConversationID_AllowPhoneDialIn, @MJMeetings_ConversationID_DialInPhoneNumberID, @MJMeetings_ConversationID_DialInCode, @MJMeetings_ConversationID_RecordingPolicy, @MJMeetings_ConversationID_ConversationID
-    END
-
-    CLOSE cascade_update_MJMeetings_ConversationID_cursor
-    DEALLOCATE cascade_update_MJMeetings_ConversationID_cursor
-    
-    -- Cascade update on UserRoutine using cursor to call spUpdateUserRoutine
-    DECLARE @MJUserRoutines_ConversationIDID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_UserID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_EnvironmentID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_Name nvarchar(255)
-    DECLARE @MJUserRoutines_ConversationID_Description nvarchar(MAX)
-    DECLARE @MJUserRoutines_ConversationID_Status nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_RoutineType nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_TargetType nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_TargetID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_InitialMessage nvarchar(MAX)
-    DECLARE @MJUserRoutines_ConversationID_StartingPayload nvarchar(MAX)
-    DECLARE @MJUserRoutines_ConversationID_RequestedSkillIDs nvarchar(MAX)
-    DECLARE @MJUserRoutines_ConversationID_CronExpression nvarchar(100)
-    DECLARE @MJUserRoutines_ConversationID_StartAt datetimeoffset
-    DECLARE @MJUserRoutines_ConversationID_EndAt datetimeoffset
-    DECLARE @MJUserRoutines_ConversationID_NotificationTemplateID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_Timezone nvarchar(100)
-    DECLARE @MJUserRoutines_ConversationID_NextRunAt datetimeoffset
-    DECLARE @MJUserRoutines_ConversationID_LastRunAt datetimeoffset
-    DECLARE @MJUserRoutines_ConversationID_LastRunStatus nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_LastResultHash nvarchar(100)
-    DECLARE @MJUserRoutines_ConversationID_NotifyCondition nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_NotifyViaInApp bit
-    DECLARE @MJUserRoutines_ConversationID_NotifyViaEmail bit
-    DECLARE @MJUserRoutines_ConversationID_ConversationID uniqueidentifier
-    DECLARE @MJUserRoutines_ConversationID_ScheduleMode nvarchar(20)
-    DECLARE @MJUserRoutines_ConversationID_WakeConfiguration nvarchar(MAX)
-    DECLARE @MJUserRoutines_ConversationID_LastCheckedAt datetimeoffset
-    DECLARE @MJUserRoutines_ConversationID_AgentConfigurationID uniqueidentifier
-    DECLARE cascade_update_MJUserRoutines_ConversationID_cursor CURSOR LOCAL FOR
-        SELECT [ID], [UserID], [EnvironmentID], [Name], [Description], [Status], [RoutineType], [TargetType], [TargetID], [InitialMessage], [StartingPayload], [RequestedSkillIDs], [CronExpression], [StartAt], [EndAt], [NotificationTemplateID], [Timezone], [NextRunAt], [LastRunAt], [LastRunStatus], [LastResultHash], [NotifyCondition], [NotifyViaInApp], [NotifyViaEmail], [ConversationID], [ScheduleMode], [WakeConfiguration], [LastCheckedAt], [AgentConfigurationID]
-        FROM [${flyway:defaultSchema}].[UserRoutine]
-        WHERE [ConversationID] = @ID
-
-    OPEN cascade_update_MJUserRoutines_ConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJUserRoutines_ConversationID_cursor INTO @MJUserRoutines_ConversationIDID, @MJUserRoutines_ConversationID_UserID, @MJUserRoutines_ConversationID_EnvironmentID, @MJUserRoutines_ConversationID_Name, @MJUserRoutines_ConversationID_Description, @MJUserRoutines_ConversationID_Status, @MJUserRoutines_ConversationID_RoutineType, @MJUserRoutines_ConversationID_TargetType, @MJUserRoutines_ConversationID_TargetID, @MJUserRoutines_ConversationID_InitialMessage, @MJUserRoutines_ConversationID_StartingPayload, @MJUserRoutines_ConversationID_RequestedSkillIDs, @MJUserRoutines_ConversationID_CronExpression, @MJUserRoutines_ConversationID_StartAt, @MJUserRoutines_ConversationID_EndAt, @MJUserRoutines_ConversationID_NotificationTemplateID, @MJUserRoutines_ConversationID_Timezone, @MJUserRoutines_ConversationID_NextRunAt, @MJUserRoutines_ConversationID_LastRunAt, @MJUserRoutines_ConversationID_LastRunStatus, @MJUserRoutines_ConversationID_LastResultHash, @MJUserRoutines_ConversationID_NotifyCondition, @MJUserRoutines_ConversationID_NotifyViaInApp, @MJUserRoutines_ConversationID_NotifyViaEmail, @MJUserRoutines_ConversationID_ConversationID, @MJUserRoutines_ConversationID_ScheduleMode, @MJUserRoutines_ConversationID_WakeConfiguration, @MJUserRoutines_ConversationID_LastCheckedAt, @MJUserRoutines_ConversationID_AgentConfigurationID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJUserRoutines_ConversationID_ConversationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateUserRoutine] @ID = @MJUserRoutines_ConversationIDID, @UserID = @MJUserRoutines_ConversationID_UserID, @EnvironmentID = @MJUserRoutines_ConversationID_EnvironmentID, @Name = @MJUserRoutines_ConversationID_Name, @Description = @MJUserRoutines_ConversationID_Description, @Status = @MJUserRoutines_ConversationID_Status, @RoutineType = @MJUserRoutines_ConversationID_RoutineType, @TargetType = @MJUserRoutines_ConversationID_TargetType, @TargetID = @MJUserRoutines_ConversationID_TargetID, @InitialMessage = @MJUserRoutines_ConversationID_InitialMessage, @StartingPayload = @MJUserRoutines_ConversationID_StartingPayload, @RequestedSkillIDs = @MJUserRoutines_ConversationID_RequestedSkillIDs, @CronExpression = @MJUserRoutines_ConversationID_CronExpression, @StartAt = @MJUserRoutines_ConversationID_StartAt, @EndAt = @MJUserRoutines_ConversationID_EndAt, @NotificationTemplateID = @MJUserRoutines_ConversationID_NotificationTemplateID, @Timezone = @MJUserRoutines_ConversationID_Timezone, @NextRunAt = @MJUserRoutines_ConversationID_NextRunAt, @LastRunAt = @MJUserRoutines_ConversationID_LastRunAt, @LastRunStatus = @MJUserRoutines_ConversationID_LastRunStatus, @LastResultHash = @MJUserRoutines_ConversationID_LastResultHash, @NotifyCondition = @MJUserRoutines_ConversationID_NotifyCondition, @NotifyViaInApp = @MJUserRoutines_ConversationID_NotifyViaInApp, @NotifyViaEmail = @MJUserRoutines_ConversationID_NotifyViaEmail, @ConversationID_Clear = 1, @ConversationID = @MJUserRoutines_ConversationID_ConversationID, @ScheduleMode = @MJUserRoutines_ConversationID_ScheduleMode, @WakeConfiguration = @MJUserRoutines_ConversationID_WakeConfiguration, @LastCheckedAt = @MJUserRoutines_ConversationID_LastCheckedAt, @AgentConfigurationID = @MJUserRoutines_ConversationID_AgentConfigurationID
-
-        FETCH NEXT FROM cascade_update_MJUserRoutines_ConversationID_cursor INTO @MJUserRoutines_ConversationIDID, @MJUserRoutines_ConversationID_UserID, @MJUserRoutines_ConversationID_EnvironmentID, @MJUserRoutines_ConversationID_Name, @MJUserRoutines_ConversationID_Description, @MJUserRoutines_ConversationID_Status, @MJUserRoutines_ConversationID_RoutineType, @MJUserRoutines_ConversationID_TargetType, @MJUserRoutines_ConversationID_TargetID, @MJUserRoutines_ConversationID_InitialMessage, @MJUserRoutines_ConversationID_StartingPayload, @MJUserRoutines_ConversationID_RequestedSkillIDs, @MJUserRoutines_ConversationID_CronExpression, @MJUserRoutines_ConversationID_StartAt, @MJUserRoutines_ConversationID_EndAt, @MJUserRoutines_ConversationID_NotificationTemplateID, @MJUserRoutines_ConversationID_Timezone, @MJUserRoutines_ConversationID_NextRunAt, @MJUserRoutines_ConversationID_LastRunAt, @MJUserRoutines_ConversationID_LastRunStatus, @MJUserRoutines_ConversationID_LastResultHash, @MJUserRoutines_ConversationID_NotifyCondition, @MJUserRoutines_ConversationID_NotifyViaInApp, @MJUserRoutines_ConversationID_NotifyViaEmail, @MJUserRoutines_ConversationID_ConversationID, @MJUserRoutines_ConversationID_ScheduleMode, @MJUserRoutines_ConversationID_WakeConfiguration, @MJUserRoutines_ConversationID_LastCheckedAt, @MJUserRoutines_ConversationID_AgentConfigurationID
-    END
-
-    CLOSE cascade_update_MJUserRoutines_ConversationID_cursor
-    DEALLOCATE cascade_update_MJUserRoutines_ConversationID_cursor
-    
 
     UPDATE
         [${flyway:defaultSchema}].[Conversation]
@@ -2059,15 +1645,6 @@ BEGIN
         SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
     ELSE
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
-
-    IF @StartedTran = 1
-        COMMIT TRANSACTION;
-    END TRY
-    BEGIN CATCH
-        IF @StartedTran = 1 AND XACT_STATE() <> 0
-            ROLLBACK TRANSACTION;
-        THROW;
-    END CATCH
 END
 GO
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversation] FROM [cdp_UI]

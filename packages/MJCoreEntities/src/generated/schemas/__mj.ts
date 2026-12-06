@@ -21573,7 +21573,7 @@ export const MJConversationSchema = z.object({
         * * Field Name: __mj_DeletedAt
         * * Display Name: Deleted At
         * * SQL Data Type: datetimeoffset
-        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.`),
+        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User

@@ -546,40 +546,6 @@ ${deleteCode}        AND ${EntityInfo.DeletedAtFieldName} IS NULL -- don't updat
             sNullSelect += `NULL AS [${k.Name}]`;
         }
 
-        const deleteAndReturn = `${deleteCode}
-
-    -- Check if the delete was successful
-    IF @@ROWCOUNT = 0
-        SELECT ${sNullSelect} -- Return NULL for all primary key fields to indicate no record was deleted
-    ELSE
-        SELECT ${sSelect} -- Return the primary key values to indicate we successfully deleted the record`;
-
-        const hasCascade = cascadeSQL.trim().length > 0;
-        const body = hasCascade
-            ? `    SET NOCOUNT ON;
-    SET XACT_ABORT ON;
-    DECLARE @StartedTran BIT = 0;
-    IF @@TRANCOUNT = 0
-    BEGIN
-        BEGIN TRANSACTION;
-        SET @StartedTran = 1;
-    END
-    BEGIN TRY${cascadeSQL}
-
-${deleteAndReturn}
-
-    IF @StartedTran = 1
-        COMMIT TRANSACTION;
-    END TRY
-    BEGIN CATCH
-        IF @StartedTran = 1 AND XACT_STATE() <> 0
-            ROLLBACK TRANSACTION;
-        THROW;
-    END CATCH`
-            : `    SET NOCOUNT ON;${cascadeSQL}
-
-${deleteAndReturn}`;
-
         return `
 ------------------------------------------------------------
 ----- DELETE PROCEDURE FOR ${entity.BaseTable}
@@ -592,7 +558,15 @@ CREATE PROCEDURE [${entity.SchemaName}].[${spName}]
     ${sVariables}
 AS
 BEGIN
-${body}
+    SET NOCOUNT ON;${cascadeSQL}
+
+${deleteCode}
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT ${sNullSelect} -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT ${sSelect} -- Return the primary key values to indicate we successfully deleted the record
 END
 GO${permissions}
     `;
@@ -1431,7 +1405,7 @@ GO
         return `
     -- Cascade delete from ${relatedEntity.BaseTable} using cursor to call ${spName}
     DECLARE ${pkComponents.varDeclarations}
-    DECLARE ${cursorName} CURSOR LOCAL FOR 
+    DECLARE ${cursorName} CURSOR FOR 
         SELECT ${pkComponents.selectFields}
         FROM ${qs(relatedEntity.SchemaName, relatedEntity.BaseTable)}
         WHERE ${whereClause}
@@ -1473,7 +1447,7 @@ GO
         return `
     -- Cascade update on ${relatedEntity.BaseTable} using cursor to call ${spName}
     ${updateParams.declarations}
-    DECLARE ${cursorName} CURSOR LOCAL FOR
+    DECLARE ${cursorName} CURSOR FOR
         SELECT ${updateParams.selectFields}
         FROM ${qs(relatedEntity.SchemaName, relatedEntity.BaseTable)}
         WHERE ${whereClause}

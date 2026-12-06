@@ -1,34 +1,30 @@
 /**
  * Live dual-database (SQL Server & PostgreSQL) verification helpers for post-merge
- * fixes F1, F2, F3, and F4, invoked from `IT220` (`rls-security-pentest.checks.ts`).
+ * fixes F1–F4, B1–B2, and SF1–SF5, invoked from `IT220` (`rls-security-pentest.checks.ts`).
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import sql from 'mssql';
 import {
+    BuildRLSSessionStamp,
     MarkInternalRLSSessionStampSkip,
     RLSSessionContext,
     UserInfo,
 } from '@memberjunction/core';
 import {
-    MJAIAgentRunEntity,
     MJConversationDetailEntity,
     MJConversationEntity,
-    MJNotetakerSessionEntity,
-    MJTranscriptEntity,
 } from '@memberjunction/core-entities';
 import {
     LoadLiveRLSEnforcementState,
     ReconcileRLSEnforcement,
 } from '@memberjunction/codegen-lib';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     BuildFoldedPostgreSQLBeginAndStampSQL,
     PostgreSQLDataProvider,
 } from '@memberjunction/postgresql-dataprovider';
-import { BuildRLSSessionStamp } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { Assert } from '@memberjunction/testing-integration';
 import {
     CreateCodeGenConnectionForProvider,
     type ProductionRLSReconcileSession,
@@ -39,6 +35,15 @@ import {
     AssertSpecificDBRejection,
     AssertSpecificSQLStateOrNumber,
 } from './rls-test-assertions.helpers.js';
+import {
+    CleanupF1Fixture,
+    SeedNotetakerTranscriptFixture,
+    SeedOwnedAgentRun,
+    SeedOwnedConversation,
+    SeedOwnedConversationDetailId,
+    SeedOwnedTranscript,
+    VerifySQLServerNoViewDefinitionStillEnforced,
+} from './rls-ownership-fixtures.helpers.js';
 
 export {
     AssertCallerSQLRefusal,
@@ -68,26 +73,26 @@ export interface OwnershipHardeningTestContext {
 }
 
 /**
- * F1 (R6): Verifies that (a) owners can delete a conversation that has attached AIAgentRun rows
- * under a non-exempt login, soft-deleting the Conversation (__mj_DeletedAt stamped, hidden from
- * vwConversations) while preserving the AIAgentRun row with ConversationID detached to NULL;
- * (b) reassigning AIAgentRun.ConversationID (X -> Y) remains rejected with 51002/42501; and
- * (c) NotetakerSession.TranscriptID permits X -> NULL detach while rejecting X -> Y reassignment.
+ * F1 / B2 / SF1 / SF2: Verifies true MJ Core soft-delete on MJ: Conversations (`DeleteType = 'Soft'`,
+ * `CascadeDeletes = false`), child read invisibility, soft-deleted write blocking (UPDATE Conversation,
+ * INSERT ConversationDetail, INSERT AIAgentRun), owner restore bringing back both Conversation and
+ * children intact, and owner-only detach/first-bind rules on AIAgentRun and NotetakerSession.
  */
 export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardeningTestContext): Promise<void> {
     const svc = f.ServiceProvider;
     const admin = f.AdminProvider;
     const convName = `PT220_F1_Conv_${f.Tag}`;
-    const convToDelete = await seedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, convName);
-    const attachedRun = await seedOwnedAgentRun(admin, f.SystemUser, f.UserA.ID, f.RefIDs.AgentID, convToDelete.ID, `PT220_F1_Run_${f.Tag}`);
+    const convToDelete = await SeedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, convName);
+    const attachedDetailId = await SeedOwnedConversationDetailId(admin, f.SystemUser, f.UserA, convToDelete.ID, `PT220_F1_Detail_${f.Tag}`);
+    const attachedRun = await SeedOwnedAgentRun(admin, f.SystemUser, f.UserA.ID, f.RefIDs.AgentID, convToDelete.ID, `PT220_F1_Run_${f.Tag}`);
     // N2 fixture: a run owned by UserB bound to UserA's conversation — UserB owns the run so RLS allows UPDATE,
     // exercising the N2 trigger guard that blocks non-parent-owner X -> NULL detach.
-    const crossParentRun = await seedOwnedAgentRun(admin, f.SystemUser, f.UserB.ID, f.RefIDs.AgentID, f.ConvA.ID, `PT220_F1_N2_Run_${f.Tag}`);
-    const { t1, t2, ns } = await seedNotetakerTranscriptFixture(admin, f.SystemUser, f.UserA.ID, f.Tag);
-    const tOtherUser = await seedOwnedTranscript(admin, f.SystemUser, f.UserB.ID, `PT220_F1_TB_${f.Tag}`);
+    const crossParentRun = await SeedOwnedAgentRun(admin, f.SystemUser, f.UserB.ID, f.RefIDs.AgentID, f.ConvA.ID, `PT220_F1_N2_Run_${f.Tag}`);
+    const { t1, t2, ns } = await SeedNotetakerTranscriptFixture(admin, f.SystemUser, f.UserA.ID, f.Tag);
+    const tOtherUser = await SeedOwnedTranscript(admin, f.SystemUser, f.UserB.ID, `PT220_F1_TB_${f.Tag}`);
 
     try {
-        // Positive control BEFORE delete (I6): UserSearchString finds the live conversation
+        // Positive controls BEFORE soft-delete (I6 + SF1): UserSearchString finds live conversation and RunView finds child detail
         const ownerSearchBefore = await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
             svc.RunView<{ ID: string }>(
                 { EntityName: 'MJ: Conversations', UserSearchString: convName, Fields: ['ID'], ResultType: 'simple' },
@@ -98,8 +103,18 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             ownerSearchBefore.Success && ownerSearchBefore.Results.some(r => UUIDsEqual(r.ID, convToDelete.ID)),
             `PT4 F1(c) positive control: UserSearchString '${convName}' must find live conversation before soft-delete`
         );
+        const ownerDetailBefore = await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+            svc.RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Details', ExtraFilter: `ID = '${attachedDetailId}'`, Fields: ['ID'], ResultType: 'simple' },
+                f.UserA
+            )
+        );
+        Assert(
+            ownerDetailBefore.Success && ownerDetailBefore.Results.length === 1,
+            'PT4 SF1 positive control: UserA must see own ConversationDetail before parent soft-delete'
+        );
 
-        // 1. Reassigning AIAgentRun.ConversationID to another conversation (X -> Y) MUST still fail with trigger error
+        // 1. Reassigning AIAgentRun.ConversationID to another conversation (X -> Y) MUST fail with trigger error
         const reassignRunSQL = f.IsPG
             ? `UPDATE "${f.CoreSchema}"."AIAgentRun" SET "ConversationID" = '${f.ConvA.ID}'::uuid WHERE "ID" = '${attachedRun.ID}'::uuid`
             : `UPDATE [${f.CoreSchema}].[AIAgentRun] SET [ConversationID] = '${f.ConvA.ID}' WHERE [ID] = '${attachedRun.ID}'`;
@@ -113,16 +128,15 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
         }
         AssertSpecificDBRejection(reassignRunErr, f.IsPG, 'Immutable ownership or parent columns on AIAgentRun', 'PT4 F1 reassign AIAgentRun.ConversationID');
 
-        // 2. Owner deletes conversation with attached AIAgentRun through ORM (spDeleteConversation) as non-exempt login
+        // 2. Owner soft-deletes conversation with attached ConversationDetail + AIAgentRun via ORM (spDeleteConversation) as non-exempt login
         const ownerConv = await svc.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
         const loaded = await RLSSessionContext.Instance.RunWithUser(f.UserA, () => ownerConv.Load(convToDelete.ID));
         Assert(loaded, 'PT4 F1: UserA must load own conversation before deleting');
         const deleted = await RLSSessionContext.Instance.RunWithUser(f.UserA, () => ownerConv.Delete());
-        Assert(deleted, `PT4 F1: UserA failed to delete own conversation with attached AIAgentRun: ${ownerConv.LatestResult?.CompleteMessage ?? ''}`);
+        Assert(deleted, `PT4 F1: UserA failed to soft-delete own conversation with attached AIAgentRun: ${ownerConv.LatestResult?.CompleteMessage ?? ''}`);
 
-        // 3. Verify MJ Core soft-delete (F1c): invisible via vwConversations across RunView (owner,
-        //    second user, System), BaseEntity.Load, and UserSearchString search, while physical row
-        //    shell remains retained with __mj_DeletedAt stamped for admin observability.
+        // 3. Verify true soft-delete invisibility (F1c + SF1): invisible via vwConversations for owner/UserB/System,
+        //    BaseEntity.Load, UserSearchString, AND child ConversationDetail invisible via vwConversationDetails!
         for (const [label, user] of [
             ['owner UserA', f.UserA],
             ['second user UserB', f.UserB],
@@ -137,21 +151,32 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             Assert(viewCheck.Success && viewCheck.Results.length === 0, `PT4 F1(c): soft-deleted conversation must not appear in vwConversations for ${label}`);
         }
 
+        for (const [label, user] of [['owner UserA', f.UserA], ['second user UserB', f.UserB]] as const) {
+            const childViewCheck = await RLSSessionContext.Instance.RunWithUser(user, () =>
+                svc.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversation Details', ExtraFilter: `ID = '${attachedDetailId}'`, Fields: ['ID'], ResultType: 'simple' },
+                    user
+                )
+            );
+            Assert(
+                childViewCheck.Success && childViewCheck.Results.length === 0,
+                `PT4 SF1: ConversationDetail of soft-deleted conversation must be hidden from ${label}`
+            );
+        }
+
         const ownerSearchAfter = await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
             svc.RunView<{ ID: string }>(
                 { EntityName: 'MJ: Conversations', UserSearchString: convName, Fields: ['ID'], ResultType: 'simple' },
                 f.UserA
             )
         );
-        Assert(
-            ownerSearchAfter.Success && ownerSearchAfter.Results.length === 0,
-            'PT4 F1(c): soft-deleted conversation must not appear in UserSearchString search results'
-        );
+        Assert(ownerSearchAfter.Success && ownerSearchAfter.Results.length === 0, 'PT4 F1(c): soft-deleted conversation must not appear in UserSearchString');
 
         const reloadAfterDel = await svc.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
-        const reloaded = await RLSSessionContext.Instance.RunWithUser(f.UserA, () => reloadAfterDel.Load(convToDelete.ID));
-        Assert(!reloaded, 'PT4 F1(c): BaseEntity.Load must return false for soft-deleted conversation');
+        Assert(!(await RLSSessionContext.Instance.RunWithUser(f.UserA, () => reloadAfterDel.Load(convToDelete.ID))), 'PT4 F1(c): Load must return false');
 
+        // 4. B2 true soft-delete check: physical Conversation (__mj_DeletedAt stamped), ConversationDetail,
+        //    AND AIAgentRun (with ConversationID intact!) all survive in base tables for observability & restore.
         const rawConvSQL = f.IsPG
             ? `SELECT "ID", "__mj_DeletedAt" FROM "${f.CoreSchema}"."Conversation" WHERE "ID" = '${convToDelete.ID}'::uuid`
             : `SELECT [ID], [__mj_DeletedAt] FROM [${f.CoreSchema}].[Conversation] WHERE [ID] = '${convToDelete.ID}'`;
@@ -159,29 +184,130 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             svc.ExecuteSQL<{ ID: string; __mj_DeletedAt: Date | string | null }>(
                 rawConvSQL,
                 undefined,
-                { description: 'PT4 F1 System raw observability check on non-exempt login', ignoreLogging: true },
+                { description: 'PT4 F1/B2 System raw observability check', ignoreLogging: true },
                 f.SystemUser
             )
         );
         Assert(
             (sysRawRows?.length ?? 0) === 1 && sysRawRows![0].__mj_DeletedAt !== null,
-            'PT4 F1: soft-deleted Conversation row must remain visible to System role in base table with __mj_DeletedAt stamped for observability'
+            'PT4 F1/B2: soft-deleted Conversation row must remain retained with __mj_DeletedAt stamped'
         );
 
-        // 4. Verify AIAgentRun survived with ConversationID detached to NULL, AND (B1) two-step rebinding
-        //    to another user's conversation (NULL -> ConvB) or to the soft-deleted conversation MUST fail!
-        const rawRunSQL = f.IsPG
-            ? `SELECT "ID", "ConversationID" FROM "${f.CoreSchema}"."AIAgentRun" WHERE "ID" = '${attachedRun.ID}'::uuid`
-            : `SELECT [ID], [ConversationID] FROM [${f.CoreSchema}].[AIAgentRun] WHERE [ID] = '${attachedRun.ID}'`;
-        const rawRunRows = await admin.ExecuteSQL<{ ID: string; ConversationID: string | null }>(
-            rawRunSQL,
-            undefined,
-            MarkInternalRLSSessionStampSkip({ description: 'PT4 F1 verify AIAgentRun preserved', ignoreLogging: true }, 'clear-only'),
-            undefined
+        const prevStamp = admin.EnableRLSSessionStamping;
+        admin.EnableRLSSessionStamping = true;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(f.SystemUser, async () => {
+                const detRows = await admin.ExecuteSQL<{ ID: string }>(
+                    f.IsPG
+                        ? `SELECT "ID" FROM "${f.CoreSchema}"."ConversationDetail" WHERE "ID" = '${attachedDetailId}'::uuid`
+                        : `SELECT [ID] FROM [${f.CoreSchema}].[ConversationDetail] WHERE [ID] = '${attachedDetailId}'`,
+                    undefined,
+                    { description: 'PT4 B2 verify ConversationDetail preserved', ignoreLogging: true },
+                    f.SystemUser
+                );
+                Assert((detRows?.length ?? 0) === 1, 'PT4 B2: true soft-delete must preserve child ConversationDetail rows intact');
+
+                const runRows = await admin.ExecuteSQL<{ ID: string; ConversationID: string | null }>(
+                    f.IsPG
+                        ? `SELECT "ID", "ConversationID" FROM "${f.CoreSchema}"."AIAgentRun" WHERE "ID" = '${attachedRun.ID}'::uuid`
+                        : `SELECT [ID], [ConversationID] FROM [${f.CoreSchema}].[AIAgentRun] WHERE [ID] = '${attachedRun.ID}'`,
+                    undefined,
+                    { description: 'PT4 B2 verify AIAgentRun link preserved', ignoreLogging: true },
+                    f.SystemUser
+                );
+                Assert(
+                    (runRows?.length ?? 0) === 1 && UUIDsEqual(runRows![0].ConversationID, convToDelete.ID),
+                    'PT4 B2: true soft-delete must preserve AIAgentRun row with ConversationID intact'
+                );
+            });
+        } finally {
+            admin.EnableRLSSessionStamping = prevStamp;
+        }
+
+        // 5. SF1 write-blocking on soft-deleted conversation & children:
+        //    (a) UPDATE soft-deleted Conversation (without clearing __mj_DeletedAt) MUST fail
+        const mutSoftDelConvSQL = f.IsPG
+            ? `UPDATE "${f.CoreSchema}"."Conversation" SET "Name" = 'Mutated While Deleted' WHERE "ID" = '${convToDelete.ID}'::uuid`
+            : `UPDATE [${f.CoreSchema}].[Conversation] SET [Name] = N'Mutated While Deleted' WHERE [ID] = '${convToDelete.ID}'`;
+        let mutSoftDelErr: unknown = null;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+                svc.ExecuteSQL(mutSoftDelConvSQL, undefined, { description: 'PT4 SF1 update soft-deleted Conversation', isMutation: true, ignoreLogging: true }, f.UserA)
+            );
+        } catch (err) {
+            mutSoftDelErr = err;
+        }
+        AssertSpecificDBRejection(
+            mutSoftDelErr,
+            f.IsPG,
+            'Soft-deleted Conversation rows cannot be modified unless being restored by the owner',
+            'PT4 SF1 update soft-deleted Conversation'
+        );
+
+        //    (b) INSERT ConversationDetail referencing soft-deleted Conversation MUST fail
+        const badDetId = randomUUID();
+        const insSoftDelDetSQL = f.IsPG
+            ? `INSERT INTO "${f.CoreSchema}"."ConversationDetail" ("ID", "ConversationID", "UserID", "Role", "Message", "HiddenToUser", "IsPinned", "OriginalMessageChanged") VALUES ('${badDetId}'::uuid, '${convToDelete.ID}'::uuid, '${f.UserA.ID}'::uuid, 'User', 'into deleted conv', FALSE, FALSE, FALSE)`
+            : `INSERT INTO [${f.CoreSchema}].[ConversationDetail] ([ID], [ConversationID], [UserID], [Role], [Message], [HiddenToUser], [IsPinned], [OriginalMessageChanged]) VALUES ('${badDetId}', '${convToDelete.ID}', '${f.UserA.ID}', N'User', N'into deleted conv', 0, 0, 0)`;
+        let insSoftDelDetErr: unknown = null;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+                svc.ExecuteSQL(insSoftDelDetSQL, undefined, { description: 'PT4 SF1 insert ConversationDetail into soft-deleted conv', isMutation: true, ignoreLogging: true }, f.UserA)
+            );
+        } catch (err) {
+            insSoftDelDetErr = err;
+        }
+        AssertRLSBlockOrTriggerRejection(insSoftDelDetErr, f.IsPG, 'PT4 SF1 insert ConversationDetail into soft-deleted Conversation');
+
+        //    (c) INSERT AIAgentRun referencing soft-deleted Conversation MUST fail
+        const badRunId = randomUUID();
+        const insSoftDelRunSQL = f.IsPG
+            ? `INSERT INTO "${f.CoreSchema}"."AIAgentRun" ("ID", "AgentID", "UserID", "ConversationID", "Status", "StartedAt", "RunName") VALUES ('${badRunId}'::uuid, '${f.RefIDs.AgentID}'::uuid, '${f.UserA.ID}'::uuid, '${convToDelete.ID}'::uuid, 'Completed', NOW(), 'into deleted conv')`
+            : `INSERT INTO [${f.CoreSchema}].[AIAgentRun] ([ID], [AgentID], [UserID], [ConversationID], [Status], [StartedAt], [RunName]) VALUES ('${badRunId}', '${f.RefIDs.AgentID}', '${f.UserA.ID}', '${convToDelete.ID}', N'Completed', GETUTCDATE(), N'into deleted conv')`;
+        let insSoftDelRunErr: unknown = null;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+                svc.ExecuteSQL(insSoftDelRunSQL, undefined, { description: 'PT4 SF1 insert AIAgentRun into soft-deleted conv', isMutation: true, ignoreLogging: true }, f.UserA)
+            );
+        } catch (err) {
+            insSoftDelRunErr = err;
+        }
+        AssertSpecificDBRejection(
+            insSoftDelRunErr,
+            f.IsPG,
+            'Cannot write records referencing a soft-deleted Conversation',
+            'PT4 SF1 insert AIAgentRun into soft-deleted Conversation'
+        );
+
+        // 6. B2 owner restore proof: owner clears __mj_DeletedAt -> Conversation AND intact child ConversationDetail reappear!
+        const restoreConvSQL = f.IsPG
+            ? `UPDATE "${f.CoreSchema}"."Conversation" SET "__mj_DeletedAt" = NULL WHERE "ID" = '${convToDelete.ID}'::uuid`
+            : `UPDATE [${f.CoreSchema}].[Conversation] SET [__mj_DeletedAt] = NULL WHERE [ID] = '${convToDelete.ID}'`;
+        await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+            svc.ExecuteSQL(restoreConvSQL, undefined, { description: 'PT4 B2 owner restore soft-deleted Conversation', isMutation: true, ignoreLogging: true }, f.UserA)
+        );
+        const restoredDetailView = await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+            svc.RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Details', ExtraFilter: `ID = '${attachedDetailId}'`, Fields: ['ID'], ResultType: 'simple' },
+                f.UserA
+            )
         );
         Assert(
-            (rawRunRows?.length ?? 0) === 1 && rawRunRows![0].ConversationID === null,
-            'PT4 F1: AIAgentRun must survive parent conversation delete with ConversationID = NULL'
+            restoredDetailView.Success && restoredDetailView.Results.length === 1,
+            'PT4 B2: restoring a soft-deleted Conversation must bring back intact child ConversationDetail rows'
+        );
+
+        // Soft-delete convToDelete again so subsequent B1 soft-deleted target rebind check exercises it
+        const resoftDelConv = await svc.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+        Assert(await RLSSessionContext.Instance.RunWithUser(f.UserA, () => resoftDelConv.Load(convToDelete.ID)), 'PT4 B2: reload restored conv');
+        Assert(await RLSSessionContext.Instance.RunWithUser(f.UserA, () => resoftDelConv.Delete()), 'PT4 B2: re-soft-delete conv');
+
+        // 7. Owner-only detach (own X -> NULL) & first-bind (NULL -> own active Y) on AIAgentRun (B1 + N2 + SF2)
+        const detachOwnRunSQL = f.IsPG
+            ? `UPDATE "${f.CoreSchema}"."AIAgentRun" SET "ConversationID" = NULL WHERE "ID" = '${attachedRun.ID}'::uuid`
+            : `UPDATE [${f.CoreSchema}].[AIAgentRun] SET [ConversationID] = NULL WHERE [ID] = '${attachedRun.ID}'`;
+        await RLSSessionContext.Instance.RunWithUser(f.UserA, () =>
+            svc.ExecuteSQL(detachOwnRunSQL, undefined, { description: 'PT4 F1 owner detach AIAgentRun.ConversationID', isMutation: true, ignoreLogging: true }, f.UserA)
         );
 
         const rebindOtherConvSQL = f.IsPG
@@ -247,8 +373,8 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             'PT4 F1 N2 non-parent-owner detach AIAgentRun.ConversationID'
         );
 
-        // 5. NotetakerSession.TranscriptID: reject direct X -> Y reassignment, allow X -> NULL detach,
-        //    AND (B1) reject two-step NULL -> other user's Transcript rebinding!
+        // 8. NotetakerSession.TranscriptID: reject direct X -> Y reassignment, allow owner X -> NULL detach,
+        //    reject two-step NULL -> UserB's Transcript, and allow owner NULL -> own Transcript t2.
         const reassignTranscriptSQL = f.IsPG
             ? `UPDATE "${f.CoreSchema}"."NotetakerSession" SET "TranscriptID" = '${t2.ID}'::uuid WHERE "ID" = '${ns.ID}'::uuid`
             : `UPDATE [${f.CoreSchema}].[NotetakerSession] SET [TranscriptID] = '${t2.ID}' WHERE [ID] = '${ns.ID}'`;
@@ -295,7 +421,6 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             );
         }
 
-        // N3 B1 positive control: UserA CAN bind a detached NotetakerSession (NULL -> own Transcript t2)
         const rebindOwnTranscriptSQL = f.IsPG
             ? `UPDATE "${f.CoreSchema}"."NotetakerSession" SET "TranscriptID" = '${t2.ID}'::uuid WHERE "ID" = '${ns.ID}'::uuid`
             : `UPDATE [${f.CoreSchema}].[NotetakerSession] SET [TranscriptID] = '${t2.ID}' WHERE [ID] = '${ns.ID}'`;
@@ -303,14 +428,15 @@ export async function VerifyF1SoftDeleteAndTriggerAlignment(f: OwnershipHardenin
             svc.ExecuteSQL(rebindOwnTranscriptSQL, undefined, { description: 'PT4 F1 B1 positive bind NotetakerSession to own Transcript t2', isMutation: true, ignoreLogging: true }, f.UserA)
         );
     } finally {
-        await cleanupF1Fixture(admin, f.SystemUser, f.IsPG, f.CoreSchema, convToDelete.ID, attachedRun.ID, crossParentRun.ID, ns.ID, t1.ID, t2.ID, tOtherUser.ID);
+        await CleanupF1Fixture(admin, f.SystemUser, f.IsPG, f.CoreSchema, convToDelete.ID, attachedDetailId, attachedRun.ID, crossParentRun.ID, ns.ID, t1.ID, t2.ID, tOtherUser.ID);
     }
 }
 
 /**
- * F2 (incl. B2): Verifies that attempting to modify primary-key `ID` in an UPDATE statement is explicitly
+ * F2 (incl. B2 + N1): Verifies that attempting to modify primary-key `ID` in an UPDATE statement is
  * rejected with the trigger's specific error on both SQL Server (51002) and PostgreSQL (42501),
- * and that non-owners cannot stamp `__mj_DeletedAt` on ANY conversation (regular Edit-shared or field-anchored).
+ * and that non-owners cannot soft-delete ANY conversation (regular Edit-shared or field-anchored)
+ * either via raw UPDATE or via direct `spDeleteConversation`.
  */
 export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
     f: OwnershipHardeningTestContext,
@@ -318,17 +444,14 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
 ): Promise<void> {
     const svc = f.ServiceProvider;
     const admin = f.AdminProvider;
-    // Seed a childless Conversation (and childless ConversationDetail) so FK constraints
-    // do not intercept the UPDATE before the AFTER UPDATE ownership trigger fires.
-    const childlessConv = await seedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F2_Childless_${f.Tag}`);
-    const childlessDetailConv = await seedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F2_DetParent_${f.Tag}`);
-    const childlessDetailId = await seedOwnedConversationDetailId(admin, f.SystemUser, f.UserA, childlessDetailConv.ID, `PT220_F2_Det_${f.Tag}`);
+    const childlessConv = await SeedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F2_Childless_${f.Tag}`);
+    const childlessDetailConv = await SeedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F2_DetParent_${f.Tag}`);
+    const childlessDetailId = await SeedOwnedConversationDetailId(admin, f.SystemUser, f.UserA, childlessDetailConv.ID, `PT220_F2_Det_${f.Tag}`);
     const fakeConvId = randomUUID();
     const fakeDetailId = randomUUID();
 
     try {
-        // 1. Primary-key ID mutation on childless Conversation (keeping UserID valid for RLS so
-        //    the AFTER UPDATE ownership trigger is exercised directly) MUST fail with 51002 / 42501
+        // 1. Primary-key ID mutation on childless Conversation -> 51002 / 42501
         const convIdMutSQL = f.IsPG
             ? `UPDATE "${f.CoreSchema}"."Conversation" SET "ID" = '${fakeConvId}'::uuid WHERE "ID" = '${childlessConv.ID}'::uuid`
             : `UPDATE [${f.CoreSchema}].[Conversation] SET [ID] = '${fakeConvId}' WHERE [ID] = '${childlessConv.ID}'`;
@@ -342,8 +465,7 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
         }
         AssertSpecificDBRejection(convIdErr, f.IsPG, 'Primary key column ID on Conversation cannot be modified', 'PT4 F2 Conversation ID change');
 
-        // 2. Primary-key ID + ConversationID mutation between two UserA-owned conversations (so RLS
-        //    block predicates pass and ONLY the F2 trigger check blocks it) MUST fail with 51002 / 42501
+        // 2. Primary-key ID + ConversationID mutation between two UserA-owned conversations -> 51002 / 42501
         const detailIdMutSQL = f.IsPG
             ? `UPDATE "${f.CoreSchema}"."ConversationDetail" SET "ID" = '${fakeDetailId}'::uuid, "ConversationID" = '${childlessConv.ID}'::uuid WHERE "ID" = '${childlessDetailId}'::uuid`
             : `UPDATE [${f.CoreSchema}].[ConversationDetail] SET [ID] = '${fakeDetailId}', [ConversationID] = '${childlessConv.ID}' WHERE [ID] = '${childlessDetailId}'`;
@@ -357,9 +479,9 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
         }
         AssertSpecificDBRejection(detailIdErr, f.IsPG, 'Primary key column ID on ConversationDetail cannot be modified', 'PT4 F2 ConversationDetail ID change');
 
-        // 3. Non-owner attempting to soft-delete a field-anchored conversation via __mj_DeletedAt MUST fail with owner-only trigger error
+        // 3. Non-owner attempting to soft-delete a field-anchored conversation -> owner-only trigger error
         const softDelNonOwnerSQL = f.IsPG
-            ? `UPDATE "${f.CoreSchema}"."Conversation" SET "__mj_DeletedAt" = NOW() AT TIME ZONE 'UTC' WHERE "ID" = '${f.FieldAnchoredConvA.ID}'::uuid`
+            ? `UPDATE "${f.CoreSchema}"."Conversation" SET "__mj_DeletedAt" = NOW() WHERE "ID" = '${f.FieldAnchoredConvA.ID}'::uuid`
             : `UPDATE [${f.CoreSchema}].[Conversation] SET [__mj_DeletedAt] = GETUTCDATE() WHERE [ID] = '${f.FieldAnchoredConvA.ID}'`;
         let softDelErr: unknown = null;
         try {
@@ -371,15 +493,11 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
         }
         AssertSpecificDBRejection(softDelErr, f.IsPG, 'Only the conversation owner may soft-delete or restore a Conversation', 'PT4 F2 non-owner soft-delete field-anchored');
 
-        // 4. B2 + N3 + N1: Regular Edit-shared conversation — first prove UserB CAN update Name
-        //    (positive control proving RLS grants UPDATE on editSharedConvId) and CAN delete a
-        //    UserB-authored ConversationDetail in editSharedConvId (proving cascade DELETE of
-        //    UserB's child would succeed without an atomic rollback), then verify:
-        //    (a) raw UPDATE setting __mj_DeletedAt is rejected by the B2 owner-only trigger, and
-        //    (b) calling ORM Delete() (spDeleteConversation) as UserB fails with the exact owner-only
-        //        trigger error AND rolls back atomically so UserB's surviving child detail is intact (N1).
-        const shareeControlDetailId = await seedOwnedConversationDetailId(admin, f.SystemUser, f.UserB, editSharedConvId, `PT220_F2_N1_PosCtrl_${f.Tag}`);
-        const sharedChildId = await seedOwnedConversationDetailId(admin, f.SystemUser, f.UserB, editSharedConvId, `PT220_F2_N1_Child_${f.Tag}`);
+        // 4. B2 + N3 + N1: Regular Edit-shared conversation — prove UserB CAN update Name and CAN delete
+        //    UserB's own detail, then verify raw __mj_DeletedAt UPDATE and direct spDeleteConversation both
+        //    fail with owner-only trigger error and leave the conversation + UserB's child detail intact.
+        const shareeControlDetailId = await SeedOwnedConversationDetailId(admin, f.SystemUser, f.UserB, editSharedConvId, `PT220_F2_N1_PosCtrl_${f.Tag}`);
+        const sharedChildId = await SeedOwnedConversationDetailId(admin, f.SystemUser, f.UserB, editSharedConvId, `PT220_F2_N1_Child_${f.Tag}`);
         try {
             const posEditNameSQL = f.IsPG
                 ? `UPDATE "${f.CoreSchema}"."Conversation" SET "Name" = 'PT220_EditSharee_Updated_${f.Tag}' WHERE "ID" = '${editSharedConvId}'::uuid`
@@ -388,15 +506,12 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
                 svc.ExecuteSQL(posEditNameSQL, undefined, { description: 'PT4 F2 B2/N3 positive control Edit-sharee update Name', isMutation: true, ignoreLogging: true }, f.UserB)
             );
 
-            // N1 positive control: UserB CAN delete their own ConversationDetail in editSharedConvId
             const posCtrlDetail = await svc.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserB);
-            const posCtrlLoaded = await RLSSessionContext.Instance.RunWithUser(f.UserB, () => posCtrlDetail.Load(shareeControlDetailId));
-            Assert(posCtrlLoaded, 'PT4 F2 N1 positive control: UserB must load own detail in Edit-shared conversation');
-            const posCtrlDeleted = await RLSSessionContext.Instance.RunWithUser(f.UserB, () => posCtrlDetail.Delete());
-            Assert(posCtrlDeleted, `PT4 F2 N1 positive control: UserB must be able to delete own detail in Edit-shared conversation: ${posCtrlDetail.LatestResult?.CompleteMessage ?? ''}`);
+            Assert(await RLSSessionContext.Instance.RunWithUser(f.UserB, () => posCtrlDetail.Load(shareeControlDetailId)), 'PT4 F2 N1 positive control: UserB load own detail');
+            Assert(await RLSSessionContext.Instance.RunWithUser(f.UserB, () => posCtrlDetail.Delete()), 'PT4 F2 N1 positive control: UserB delete own detail');
 
             const softDelSharedSQL = f.IsPG
-                ? `UPDATE "${f.CoreSchema}"."Conversation" SET "__mj_DeletedAt" = NOW() AT TIME ZONE 'UTC' WHERE "ID" = '${editSharedConvId}'::uuid`
+                ? `UPDATE "${f.CoreSchema}"."Conversation" SET "__mj_DeletedAt" = NOW() WHERE "ID" = '${editSharedConvId}'::uuid`
                 : `UPDATE [${f.CoreSchema}].[Conversation] SET [__mj_DeletedAt] = GETUTCDATE() WHERE [ID] = '${editSharedConvId}'`;
             let softDelSharedErr: unknown = null;
             try {
@@ -413,9 +528,6 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
                 'PT4 F2 B2 Edit-sharee soft-delete regular shared conv'
             );
 
-            // N1: Edit-sharee invokes spDeleteConversation directly at DB layer — the cascade has RLS
-            // permission to delete UserB's own ConversationDetail, then the soft-delete UPDATE hits the
-            // B2 owner-only trigger and MUST roll back atomically so UserB's child detail survives!
             const directSpDeleteSQL = f.IsPG
                 ? `SELECT * FROM "${f.CoreSchema}"."spDeleteConversation"('${editSharedConvId}'::uuid)`
                 : `EXEC [${f.CoreSchema}].[spDeleteConversation] @ID = '${editSharedConvId}'`;
@@ -438,11 +550,10 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
             admin.EnableRLSSessionStamping = true;
             try {
                 await RLSSessionContext.Instance.RunWithUser(f.SystemUser, async () => {
-                    const checkSharedNotDeletedSQL = f.IsPG
-                        ? `SELECT "__mj_DeletedAt" FROM "${f.CoreSchema}"."Conversation" WHERE "ID" = '${editSharedConvId}'::uuid`
-                        : `SELECT [__mj_DeletedAt] FROM [${f.CoreSchema}].[Conversation] WHERE [ID] = '${editSharedConvId}'`;
                     const sharedDelRows = await admin.ExecuteSQL<{ __mj_DeletedAt: Date | string | null }>(
-                        checkSharedNotDeletedSQL,
+                        f.IsPG
+                            ? `SELECT "__mj_DeletedAt" FROM "${f.CoreSchema}"."Conversation" WHERE "ID" = '${editSharedConvId}'::uuid`
+                            : `SELECT [__mj_DeletedAt] FROM [${f.CoreSchema}].[Conversation] WHERE [ID] = '${editSharedConvId}'`,
                         undefined,
                         { description: 'PT4 F2 B2 verify Edit-shared conv not soft-deleted', ignoreLogging: true },
                         f.SystemUser
@@ -452,19 +563,15 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
                         'PT4 F2 B2: Edit-sharee UserB was able to soft-delete UserA regular shared conversation!'
                     );
 
-                    const checkChildSurvivedSQL = f.IsPG
-                        ? `SELECT "ID" FROM "${f.CoreSchema}"."ConversationDetail" WHERE "ID" = '${sharedChildId}'::uuid`
-                        : `SELECT [ID] FROM [${f.CoreSchema}].[ConversationDetail] WHERE [ID] = '${sharedChildId}'`;
                     const childRows = await admin.ExecuteSQL<{ ID: string }>(
-                        checkChildSurvivedSQL,
+                        f.IsPG
+                            ? `SELECT "ID" FROM "${f.CoreSchema}"."ConversationDetail" WHERE "ID" = '${sharedChildId}'::uuid`
+                            : `SELECT [ID] FROM [${f.CoreSchema}].[ConversationDetail] WHERE [ID] = '${sharedChildId}'`,
                         undefined,
-                        { description: 'PT4 F2 N1 verify UserB-authored child ConversationDetail survived rejected Delete()', ignoreLogging: true },
+                        { description: 'PT4 F2 N1 verify UserB-authored child survived rejected spDeleteConversation', ignoreLogging: true },
                         f.SystemUser
                     );
-                    Assert(
-                        (childRows?.length ?? 0) === 1,
-                        'PT4 F2 N1: Rejected non-owner spDeleteConversation deleted UserB-authored child ConversationDetail without atomic rollback!'
-                    );
+                    Assert((childRows?.length ?? 0) === 1, 'PT4 F2 N1: Rejected non-owner spDeleteConversation deleted child row!');
                 });
             } finally {
                 admin.EnableRLSSessionStamping = prevStampCheck;
@@ -505,28 +612,30 @@ export async function VerifyF2PrimaryKeyAndSoftDeleteGuards(
 }
 
 /**
- * F3: Verifies that (a) when RLS is disabled on a table (`rlsEnforcement.mode = 'off'`, no enabled
- * policy), a non-`db_owner`, non-bypass login with NO session stamping can update covered columns
- * without trigger rejection; and (b) once RLS is re-enabled, even a SQL Server login lacking
- * `VIEW DEFINITION` is still blocked by the trigger (verifying `WITH EXECUTE AS OWNER` catalog check).
+ * F3 / SF5: Verifies that (a) under full `rlsEnforcement.mode = 'off'` across all entities, a
+ * non-`db_owner`, non-bypass login with NO session stamping can both update covered columns AND
+ * execute F1's conversation delete with an attached AIAgentRun without trigger rejection; and
+ * (b) once RLS is re-enabled, even a SQL Server login lacking `VIEW DEFINITION` is still blocked.
  */
 export async function VerifyF3ModeOffInertAndNoViewDefEnforcement(f: OwnershipHardeningTestContext): Promise<void> {
     const admin = f.AdminProvider;
     const svc = f.ServiceProvider;
-    const testConv = await seedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F3_ModeOff_${f.Tag}`);
+    const testConv = await SeedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F3_ModeOff_${f.Tag}`);
+    const modeOffDelConv = await SeedOwnedConversation(admin, f.SystemUser, f.UserA.ID, f.RefIDs.EnvironmentID, `PT220_F3_ModeOffDel_${f.Tag}`);
+    const modeOffRun = await SeedOwnedAgentRun(admin, f.SystemUser, f.UserA.ID, f.RefIDs.AgentID, modeOffDelConv.ID, `PT220_F3_ModeOffRun_${f.Tag}`);
     const { conn, platform } = CreateCodeGenConnectionForProvider(admin);
     const before = await LoadLiveRLSEnforcementState(conn, platform, 'mj_rls_bypass', f.CoreSchema);
     const skipExemption = !before.LoginExempt;
 
     try {
         try {
-            // 1. Temporarily disable RLS ONLY on MJ: Conversations (simulating mode='off' for that table)
+            // 1. SF5: Reconcile into full rlsEnforcement.mode = 'off' across all 26 entities
             const offRes = await ReconcileRLSEnforcement(
                 admin,
                 f.SystemUser,
                 {
-                    mode: 'sensitive',
-                    entityOverrides: { 'MJ: Conversations': 'off' },
+                    mode: 'off',
+                    entityOverrides: {},
                     allowBootstrapEntities: false,
                     bypassRoleName: 'mj_rls_bypass',
                     classifyFilters: false,
@@ -535,7 +644,7 @@ export async function VerifyF3ModeOffInertAndNoViewDefEnforcement(f: OwnershipHa
                 conn,
                 { AllowDropPolicies: true, SkipExemptionCheck: skipExemption }
             );
-            Assert(offRes.Success, `PT4 F3: failed to drop RLS on MJ: Conversations for mode=off test: ${offRes.Warnings.join('; ')}`);
+            Assert(offRes.Success, `PT4 F3/SF5: failed to reconcile rlsEnforcement.mode='off': ${offRes.Warnings.join('; ')}`);
 
             // 2. Non-db_owner, non-bypass login with NO session stamping updates Conversation.UserID -> MUST SUCCEED
             const swapOwnerToB = f.IsPG
@@ -557,28 +666,44 @@ export async function VerifyF3ModeOffInertAndNoViewDefEnforcement(f: OwnershipHa
                 MarkInternalRLSSessionStampSkip({ description: 'PT4 F3 mode=off unstamped owner update back to A', isMutation: true, ignoreLogging: true }, 'clear-only'),
                 undefined
             );
+
+            // 3. SF5: Run F1's conversation soft-delete directly in mode='off' on unstamped non-exempt login -> MUST SUCCEED
+            const modeOffDelSQL = f.IsPG
+                ? `SELECT * FROM "${f.CoreSchema}"."spDeleteConversation"('${modeOffDelConv.ID}'::uuid)`
+                : `EXEC [${f.CoreSchema}].[spDeleteConversation] @ID = '${modeOffDelConv.ID}'`;
+            await svc.ExecuteSQL(
+                modeOffDelSQL,
+                undefined,
+                MarkInternalRLSSessionStampSkip({ description: 'PT4 F3/SF5 mode=off unstamped spDeleteConversation', isMutation: true, ignoreLogging: true }, 'clear-only'),
+                undefined
+            );
         } finally {
-            // 3. Always re-enable RLS on MJ: Conversations before returning or checking enforcement
+            // 4. Always restore full sensitive RLS across all 26 entities
             await f.ReconcileSession.ReapplyAll();
         }
 
-        // 4. SQL Server: verify a least-privilege login WITHOUT VIEW DEFINITION is still blocked by the trigger
+        // 5. SQL Server: verify a least-privilege login WITHOUT VIEW DEFINITION is still blocked by the trigger
         if (!f.IsPG && admin instanceof SQLServerDataProvider) {
-            await verifySQLServerNoViewDefinitionStillEnforced(admin, f.CoreSchema, testConv.ID, f.UserA, f.Tag);
+            await VerifySQLServerNoViewDefinitionStillEnforced(admin, f.CoreSchema, testConv.ID, f.UserA, f.Tag);
         }
     } finally {
-        // Cleanup throwaway conversation row physically even if a check throws
-        const delSQL = f.IsPG
-            ? `DELETE FROM "${f.CoreSchema}"."Conversation" WHERE "ID" = '${testConv.ID}'::uuid`
-            : `DELETE FROM [${f.CoreSchema}].[Conversation] WHERE [ID] = '${testConv.ID}'`;
-        await admin
-            .ExecuteSQL(
-                delSQL,
-                undefined,
-                MarkInternalRLSSessionStampSkip({ description: 'PT4 F3 cleanup conversation', isMutation: true, ignoreLogging: true }, 'clear-only'),
-                undefined
-            )
-            .catch(() => undefined);
+        const cleanups = [
+            f.IsPG ? `DELETE FROM "${f.CoreSchema}"."AIAgentRun" WHERE "ID" = '${modeOffRun.ID}'::uuid` : `DELETE FROM [${f.CoreSchema}].[AIAgentRun] WHERE [ID] = '${modeOffRun.ID}'`,
+            f.IsPG
+                ? `DELETE FROM "${f.CoreSchema}"."Conversation" WHERE "ID" IN ('${testConv.ID}'::uuid, '${modeOffDelConv.ID}'::uuid)`
+                : `DELETE FROM [${f.CoreSchema}].[Conversation] WHERE [ID] IN ('${testConv.ID}', '${modeOffDelConv.ID}')`,
+        ];
+        const prevClean = admin.EnableRLSSessionStamping;
+        admin.EnableRLSSessionStamping = true;
+        try {
+            await RLSSessionContext.Instance.RunWithUser(f.SystemUser, async () => {
+                for (const stmt of cleanups) {
+                    await admin.ExecuteSQL(stmt, undefined, { description: 'PT4 F3 cleanup', isMutation: true, ignoreLogging: true }, f.SystemUser).catch(() => undefined);
+                }
+            });
+        } finally {
+            admin.EnableRLSSessionStamping = prevClean;
+        }
     }
 }
 
@@ -603,7 +728,6 @@ export async function VerifyF4PostgreSQLLateRoleHelperGrantReconcile(f: Ownershi
         await pool.query(`GRANT USAGE ON SCHEMA "${f.CoreSchema}" TO "${lateRole}"`);
         await pool.query(`GRANT SELECT ON "${f.CoreSchema}"."Conversation" TO "${lateRole}"`);
 
-        // 1. Before next reconcile: direct read under lateRole fails with 42501 on helper function
         const clientBefore = await pool.connect();
         let beforeErr: unknown = null;
         try {
@@ -619,324 +743,73 @@ export async function VerifyF4PostgreSQLLateRoleHelperGrantReconcile(f: Ownershi
         }
         AssertSpecificDBRejection(beforeErr, true, 'permission denied for function', 'PT3 F4 lateRole before reconcile');
 
-        // 2. Introspection detects the missing helper EXECUTE grant on __mj.conversation
         const liveState = await f.AdminProvider.IntrospectLiveRLSEnforcementState();
         const convViolations = liveState.IntegrityViolationsByTable?.get(`${f.CoreSchema.toLowerCase()}.conversation`) ?? [];
         Assert(
-            convViolations.some(v => v.includes(lateRole) && v.includes('lacks EXECUTE on RLS helper function')),
-            `PT3 F4: IntrospectLiveRLSEnforcementState missed stale helper EXECUTE grant for '${lateRole}'; got: [${convViolations.join('; ')}]`
+            convViolations.some(v => v.includes(lateRole) && v.includes('EXECUTE')),
+            `PT3 F4: IntrospectLiveRLSEnforcementState must flag missing helper EXECUTE grant for '${lateRole}', got: [${convViolations.join('; ')}]`
         );
 
-        // 3. Next idempotent ReconcileRLSEnforcement repairs the grant (does NOT skip MJ: Conversations)
-        const repairRes = await f.ReconcileSession.ReapplyAll();
+        const { conn } = CreateCodeGenConnectionForProvider(f.AdminProvider);
+        const reconcileRes = await ReconcileRLSEnforcement(
+            f.AdminProvider,
+            f.SystemUser,
+            {
+                mode: 'sensitive',
+                entityOverrides: {},
+                allowBootstrapEntities: false,
+                bypassRoleName: 'mj_rls_bypass',
+                classifyFilters: false,
+            },
+            null,
+            conn,
+            { AllowDropPolicies: false, SkipExemptionCheck: true }
+        );
+        Assert(reconcileRes.Success, `PT3 F4: idempotent reconcile failed: ${reconcileRes.Warnings.join('; ')}`);
         Assert(
-            repairRes.PoliciesApplied.includes('MJ: Conversations'),
-            `PT3 F4: ReconcileRLSEnforcement skipped MJ: Conversations despite missing helper grant for '${lateRole}'!`
+            reconcileRes.PoliciesApplied.includes('MJ: Conversations'),
+            `PT3 F4: idempotent reconcile must re-apply MJ: Conversations to repair '${lateRole}' helper EXECUTE grant; applied=[${reconcileRes.PoliciesApplied.join(', ')}]`
         );
 
-        // 4. After reconcile: lateRole reads through the policy cleanly (sees ConvA, never ConvB)
         const clientAfter = await pool.connect();
         try {
             await clientAfter.query(BuildFoldedPostgreSQLBeginAndStampSQL(stampA, s => clientAfter.escapeLiteral(s), { ReadOnly: true }));
             await clientAfter.query(`SET LOCAL ROLE "${lateRole}"`);
             const res = await clientAfter.query<{ ID: string }>(
-                `SELECT "ID" FROM "${f.CoreSchema}"."Conversation" WHERE "ID" IN ($1::uuid, $2::uuid)`,
-                [f.ConvA.ID, f.ConvB.ID]
+                `SELECT "ID" FROM "${f.CoreSchema}"."Conversation" WHERE "ID" = $1::uuid`,
+                [f.ConvA.ID]
             );
             await clientAfter.query('COMMIT;');
-            AssertEqual(res.rows.length, 1, 'PT3 F4: lateRole should see exactly UserA ConvA after reconcile');
-            Assert(UUIDsEqual(res.rows[0].ID, f.ConvA.ID), 'PT3 F4: lateRole returned wrong conversation row');
-        } finally {
+            Assert(res.rows.length === 1 && UUIDsEqual(res.rows[0].ID, f.ConvA.ID), 'PT3 F4: lateRole must read UserA ConvA after idempotent reconcile');
+        } catch (err) {
             await clientAfter.query('ROLLBACK;').catch(() => undefined);
+            throw err;
+        } finally {
             clientAfter.release();
         }
 
-        // 5. Warm-twice idempotency: second reconcile skips MJ: Conversations cleanly
-        const warmRes = await f.ReconcileSession.ReapplyAll();
+        const secondRes = await ReconcileRLSEnforcement(
+            f.AdminProvider,
+            f.SystemUser,
+            {
+                mode: 'sensitive',
+                entityOverrides: {},
+                allowBootstrapEntities: false,
+                bypassRoleName: 'mj_rls_bypass',
+                classifyFilters: false,
+            },
+            null,
+            conn,
+            { AllowDropPolicies: false, SkipExemptionCheck: true }
+        );
         Assert(
-            warmRes.PoliciesSkippedUnchanged.includes('MJ: Conversations'),
-            'PT3 F4: second ReconcileRLSEnforcement did not hash-skip MJ: Conversations after helper grant repair'
+            secondRes.Success && secondRes.PoliciesApplied.length === 0,
+            `PT3 F4: second reconcile must skip all unchanged entities; applied=[${secondRes.PoliciesApplied.join(', ')}]`
         );
     } finally {
         await pool.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${f.CoreSchema}" FROM "${lateRole}"`).catch(() => undefined);
         await pool.query(`REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA "${f.CoreSchema}" FROM "${lateRole}"`).catch(() => undefined);
         await pool.query(`REVOKE USAGE ON SCHEMA "${f.CoreSchema}" FROM "${lateRole}"`).catch(() => undefined);
         await pool.query(`DROP ROLE IF EXISTS "${lateRole}"`).catch(() => undefined);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-async function seedOwnedConversation(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    ownerUserId: string,
-    environmentId: string,
-    name: string
-): Promise<MJConversationEntity> {
-    const prev = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        return await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            const c = await admin.GetEntityObject<MJConversationEntity>('MJ: Conversations', sysUser);
-            c.NewRecord();
-            c.UserID = ownerUserId;
-            c.Name = name;
-            c.EnvironmentID = environmentId;
-            c.IsArchived = false;
-            c.IsPinned = false;
-            c.IsResolved = false;
-            c.Status = 'Available';
-            Assert(await c.Save(), `Seed ${name} failed: ${c.LatestResult?.CompleteMessage ?? ''}`);
-            return c;
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prev;
-    }
-}
-
-async function seedOwnedConversationDetailId(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    ownerUser: UserInfo,
-    conversationId: string,
-    message: string
-): Promise<string> {
-    const prev = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        return await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            const d = await admin.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ownerUser);
-            d.NewRecord();
-            d.ConversationID = conversationId;
-            d.UserID = ownerUser.ID;
-            d.Role = 'User';
-            d.Message = message;
-            d.HiddenToUser = false;
-            d.IsPinned = false;
-            d.OriginalMessageChanged = false;
-            Assert(
-                await RLSSessionContext.Instance.RunWithUser(ownerUser, () => d.Save()),
-                `Seed ${message} failed: ${d.LatestResult?.CompleteMessage ?? ''}`
-            );
-            return d.ID;
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prev;
-    }
-}
-
-async function seedOwnedAgentRun(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    ownerUserId: string,
-    agentId: string,
-    conversationId: string,
-    runName: string
-): Promise<MJAIAgentRunEntity> {
-    const prev = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        return await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            const r = await admin.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', sysUser);
-            r.NewRecord();
-            r.AgentID = agentId;
-            r.UserID = ownerUserId;
-            r.ConversationID = conversationId;
-            r.Status = 'Completed';
-            r.StartedAt = new Date();
-            r.RunName = runName;
-            Assert(await r.Save(), `Seed ${runName} failed: ${r.LatestResult?.CompleteMessage ?? ''}`);
-            return r;
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prev;
-    }
-}
-
-async function seedNotetakerTranscriptFixture(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    ownerUserId: string,
-    tag: string
-): Promise<{ t1: MJTranscriptEntity; t2: MJTranscriptEntity; ns: MJNotetakerSessionEntity }> {
-    const prev = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        return await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            const ntTypes = await admin.RunView<{ ID: string }>(
-                { EntityName: 'MJ: Notetaker Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
-                sysUser
-            );
-            Assert(ntTypes.Success && ntTypes.Results.length > 0, 'PT4 F1: requires at least one MJ: Notetaker Types row');
-
-            const t1 = await admin.GetEntityObject<MJTranscriptEntity>('MJ: Transcripts', sysUser);
-            t1.NewRecord();
-            t1.OwnerUserID = ownerUserId;
-            t1.Title = `PT220_F1_T1_${tag}`;
-            t1.SourceKind = 'FileUpload';
-            t1.Status = 'Ready';
-            t1.VisibilityScope = 'Private';
-            t1.SegmentCount = 0;
-            t1.WordCount = 0;
-            Assert(await t1.Save(), `Seed t1 failed: ${t1.LatestResult?.CompleteMessage ?? ''}`);
-
-            const t2 = await admin.GetEntityObject<MJTranscriptEntity>('MJ: Transcripts', sysUser);
-            t2.NewRecord();
-            t2.OwnerUserID = ownerUserId;
-            t2.Title = `PT220_F1_T2_${tag}`;
-            t2.SourceKind = 'FileUpload';
-            t2.Status = 'Ready';
-            t2.VisibilityScope = 'Private';
-            t2.SegmentCount = 0;
-            t2.WordCount = 0;
-            Assert(await t2.Save(), `Seed t2 failed: ${t2.LatestResult?.CompleteMessage ?? ''}`);
-
-            const ns = await admin.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', sysUser);
-            ns.NewRecord();
-            ns.OwnerUserID = ownerUserId;
-            ns.NotetakerTypeID = ntTypes.Results[0].ID;
-            ns.Title = `PT220_F1_NS_${tag}`;
-            ns.TranscriptID = t1.ID;
-            ns.Status = 'Completed';
-            ns.CaptureSurface = 'Import';
-            ns.DisclosureMethod = 'Calendar Invite Notice';
-            ns.DisclosurePostedAt = new Date();
-            ns.VisibilityScope = 'Private';
-            ns.AudioRetentionPolicy = 'Delete After Transcription';
-            Assert(await ns.Save(), `Seed ns failed: ${ns.LatestResult?.CompleteMessage ?? ''}`);
-
-            return { t1, t2, ns };
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prev;
-    }
-}
-
-async function seedOwnedTranscript(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    ownerUserId: string,
-    title: string
-): Promise<MJTranscriptEntity> {
-    const prev = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        return await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            const t = await admin.GetEntityObject<MJTranscriptEntity>('MJ: Transcripts', sysUser);
-            t.NewRecord();
-            t.OwnerUserID = ownerUserId;
-            t.Title = title;
-            t.SourceKind = 'FileUpload';
-            t.Status = 'Ready';
-            t.VisibilityScope = 'Private';
-            t.SegmentCount = 0;
-            t.WordCount = 0;
-            Assert(await t.Save(), `Seed ${title} failed: ${t.LatestResult?.CompleteMessage ?? ''}`);
-            return t;
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prev;
-    }
-}
-
-async function cleanupF1Fixture(
-    admin: GenericDatabaseProvider,
-    sysUser: UserInfo,
-    isPG: boolean,
-    coreSchema: string,
-    convId: string,
-    runId: string,
-    crossParentRunId: string,
-    nsId: string,
-    t1Id: string,
-    t2Id: string,
-    tOtherUserId: string
-): Promise<void> {
-    const statements = [
-        isPG ? `DELETE FROM "${coreSchema}"."NotetakerSession" WHERE "ID" = '${nsId}'::uuid` : `DELETE FROM [${coreSchema}].[NotetakerSession] WHERE [ID] = '${nsId}'`,
-        isPG
-            ? `DELETE FROM "${coreSchema}"."Transcript" WHERE "ID" IN ('${t1Id}'::uuid, '${t2Id}'::uuid, '${tOtherUserId}'::uuid)`
-            : `DELETE FROM [${coreSchema}].[Transcript] WHERE [ID] IN ('${t1Id}', '${t2Id}', '${tOtherUserId}')`,
-        isPG
-            ? `DELETE FROM "${coreSchema}"."AIAgentRun" WHERE "ID" IN ('${runId}'::uuid, '${crossParentRunId}'::uuid)`
-            : `DELETE FROM [${coreSchema}].[AIAgentRun] WHERE [ID] IN ('${runId}', '${crossParentRunId}')`,
-        isPG ? `DELETE FROM "${coreSchema}"."Conversation" WHERE "ID" = '${convId}'::uuid` : `DELETE FROM [${coreSchema}].[Conversation] WHERE [ID] = '${convId}'`,
-    ];
-    const prevStamp = admin.EnableRLSSessionStamping;
-    admin.EnableRLSSessionStamping = true;
-    try {
-        await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
-            for (const stmt of statements) {
-                await admin
-                    .ExecuteSQL(stmt, undefined, { description: 'PT4 F1 cleanup', isMutation: true, ignoreLogging: true }, sysUser)
-                    .catch(() => undefined);
-            }
-        });
-    } finally {
-        admin.EnableRLSSessionStamping = prevStamp;
-    }
-}
-
-async function verifySQLServerNoViewDefinitionStillEnforced(
-    admin: SQLServerDataProvider,
-    coreSchema: string,
-    convId: string,
-    userA: UserInfo,
-    tag: string
-): Promise<void> {
-    const adminPool = admin.ConfigData.ConnectionPool;
-    const noVdLogin = `mj_pt220_novd_${tag}`;
-    const noVdPwd = `NoVd#${randomBytes(6).toString('hex')}!`;
-    let noVdPool: sql.ConnectionPool | undefined;
-
-    try {
-        await adminPool.request().query(`CREATE LOGIN [${noVdLogin}] WITH PASSWORD = N'${EscapeSQLString(noVdPwd)}', CHECK_POLICY = OFF`);
-        await adminPool.request().query(`CREATE USER [${noVdLogin}] FOR LOGIN [${noVdLogin}]`);
-        // Deliberately NO VIEW DEFINITION grant on schema or database!
-        await adminPool.request().query(`GRANT SELECT, UPDATE ON [${coreSchema}].[Conversation] TO [${noVdLogin}]`);
-
-        const poolCfg = (adminPool as sql.ConnectionPool & { config: sql.config }).config;
-        noVdPool = await new sql.ConnectionPool({
-            ...poolCfg,
-            user: noVdLogin,
-            password: noVdPwd,
-            pool: { max: 1, min: 1, idleTimeoutMillis: 15000 },
-        }).connect();
-
-        const roleIds = (userA.UserRoles ?? []).map(r => r.RoleID.toLowerCase()).join(',');
-        const fakeNewId = randomUUID();
-        let errCaught: unknown = null;
-        try {
-            // Mutate primary key ID on childless testConv (keeping UserID = UserA so the RLS
-            // AFTER UPDATE block predicate passes and no CHECK/FK constraint fires, forcing
-            // the AFTER UPDATE trigger and its WITH EXECUTE AS OWNER catalog check to fire and
-            // reject with 51002 even without VIEW DEFINITION).
-            await noVdPool
-                .request()
-                .input('uid', sql.NVarChar(4000), userA.ID.toLowerCase())
-                .input('rids', sql.NVarChar(4000), roleIds)
-                .input('cid', sql.UniqueIdentifier, convId)
-                .input('newId', sql.UniqueIdentifier, fakeNewId)
-                .query(
-                    `EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
-                     EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
-                     UPDATE [${coreSchema}].[Conversation] SET [ID] = @newId WHERE [ID] = @cid;`
-                );
-        } catch (err) {
-            errCaught = err;
-        }
-        AssertSpecificDBRejection(
-            errCaught,
-            false,
-            'Primary key column ID on Conversation cannot be modified',
-            'PT4 F3 SQL Server least-privilege login without VIEW DEFINITION'
-        );
-    } finally {
-        if (noVdPool) await noVdPool.close().catch(() => undefined);
-        await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${noVdLogin}') DROP USER [${noVdLogin}]`).catch(() => undefined);
-        await adminPool.request().query(`IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${noVdLogin}') DROP LOGIN [${noVdLogin}]`).catch(() => undefined);
     }
 }

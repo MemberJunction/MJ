@@ -467,9 +467,10 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(fnBodyMatch![1]).not.toContain('$mj_rls_fn$');
         expect(ddl).not.toMatch(/^\s*DROP TABLE/m);
         expect(ddl).not.toMatch(/^\s*DROP SCHEMA/m);
-        // Item 9: EXECUTE on fn_rls_*_check MUST be revoked from PUBLIC and granted only to table-privileged roles
+        // Item 9 + SF3: EXECUTE on fn_rls_*_check MUST be revoked from PUBLIC and granted to all non-pg_ table-privileged roles (escaping underscore so pgapp/pgbouncer are included)
         expect(ddl).toContain('REVOKE ALL ON FUNCTION "__mj"."fn_rls_conversation_select_check"');
         expect(ddl).toContain('FROM PUBLIC;');
+        expect(ddl).toContain("WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
         expect(ddl).toContain('has_table_privilege(r.oid,');
     });
 });

@@ -2,11 +2,15 @@
  * Shared typed database and caller-SQL rejection assertion helpers (F5) used across
  * the RLS integration test suites (`IT217`, `IT218`, `IT220`).
  */
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { RLSSessionContext, UserInfo } from '@memberjunction/core';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 
 const SQLSERVER_TRIGGER_ERROR_NUMBER = 51002; // THROW error code emitted by MJ immutable ownership triggers
 const SQLSERVER_RLS_BLOCK_ERROR_NUMBER = 33504; // SQL Server security policy block predicate rejection
 const PG_INSUFFICIENT_PRIVILEGE_CODE = '42501'; // PostgreSQL ERRCODE for RLS policy / trigger / ACL permission denials
+const OWNERSHIP_TRIGGER_MESSAGE_PATTERN =
+    /(?:cannot be modified|only modify resolution or status|only the conversation owner|may only be bound to|may only be detached by|soft-deleted)/i;
 
 interface DatabaseErrorShape {
     readonly number?: number;
@@ -90,19 +94,103 @@ export function AssertRLSBlockOrTriggerRejection(
             `${label}: expected PostgreSQL RLS/trigger SQLSTATE ${PG_INSUFFICIENT_PRIVILEGE_CODE}, got '${pgCode}' (${fullMessage})`
         );
         const isPolicyOrTriggerText =
-            /(?:row-level security policy|cannot be modified|only modify resolution or status|only the conversation owner|may only be bound to|may only be detached by)/i.test(
-                fullMessage
-            );
+            /row-level security policy/i.test(fullMessage) || OWNERSHIP_TRIGGER_MESSAGE_PATTERN.test(fullMessage);
         Assert(
             isPolicyOrTriggerText,
             `${label}: expected PostgreSQL RLS policy or ownership-trigger message under SQLSTATE 42501, got: ${fullMessage}`
         );
     } else {
-        const matched = allowedSQLServerNumbers.some(n => numbers.includes(n));
+        const matchedNumber = allowedSQLServerNumbers.some(n => numbers.includes(n));
         Assert(
-            matched,
+            matchedNumber,
             `${label}: expected SQL Server error in [${allowedSQLServerNumbers.join(',')}], got numbers=[${numbers.join(',')}] (${fullMessage})`
         );
+        const matchedRLSBlock =
+            numbers.includes(SQLSERVER_RLS_BLOCK_ERROR_NUMBER) && /block predicate/i.test(fullMessage);
+        const matchedTrigger =
+            numbers.includes(SQLSERVER_TRIGGER_ERROR_NUMBER) && OWNERSHIP_TRIGGER_MESSAGE_PATTERN.test(fullMessage);
+        Assert(
+            matchedRLSBlock || matchedTrigger,
+            `${label}: SQL Server error [${numbers.join(',')}] did not carry expected RLS block-predicate or ownership-trigger message: ${fullMessage}`
+        );
+    }
+}
+
+/**
+ * Physically purges soft-deleted `MJ: Conversations` rows matching `convWhereClause` along with
+ * their child rows so temporary test `User`/`Project` teardown deletes cleanly under true soft-delete
+ * (`DeleteType = 'Soft'`, `CascadeDeletes = false`). Runs under `sysUser` bypass context.
+ */
+export async function PurgeSoftDeletedTestConversations(
+    provider: GenericDatabaseProvider,
+    sysUser: UserInfo,
+    isPG: boolean,
+    coreSchema: string,
+    convWhereClause: string
+): Promise<void> {
+    const q = (tbl: string) => (isPG ? `"${coreSchema}"."${tbl}"` : `[${coreSchema}].[${tbl}]`);
+    const c = (col: string) => (isPG ? `"${col}"` : `[${col}]`);
+    const convSubquery = `SELECT ${c('ID')} FROM ${q('Conversation')} WHERE ${convWhereClause}`;
+    const detailSubquery = `SELECT ${c('ID')} FROM ${q('ConversationDetail')} WHERE ${c('ConversationID')} IN (${convSubquery})`;
+    const artifactSubquery = `SELECT ${c('ID')} FROM ${q('ConversationArtifact')} WHERE ${c('ConversationID')} IN (${convSubquery})`;
+
+    const statements = [
+        // 1. Null nullable FK references pointing at ConversationDetail / Conversation
+        `UPDATE ${q('AgentChannelParticipant')} SET ${c('LastSeenDetailID')} = NULL WHERE ${c('LastSeenDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('AIAgentContextItem')} SET ${c('ConversationDetailID')} = NULL WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('AIAgentExample')} SET ${c('SourceConversationID')} = NULL, ${c('SourceConversationDetailID')} = NULL WHERE ${c('SourceConversationID')} IN (${convSubquery}) OR ${c('SourceConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('AIAgentLearningCycleProposalSource')} SET ${c('SourceConversationDetailID')} = NULL WHERE ${c('SourceConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('AIAgentNote')} SET ${c('SourceConversationID')} = NULL, ${c('SourceConversationDetailID')} = NULL WHERE ${c('SourceConversationID')} IN (${convSubquery}) OR ${c('SourceConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('AIAgentRun')} SET ${c('ConversationID')} = NULL, ${c('ConversationDetailID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery}) OR ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('Task')} SET ${c('ConversationDetailID')} = NULL WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `UPDATE ${q('WorkActivity')} SET ${c('ConversationDetailID')} = NULL WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        // 2. Delete non-null ConversationDetail children
+        `DELETE FROM ${q('ConversationCompactionRun')} WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `DELETE FROM ${q('ConversationDetailRating')} WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `DELETE FROM ${q('ConversationDetailAttachment')} WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        `DELETE FROM ${q('ConversationDetailArtifact')} WHERE ${c('ConversationDetailID')} IN (${detailSubquery})`,
+        // 3. Clear self/sibling references on ConversationDetail and delete ConversationDetail
+        `UPDATE ${q('ConversationDetail')} SET ${c('ParentID')} = NULL, ${c('BranchID')} = NULL, ${c('ArtifactID')} = NULL, ${c('ArtifactVersionID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('ConversationDetail')} WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        // 4. Clear self-references on ConversationBranch and delete ConversationBranch
+        `UPDATE ${q('ConversationBranch')} SET ${c('ParentBranchID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('ConversationBranch')} WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        // 5. Delete ConversationArtifact children before ConversationArtifact
+        `DELETE FROM ${q('ConversationArtifactPermission')} WHERE ${c('ConversationArtifactID')} IN (${artifactSubquery})`,
+        `DELETE FROM ${q('ConversationArtifactVersion')} WHERE ${c('ConversationArtifactID')} IN (${artifactSubquery})`,
+        `DELETE FROM ${q('ConversationArtifact')} WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        // 6. Delete remaining non-null Conversation children and IS-A subtypes (leaves first)
+        `DELETE FROM ${q('ConversationSkill')} WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('AgentChannelParticipant')} WHERE ${c('AgentChannelID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('AgentChannel')} WHERE ${c('ID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('FieldSuggestion')} WHERE ${c('ID')} IN (${convSubquery})`,
+        `DELETE FROM ${q('Comment')} WHERE ${c('ID')} IN (${convSubquery})`,
+        // 7. Null remaining nullable Conversation references and self-references
+        `UPDATE ${q('AIAgentSession')} SET ${c('ConversationID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `UPDATE ${q('AIAgentUserPolicy')} SET ${c('HomeConversationID')} = NULL WHERE ${c('HomeConversationID')} IN (${convSubquery})`,
+        `UPDATE ${q('Meeting')} SET ${c('ConversationID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `UPDATE ${q('UserRoutine')} SET ${c('ConversationID')} = NULL WHERE ${c('ConversationID')} IN (${convSubquery})`,
+        `UPDATE ${q('Conversation')} SET ${c('ParentID')} = NULL WHERE ${c('ParentID')} IN (${convSubquery})`,
+        `UPDATE ${q('Conversation')} SET ${c('LastConversationID')} = NULL WHERE ${c('LastConversationID')} IN (${convSubquery})`,
+        // 8. Delete the soft-deleted Conversation row(s)
+        `DELETE FROM ${q('Conversation')} WHERE ${convWhereClause}`,
+    ];
+
+    const prevStamp = provider.EnableRLSSessionStamping;
+    provider.EnableRLSSessionStamping = true;
+    try {
+        await RLSSessionContext.Instance.RunWithUser(sysUser, async () => {
+            for (const stmt of statements) {
+                await provider.ExecuteSQL(
+                    stmt,
+                    undefined,
+                    { description: 'Purge soft-deleted test Conversation', isMutation: true, ignoreLogging: true },
+                    sysUser
+                );
+            }
+        });
+    } finally {
+        provider.EnableRLSSessionStamping = prevStamp;
     }
 }
 

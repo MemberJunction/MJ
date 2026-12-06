@@ -215,7 +215,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `    FOR v_grantee IN`,
                         `        SELECT r.rolname`,
                         `        FROM pg_catalog.pg_roles r`,
-                        `        WHERE r.rolname NOT LIKE 'pg_%'`,
+                        `        WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'`,
                         `          AND (`,
                         `              has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'SELECT')`,
                         `              OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'INSERT')`,

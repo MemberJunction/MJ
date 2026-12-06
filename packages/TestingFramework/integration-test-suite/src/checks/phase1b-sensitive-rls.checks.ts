@@ -85,7 +85,8 @@ import {
     AssertCallerSQLRefusal,
     AssertRLSBlockOrTriggerRejection,
     AssertSpecificSQLStateOrNumber,
-} from './rls-ownership-triggers-hardening.helpers.js';
+    PurgeSoftDeletedTestConversations,
+} from './rls-test-assertions.helpers.js';
 
 const UI_ROLE_ID = 'e0afccec-6a37-ef11-86d4-000d3a4e707e';
 const SUPPORT_COMPLIANCE_ROLE_ID = '9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02';
@@ -428,34 +429,38 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
                                 effectiveSystemUser
                             );
                         }
-                        // F1 (R6): MJ: Conversations uses MJ Core soft-delete (__mj_DeletedAt), so purge
-                        // soft-deleted test conversations owned by this temporary user before deleting the User row.
-                        const convTbl = quoteObj(BypassProvider, BypassProvider.ConfigData.MJCoreSchemaName || '__mj', 'Conversation');
-                        await BypassProvider.ExecuteSQL(
-                            `DELETE FROM ${convTbl} WHERE ${BypassProvider.QuoteIdentifier('UserID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`,
-                            undefined,
-                            { description: 'IT218 cleanup soft-deleted Conversation', isMutation: true, ignoreLogging: true },
-                            effectiveSystemUser
+                        // F1 / B2 (R6): MJ: Conversations uses true MJ Core soft-delete (__mj_DeletedAt, CascadeDeletes=false),
+                        // so purge soft-deleted test conversations + children before deleting temporary User row.
+                        const coreSchemaClean = BypassProvider.ConfigData.MJCoreSchemaName || '__mj';
+                        const isPGClean = BypassProvider.Dialect.PlatformKey === 'postgresql';
+                        await PurgeSoftDeletedTestConversations(
+                            BypassProvider,
+                            effectiveSystemUser,
+                            isPGClean,
+                            coreSchemaClean,
+                            `${BypassProvider.QuoteIdentifier('UserID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`
                         );
                     }
                     const obj = await BypassProvider.GetEntityObject<BaseEntity>(item.EntityName, effectiveSystemUser);
                     if (await obj.InnerLoad(CompositeKey.FromID(item.ID))) {
                         await obj.Delete();
                     }
-                    // F1 (R6): Physically purge soft-deleted test Conversation rows immediately after Delete()
-                    // so subsequent parent-entity deletes (MJ: Projects, MJ: Users) do not hit FK violations.
+                    // F1 / B2 (R6): Physically purge soft-deleted test Conversation rows + children immediately
+                    // after Delete() so subsequent parent-entity deletes (MJ: Projects, MJ: Users) do not hit FKs.
                     if (
                         item.EntityName === 'MJ: Conversations' ||
                         item.EntityName === 'MJ: Agent Channels' ||
                         item.EntityName === 'MJ: Comments' ||
                         item.EntityName === 'MJ: Field Suggestions'
                     ) {
-                        const convTbl = quoteObj(BypassProvider, BypassProvider.ConfigData.MJCoreSchemaName || '__mj', 'Conversation');
-                        await BypassProvider.ExecuteSQL(
-                            `DELETE FROM ${convTbl} WHERE ${BypassProvider.QuoteIdentifier('ID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`,
-                            undefined,
-                            { description: 'IT218 purge soft-deleted Conversation', isMutation: true, ignoreLogging: true },
-                            effectiveSystemUser
+                        const coreSchemaClean = BypassProvider.ConfigData.MJCoreSchemaName || '__mj';
+                        const isPGClean = BypassProvider.Dialect.PlatformKey === 'postgresql';
+                        await PurgeSoftDeletedTestConversations(
+                            BypassProvider,
+                            effectiveSystemUser,
+                            isPGClean,
+                            coreSchemaClean,
+                            `${BypassProvider.QuoteIdentifier('ID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`
                         );
                     }
                 }
