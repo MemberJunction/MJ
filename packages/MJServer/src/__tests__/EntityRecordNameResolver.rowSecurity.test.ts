@@ -161,8 +161,13 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         expect(provider.Sent.map(q => q.SQL)).toEqual([expect.stringContaining('[vwClients]')]);
     });
 
-    it('still refuses the single-record query for an entity the user cannot read', async () => {
-        await expect(resolver.GetEntityRecordName('Contracts', key('ID', CLIENT_ID_VALUE), context)).rejects.toThrow(/does not have read permissions/);
+    it('answers the single-record query for an entity the user cannot read as not found, without querying', async () => {
+        const result = await resolver.GetEntityRecordName('Contracts', key('ID', CLIENT_ID_VALUE), context);
+
+        expect(result.Success).toBe(false);
+        expect(result.RecordName).toBeUndefined();
+        expect(result.Status).not.toMatch(/permission/i);
+        expect(provider.Sent).toHaveLength(0);
     });
 
     it('refuses a key field that is not a primary key, without querying', async () => {

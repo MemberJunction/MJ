@@ -2,4 +2,4 @@
 "@memberjunction/server": patch
 ---
 
-GetEntityRecordNames answers an item of an entity the caller cannot read as not found, instead of failing the whole batch.
+GetEntityRecordName and GetEntityRecordNames answer a record of an entity the caller cannot read as not found, instead of failing the request (or the whole batch).

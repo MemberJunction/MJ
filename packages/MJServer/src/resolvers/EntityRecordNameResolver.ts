@@ -42,8 +42,8 @@ export class EntityRecordNameResult {
  * only rows the user's read row filter allows. Without an acting user there is no lookup.
  *
  * A withheld name answers `Success: false` with the same status as a record that does not exist.
- * In the batch query, an entity the caller cannot read answers the same way for its items, so the
- * rest of the batch still resolves.
+ * A record of an entity the caller cannot read answers the same way, in both queries, so a batch
+ * still resolves its other items.
  * Callers already treat "no name" as "show the primary key", and the identical answer keeps this
  * query from becoming a probe that distinguishes "restricted" from "missing".
  */
@@ -56,8 +56,11 @@ export class EntityRecordNameResolver extends ResolverBase {
     @Ctx() { providers, userPayload }: AppContext
   ): Promise<EntityRecordNameResult> {
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
-    this.CheckUserReadPermissions(EntityName, userPayload, md);
-
+    // A label for a record of an entity the caller cannot read is a normal UI case (a link to it from a record they
+    // can read): it answers as not found, as the batch query does, rather than failing the request.
+    if (!this.userCanReadEntity(EntityName, userPayload, md)) {
+      return this.notFoundResult(EntityName, new CompositeKey(primaryKey.KeyValuePairs));
+    }
     return await this.InnerGetEntityRecordName(md, EntityName, primaryKey, userPayload);
   }
 
