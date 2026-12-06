@@ -1421,7 +1421,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private async executeBatchWithKernelCoalescing<TResult>(
         kernel: SharedTabKernelClient,
         items: ReadonlyArray<{ Eligible: boolean; CacheKey: string; EntityNames: string[] }>,
-        executeSubset: (indices: number[]) => Promise<TResult[]>
+        executeSubset: (indices: number[]) => Promise<TResult[]>,
+        failureOf: (result: TResult) => string | null
     ): Promise<TResult[]> {
         const results = new Array<TResult>(items.length);
         const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
@@ -1498,13 +1499,20 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     const execMeta = executeEpochs.get(origIndex);
                     const itemMeta = items[origIndex];
                     if (execMeta && itemMeta.Eligible) {
+                        // A failed view is never published as data: the server fails every view of
+                        // a batch it could not run, so the failure may belong to another view in it.
+                        // Completing the slot as a failure caches nothing, and tabs waiting on it run
+                        // the request themselves (#6278).
+                        const failure = itemResult === undefined || itemResult === null
+                            ? 'no result for this view'
+                            : failureOf(itemResult);
                         kernel.CompleteRunViewSlot(
                             execMeta.RequestId,
                             itemMeta.CacheKey,
                             itemMeta.EntityNames,
                             true,
                             execMeta.Epoch,
-                            { Success: true, Data: itemResult }
+                            failure === null ? { Success: true, Data: itemResult } : { Success: false, ErrorMessage: failure }
                         );
                     }
                 }
@@ -1959,7 +1967,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error('RunViews returned empty response');
                         }
                         return subsetResults;
-                    }
+                    },
+                    (result) => result.Success === false ? (result.ErrorMessage || 'view failed') : null
                 );
             }
 
@@ -2201,7 +2210,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error(subsetErrorMessage);
                         }
                         return res.results;
-                    }
+                    },
+                    (result) => result.status === 'error' ? (result.errorMessage || 'view failed') : null
                 );
                 for (let i = 0; i < coalesced.length; i++) {
                     if (coalesced[i]) {
@@ -4035,6 +4045,12 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }));
         const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
         const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
+        // The name cache fills a short server answer with holes. A lookup the server did not
+        // answer is a failed batch, so each lookup is asked alone, never resolved as undefined.
+        const answered = results?.filter(r => r !== undefined && r !== null).length ?? 0;
+        if (answered !== uniqueItems.length) {
+            throw new Error(`GetEntityRecordNames answered ${answered} of ${uniqueItems.length} lookups`);
+        }
 
         return uniqueItems.map((unique, i) => {
             let result: EntityRecordNameResult | undefined = results && results[i];

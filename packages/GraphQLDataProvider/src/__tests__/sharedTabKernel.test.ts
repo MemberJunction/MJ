@@ -1146,6 +1146,47 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
 
     // ── 5. Single IDB Owner: RAM L1, Read Coalescing & Write Deduplication ────
 
+    it('never caches a failed view result in the worker L1: a batch that failed as a whole does not poison its healthy views (#6278)', async () => {
+        const wsRegistry = new FakeWsServerRegistry();
+        const host = new SharedTabKernelHost({
+            CreateWsClient: wsRegistry.CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+            RunViewL1TtlMs: 5_000,
+        });
+        hostsToDispose.push(host);
+        const tabs = [0, 1].map((i) => {
+            const t = createTestTabProvider({ sessionId: `rv-fail-tab-${i}`, kernelEnv: createKernelWorkerEnv(host) });
+            providersToDispose.push(t);
+            t.SubscribeToCacheInvalidation();
+            return t;
+        });
+        await Promise.all(tabs.map((t) => t.SharedTabKernel!.WaitUntilReady()));
+        await flushMicrotasksAndTimers(20);
+
+        // MJServer answers a batch it could not run with every view failed: Roles fails only
+        // because Users carried a filter the server rejected.
+        const batchFailure = { Success: false, RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, Results: [], ErrorMessage: 'Invalid ExtraFilter' };
+        GraphQLWire.EnqueueResponse({ RunViews: [batchFailure, batchFailure] });
+        const failedBatch = await tabs[0].CallInternalRunViews([
+            { EntityName: 'Users', ExtraFilter: "Name = 'x' --" },
+            { EntityName: 'Roles', ExtraFilter: '1=1' },
+        ]);
+        expect(failedBatch.map((r) => r.Success)).toEqual([false, false]);
+
+        // Roles asked alone, from another tab, must reach the server, not the failed copy.
+        GraphQLWire.Reset();
+        GraphQLWire.EnqueueResponse({
+            RunViews: [
+                { Success: true, RowCount: 1, TotalRowCount: 1, ExecutionTime: 2, Results: [{ PrimaryKey: [], EntityID: 'r-entity', Data: JSON.stringify({ ID: 'role-1', Name: 'Admin' }) }] },
+            ],
+        });
+        const rolesAlone = await tabs[1].CallInternalRunViews<{ ID: string; Name: string }>([{ EntityName: 'Roles', ExtraFilter: '1=1' }]);
+
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        expect(rolesAlone[0].Success).toBe(true);
+        expect(rolesAlone[0].Results[0].Name).toBe('Admin');
+    });
+
     it('routes 10 tabs through a single IDB owner with RAM L1 hits, read coalescing, write deduplication, and reference isolation', async () => {
         const storage = new InstrumentedStorageProvider();
         const host = new SharedTabKernelHost({

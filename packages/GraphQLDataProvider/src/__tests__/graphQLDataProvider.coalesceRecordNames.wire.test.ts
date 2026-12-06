@@ -223,6 +223,27 @@ describe('GraphQLDataProvider record-name coalescing', () => {
         expect(deniedOutcome.status).toBe('rejected');
     });
 
+    it('a batch answer missing a lookup is a failed batch: each lookup is asked alone, none resolves to a silent undefined', async () => {
+        GraphQLWire.EnqueueResponse({
+            GetEntityRecordNames: [
+                { EntityName: 'Accounts', CompositeKey: { KeyValuePairs: [{ FieldName: 'ID', Value: '500' }] }, Success: true, Status: 'OK', RecordName: 'Acme Corp' },
+            ],
+        });
+        GraphQLWire.EnqueueResponse(singleNameResponse('Alice Smith'));
+
+        const [account, contact] = await Promise.all([
+            provider.GetEntityRecordName('Accounts', keyFor('500')),
+            provider.GetEntityRecordName('Contacts', keyFor('501')),
+        ]);
+
+        expect(account).toBe('Acme Corp');
+        expect(contact).toBe('Alice Smith');
+        // The batch, then one single lookup for the missing contact; the account answer from the
+        // batch was cached, so asking for it alone costs no request.
+        expect(GraphQLWire.Requests).toHaveLength(2);
+        expect(GraphQLWire.Requests[1].document).toContain('GetEntityRecordNameQuery');
+    });
+
     it('bypasses coalescing when GraphQLDataProvider.CoalesceEntityRecordNames is false', async () => {
         GraphQLDataProvider.CoalesceEntityRecordNames = false;
 
