@@ -1349,7 +1349,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (143 classes)
+// @memberjunction/core-entities-server (145 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1402,7 +1402,9 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -2938,7 +2940,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3055,12 +3059,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
-    ConditionalAction,
-    ConfigureAgentUserPolicyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ConditionalAction,
+    ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
     CreateDocumentAction,
@@ -3259,12 +3263,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
     WebPageContentAction,
-    WebSearchAction,
-    WriteEntityFieldsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    WebSearchAction,
+    WriteEntityFieldsAction,
     XMLParserAction,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3356,7 +3360,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1473;
+export const CLASS_REGISTRATIONS_COUNT = 1475;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -9,7 +9,7 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
-import type { ActionChange, SubAgentChange } from '@memberjunction/ai-core-plus';
+import { TASK_SECURITY_ENVELOPE_VERSION, type ActionChange, type SubAgentChange } from '@memberjunction/ai-core-plus';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { AgentRunner } from '../AgentRunner';
 import { WrapUntrustedExternalData } from '../client-tool-results';
@@ -309,6 +309,18 @@ export class DefaultProactiveSubAgentRunner implements IProactiveSubAgentRunner 
             };
         }
 
+        const targetLower = request.subAgentName.trim().toLowerCase();
+        // Enforce server hard allowlist on the target sub-agent itself; user policy may only narrow, never widen.
+        if (!ALLOWED_TAINTED_PROACTIVE_SUB_AGENTS.has(targetLower)) {
+            return {
+                success: false,
+                preFlightRefused: true,
+                summary: '',
+                actualCostUSD: 0,
+                errorMessage: `Sub-agent '${request.subAgentName}' is not in the server read-only proactive sub-agent allowlist.`,
+            };
+        }
+
         const boundedCostUSD = Number(request.maxCostUSD);
         if (!Number.isFinite(boundedCostUSD) || boundedCostUSD <= 0) {
             return {
@@ -335,7 +347,6 @@ export class DefaultProactiveSubAgentRunner implements IProactiveSubAgentRunner 
             };
         }
 
-        const targetLower = request.subAgentName.trim().toLowerCase();
         const agent = this.resolveAllowedLinkedAgent(targetLower, request.parentAgentId);
         if (!agent) {
             return {
@@ -376,6 +387,12 @@ export class DefaultProactiveSubAgentRunner implements IProactiveSubAgentRunner 
             workflowMaxCostUsd: boundedCostUSD,
             policyCeilingAgentIDs: request.parentAgentId ? [request.parentAgentId] : undefined,
             ParentRunTainted: true,
+            UntrustedExternalSender: true,
+            SecurityEnvelope: {
+                Version: TASK_SECURITY_ENVELOPE_VERSION,
+                IsRunTainted: true,
+                UntrustedExternalSender: true,
+            },
             subAgentChanges: subAgentChanges.length > 0 ? subAgentChanges : undefined,
             actionChanges: actionChanges.length > 0 ? actionChanges : undefined,
         });

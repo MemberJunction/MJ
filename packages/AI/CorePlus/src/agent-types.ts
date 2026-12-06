@@ -1744,6 +1744,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     ParentRunTainted?: boolean;
     /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
+    /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
      * Its reserved keys (`RESERVED_AGENT_RUN_DATA_KEYS`: `PrimaryScopeEntityName`, `PrimaryScopeEntityID`,

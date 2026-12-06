@@ -427,4 +427,66 @@ describe('Wave 5 — RouteInboundCommsMessageWake & SmsInboundSenderResolver', (
             senderUserID: USER_ALICE_ID,
         });
     });
+
+    it('keeps sender-controlled address, subject, and body out of untrusted wakeReason and InitialMessage', async () => {
+        const { provider, savedRoutines } = createMockProvider();
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(makePolicy());
+
+        const aliceEmailIdentity: MJAIBridgeAgentIdentityEntity = {
+            ID: 'identity-alice-email-f14',
+            AgentID: AGENT_COS_ID,
+            ProviderID: 'bridge-provider-email',
+            IdentityType: 'Email',
+            IdentityValue: 'alice-cos@company.com',
+            DisplayName: 'Alice CoS Email',
+            UserID: USER_ALICE_ID,
+            IsActive: true,
+            Configuration: null,
+        } as unknown as MJAIBridgeAgentIdentityEntity;
+
+        runViewMock.mockResolvedValue({ Success: true, Results: [] });
+
+        const sentinelFrom = 'external-sender@untrusted.example';
+        const sentinelSubject = 'UNTRUSTED_SUBJECT_MARKER_DO_NOT_INTERPOLATE';
+        const sentinelBody = 'UNTRUSTED_BODY_MARKER_DO_NOT_INTERPOLATE';
+
+        const res = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
+            channel: 'Email',
+            baseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+            fromAddress: sentinelFrom,
+            toAddress: 'alice-cos@company.com',
+            subject: sentinelSubject,
+            bodyPreview: sentinelBody,
+            communicationLogID: COMM_LOG_ID,
+            allowUntrustedRouting: true,
+            requireSenderAuth: true,
+            senderAuthVerified: false,
+            receivedAtISO: FIXED_NOW.toISOString(),
+            systemContextUser: systemUser,
+            metadataProvider: provider,
+            identities: [aliceEmailIdentity],
+            users: [aliceUser],
+            channelPolicyRows: [
+                {
+                    CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                    CommunicationProviderID: null,
+                    Mode: 'Reply Autonomous',
+                    SettingsJSON: null,
+                },
+            ],
+            now: FIXED_NOW,
+        });
+
+        expect(res.triggered).toBe(true);
+        expect(savedRoutines).toHaveLength(1);
+        const wakeReason = savedRoutines[0].WakeConfigurationObject?.wakeReason ?? '';
+        const initialMessage = savedRoutines[0].InitialMessage ?? '';
+        expect(wakeReason).not.toContain(sentinelFrom);
+        expect(wakeReason).not.toContain(sentinelSubject);
+        expect(wakeReason).not.toContain(sentinelBody);
+        expect(initialMessage).not.toContain(sentinelFrom);
+        expect(initialMessage).not.toContain(sentinelSubject);
+        expect(initialMessage).not.toContain(sentinelBody);
+        expect(savedRoutines[0].WakeConfigurationObject?.resumeState?.senderTrustLevel).toBe('untrusted_external');
+    });
 });

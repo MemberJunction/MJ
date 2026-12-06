@@ -97,6 +97,20 @@ export class BaseAgentActionPolicyHelper {
         throw new Error('BaseAgentActionPolicyHelper.CheckTaintedEgress must be implemented by a registered subclass.');
     }
 
+    /**
+     * Code-enforced gate blocking governed, outbound, and state-mutating actions during
+     * turns originating from an unverified external sender or observed third-party content.
+     */
+    public CheckUntrustedSenderActionGate(
+        _ctx: AgentRunContext,
+        _params: ExecuteAgentParams,
+        _action: AgentAction,
+        _actionEntity: MJActionEntityExtended,
+        _contextUser?: UserInfo
+    ): ActionResult | null {
+        return null;
+    }
+
     // -------------------------------------------------------------------------
     // Bound & Hidden Action Parameters
     // -------------------------------------------------------------------------

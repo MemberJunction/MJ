@@ -342,7 +342,8 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-check"
+      "IconClass": "fa-solid fa-check",
+      "Config": "{\"disallowWhenTainted\":true}"
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -441,7 +442,8 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-xmark"
+      "IconClass": "fa-solid fa-xmark",
+      "Config": "{\"disallowWhenTainted\":true}"
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -512,7 +514,8 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-rotate-left"
+      "IconClass": "fa-solid fa-rotate-left",
+      "Config": "{\"disallowWhenTainted\":true}"
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -611,7 +614,8 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-check-double"
+      "IconClass": "fa-solid fa-check-double",
+      "Config": "{\"disallowWhenTainted\":true}"
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -696,7 +700,8 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-ban"
+      "IconClass": "fa-solid fa-ban",
+      "Config": "{\"disallowWhenTainted\":true}"
     },
     "relatedEntities": {
       "MJ: Action Params": [

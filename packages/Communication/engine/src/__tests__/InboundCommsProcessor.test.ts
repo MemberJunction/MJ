@@ -380,4 +380,60 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         // Missing auth -> fail closed
         expect(EvaluateInboundEmailSenderAuth('alice@victim.com').Verified).toBe(false);
     });
+
+    it('IsEndpointSuppressedForChannel fails closed when endpoint lookup errors or throws', async () => {
+        const failingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => ({
+                Success: false,
+                Results: [],
+                ErrorMessage: 'Transient database error',
+            })),
+        } as unknown as IMetadataProvider;
+
+        const failedRes = await IsEndpointSuppressedForChannel(
+            failingProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(failedRes.Suppressed).toBe(true);
+        expect(failedRes.Reason).toContain('failed closed');
+
+        const throwingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => {
+                throw new Error('Connection reset');
+            }),
+        } as unknown as IMetadataProvider;
+
+        const threwRes = await IsEndpointSuppressedForChannel(
+            throwingProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(threwRes.Suppressed).toBe(true);
+        expect(threwRes.Reason).toContain('failed closed');
+
+        // Positive control: empty endpoint lookup succeeds and returns Suppressed: false
+        const emptyProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [],
+            })),
+        } as unknown as IMetadataProvider;
+
+        const notFoundRes = await IsEndpointSuppressedForChannel(
+            emptyProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(notFoundRes.Suppressed).toBe(false);
+    });
 });

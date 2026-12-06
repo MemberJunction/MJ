@@ -13,6 +13,7 @@ import {
     AgentUserPolicyEngine,
     IsStructuralCommonReachAudience,
     TAINTED_EGRESS_BLOCKED,
+    UNTRUSTED_SENDER_ACTION_BLOCKED,
     type AgentAction,
     type AgentTaintedSource,
     type AIPromptExecutionScope,
@@ -62,6 +63,76 @@ import {
 } from '../base-agent-types';
 import { AgentRunScopeAndAudienceHelper } from './AgentRunScopeAndAudienceHelper';
 import { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
+
+/**
+ * Strictly read-only, non-mutating action names permitted during an untrusted-sender turn
+ * provided they do not set `Config.disallowWhenTainted = true`. All other actions (outbound sends,
+ * replies, suggestion applies, record writes, approvals, workflows) are refused fail-closed in code.
+ */
+const UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+    'web search',
+    'summarize content',
+    'get record',
+    'run view',
+    'find records',
+    'search',
+    'scoped search',
+    'list records',
+]);
+
+/**
+ * Returns `true` when `params` indicates a run originating from an unverified external sender
+ * (`UntrustedExternalSender === true`, `SecurityEnvelope.UntrustedExternalSender === true`, or
+ * `_wakeContext.resumeState` carrying `untrusted_external`).
+ */
+export function IsUntrustedExternalSenderRun(params: ExecuteAgentParams | null | undefined): boolean {
+    if (!params) {
+        return false;
+    }
+    if (params.UntrustedExternalSender === true || params.SecurityEnvelope?.UntrustedExternalSender === true) {
+        return true;
+    }
+    const payload = params.payload as
+        | {
+              _wakeContext?: {
+                  resumeState?: {
+                      senderTrustLevel?: string;
+                      pendingEvents?: Array<{ senderTrustLevel?: string }>;
+                  };
+              };
+          }
+        | null
+        | undefined;
+    const resumeState = payload?._wakeContext?.resumeState;
+    if (!resumeState || typeof resumeState !== 'object') {
+        return false;
+    }
+    if (resumeState.senderTrustLevel === 'untrusted_external') {
+        return true;
+    }
+    if (
+        Array.isArray(resumeState.pendingEvents) &&
+        resumeState.pendingEvents.some((ev) => ev?.senderTrustLevel === 'untrusted_external')
+    ) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Returns `true` only when `actionEntity` is strictly read-only and safe to run during an
+ * untrusted-sender turn without owner approval.
+ */
+export function IsActionAllowedDuringUntrustedSenderTurn(
+    actionEntity: MJActionEntityExtended,
+    actionName: string
+): boolean {
+    if (actionEntity.Config_Object?.disallowWhenTainted === true) {
+        return false;
+    }
+    const normalizedName = (actionEntity.Name || actionName || '').trim().toLowerCase();
+    return UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST.has(normalizedName);
+}
 
 /**
  * Default code-only action policy helper registered under `'Default'`.
@@ -152,6 +223,9 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (params.ParentRunTainted === true) {
             ctx.Hooks.RecordTaintedSource(0, 'parent-run', 'Untrusted');
         }
+        if (IsUntrustedExternalSenderRun(params)) {
+            ctx.Hooks.RecordTaintedSource(0, 'untrusted-external-sender', 'Untrusted');
+        }
     }
 
     public override AbsorbSubAgentTaint(
@@ -181,6 +255,35 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
             Message:
                 `Action "${actionEntity.Name}" was not run: this workflow step has read untrusted content, and the action ` +
                 'sends data out or cannot be undone. A person must review the content in a Human step before it can run.',
+            Params: [],
+            RunParams: {
+                Action: actionEntity,
+                Params: this.ToActionParams(ctx, { Params: action.params ?? {}, Bound: [] }, actionEntity),
+                ContextUser: contextUser,
+                Filters: [],
+            },
+        };
+    }
+
+    public override CheckUntrustedSenderActionGate(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams,
+        action: AgentAction,
+        actionEntity: MJActionEntityExtended,
+        contextUser?: UserInfo
+    ): ActionResult | null {
+        if (!IsUntrustedExternalSenderRun(params)) {
+            return null;
+        }
+        if (IsActionAllowedDuringUntrustedSenderTurn(actionEntity, action.name)) {
+            return null;
+        }
+        return {
+            Success: false,
+            ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+            Message:
+                `Action "${actionEntity.Name || action.name}" refused (${UNTRUSTED_SENDER_ACTION_BLOCKED}): ` +
+                'turns originating from an unverified external sender or observed third-party content cannot execute governed, outbound, or state-mutating actions without explicit owner approval.',
             Params: [],
             RunParams: {
                 Action: actionEntity,
@@ -528,6 +631,10 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         }
         if (ctx.ResolvedStorageAccountId) {
             actionContext.__resolvedStorageAccountId = ctx.ResolvedStorageAccountId;
+        }
+        if (IsUntrustedExternalSenderRun(params)) {
+            actionContext.UntrustedExternalSender = true;
+            actionContext.SenderTrustLevel = 'untrusted_external';
         }
         return actionContext;
     }

@@ -43,6 +43,7 @@ import {
 } from '../../ConversationToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { BuildActionToolSet, FilterDeclarableActions } from '../../native-tools/action-tool-builder';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import type { AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildNativeToolSet, COMPLETE_TASK_TOOL } from '../../native-tools/control-tools';
 import { LooksLikeLoopEnvelope } from '../../native-tools/dual-channel';
@@ -237,7 +238,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         return {
             Scratchpad: p?.includeScratchpadDocs !== false,
             MemoryWrites: p?.includeMemoryWritesDocs !== false && promptHelper.MemoryWriteSkip(ctx, params) === null,
-            ArtifactTools: p?.includeArtifactToolsDocs !== false && ctx.ArtifactToolManager.IsWorkspaceEnabled(),
+            ArtifactTools:
+                p?.includeArtifactToolsDocs !== false &&
+                ctx.ArtifactToolManager.IsWorkspaceEnabled() &&
+                !IsUntrustedExternalSenderRun(params),
             ConversationTools: p?.includeConversationToolsDocs !== false && ctx.ConversationToolManager.IsAvailable,
             Decisions: ctx.Hooks.DecisionsEnabled(p) && p?.includeDecisionsDocs !== false,
         };

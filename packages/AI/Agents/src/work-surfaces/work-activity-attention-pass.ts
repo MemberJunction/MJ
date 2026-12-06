@@ -701,12 +701,20 @@ async function runProactiveDelegationForUser(params: {
                 ownerUser,
                 { provider }
             );
-            userPolicyCeiling = lookup.policy
-                ? {
-                      Status: lookup.policy.Status,
-                      CoordinationMode: lookup.policy.CoordinationMode,
-                  }
-                : null;
+            if (lookup.status === 'error') {
+                // Fail closed on transient policy lookup errors so Paused/Disabled policies are never relaxed.
+                userPolicyCeiling = {
+                    Status: 'Paused',
+                    CoordinationMode: 'Observer',
+                };
+            } else {
+                userPolicyCeiling = lookup.policy
+                    ? {
+                          Status: lookup.policy.Status,
+                          CoordinationMode: lookup.policy.CoordinationMode,
+                      }
+                    : null;
+            }
         }
         // Enforce normalization + MJ: AI Agent User Policies ceiling (Paused/Disabled -> Off, non-Autonomous/missing -> Propose).
         const policy = ResolveEffectiveProactiveDelegationPolicy(userPolicyCeiling, rawPolicy);

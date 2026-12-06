@@ -32,6 +32,13 @@ export function StampConversationDetailSourceProvenance(
 }
 
 /**
+ * Tracks `ChatMessage` objects already stamped by {@link ApplyTurnSourceProvenanceToRun}
+ * so repeated server-side invocations on the same message object remain idempotent without
+ * ever skipping a fresh message whose user-supplied text starts with `[Source:`.
+ */
+const PROVENANCE_STAMPED_MESSAGES = new WeakSet<ChatMessage>();
+
+/**
  * Resolves the source display name, prefixes `[Source: <Name>] ` onto the final user message
  * (so the agent never mistakes a wake/routine/inbound turn for direct chat), and returns
  * provenance fields to merge into `ExecuteAgentParams.data`.
@@ -52,16 +59,28 @@ export function ApplyTurnSourceProvenanceToRun(
         GetBuiltInConversationDetailSourceTypeMeta(sourceTypeId)?.Name ??
         'System';
 
+    const prefix = `[Source: ${sourceName}] `;
     const messages =
         conversationMessages.length > 0
             ? conversationMessages.map((msg, idx) => {
-                  if (
-                      idx === conversationMessages.length - 1 &&
-                      msg.role === 'user' &&
-                      typeof msg.content === 'string' &&
-                      !msg.content.startsWith('[Source:')
-                  ) {
-                      return { ...msg, content: `[Source: ${sourceName}] ${msg.content}` };
+                  if (idx !== conversationMessages.length - 1 || msg.role !== 'user') {
+                      return msg;
+                  }
+                  if (PROVENANCE_STAMPED_MESSAGES.has(msg)) {
+                      return msg;
+                  }
+                  if (typeof msg.content === 'string') {
+                      const stamped: ChatMessage = { ...msg, content: `${prefix}${msg.content}` };
+                      PROVENANCE_STAMPED_MESSAGES.add(stamped);
+                      return stamped;
+                  }
+                  if (Array.isArray(msg.content)) {
+                      const stamped: ChatMessage = {
+                          ...msg,
+                          content: [{ type: 'text', content: prefix }, ...msg.content],
+                      };
+                      PROVENANCE_STAMPED_MESSAGES.add(stamped);
+                      return stamped;
                   }
                   return msg;
               })

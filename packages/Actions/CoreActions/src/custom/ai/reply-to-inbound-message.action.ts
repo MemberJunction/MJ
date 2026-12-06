@@ -32,9 +32,11 @@ import {
 import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import {
     CommunicationEngine,
+    HashNormalizedAddress,
     InboundCommsChannel,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    VerifyInboundLogIngressAttestation,
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
@@ -84,6 +86,14 @@ function computeReplyBindingDigest(binding: ReplyApprovalBinding): string {
 
 function sha256Hex(value: string): string {
     return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function isUntrustedExternalSenderContext(context: unknown): boolean {
+    if (!context || typeof context !== 'object') {
+        return false;
+    }
+    const rec = context as Record<string, unknown>;
+    return rec['UntrustedExternalSender'] === true || rec['SenderTrustLevel'] === 'untrusted_external';
 }
 
 function getStringParam(params: RunActionParams, name: string): string | null {
@@ -154,6 +164,17 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 Success: false,
                 ResultCode: 'MISSING_CONTEXT_USER',
                 Message: 'Reply To Inbound Message requires an authenticated ContextUser.',
+            };
+        }
+
+        // Code-enforced gate: a turn originating from an unverified external sender
+        // cannot trigger an outbound reply without explicit owner approval, whatever the channel mode.
+        if (isUntrustedExternalSenderContext(params.Context)) {
+            return {
+                Success: false,
+                ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
+                Message:
+                    'Reply To Inbound Message refused: turns originating from an unverified external sender cannot trigger outbound replies without explicit owner approval.',
             };
         }
 
@@ -236,6 +257,20 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 Success: false,
                 ResultCode: 'INVALID_INBOUND_METADATA',
                 Message: 'Could not normalize sender/recipient addresses from inbound communication log.',
+            };
+        }
+
+        // 2b. Verify the target Receiving log row carries valid server-stamped ingress attestation.
+        const ingressVerification = VerifyInboundLogIngressAttestation(
+            inboundLog,
+            normalizedRecipient,
+            normalizedAgentAddress
+        );
+        if (!ingressVerification.Valid) {
+            return {
+                Success: false,
+                ResultCode: 'UNVERIFIED_INBOUND_LOG',
+                Message: `Communication log '${communicationLogId}' failed inbound ingress verification: ${ingressVerification.Reason}`,
             };
         }
 
@@ -335,15 +370,67 @@ export class ReplyToInboundMessageAction extends BaseAction {
         }
 
         // 7. Enforce single-use, cryptographically bound approval for Reply With Approval
-        if (channelPolicy.Mode === 'Reply With Approval') {
-            const expectedBinding: ReplyApprovalBinding = {
-                action: 'Reply To Inbound Message',
-                communicationLogID: inboundLog.ID,
+        //    and code-enforced untrusted-sender gating for Reply Autonomous:
+        //    unverified external senders NEVER receive autonomous outbound replies without explicit owner approval.
+        const expectedBinding: ReplyApprovalBinding = {
+            action: 'Reply To Inbound Message',
+            communicationLogID: inboundLog.ID,
+            channel,
+            recipientNormalized: normalizedRecipient,
+            subjectSha256: sha256Hex(effectiveSubject ?? ''),
+            bodySha256: sha256Hex(body),
+        };
+
+        if (channelPolicy.Mode === 'Reply Autonomous') {
+            const senderVerifiedAsOwner = await this.verifyInboundSenderIsTrustedOwner(
+                md,
                 channel,
-                recipientNormalized: normalizedRecipient,
-                subjectSha256: sha256Hex(effectiveSubject ?? ''),
-                bodySha256: sha256Hex(body),
-            };
+                baseMessageTypeId,
+                normalizedRecipient,
+                ingressVerification.Attestation?.SenderAuthVerified === true,
+                contextUser
+            );
+            if (!senderVerifiedAsOwner) {
+                if (!approvedRequestId) {
+                    return {
+                        Success: false,
+                        ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
+                        Message: `Outbound ${channel} reply to unverified external sender '${replyToRaw}' is refused under Reply Autonomous without explicit owner approval.`,
+                    };
+                }
+                const approvalCheck = await this.verifyAndConsumeBoundApprovalRequest(
+                    approvedRequestId,
+                    contextUser.ID,
+                    resolvedAgent.ID,
+                    expectedBinding,
+                    contextUser,
+                    md
+                );
+                if (approvalCheck === 'already_consumed') {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_ALREADY_CONSUMED',
+                        Message: `Approved request '${approvedRequestId}' has already been consumed by a prior reply send.`,
+                    };
+                }
+                if (approvalCheck === 'consume_save_failed') {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_CONSUME_FAILED',
+                        Message: `Failed to mark approved request '${approvedRequestId}' as consumed; reply was not sent.`,
+                    };
+                }
+                if (approvalCheck !== 'approved_and_consumed') {
+                    return {
+                        Success: false,
+                        ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
+                        Message: `Outbound ${channel} reply to unverified external sender '${replyToRaw}' requires a valid owner-approved request bound to this exact message.`,
+                    };
+                }
+            }
+        }
+
+        if (channelPolicy.Mode === 'Reply With Approval') {
             const approvalVerification = await this.verifyAndConsumeBoundApprovalRequest(
                 approvedRequestId,
                 contextUser.ID,
@@ -466,6 +553,86 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 ? `Reply sent via ${providerEntity.Name} (${channel}) to ${replyToRaw}.`
                 : sendResult.Error || 'Failed to send reply.',
         };
+    }
+
+    private async verifyInboundSenderIsTrustedOwner(
+        md: IMetadataProvider,
+        channel: InboundCommsChannel,
+        baseMessageTypeId: string,
+        normalizedSenderAddress: string,
+        senderAuthVerified: boolean,
+        contextUser: UserInfo
+    ): Promise<boolean> {
+        if (channel === 'Email') {
+            if (!senderAuthVerified) {
+                return false;
+            }
+            const userEmail = (contextUser.Email ?? '').trim().toLowerCase();
+            if (userEmail && userEmail === normalizedSenderAddress.toLowerCase()) {
+                return true;
+            }
+        }
+
+        const valueHash = HashNormalizedAddress(normalizedSenderAddress);
+        const rv = RunView.FromMetadataProvider(md);
+        const epRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Communication Endpoints',
+                ExtraFilter:
+                    `BaseMessageTypeID='${EscapeSQLString(baseMessageTypeId)}'` +
+                    ` AND ValueHash='${EscapeSQLString(valueHash)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+        if (!epRes.Success || !Array.isArray(epRes.Results) || epRes.Results.length === 0) {
+            return false;
+        }
+
+        const endpointId = epRes.Results[0].ID;
+        const usersEntity =
+            (typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Users') : undefined) ??
+            md.Entities?.find((e) => e.Name.toLowerCase() === 'mj: users') ??
+            null;
+        const entityFilter = usersEntity?.ID
+            ? ` AND EntityID='${EscapeSQLString(usersEntity.ID)}'`
+            : '';
+
+        // Fetch up to 2 verified principals so ambiguous multi-user claims fail closed.
+        const AMBIGUOUS_PRINCIPAL_LIMIT = 2;
+        const princRes = await rv.RunView<{
+            ID: string;
+            RecordID: string;
+            IsVerified: boolean;
+        }>(
+            {
+                EntityName: 'MJ: Communication Endpoint Principals',
+                ExtraFilter:
+                    `CommunicationEndpointID='${EscapeSQLString(endpointId)}'` +
+                    `${entityFilter} AND IsVerified=1`,
+                Fields: ['ID', 'RecordID', 'IsVerified'],
+                MaxRows: AMBIGUOUS_PRINCIPAL_LIMIT,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+        if (!princRes.Success || !Array.isArray(princRes.Results) || princRes.Results.length === 0) {
+            return false;
+        }
+
+        const distinctUserIds = new Set(
+            princRes.Results.filter((r) => r.IsVerified === true).map((r) => {
+                const raw = r.RecordID?.trim() ?? '';
+                return (raw.startsWith('ID|') ? raw.slice(3) : raw).toLowerCase();
+            })
+        );
+        if (distinctUserIds.size !== 1) {
+            return false;
+        }
+        const onlyUserId = Array.from(distinctUserIds)[0];
+        return UUIDsEqual(onlyUserId, contextUser.ID);
     }
 
     private async resolveAuthorizedBridgeIdentity(

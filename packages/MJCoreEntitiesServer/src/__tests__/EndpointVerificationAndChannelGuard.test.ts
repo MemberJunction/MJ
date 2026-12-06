@@ -124,6 +124,58 @@ describe('MJCommunicationEndpointPrincipalEntityServer & MJAIAgentUserPolicyComm
                 bystander.entity.Save()
             );
             expect(bystanderSaved).toBe(false);
+
+            // Brute-force attempt limit invalidates challenge after 5 failed attempts so attempt 6 with the real code fails
+            const lockoutTarget = buildPrincipal({ isSaved: true });
+            const lockoutIssued = await IssueEndpointVerificationChallenge(lockoutTarget.entity);
+            expect(lockoutIssued.Saved).toBe(true);
+            const saveCallsBefore = superSaveSpy.mock.calls.length;
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                const wrongCode = lockoutIssued.Code === '000000' ? '111111' : '000000';
+                const failRes = await CompleteEndpointVerificationChallenge(
+                    lockoutTarget.entity,
+                    wrongCode,
+                    'SMS Code'
+                );
+                expect(failRes.Verified).toBe(false);
+                if (attempt === 5) {
+                    expect(failRes.Code).toBe('CHALLENGE_LOCKED_OUT');
+                    expect(failRes.LockedOut).toBe(true);
+                }
+            }
+            // Every verification persistence call enforces optimistic concurrency on VerificationCodeHash
+            const lastSaveOpts = superSaveSpy.mock.calls[superSaveSpy.mock.calls.length - 1]?.[0];
+            expect(superSaveSpy.mock.calls.length).toBe(saveCallsBefore + 5);
+            expect(lastSaveOpts?.ConcurrencyCheck).toBe('enforce');
+            expect(lastSaveOpts?.ConcurrencyBaseline?.['VerificationCodeHash']).toMatch(/^v1:4:/);
+
+            expect(lockoutTarget.state.VerificationCodeHash).toBeNull();
+            expect(lockoutTarget.state.VerificationCodeExpiresAt).toBeNull();
+            const sixthWithCorrectCode = await CompleteEndpointVerificationChallenge(
+                lockoutTarget.entity,
+                lockoutIssued.Code,
+                'SMS Code'
+            );
+            expect(sixthWithCorrectCode.Verified).toBe(false);
+            expect(lockoutTarget.state.IsVerified).toBe(false);
+
+            // If lockout Save() fails, returns PERSIST_FAILED rather than falsely claiming CHALLENGE_LOCKED_OUT
+            const persistFailTarget = buildPrincipal({ isSaved: true });
+            const pfIssued = await IssueEndpointVerificationChallenge(persistFailTarget.entity);
+            expect(pfIssued.Saved).toBe(true);
+            for (let attempt = 1; attempt <= 4; attempt++) {
+                const wrongCode = pfIssued.Code === '000000' ? '111111' : '000000';
+                await CompleteEndpointVerificationChallenge(persistFailTarget.entity, wrongCode, 'SMS Code');
+            }
+            superSaveSpy.mockResolvedValueOnce(false);
+            const failedLockoutRes = await CompleteEndpointVerificationChallenge(
+                persistFailTarget.entity,
+                pfIssued.Code === '000000' ? '111111' : '000000',
+                'SMS Code'
+            );
+            expect(failedLockoutRes.Verified).toBe(false);
+            expect(failedLockoutRes.Code).toBe('PERSIST_FAILED');
+            expect(failedLockoutRes.LockedOut).toBe(false);
         } finally {
             superSaveSpy.mockRestore();
         }
