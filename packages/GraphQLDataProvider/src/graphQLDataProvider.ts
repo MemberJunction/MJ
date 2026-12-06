@@ -19,7 +19,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter } from "@memberjunction/core";
+         CompositeFilter, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -191,7 +191,8 @@ interface QueuedEntityRecordNameRequest {
     reject: (reason: Error) => void;
 }
 
-interface UniqueRecordNameBatchItem {
+/** One (entity, key) lookup in a coalesced batch; settling it settles every caller that asked for it. */
+interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
     entityName: string;
     compositeKey: CompositeKey;
     contextUser?: UserInfo;
@@ -3998,90 +3999,82 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private async flushRecordNameCoalesceQueue(): Promise<void> {
         const queue = this._recordNameCoalesceQueue.splice(0);
-        if (queue.length === 0) {
-            return;
-        }
+        // The callers do not know about each other, so a batch that fails as a whole (the server
+        // throws for the entire GetEntityRecordNames query when one entity is denied) is re-run per
+        // lookup: one bad lookup never fails another (#6278).
+        await SettleCoalescedBatch(
+            this.groupRecordNameRequests(queue),
+            items => this.fetchRecordNameBatch(items),
+            item => this._recordNames.GetOrFetch(
+                item.entityName,
+                item.compositeKey,
+                item.forceRefresh,
+                () => this.InternalGetEntityRecordName(item.entityName, item.compositeKey)
+            ),
+            'GraphQLDataProvider.flushRecordNameCoalesceQueue'
+        );
+    }
 
+    /**
+     * Folds queued record-name requests into one lookup per (entity, key), each settling every
+     * caller that asked for it. A forced refresh by any caller forces the shared lookup.
+     */
+    private groupRecordNameRequests(queue: QueuedEntityRecordNameRequest[]): UniqueRecordNameBatchItem[] {
         const uniqueMap = new Map<string, UniqueRecordNameBatchItem>();
         for (const item of queue) {
             const key = this.recordLookupKey(item.entityName, item.compositeKey);
-            let existing = uniqueMap.get(key);
-            if (!existing) {
-                existing = {
-                    entityName: item.entityName,
-                    compositeKey: item.compositeKey,
-                    contextUser: item.contextUser,
-                    forceRefresh: item.forceRefresh,
-                    callers: [item],
-                };
-                uniqueMap.set(key, existing);
-            } else {
+            const existing = uniqueMap.get(key);
+            if (existing) {
                 existing.callers.push(item);
-                if (item.forceRefresh) {
-                    existing.forceRefresh = true;
-                }
+                existing.forceRefresh = existing.forceRefresh || item.forceRefresh;
+                continue;
             }
+            const callers: QueuedEntityRecordNameRequest[] = [item];
+            uniqueMap.set(key, {
+                entityName: item.entityName,
+                compositeKey: item.compositeKey,
+                contextUser: item.contextUser,
+                forceRefresh: item.forceRefresh,
+                callers,
+                resolve: (name: string) => callers.forEach(caller => caller.resolve(name)),
+                reject: (err: unknown) => {
+                    const error = err instanceof Error ? err : new Error(String(err));
+                    callers.forEach(caller => caller.reject(error));
+                },
+            });
         }
+        return Array.from(uniqueMap.values());
+    }
 
-        const uniqueItems = Array.from(uniqueMap.values());
-        if (uniqueItems.length === 1) {
-            const single = uniqueItems[0];
-            try {
-                const name = await this._recordNames.GetOrFetch(
-                    single.entityName,
-                    single.compositeKey,
-                    single.forceRefresh,
-                    () => this.InternalGetEntityRecordName(single.entityName, single.compositeKey)
+    /**
+     * Fetches every lookup's record name in one GetEntityRecordNames query and returns them in
+     * lookup order; a lookup the server could not answer gets `undefined`. Throws when the query
+     * fails as a whole.
+     */
+    private async fetchRecordNameBatch(uniqueItems: readonly UniqueRecordNameBatchItem[]): Promise<string[]> {
+        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
+            EntityName: u.entityName,
+            CompositeKey: u.compositeKey,
+        }));
+        const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
+        const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
+
+        return uniqueItems.map((unique, i) => {
+            let result: EntityRecordNameResult | undefined = results && results[i];
+            if (
+                !result ||
+                result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
+                (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
+            ) {
+                result = results?.find(
+                    (r) =>
+                        r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
+                        ((!unique.compositeKey && !r.CompositeKey) ||
+                            (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
                 );
-                for (const caller of single.callers) {
-                    caller.resolve(name);
-                }
-            } catch (err) {
-                const error = err instanceof Error ? err : new Error(String(err));
-                for (const caller of single.callers) {
-                    caller.reject(error);
-                }
             }
-            return;
-        }
-
-        try {
-            const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
-                EntityName: u.entityName,
-                CompositeKey: u.compositeKey,
-            }));
-            const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
-            const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
-
-            for (let i = 0; i < uniqueItems.length; i++) {
-                const unique = uniqueItems[i];
-                let result: EntityRecordNameResult | undefined = results && results[i];
-                if (
-                    !result ||
-                    result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
-                    (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
-                ) {
-                    result = results?.find(
-                        (r) =>
-                            r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
-                            ((!unique.compositeKey && !r.CompositeKey) ||
-                                (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
-                    );
-                }
-
-                const recordName = result?.Success ? result.RecordName : undefined;
-                for (const caller of unique.callers) {
-                    caller.resolve(recordName as string);
-                }
-            }
-        } catch (err) {
-            const error = err instanceof Error ? err : new Error(String(err));
-            for (const unique of uniqueItems) {
-                for (const caller of unique.callers) {
-                    caller.reject(error);
-                }
-            }
-        }
+            return (result?.Success ? result.RecordName : undefined) as string;
+        });
     }
 
     public override async GetEntityRecordNames(info: EntityRecordNameInput[], contextUser?: UserInfo, forceRefresh: boolean = false): Promise<EntityRecordNameResult[]> {
