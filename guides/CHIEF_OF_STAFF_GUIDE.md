@@ -1,5 +1,7 @@
 # MemberJunction Chief of Staff Guide
 
+> **Explore the interactive executive showcase:** [docs.memberjunction.org/v6/chief-of-staff](https://docs.memberjunction.org/v6/chief-of-staff/) — a live-screenshot walkthrough following a CEO and their personalized Chief of Staff across Strategic Planning, WBS/Gantt/Kanban execution, multi-email SMS escalation, and strategic drift detection (source: [`docs-site/public/chief-of-staff/`](../docs-site/public/chief-of-staff/)).
+
 **Your personal, always-on executive partner built natively into MemberJunction — combining one continuous relationship across every channel you work in with enterprise-grade privacy, human-in-the-loop governance, and database-enforced security.**
 
 This guide is organized into two seamless halves:
