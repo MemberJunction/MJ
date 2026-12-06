@@ -59,7 +59,8 @@
 }
 
 .stat.active {
-    color: var(--mj-status-success);
+    /* -success-text, not the 500 fill: as text on the surface the fill is 2.18:1 in light (MJ#3372). */
+    color: var(--mj-status-success-text);
 }
 
 .stat i {
