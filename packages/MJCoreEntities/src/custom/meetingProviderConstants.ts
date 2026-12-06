@@ -104,6 +104,8 @@ export interface ConnectedAccountOAuthConfig {
     // case-violation-ok-legacy-back-compat: matches JSON metadata schema property casing
     userInfoUrl?: string;
     // case-violation-ok-legacy-back-compat: matches JSON metadata schema property casing
+    revokeUrl?: string;
+    // case-violation-ok-legacy-back-compat: matches JSON metadata schema property casing
     defaultScopes?: string;
     // case-violation-ok-legacy-back-compat: matches JSON metadata schema property casing
     scopeParam?: string;

@@ -98,7 +98,7 @@
                                 <div class="ca-card__head">
                                     <div class="ca-card__emblem" aria-hidden="true">
                                         @if (card.Type.LogoURL) {
-                                            <img [src]="card.Type.LogoURL" [alt]="card.Type.Name" />
+                                            <img [src]="card.Type.LogoURL" [alt]="card.Type.Name" referrerpolicy="no-referrer" />
                                         } @else {
                                             <i [class]="card.Type.IconClass || 'fa-solid fa-plug'"></i>
                                         }
@@ -289,7 +289,9 @@
                         class="ca-input"
                         [placeholder]="field.placeholder || ''"
                         [required]="!!field.required"
-                        autocomplete="off"
+                        [attr.autocomplete]="field.type === 'password' ? 'new-password' : 'off'"
+                        spellcheck="false"
+                        autocapitalize="off"
                         [(ngModel)]="SecretFieldValues[field.name]" />
                     @if (field.helpText) {
                         <span class="ca-field__help">{{ field.helpText }}</span>
@@ -329,7 +331,7 @@
         <div class="ca-drawer-body">
             <div class="ca-drawer-summary">
                 <strong>{{ FormatIdentity(SelectedAccountForBindings) }}</strong>
-                <div style="margin-top: 6px;">
+                <div class="ca-drawer-summary__hint">
                     @if (SelectedAccountBindings.length === 0) {
                         No AI agents or applications are bound yet — agent and application access is denied fail-closed until you bind at least one below.
                     } @else {
@@ -497,6 +499,43 @@
                                     }
                                 </div>
                             </div>
+
+                            @if (binding && binding.IsEnabled && (SelectedAccountTypeForBindings?.AvailableScopes?.length || 0) > 0) {
+                                <div class="ca-scope-picker">
+                                    <span class="ca-scope-picker__label">
+                                        @if (binding.AllowedScopesJSON == null) {
+                                            Allowed Scopes (All account scopes permitted — check scopes below to restrict)
+                                        } @else if (binding.AllowedScopesJSON === '[]') {
+                                            Allowed Scopes (No scopes permitted — select scopes or reset to all)
+                                        } @else {
+                                            Allowed Scopes (Custom scope allowlist active)
+                                        }
+                                        @if (binding.AllowedScopesJSON != null) {
+                                            <button
+                                                mjButton
+                                                variant="flat"
+                                                size="sm"
+                                                type="button"
+                                                [disabled]="BusyKeys.has('scope:' + binding.ID)"
+                                                (click)="ResetDrawerScopesToAll(binding)">
+                                                Allow all scopes
+                                            </button>
+                                        }
+                                    </span>
+                                    <div class="ca-scope-chips">
+                                        @for (opt of SelectedAccountTypeForBindings?.AvailableScopes || []; track opt.scope) {
+                                            <label class="ca-scope-option" [title]="opt.description || opt.scope">
+                                                <input
+                                                    type="checkbox"
+                                                    [checked]="IsDrawerScopeChecked(binding, opt.scope)"
+                                                    [disabled]="BusyKeys.has('scope:' + binding.ID)"
+                                                    (change)="ToggleDrawerScope(binding, opt.scope)" />
+                                                <span>{{ opt.label }}</span>
+                                            </label>
+                                        }
+                                    </div>
+                                </div>
+                            }
                         </div>
                     }
                 </div>

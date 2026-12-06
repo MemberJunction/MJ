@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import cors from 'cors';
 import express, { type Request, type Response, type Router } from 'express';
 import { LogError, type UserInfo } from '@memberjunction/core';
+import { FORBIDDEN_PROTOTYPE_KEYS } from '@memberjunction/core-entities';
 import { CreateRouteRateLimiter } from '../rest/routeRateLimit.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
@@ -12,7 +14,13 @@ export const OAUTH_SESSION_BIND_COOKIE_NAME = 'mj_oauth_bind';
 const OAUTH_BIND_COOKIE_MAX_AGE_SECONDS = 600;
 /** Default CORS preflight cache lifetime in seconds (24 hours, matching MJServer global CORS). */
 const DEFAULT_OAUTH_CORS_MAX_AGE_SECONDS = 86400;
+/** Number of CSPRNG bytes used for per-response CSP nonces on popup completion HTML. */
+const CSP_NONCE_BYTE_LENGTH = 16;
+/** Maximum number of keys permitted in a `connect-secret` fields payload to prevent DoS. */
+const MAX_SECRET_FIELDS_PER_REQUEST = 50;
 const LOOPBACK_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+const VALID_TYPE_CODE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,49}$/;
+const VALID_ACCOUNT_ID_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
 
 /**
  * Credentialed CORS middleware specifically for `/oauth` routes (which issue and read the
@@ -202,7 +210,8 @@ function formatBindCookieHeader(
 
 function resolveAllowedOrigin(
     candidate: string | null | undefined,
-    allowedOrigins: readonly string[]
+    allowedOrigins: readonly string[],
+    req?: Request
 ): string | null {
     const trimmed = (candidate ?? '').trim();
     if (!trimmed) {
@@ -214,12 +223,30 @@ function resolveAllowedOrigin(
     } catch {
         return null;
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        parsed.username ||
+        parsed.password ||
+        (parsed.pathname && parsed.pathname !== '/') ||
+        parsed.search ||
+        parsed.hash
+    ) {
         return null;
     }
     const normalizedOrigin = parsed.origin;
     if (allowedOrigins.includes('*')) {
-        return normalizedOrigin;
+        if (LOOPBACK_ORIGIN_REGEX.test(normalizedOrigin)) {
+            return normalizedOrigin;
+        }
+        // Under wildcard dev defaults, also permit strict same-origin deployments matching the request's own Host.
+        const directHost = req?.get('host')?.trim().toLowerCase();
+        if (directHost) {
+            const expectedOrigin = `${isSecureRequest(req!) ? 'https:' : 'http:'}//${directHost}`;
+            if (normalizedOrigin.toLowerCase() === expectedOrigin) {
+                return normalizedOrigin;
+            }
+        }
+        return null;
     }
     const matched = allowedOrigins.some((allowed) => {
         try {
@@ -229,6 +256,60 @@ function resolveAllowedOrigin(
         }
     });
     return matched ? normalizedOrigin : null;
+}
+
+function setNoStoreSecurityHeaders(res: Response): void {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+}
+
+function sendHtmlResponse(res: Response, status: number, rendered: { Html: string; CspNonce: string }): void {
+    setNoStoreSecurityHeaders(res);
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+        'Content-Security-Policy',
+        `default-src 'none'; style-src 'nonce-${rendered.CspNonce}'; script-src 'nonce-${rendered.CspNonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`
+    );
+    res.status(status).type('html').send(rendered.Html);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function readOptionalBoundedString(
+    obj: Record<string, unknown>,
+    key: string,
+    maxLength: number
+): string | null {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+        return null;
+    }
+    const raw = obj[key];
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (typeof raw !== 'string') {
+        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' must be a string.`);
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    if (trimmed.length > maxLength) {
+        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' exceeds maximum allowed length.`);
+    }
+    return trimmed;
+}
+
+function validateRouteTypeCode(rawParam: unknown): string | null {
+    const code = String(rawParam ?? '').trim();
+    if (!code || !VALID_TYPE_CODE_REGEX.test(code)) {
+        return null;
+    }
+    return code;
 }
 
 function renderPopupCompletionHtml(params: {
@@ -241,7 +322,8 @@ function renderPopupCompletionHtml(params: {
     ErrorCode?: string;
     ErrorMessage?: string;
     TargetOrigin: string | null;
-}): string {
+}): { Html: string; CspNonce: string } {
+    const cspNonce = crypto.randomBytes(CSP_NONCE_BYTE_LENGTH).toString('base64');
     const title = params.Status === 'connected' ? 'Account Connected' : 'Connection Failed';
     const heading =
         params.Status === 'connected'
@@ -269,13 +351,13 @@ function renderPopupCompletionHtml(params: {
 
     const targetOriginJson = JSON.stringify(params.TargetOrigin ?? null).replace(/</g, '\\u003c');
 
-    return `<!DOCTYPE html>
+    const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
-  <style>
+  <style nonce="${cspNonce}">
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #f8fafc; color: #0f172a; }
     .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px 32px; max-width: 420px; text-align: center; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08); }
     h1 { margin: 0 0 10px; font-size: 18px; }
@@ -287,7 +369,7 @@ function renderPopupCompletionHtml(params: {
     <h1>${heading}</h1>
     <p>${bodyText}</p>
   </div>
-  <script>
+  <script nonce="${cspNonce}">
     (function () {
       var payload = ${payloadJson};
       var targetOrigin = ${targetOriginJson};
@@ -303,6 +385,7 @@ function renderPopupCompletionHtml(params: {
   </script>
 </body>
 </html>`;
+    return { Html: html, CspNonce: cspNonce };
 }
 
 function getAuthenticatedUser(req: Request): UserInfo | null {
@@ -354,6 +437,7 @@ export function CreateUserConnectedAccountOAuthRouters(
 
     // GET /oauth/connected-accounts/providers (authenticated; metadata-driven catalog + readiness)
     authenticatedRouter.get('/providers', ...authenticatedLimiter, async (req: Request, res: Response) => {
+        setNoStoreSecurityHeaders(res);
         const user = getAuthenticatedUser(req);
         if (!user) {
             res.status(401).json({ success: false, errorCode: 'unauthorized', errorMessage: 'Authentication required.' });
@@ -392,45 +476,127 @@ export function CreateUserConnectedAccountOAuthRouters(
         }
     });
 
-    // POST /oauth/connected-accounts/:typeCode/start (authenticated; OAuth2 / OAuth2 PKCE)
-    authenticatedRouter.post('/:typeCode/start', ...authenticatedLimiter, async (req: Request, res: Response) => {
+    // POST /oauth/connected-accounts/:typeCode/org-enabled (Owner-only admin toggle)
+    authenticatedRouter.post('/:typeCode/org-enabled', ...authenticatedLimiter, async (req: Request, res: Response) => {
+        setNoStoreSecurityHeaders(res);
         const user = getAuthenticatedUser(req);
         if (!user) {
             res.status(401).json({ success: false, errorCode: 'unauthorized', errorMessage: 'Authentication required.' });
             return;
         }
-        const typeCode = String(req.params['typeCode'] ?? '').trim();
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
         if (!typeCode) {
             res.status(400).json({
                 success: false,
                 errorCode: 'invalid_request',
-                errorMessage: 'Connected account type code is required.',
+                errorMessage: 'A valid connected account type code is required.',
+            });
+            return;
+        }
+        try {
+            if (!isPlainObject(req.body) || typeof req.body['enabled'] !== 'boolean') {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_request',
+                    errorMessage: 'A boolean enabled flag is required.',
+                });
+                return;
+            }
+            const result = await service.SetTypeEnabledForOrg(typeCode, user, req.body['enabled']);
+            res.status(200).json({
+                success: true,
+                typeId: result.TypeId,
+                name: result.Name,
+                code: result.Code,
+                enabledForOrg: result.IsEnabledForOrg,
+            });
+        } catch (error) {
+            handleRouteError(
+                res,
+                error,
+                'org_toggle_failed',
+                'Failed to update organization enablement for connected account type.',
+                `Org enable toggle failed for ${typeCode}`
+            );
+        }
+    });
+
+    // POST /oauth/connected-accounts/:typeCode/start (authenticated; OAuth2 / OAuth2 PKCE)
+    authenticatedRouter.post('/:typeCode/start', ...authenticatedLimiter, async (req: Request, res: Response) => {
+        setNoStoreSecurityHeaders(res);
+        const user = getAuthenticatedUser(req);
+        if (!user) {
+            res.status(401).json({ success: false, errorCode: 'unauthorized', errorMessage: 'Authentication required.' });
+            return;
+        }
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
+            res.status(400).json({
+                success: false,
+                errorCode: 'invalid_request',
+                errorMessage: 'A valid connected account type code is required.',
             });
             return;
         }
         try {
             if (!isOriginEligibleForCredentials(req, options.AllowedFrontendOrigins)) {
-                res.status(400).json({
+                const status = options.AllowedFrontendOrigins.includes('*') ? 400 : 403;
+                const code = options.AllowedFrontendOrigins.includes('*')
+                    ? 'cors_credentials_origin_not_configured'
+                    : 'forbidden_origin';
+                const message = options.AllowedFrontendOrigins.includes('*')
+                    ? 'Cross-origin OAuth sign-in requires configuring explicit cors.allowedOrigins for your Explorer origin in MJAPI.'
+                    : 'Request Origin is not permitted for OAuth popup sign-in.';
+                res.status(status).json({
                     success: false,
-                    errorCode: 'cors_credentials_origin_not_configured',
-                    errorMessage:
-                        'Cross-origin OAuth sign-in requires configuring explicit cors.allowedOrigins for your Explorer origin in MJAPI.',
+                    errorCode: code,
+                    errorMessage: message,
                 });
                 return;
             }
-            const body = (req.body ?? {}) as {
-                origin?: string;
-                label?: string;
-                accountId?: string;
-                scopes?: string;
-            };
-            const requestedOrigin = body.origin || req.get('origin') || null;
-            const validatedOrigin = resolveAllowedOrigin(requestedOrigin, options.AllowedFrontendOrigins);
+            if (req.body !== undefined && !isPlainObject(req.body)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Request body must be a JSON object.');
+            }
+            const rawBody = isPlainObject(req.body) ? req.body : {};
+            const bodyOrigin = readOptionalBoundedString(rawBody, 'origin', 512);
+            const headerOrigin = req.get('origin')?.trim() || null;
+            if (bodyOrigin && headerOrigin) {
+                const resolvedBody = resolveAllowedOrigin(bodyOrigin, options.AllowedFrontendOrigins, req);
+                const resolvedHeader = resolveAllowedOrigin(headerOrigin, options.AllowedFrontendOrigins, req);
+                if (
+                    !resolvedBody ||
+                    !resolvedHeader ||
+                    resolvedBody.toLowerCase() !== resolvedHeader.toLowerCase()
+                ) {
+                    throw new ConnectedAccountOAuthError(
+                        403,
+                        'forbidden_origin',
+                        'Origin is not permitted for OAuth popup sign-in.'
+                    );
+                }
+            }
+            const requestedOrigin = bodyOrigin || headerOrigin;
+            const validatedOrigin = requestedOrigin
+                ? resolveAllowedOrigin(requestedOrigin, options.AllowedFrontendOrigins, req)
+                : null;
+            if (requestedOrigin && !validatedOrigin) {
+                throw new ConnectedAccountOAuthError(
+                    403,
+                    'forbidden_origin',
+                    'Origin is not permitted for OAuth popup sign-in.'
+                );
+            }
+            const accountId = readOptionalBoundedString(rawBody, 'accountId', 100);
+            if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+            }
+            const label = readOptionalBoundedString(rawBody, 'label', 100);
+            const scopes = readOptionalBoundedString(rawBody, 'scopes', 2000);
             const started = await service.StartConnectFlow(typeCode, user, {
                 Origin: validatedOrigin,
-                Label: body.label ?? null,
-                AccountId: body.accountId ?? null,
-                Scopes: body.scopes ?? null,
+                Label: label,
+                AccountId: accountId,
+                Scopes: scopes,
             });
             // H3: Bind callback to the initiating browser session via HttpOnly cookie
             // (SameSite=None; Secure for HTTPS cross-origin deployments; SameSite=Lax otherwise).
@@ -467,6 +633,7 @@ export function CreateUserConnectedAccountOAuthRouters(
         '/:typeCode/connect-secret',
         ...authenticatedLimiter,
         async (req: Request, res: Response) => {
+            setNoStoreSecurityHeaders(res);
             const user = getAuthenticatedUser(req);
             if (!user) {
                 res.status(401).json({
@@ -476,23 +643,26 @@ export function CreateUserConnectedAccountOAuthRouters(
                 });
                 return;
             }
-            const typeCode = String(req.params['typeCode'] ?? '').trim();
+            const typeCode = validateRouteTypeCode(req.params['typeCode']);
             if (!typeCode) {
                 res.status(400).json({
                     success: false,
                     errorCode: 'invalid_request',
-                    errorMessage: 'Connected account type code is required.',
+                    errorMessage: 'A valid connected account type code is required.',
                 });
                 return;
             }
             try {
-                const body = (req.body ?? {}) as {
-                    fields?: Record<string, string>;
-                    label?: string;
-                    accountId?: string;
-                    grantedScopes?: string;
-                };
-                if (!body.fields || typeof body.fields !== 'object' || Array.isArray(body.fields)) {
+                if (!isPlainObject(req.body)) {
+                    res.status(400).json({
+                        success: false,
+                        errorCode: 'invalid_request',
+                        errorMessage: 'Request body must be a JSON object.',
+                    });
+                    return;
+                }
+                const rawFields = req.body['fields'];
+                if (!isPlainObject(rawFields)) {
                     res.status(400).json({
                         success: false,
                         errorCode: 'invalid_request',
@@ -500,11 +670,41 @@ export function CreateUserConnectedAccountOAuthRouters(
                     });
                     return;
                 }
+                const fieldKeys = Object.getOwnPropertyNames(rawFields);
+                if (fieldKeys.length > MAX_SECRET_FIELDS_PER_REQUEST) {
+                    throw new ConnectedAccountOAuthError(
+                        400,
+                        'invalid_request',
+                        'Too many fields submitted in credential payload.'
+                    );
+                }
+                const safeFields = Object.create(null) as Record<string, string>;
+                for (const key of fieldKeys) {
+                    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+                        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Forbidden field key '${key}'.`);
+                    }
+                    const value = rawFields[key];
+                    if (typeof value !== 'string') {
+                        throw new ConnectedAccountOAuthError(
+                            400,
+                            'invalid_request',
+                            `Field '${key}' must be a string.`
+                        );
+                    }
+                    safeFields[key] = value;
+                }
+                const accountId = readOptionalBoundedString(req.body, 'accountId', 100);
+                if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                    throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+                }
+                const label = readOptionalBoundedString(req.body, 'label', 100);
+                const grantedScopes = readOptionalBoundedString(req.body, 'grantedScopes', 2000);
+
                 const connected = await service.ConnectSecretAccount(typeCode, user, {
-                    Fields: body.fields,
-                    Label: body.label ?? null,
-                    AccountId: body.accountId ?? null,
-                    GrantedScopes: body.grantedScopes ?? null,
+                    Fields: safeFields,
+                    Label: label,
+                    AccountId: accountId,
+                    GrantedScopes: grantedScopes,
                 });
                 // NEVER echo submitted secret values back in HTTP responses.
                 res.status(200).json({
@@ -532,24 +732,32 @@ export function CreateUserConnectedAccountOAuthRouters(
 
     // POST /oauth/connected-accounts/:typeCode/disconnect (authenticated)
     authenticatedRouter.post('/:typeCode/disconnect', ...authenticatedLimiter, async (req: Request, res: Response) => {
+        setNoStoreSecurityHeaders(res);
         const user = getAuthenticatedUser(req);
         if (!user) {
             res.status(401).json({ success: false, errorCode: 'unauthorized', errorMessage: 'Authentication required.' });
             return;
         }
-        const typeCode = String(req.params['typeCode'] ?? '').trim();
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
         if (!typeCode) {
             res.status(400).json({
                 success: false,
                 errorCode: 'invalid_request',
-                errorMessage: 'Connected account type code is required.',
+                errorMessage: 'A valid connected account type code is required.',
             });
             return;
         }
         try {
-            const body = (req.body ?? {}) as { accountId?: string };
+            if (req.body !== undefined && !isPlainObject(req.body)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Request body must be a JSON object.');
+            }
+            const rawBody = isPlainObject(req.body) ? req.body : {};
+            const accountId = readOptionalBoundedString(rawBody, 'accountId', 100);
+            if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+            }
             const disconnected = await service.DisconnectAccount(typeCode, user, {
-                AccountId: body.accountId ?? null,
+                AccountId: accountId,
             });
             res.status(200).json({
                 success: disconnected.Success,
@@ -572,17 +780,34 @@ export function CreateUserConnectedAccountOAuthRouters(
 
     // GET /oauth/connected-accounts/:typeCode/callback (unauthenticated; verified via HMAC-signed state + HttpOnly session-bind cookie)
     publicRouter.get('/:typeCode/callback', ...callbackLimiter, async (req: Request, res: Response) => {
-        const typeCode = String(req.params['typeCode'] ?? '').trim();
+        const typeCode = validateRouteTypeCode(req.params['typeCode']) ?? 'unknown';
         const cookieNonce = readCookieValue(req, OAUTH_SESSION_BIND_COOKIE_NAME);
         // Clear the single-use browser-session binding cookie immediately.
         const secure = isSecureRequest(req);
         res.setHeader('Set-Cookie', formatBindCookieHeader('', 0, secure, secure));
 
-        const queryError = typeof req.query['error'] === 'string' ? req.query['error'] : null;
-        if (queryError) {
-            res.status(400)
-                .type('html')
-                .send(
+        try {
+            if (typeCode === 'unknown') {
+                sendHtmlResponse(
+                    res,
+                    400,
+                    renderPopupCompletionHtml({
+                        Status: 'error',
+                        TypeName: 'Account',
+                        TypeCode: 'unknown',
+                        ErrorCode: 'invalid_request',
+                        ErrorMessage: 'Unsupported connected account type.',
+                        TargetOrigin: null,
+                    })
+                );
+                return;
+            }
+
+            const queryError = typeof req.query['error'] === 'string' ? req.query['error'] : null;
+            if (queryError) {
+                sendHtmlResponse(
+                    res,
+                    400,
                     renderPopupCompletionHtml({
                         Status: 'error',
                         TypeName: typeCode,
@@ -592,15 +817,15 @@ export function CreateUserConnectedAccountOAuthRouters(
                         TargetOrigin: null,
                     })
                 );
-            return;
-        }
+                return;
+            }
 
-        const code = typeof req.query['code'] === 'string' ? req.query['code'] : '';
-        const state = typeof req.query['state'] === 'string' ? req.query['state'] : '';
-        if (!code || !state) {
-            res.status(400)
-                .type('html')
-                .send(
+            const code = typeof req.query['code'] === 'string' ? req.query['code'] : '';
+            const state = typeof req.query['state'] === 'string' ? req.query['state'] : '';
+            if (!code || !state) {
+                sendHtmlResponse(
+                    res,
+                    400,
                     renderPopupCompletionHtml({
                         Status: 'error',
                         TypeName: typeCode,
@@ -610,14 +835,14 @@ export function CreateUserConnectedAccountOAuthRouters(
                         TargetOrigin: null,
                     })
                 );
-            return;
-        }
+                return;
+            }
 
-        const result = await service.HandleCallback(typeCode, code, state, cookieNonce);
-        const safeOrigin = resolveAllowedOrigin(result.TargetOrigin, options.AllowedFrontendOrigins);
-        res.status(result.Success ? 200 : 400)
-            .type('html')
-            .send(
+            const result = await service.HandleCallback(typeCode, code, state, cookieNonce);
+            const safeOrigin = resolveAllowedOrigin(result.TargetOrigin, options.AllowedFrontendOrigins, req);
+            sendHtmlResponse(
+                res,
+                result.Success ? 200 : 400,
                 renderPopupCompletionHtml({
                     Status: result.Success ? 'connected' : 'error',
                     TypeId: result.TypeId,
@@ -630,6 +855,22 @@ export function CreateUserConnectedAccountOAuthRouters(
                     TargetOrigin: safeOrigin,
                 })
             );
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`[UserConnectedAccountOAuth] Callback route error for ${typeCode}: ${msg}`);
+            sendHtmlResponse(
+                res,
+                500,
+                renderPopupCompletionHtml({
+                    Status: 'error',
+                    TypeName: typeCode,
+                    TypeCode: typeCode,
+                    ErrorCode: 'callback_error',
+                    ErrorMessage: 'Authorization could not be completed. Please close this window and try again.',
+                    TargetOrigin: null,
+                })
+            );
+        }
     });
 
     return {

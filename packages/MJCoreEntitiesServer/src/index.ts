@@ -192,6 +192,12 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export {
+    SafeOAuthHttpsFetch,
+    type DnsLookupAllFn,
+    type ResolvedDnsRecord,
+    type SafeOAuthFetchOptions
+} from './custom/safeOAuthFetch';
 
 import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';

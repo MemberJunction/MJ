@@ -797,6 +797,9 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
         const allowed = await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-allowed-1' });
         expect(allowed?.AccessToken).toBe('ws-bound-token');
 
+        // Omitting bindingContext MUST fail closed by default (RequireExplicitBinding defaults true)
+        expect(await resolver.ResolveForPreference(pref, surface, user)).toBeNull();
+
         const denied = await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-other-2' });
         expect(denied).toBeNull();
 

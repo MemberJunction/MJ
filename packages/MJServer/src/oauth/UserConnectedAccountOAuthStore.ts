@@ -12,6 +12,7 @@ import {
     type ConnectedAccountOAuthConfig,
     type ConnectedAccountTypeCategory,
     type ConnectedAccountTypeStatus,
+    FORBIDDEN_PROTOTYPE_KEYS,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
@@ -23,7 +24,7 @@ import {
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
 
 /** Metadata-driven connected account type record loaded from `MJ: User Connected Account Types`. */
@@ -69,6 +70,8 @@ export interface PersistedConnectedAccountTokenInput {
     readonly TokenType: string;
     readonly ExpiresAt: Date | null;
     readonly ExtraSecretFields?: Readonly<Record<string, string>>;
+    /** Set when `Profile.ExternalAccountId` is an opaque random fallback ID (key rotation preserves prior ID). */
+    readonly IsSyntheticExternalId?: boolean;
 }
 
 /** Data persistence seam so unit tests can exercise connected account flows without a live database. */
@@ -85,10 +88,24 @@ export interface IUserConnectedAccountOAuthStore {
         userId: string,
         options: { TypeId?: string | null; AccountId?: string | null }
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number }>;
+    SetTypeEnabledForOrg?(typeId: string, enabled: boolean): Promise<boolean>;
 }
 
 /** CredentialEngine audit subsystem name for per-user OAuth app credential lookups. */
 const CREDENTIAL_SUBSYSTEM = 'UserConnectedAccountOAuth';
+/** Keys excluded when copying `ExtraSecretFields` into the OAuth token vault JSON envelope. */
+const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+    'accessToken',
+    'refresh_token',
+    'refreshToken',
+    'expires_at',
+    'expiresAt',
+    'expires_in',
+    'token_type',
+    'tokenType',
+    'id_token',
+    'scope',
+]);
 
 /** Common human aliases mapped to canonical `UserConnectedAccountType.Code` values. */
 const LEGACY_CODE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
@@ -231,6 +248,8 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         const wasSaved = account.IsSaved;
         const previousExternalId = account.ExternalAccountID?.trim() || '';
         const previousStatus = account.Status;
+        const preservingSyntheticId =
+            wasSaved && Boolean(input.IsSyntheticExternalId) && previousExternalId.length > 0;
 
         // H4: Reject re-auth targeting a specific AccountId when the provider returns a DIFFERENT external identity.
         if (
@@ -238,6 +257,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             wasSaved &&
             previousExternalId &&
             input.Profile.ExternalAccountId &&
+            !preservingSyntheticId &&
             previousExternalId !== input.Profile.ExternalAccountId
         ) {
             throw new ConnectedAccountOAuthError(
@@ -248,6 +268,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         }
 
         const identityChanged =
+            !preservingSyntheticId &&
             wasSaved &&
             previousExternalId.length > 0 &&
             input.Profile.ExternalAccountId.length > 0 &&
@@ -258,7 +279,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         if (input.Label !== undefined) {
             account.Label = input.Label?.trim() || null;
         }
-        account.ExternalAccountID = input.Profile.ExternalAccountId;
+        account.ExternalAccountID = preservingSyntheticId ? previousExternalId : input.Profile.ExternalAccountId;
         account.ExternalEmail = input.Profile.ExternalEmail;
         account.DisplayName = input.Profile.DisplayName;
         account.TenantID = input.Profile.TenantId;
@@ -315,6 +336,9 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
         const filters = [`UserID='${EscapeSQLString(userId)}'`];
         if (options.AccountId) {
+            if (!IsValidUUID(options.AccountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
+            }
             filters.push(`ID='${EscapeSQLString(options.AccountId)}'`);
         }
         if (options.TypeId) {
@@ -366,6 +390,32 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         return { DisconnectedCount: disconnectedCount, PurgedTokenCount: purgedTokenCount };
     }
 
+    public async SetTypeEnabledForOrg(typeId: string, enabled: boolean): Promise<boolean> {
+        if (!IsValidUUID(typeId)) {
+            throw new ConnectedAccountOAuthError(400, 'invalid_request', 'TypeId must be a valid UUID.');
+        }
+        const systemUser = await this.resolveSystemUser();
+        const md = this.resolveMetadataProvider(systemUser);
+        const typeEntity = await md.GetEntityObject<MJUserConnectedAccountTypeEntity>(
+            USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
+            systemUser
+        );
+        const loaded = await typeEntity.Load(typeId);
+        if (!loaded) {
+            throw new ConnectedAccountOAuthError(404, 'unsupported_type', 'Connected account type not found.');
+        }
+        typeEntity.IsEnabledForOrg = enabled;
+        const saved = await typeEntity.Save();
+        if (!saved) {
+            throw new Error(
+                `Failed to update IsEnabledForOrg on connected account type ${typeId}: ${
+                    typeEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`
+            );
+        }
+        return Boolean(typeEntity.IsEnabledForOrg);
+    }
+
     private async findOrCreateAccountRecord(
         rv: RunView,
         md: IMetadataProvider,
@@ -376,6 +426,9 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         const safeTypeId = EscapeSQLString(input.TypeId);
 
         if (input.AccountId) {
+            if (!IsValidUUID(input.AccountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
+            }
             const byId = await rv.RunView<MJUserConnectedAccountEntity>(
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
@@ -466,12 +519,21 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                       systemUser
                   );
 
-        const tokenPayload: Record<string, string> = {
-            ...(input.ExtraSecretFields ?? {}),
-            access_token: input.AccessToken,
-            token_type: input.TokenType,
-            scope: input.GrantedScopes,
-        };
+        const tokenPayload = Object.create(null) as Record<string, string>;
+        if (input.ExtraSecretFields) {
+            for (const [key, value] of Object.entries(input.ExtraSecretFields)) {
+                if (
+                    !FORBIDDEN_PROTOTYPE_KEYS.has(key) &&
+                    !RESERVED_TOKEN_ENVELOPE_KEYS.has(key) &&
+                    typeof value === 'string'
+                ) {
+                    tokenPayload[key] = value;
+                }
+            }
+        }
+        tokenPayload['access_token'] = input.AccessToken;
+        tokenPayload['token_type'] = input.TokenType;
+        tokenPayload['scope'] = input.GrantedScopes;
         if (input.RefreshToken) {
             tokenPayload['refresh_token'] = input.RefreshToken;
         }

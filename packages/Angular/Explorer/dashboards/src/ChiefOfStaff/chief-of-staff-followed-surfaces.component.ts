@@ -12,9 +12,14 @@ import {
     type WorkSurfaceExclusionRules,
     type WorkSurfaceSelectedChannel,
 } from '@memberjunction/core-entities';
-import { RegisterClass, SafeJSONParse, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, SafeJSONParse, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import {
+    LaunchOAuthConsentPopup,
+    ParseUrlOriginSafe,
+    SanitizeConnectedAccountIconClass,
+} from '../ConnectedAccounts/connected-accounts-helpers';
 
 /** OAuth provider availability option returned by `GET /oauth/connected-accounts/providers`. */
 export interface ConnectedAccountProviderOption {
@@ -40,20 +45,6 @@ interface RawOAuthProviderAvailability {
     configured?: boolean;
     available?: boolean;
 }
-
-interface OAuthPopupCompletionMessage {
-    type?: string;
-    provider?: string;
-    slug?: string;
-    status?: 'connected' | 'error';
-    externalEmail?: string | null;
-    error?: string | null;
-}
-
-/** Standard OAuth consent popup window width in CSS pixels. */
-const DEFAULT_OAUTH_POPUP_WIDTH_PX = 600;
-/** Standard OAuth consent popup window height in CSS pixels. */
-const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
 
 /** Display view-model combining a work surface registry row with the user's own opt-in preference. */
 export interface FollowedSurfaceRow {
@@ -94,7 +85,7 @@ export interface FollowedSurfaceRow {
 })
 export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
-    private oauthMessageListener: ((event: MessageEvent) => void) | null = null;
+    private cleanupOAuthPopup: (() => void) | null = null;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -170,10 +161,14 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
-            const rv = new RunView();
+            const md = this.ProviderToUse;
+            const currentUserId = md.CurrentUser?.ID?.trim() ?? null;
+            const ownerFilter = currentUserId ? `UserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
+            const rv = RunView.FromMetadataProvider(md);
             const [accountsRes, typesRes, prefsRes, activitiesRes] = await rv.RunViews([
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     OrderBy: 'Type ASC',
                     ResultType: 'entity_object',
                 },
@@ -185,10 +180,12 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 },
                 {
                     EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     ResultType: 'entity_object',
                 },
                 {
                     EntityName: WORK_ACTIVITY_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     OrderBy: 'OccurredAt DESC',
                     MaxRows: 50,
                     ResultType: 'entity_object',
@@ -284,40 +281,32 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 throw new Error(data.errorMessage || `Unable to start ${option.Provider} connection flow.`);
             }
 
-            const expectedOrigin = this.parseOrigin(conn.BaseUrl);
+            const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
             if (!expectedOrigin) {
                 throw new Error('Unable to verify API origin for OAuth popup sign-in.');
             }
-            let popupWindow: Window | null = null;
             this.cleanupOAuthPopupListener();
-            this.oauthMessageListener = (event: MessageEvent) => {
-                if (event.origin !== expectedOrigin || (popupWindow && event.source !== popupWindow)) {
-                    return;
-                }
-                const payload = event.data as OAuthPopupCompletionMessage | null;
-                if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
-                    return;
-                }
-                this.cleanupOAuthPopupListener();
-                this.BusyKeys.delete(key);
-                if (payload.status === 'connected') {
-                    void this.LoadData();
-                } else {
-                    this.ErrorMessage = payload.error || `Unable to connect ${option.Provider}.`;
+            this.cleanupOAuthPopup = LaunchOAuthConsentPopup({
+                AuthorizeUrl: data.authorizeUrl,
+                ExpectedOrigin: expectedOrigin,
+                ExpectedTypeCode: option.Slug,
+                OnComplete: (payload) => {
+                    this.cleanupOAuthPopup = null;
+                    this.BusyKeys.delete(key);
+                    if (payload.status === 'connected') {
+                        void this.LoadData();
+                    } else {
+                        this.ErrorMessage = payload.error || `Unable to connect ${option.Provider}.`;
+                        this.cdr.markForCheck();
+                    }
+                },
+                OnManualClose: () => {
+                    this.cleanupOAuthPopup = null;
+                    this.BusyKeys.delete(key);
                     this.cdr.markForCheck();
-                }
-            };
-            window.addEventListener('message', this.oauthMessageListener);
-
-            const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
-            const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
-            popupWindow = window.open(
-                data.authorizeUrl,
-                'mj-connected-account-oauth',
-                `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
-            );
-            if (!popupWindow) {
-                this.cleanupOAuthPopupListener();
+                },
+            });
+            if (!this.cleanupOAuthPopup) {
                 this.BusyKeys.delete(key);
                 this.ErrorMessage = 'Popup was blocked by the browser. Please allow popups and try again.';
                 this.cdr.markForCheck();
@@ -483,14 +472,6 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
     }
 
-    private parseOrigin(url: string): string | null {
-        try {
-            return new URL(url).origin;
-        } catch {
-            return null;
-        }
-    }
-
     private async loadAvailableOAuthProviders(): Promise<void> {
         const conn = this.resolveApiConnection();
         if (!conn) {
@@ -519,7 +500,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                         TypeId: item.typeId ?? '',
                         Provider: name,
                         Slug: slug,
-                        IconClass: item.iconClass || this.providerIconClass(name),
+                        IconClass: SanitizeConnectedAccountIconClass(item.iconClass, this.providerIconClass(name)),
                         AuthFlow: item.authFlow ?? 'OAuth2 PKCE',
                         EnabledForOrg: Boolean(item.enabledForOrg),
                         Configured: Boolean(item.configured),
@@ -532,9 +513,9 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     }
 
     private cleanupOAuthPopupListener(): void {
-        if (this.oauthMessageListener) {
-            window.removeEventListener('message', this.oauthMessageListener);
-            this.oauthMessageListener = null;
+        if (this.cleanupOAuthPopup) {
+            this.cleanupOAuthPopup();
+            this.cleanupOAuthPopup = null;
         }
     }
 

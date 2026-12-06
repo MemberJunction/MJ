@@ -516,7 +516,7 @@ export abstract class BaseMeetingProvider {
         operation: 'update' | 'delete',
         retryOptions?: PlatformMeetingRetryOptions
     ): Promise<boolean> {
-        if (credential.Mode !== 'OrgCredential' || contextUser.Type === 'Owner') {
+        if (credential.Mode !== 'OrgCredential' || contextUser.Type?.trim() === 'Owner') {
             return true;
         }
 
@@ -570,7 +570,7 @@ export abstract class BaseMeetingProvider {
             return callerEmail ?? requestedHost;
         }
 
-        if (contextUser.Type === 'Owner') {
+        if (contextUser.Type?.trim() === 'Owner') {
             return requestedHost ?? callerEmail;
         }
 

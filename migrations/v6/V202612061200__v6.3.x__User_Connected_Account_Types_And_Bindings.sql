@@ -3936,32 +3936,36 @@ INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID],
 -- Grants for UserConnectedAccountBinding and UserConnectedAccount)
 -- =============================================================================
 
--- 0. Lock down write privileges on UserConnectedAccountType:
---    UI and Integration are strictly read-only; Developer gets Create/Update (matching
---    MJ: Work Surface Types & MJ: Meeting Providers so Owner admins can manage/enable types
---    via GraphQL while MJUserConnectedAccountTypeEntityServer rejects non-Owner Developers).
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountType] FROM [cdp_UI], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountType] FROM [cdp_UI], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountType] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountType] TO [cdp_Developer];
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountType] TO [cdp_Developer];
+-- 0. Lock down privileges on UserConnectedAccountType:
+--    UI, Developer, and Integration are strictly read-only on vwUserConnectedAccountTypes;
+--    zero non-System execute/table/write grants (only System + Owner REST route manage types).
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[UserConnectedAccountType] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserConnectedAccountTypes] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountTypes] FROM [public];
 GRANT SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountTypes] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountType] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountType] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountType] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
 
 -- 1. Lock down DB privileges on owner-only UserConnectedAccountBinding objects
-REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountBindings] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration];
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[UserConnectedAccountBinding] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserConnectedAccountBindings] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserConnectedAccountBindings] FROM [cdp_UI];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountBinding] FROM [cdp_Developer], [cdp_Integration], [public];
 GRANT SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountBindings] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountBinding] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountBinding] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountBinding] TO [cdp_UI];
 
 -- 2. Re-enforce owner-only DB privileges on regenerated UserConnectedAccount objects
-REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[UserConnectedAccount] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] FROM [cdp_UI];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration], [public];
 GRANT SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] TO [cdp_UI];
@@ -4000,7 +4004,7 @@ WHERE ep.[EntityID] = 'D549132E-82B8-4062-96F3-50064713610A'
   AND r.[Name] = N'UI';
 
 UPDATE ep
-SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 0
+SET ep.[CanRead] = 1, ep.[CanCreate] = 0, ep.[CanUpdate] = 0, ep.[CanDelete] = 0
 FROM [${flyway:defaultSchema}].[EntityPermission] ep
 INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
 WHERE ep.[EntityID] = 'D549132E-82B8-4062-96F3-50064713610A'

@@ -362,11 +362,11 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             return false;
         }
 
-        const transitioningToDisconnected =
+        const transitioningToPurgeState =
             this.IsSaved &&
-            this.Status === 'Disconnected' &&
+            (this.Status === 'Disconnected' || this.Status === 'Revoked') &&
             Boolean(statusField?.Dirty) &&
-            previousStatus !== 'Disconnected';
+            previousStatus !== this.Status;
 
         const extIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ExternalAccountID') : undefined;
         const previousExtId = typeof extIdField?.OldValue === 'string' ? extIdField.OldValue.trim() : '';
@@ -374,7 +374,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         const externalIdentityChanged =
             this.IsSaved && Boolean(extIdField?.Dirty) && previousExtId.length > 0 && previousExtId !== currentExtId;
 
-        if (transitioningToDisconnected) {
+        if (transitioningToPurgeState) {
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
                 await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
@@ -382,7 +382,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
-                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces/bindings on disconnect for account ${this.ID}: ${msg}`
+                    `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces/bindings on ${this.Status.toLowerCase()} for account ${this.ID}: ${msg}`
                 );
                 this.recordDenied('Unable to purge connected account tokens, bindings, and followed surface data during disconnect.', 'update');
                 return false;
@@ -425,6 +425,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
                 await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeBindingsForConnectedAccount(provider, this.ID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(

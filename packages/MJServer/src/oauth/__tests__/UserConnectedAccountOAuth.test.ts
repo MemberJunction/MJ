@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { UserInfo } from '@memberjunction/core';
 import {
     UserConnectedAccountOAuthService,
 } from '../UserConnectedAccountOAuthService.js';
@@ -753,6 +753,20 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             expect(secretJson.success).toBe(true);
             expect(secretJson.externalAccountId).toBe('alice-gh');
 
+            // Security headers + CSP nonce on OAuth callback HTML
+            expect(cbRes.headers.get('x-frame-options')).toBe('DENY');
+            expect(cbRes.headers.get('x-content-type-options')).toBe('nosniff');
+            expect(cbRes.headers.get('cache-control')).toContain('no-store');
+            expect(cbRes.headers.get('content-security-policy')).toMatch(/script-src 'nonce-/);
+
+            // Reject prototype pollution / malformed field payload on connect-secret
+            const protoRes = await fetch(`${base}/github/connect-secret`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer valid-jwt', 'Content-Type': 'application/json' },
+                body: '{"fields":{"__proto__":{"admin":true},"username":"alice-gh","access_token":"ghp_1"}}',
+            });
+            expect(protoRes.status).toBe(400);
+
             // Disconnect
             const discRes = await fetch(`${base}/google/disconnect`, {
                 method: 'POST',
@@ -763,6 +777,115 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             const discJson = (await discRes.json()) as { success: boolean; disconnectedCount: number };
             expect(discJson.success).toBe(true);
             expect(discJson.disconnectedCount).toBe(1);
+        } finally {
+            server.close();
+        }
+    });
+
+    it('rejects untrusted non-loopback origins on /start even under dev wildcard and enforces Owner-only /org-enabled', async () => {
+        const { store } = buildMockStore();
+        const toggleMock = vi.fn(async (_id: string, enabled: boolean) => ({
+            ...GOOGLE_TYPE,
+            IsEnabledForOrg: enabled,
+        }));
+        store.SetTypeEnabledForOrg = toggleMock;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            HmacSecret: TEST_HMAC_SECRET,
+            ResolveRedirectUri: (code) => `http://127.0.0.1/oauth/connected-accounts/${code}/callback`,
+        });
+
+        let activeUser: UserInfo | undefined = aliceUser;
+        const routers = CreateUserConnectedAccountOAuthRouters({
+            Service: service,
+            AllowedFrontendOrigins: ['*'],
+            RateLimits: { Callback: { enabled: false }, Authenticated: { enabled: false } },
+        });
+        const app = express();
+        app.use(
+            '/oauth/connected-accounts',
+            express.json(),
+            (req: Request, _res: Response, next: NextFunction) => {
+                if (req.headers['authorization'] === 'Bearer test' && activeUser) {
+                    (req as Request & { mjUser?: UserInfo }).mjUser = activeUser;
+                }
+                next();
+            },
+            routers.AuthenticatedRouter
+        );
+
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const { port } = server.address() as AddressInfo;
+            const base = `http://127.0.0.1:${port}/oauth/connected-accounts`;
+
+            // Untrusted external origin MUST fail closed even with '*' wildcard
+            const evilStart = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ origin: 'https://evil.example' }),
+            });
+            expect(evilStart.status).toBe(403);
+
+            // Spoofed X-Forwarded-Host MUST NOT whitelist an external origin under '*' wildcard
+            const xfhEvilStart = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: {
+                    Authorization: 'Bearer test',
+                    'Content-Type': 'application/json',
+                    'X-Forwarded-Host': 'evil.example',
+                    'X-Forwarded-Proto': 'https',
+                },
+                body: JSON.stringify({ origin: 'https://evil.example' }),
+            });
+            expect(xfhEvilStart.status).toBe(403);
+
+            // Mismatched Origin header vs body.origin MUST fail closed with 403
+            const mismatchedStart = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: {
+                    Authorization: 'Bearer test',
+                    'Content-Type': 'application/json',
+                    Origin: 'http://localhost:4201',
+                },
+                body: JSON.stringify({ origin: 'http://127.0.0.1:4201' }),
+            });
+            expect(mismatchedStart.status).toBe(403);
+
+            // Loopback origin succeeds under dev wildcard
+            const devStart = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ origin: 'http://localhost:4201' }),
+            });
+            expect(devStart.status).toBe(200);
+
+            // Regular UI/Developer user cannot toggle IsEnabledForOrg -> 403
+            activeUser = new UserInfo(undefined, { ID: aliceUser.ID, Name: 'Dev', Email: 'dev@ex.com', Type: 'User' });
+            const devToggle = await fetch(`${base}/google/org-enabled`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: false }),
+            });
+            expect(devToggle.status).toBe(403);
+            expect(toggleMock).not.toHaveBeenCalled();
+
+            // Space-padded NCHAR(15) 'Owner          ' succeeds
+            activeUser = new UserInfo(undefined, {
+                ID: aliceUser.ID,
+                Name: 'Owner',
+                Email: 'owner@ex.com',
+                Type: 'Owner          ' as unknown as UserInfo['Type'],
+            });
+            const ownerToggle = await fetch(`${base}/google/org-enabled`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: false }),
+            });
+            expect(ownerToggle.status).toBe(200);
+            expect(toggleMock).toHaveBeenCalledWith(GOOGLE_TYPE.ID, false);
         } finally {
             server.close();
         }

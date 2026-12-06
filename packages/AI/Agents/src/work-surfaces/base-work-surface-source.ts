@@ -222,7 +222,7 @@ export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolve
                 AgentId: bindingContext?.AgentId,
                 ApplicationId: bindingContext?.ApplicationId,
                 RequiredScopes: bindingContext?.RequiredScopes,
-                RequireExplicitBinding: bindingContext?.RequireExplicitBinding,
+                RequireExplicitBinding: bindingContext?.RequireExplicitBinding ?? true,
                 MetadataProvider: this.provider,
             });
             if (!access.Allowed) {
@@ -541,15 +541,12 @@ export abstract class BaseWorkSurfaceSource {
         const oauthResolver =
             options?.OAuthResolver ?? new DefaultWorkSurfaceOAuthResolver(options?.Provider);
         const requiredScopes = options?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code);
-        const bindingCtx: WorkSurfaceOAuthBindingContext | undefined =
-            options?.AgentId || options?.ApplicationId || options?.RequireExplicitBinding
-                ? {
-                      AgentId: options.AgentId,
-                      ApplicationId: options.ApplicationId,
-                      RequiredScopes: requiredScopes,
-                      RequireExplicitBinding: options.RequireExplicitBinding,
-                  }
-                : undefined;
+        const bindingCtx: WorkSurfaceOAuthBindingContext = {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes: requiredScopes,
+            RequireExplicitBinding: options?.RequireExplicitBinding ?? true,
+        };
         const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser, bindingCtx);
         if (!oauth) {
             return {
@@ -775,15 +772,12 @@ export abstract class BaseWorkSurfaceSource {
         const oauthResolver =
             options?.OAuthResolver ?? new DefaultWorkSurfaceOAuthResolver(options?.Provider);
         const requiredScopes = options?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code);
-        const bindingCtx: WorkSurfaceOAuthBindingContext | undefined =
-            options?.AgentId || options?.ApplicationId || options?.RequireExplicitBinding
-                ? {
-                      AgentId: options.AgentId,
-                      ApplicationId: options.ApplicationId,
-                      RequiredScopes: requiredScopes,
-                      RequireExplicitBinding: options.RequireExplicitBinding,
-                  }
-                : undefined;
+        const bindingCtx: WorkSurfaceOAuthBindingContext = {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes: requiredScopes,
+            RequireExplicitBinding: options?.RequireExplicitBinding ?? true,
+        };
         const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser, bindingCtx);
         if (!oauth) {
             return null;

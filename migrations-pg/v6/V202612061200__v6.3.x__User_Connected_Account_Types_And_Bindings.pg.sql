@@ -1,3 +1,4 @@
+-- @mj-pg-provenance: split-bake v1 source=V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.sql source-sha256=c3a3363d19e64315095465a452cdc455fc7417f1a5b903c86eb6ef2c6f784db0 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -3695,7 +3696,6 @@ $do$;
 CREATE OR REPLACE FUNCTION "__mj"."spCreateUserConnectedAccount"(
     p_id UUID DEFAULT NULL,
     p_userid UUID DEFAULT NULL,
-    p_provider varchar(50) DEFAULT NULL,
     p_externalaccountid_clear boolean DEFAULT false,
     p_externalaccountid varchar(255) DEFAULT NULL,
     p_externalemail_clear boolean DEFAULT false,
@@ -3728,7 +3728,6 @@ BEGIN
         (
             "ID",
             "UserID",
-                "Provider",
                 "ExternalAccountID",
                 "ExternalEmail",
                 "DisplayName",
@@ -3747,7 +3746,6 @@ BEGIN
         (
             v_new_id,
             p_userid,
-                p_provider,
                 CASE WHEN p_externalaccountid_clear = true THEN NULL ELSE COALESCE(p_externalaccountid, NULL) END,
                 CASE WHEN p_externalemail_clear = true THEN NULL ELSE COALESCE(p_externalemail, NULL) END,
                 CASE WHEN p_displayname_clear = true THEN NULL ELSE COALESCE(p_displayname, NULL) END,
@@ -3796,7 +3794,6 @@ $do$;
 CREATE OR REPLACE FUNCTION "__mj"."spUpdateUserConnectedAccount"(
     p_id UUID,
     p_userid UUID DEFAULT NULL,
-    p_provider varchar(50) DEFAULT NULL,
     p_externalaccountid_clear boolean DEFAULT false,
     p_externalaccountid varchar(255) DEFAULT NULL,
     p_externalemail_clear boolean DEFAULT false,
@@ -3827,7 +3824,6 @@ BEGIN
     UPDATE "__mj"."UserConnectedAccount"
     SET
         "UserID" = COALESCE(p_userid, "UserID"),
-        "Provider" = COALESCE(p_provider, "Provider"),
         "ExternalAccountID" = CASE WHEN p_externalaccountid_clear = true THEN NULL ELSE COALESCE(p_externalaccountid, "ExternalAccountID") END,
         "ExternalEmail" = CASE WHEN p_externalemail_clear = true THEN NULL ELSE COALESCE(p_externalemail, "ExternalEmail") END,
         "DisplayName" = CASE WHEN p_displayname_clear = true THEN NULL ELSE COALESCE(p_displayname, "DisplayName") END,
@@ -3931,10 +3927,12 @@ GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserConnectedAccount" TO "cdp_UI";
 -- Grants for UserConnectedAccountBinding and UserConnectedAccount)
 -- =============================================================================
 
--- 0. Lock down write privileges on UserConnectedAccountType:
---    UI and Integration are strictly read-only; Developer gets Create/Update (matching
---    MJ: Work Surface Types & MJ: Meeting Providers so Owner admins can manage/enable types
---    via GraphQL while MJUserConnectedAccountTypeEntityServer rejects non-Owner Developers).
+-- 0. Lock down privileges on UserConnectedAccountType:
+--    UI, Developer, and Integration are strictly read-only on vwUserConnectedAccountTypes;
+--    zero non-System execute/table/write grants (only System + Owner REST route manage types).
+REVOKE ALL ON TABLE __mj."UserConnectedAccountType" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE ALL ON __mj."vwUserConnectedAccountTypes" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON __mj."vwUserConnectedAccountTypes" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON __mj."vwUserConnectedAccountTypes" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
 DO $$
 DECLARE
@@ -3951,17 +3949,14 @@ BEGIN
               'spDeleteUserConnectedAccountType'
           )
     LOOP
-        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_UI", "cdp_Integration", PUBLIC', r.sig);
-        IF r.proname = 'spDeleteUserConnectedAccountType' THEN
-            EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_Developer"', r.sig);
-        ELSE
-            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO "cdp_Developer"', r.sig);
-        END IF;
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC', r.sig);
     END LOOP;
 END $$;
 
 -- 1. Lock down DB privileges on owner-only UserConnectedAccountBinding objects
-REVOKE SELECT ON __mj."vwUserConnectedAccountBindings" FROM "cdp_Developer", "cdp_Integration";
+REVOKE ALL ON TABLE __mj."UserConnectedAccountBinding" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE ALL ON __mj."vwUserConnectedAccountBindings" FROM "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON __mj."vwUserConnectedAccountBindings" FROM "cdp_UI";
 GRANT SELECT ON __mj."vwUserConnectedAccountBindings" TO "cdp_UI";
 DO $$
 DECLARE
@@ -3984,7 +3979,9 @@ BEGIN
 END $$;
 
 -- 2. Re-enforce owner-only DB privileges on regenerated UserConnectedAccount objects
-REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";
+REVOKE ALL ON TABLE __mj."UserConnectedAccount" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE ALL ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON __mj."vwUserConnectedAccounts" FROM "cdp_UI";
 GRANT SELECT ON __mj."vwUserConnectedAccounts" TO "cdp_UI";
 DO $$
 DECLARE
@@ -4039,7 +4036,7 @@ WHERE ep."RoleID" = r."ID"
   AND r."Name" = 'UI';
 
 UPDATE __mj."EntityPermission" ep
-SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = FALSE
+SET "CanRead" = TRUE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
 FROM __mj."Role" r
 WHERE ep."RoleID" = r."ID"
   AND ep."EntityID" = 'd549132e-82b8-4062-96f3-50064713610a'

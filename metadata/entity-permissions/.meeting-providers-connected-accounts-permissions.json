@@ -235,8 +235,8 @@
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "Type": "Allow",
       "CanRead": true,
-      "CanCreate": true,
-      "CanUpdate": true,
+      "CanCreate": false,
+      "CanUpdate": false,
       "CanDelete": false
     },
     "primaryKey": {

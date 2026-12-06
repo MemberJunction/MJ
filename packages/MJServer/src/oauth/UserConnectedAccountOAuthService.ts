@@ -7,8 +7,8 @@ import {
     type ConnectedAccountScopeOption,
     type ConnectedAccountTypeCategory,
     ValidateConnectedAccountEnvPrefix,
-    ValidateConnectedAccountOAuthUrl,
 } from '@memberjunction/core-entities';
+import { SafeOAuthHttpsFetch } from '@memberjunction/core-entities-server/safe-oauth-fetch';
 import { SafeJSONParse, TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
     DefaultUserConnectedAccountOAuthStore,
@@ -17,14 +17,20 @@ import {
     type VerifiedOAuthProfile,
 } from './UserConnectedAccountOAuthStore.js';
 import {
+    BuildOAuthAuthorizeUrl,
     ConnectedAccountOAuthError,
     GeneratePkcePair,
+    HashSessionNonce,
     InterpolateTenantUrlTemplate,
+    IsOAuthConfigSafe,
     IsOAuthFlow,
     IsSecretFlow,
     type OAuthJsonObject,
+    ParseOAuthTokenExchangeResponse,
     ReadFirstMappedValue,
-    ReadNestedString,
+    ResolveRequestedOAuthScopes,
+    ResolveRequestedSecretScopes,
+    SignOAuthStatePayload,
     ValidateSecretAccountFields,
 } from './UserConnectedAccountOAuthHelpers.js';
 
@@ -156,10 +162,6 @@ interface PendingPkceEntry {
 let ephemeralFallbackSecret: string | null = null;
 let warnedEphemeralSecret = false;
 
-function hashSessionNonce(nonce: string): string {
-    return crypto.createHash('sha256').update(nonce, 'utf8').digest('base64url');
-}
-
 function resolveDefaultHmacSecret(): string {
     const configured =
         process.env['MJ_OAUTH_STATE_HMAC_SECRET']?.trim() ||
@@ -188,7 +190,7 @@ function resolveDefaultHmacSecret(): string {
  */
 export class UserConnectedAccountOAuthService {
     private readonly store: IUserConnectedAccountOAuthStore;
-    private readonly fetchFn: typeof fetch;
+    private readonly customFetchFn?: typeof fetch;
     private readonly hmacSecretOverride?: string;
     private readonly resolveRedirectUriFn: (typeCode: string) => string;
     private readonly nowFn: () => number;
@@ -196,7 +198,7 @@ export class UserConnectedAccountOAuthService {
 
     constructor(options?: UserConnectedAccountOAuthServiceOptions) {
         this.store = options?.Store ?? new DefaultUserConnectedAccountOAuthStore(options?.MetadataProvider);
-        this.fetchFn = options?.FetchFn ?? globalThis.fetch.bind(globalThis);
+        this.customFetchFn = options?.FetchFn;
         this.hmacSecretOverride = options?.HmacSecret;
         this.resolveRedirectUriFn =
             options?.ResolveRedirectUri ??
@@ -253,7 +255,7 @@ export class UserConnectedAccountOAuthService {
         if (!IsOAuthFlow(accountType.AuthFlow) || !accountType.OAuthConfig) {
             return null;
         }
-        if (!this.isOAuthConfigSafe(accountType.OAuthConfig)) {
+        if (!IsOAuthConfigSafe(accountType.OAuthConfig)) {
             return null;
         }
         const creds = await this.resolveOAuthCredentials(accountType);
@@ -293,7 +295,7 @@ export class UserConnectedAccountOAuthService {
             );
         }
 
-        const scopes = this.resolveRequestedScopes(appConfig, options?.Scopes);
+        const scopes = ResolveRequestedOAuthScopes(appConfig.OAuthConfig, options?.Scopes);
         const nowMs = this.nowFn();
         this.evictExpiredPendingFlows(nowMs);
         if (this.pendingFlows.size >= MAX_PENDING_OAUTH_FLOWS) {
@@ -308,7 +310,7 @@ export class UserConnectedAccountOAuthService {
         const pkce = usePkce ? GeneratePkcePair() : null;
         const nonce = crypto.randomBytes(STATE_NONCE_BYTE_LENGTH).toString('base64url');
         const browserSessionNonce = crypto.randomBytes(STATE_NONCE_BYTE_LENGTH).toString('base64url');
-        const sessionHash = hashSessionNonce(browserSessionNonce);
+        const sessionHash = HashSessionNonce(browserSessionNonce);
         const expiresAtMs = nowMs + DEFAULT_OAUTH_STATE_TTL_MS;
         const origin = options?.Origin?.trim() || null;
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
@@ -326,7 +328,7 @@ export class UserConnectedAccountOAuthService {
             label,
             accountId,
         };
-        const state = this.signState(payload);
+        const state = SignOAuthStatePayload(payload, this.getHmacSecret());
 
         this.pendingFlows.set(nonce, {
             CodeVerifier: pkce?.CodeVerifier ?? null,
@@ -342,7 +344,15 @@ export class UserConnectedAccountOAuthService {
             ExpiresAtMs: expiresAtMs,
         });
 
-        const authorizeUrl = this.buildAuthorizeUrl(appConfig, scopes, state, pkce?.CodeChallenge ?? null);
+        const authorizeUrl = BuildOAuthAuthorizeUrl({
+            OAuthConfig: appConfig.OAuthConfig,
+            ClientId: appConfig.ClientId,
+            TenantId: appConfig.TenantId,
+            RedirectUri: appConfig.RedirectUri,
+            Scopes: scopes,
+            State: state,
+            CodeChallenge: pkce?.CodeChallenge ?? null,
+        });
 
         return {
             AuthorizeUrl: authorizeUrl,
@@ -507,11 +517,7 @@ export class UserConnectedAccountOAuthService {
 
         const validated = ValidateSecretAccountFields(accountType.Name, schema, input.Fields ?? {});
         const label = input.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
-        const allowedScopeNames = new Set((schema.availableScopes ?? []).map((s) => s.scope.trim()).filter(Boolean));
-        const requestedSecretScopes = (input.GrantedScopes ?? '')
-            .split(/[\s,]+/)
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0 && allowedScopeNames.has(s));
+        const grantedScopes = ResolveRequestedSecretScopes(schema, input.GrantedScopes);
 
         const saved = await this.store.UpsertConnectedAccountAndToken({
             UserId: user.ID,
@@ -522,12 +528,13 @@ export class UserConnectedAccountOAuthService {
             AccountId: input.AccountId?.trim() || null,
             Label: label,
             Profile: validated.Profile,
-            GrantedScopes: requestedSecretScopes.join(' '),
+            GrantedScopes: grantedScopes,
             AccessToken: validated.PrimarySecret,
             RefreshToken: null,
             TokenType: schema.tokenType?.trim() || 'Bearer',
             ExpiresAt: null,
             ExtraSecretFields: validated.SecretPayload,
+            IsSyntheticExternalId: !validated.HasVerifiedExternalIdentity,
         });
 
         LogStatus(
@@ -582,27 +589,52 @@ export class UserConnectedAccountOAuthService {
         };
     }
 
-    private isOAuthConfigSafe(cfg: ConnectedAccountOAuthConfig): boolean {
-        if (ValidateConnectedAccountOAuthUrl(cfg.authorizeUrl, 'authorizeUrl')) {
-            return false;
+    /** Enables or disables a connected account type organization-wide (strictly `User.Type === 'Owner'`). */
+    public async SetTypeEnabledForOrg(
+        rawTypeCode: string,
+        user: UserInfo,
+        enabled: boolean
+    ): Promise<{ TypeId: string; Name: string; Code: string; IsEnabledForOrg: boolean }> {
+        if (!user?.ID?.trim()) {
+            throw new ConnectedAccountOAuthError(401, 'unauthorized', 'Authentication required.');
         }
-        if (ValidateConnectedAccountOAuthUrl(cfg.tokenUrl, 'tokenUrl')) {
-            return false;
+        // User.Type is NCHAR(15) on SQL Server and may carry trailing spaces.
+        if (user.Type?.trim() !== 'Owner') {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'forbidden',
+                'Only organization Owners may enable or disable connected account types.'
+            );
         }
-        if (cfg.userInfoUrl && ValidateConnectedAccountOAuthUrl(cfg.userInfoUrl, 'userInfoUrl')) {
-            return false;
+        const accountType = await this.store.ResolveAccountType(rawTypeCode);
+        if (!accountType) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'unsupported_type',
+                `Unsupported connected account type '${rawTypeCode}'.`
+            );
         }
-        if (ValidateConnectedAccountEnvPrefix(cfg.envPrefix)) {
-            return false;
+        if (typeof this.store.SetTypeEnabledForOrg !== 'function') {
+            throw new ConnectedAccountOAuthError(
+                501,
+                'not_supported',
+                'Updating organization enablement is not supported by this OAuth store.'
+            );
         }
-        return true;
+        const savedEnabled = await this.store.SetTypeEnabledForOrg(accountType.ID, enabled);
+        return {
+            TypeId: accountType.ID,
+            Name: accountType.Name,
+            Code: accountType.Code,
+            IsEnabledForOrg: savedEnabled,
+        };
     }
 
     private async isTypeConfigured(accountType: ConnectedAccountTypeDescriptor): Promise<boolean> {
         if (IsSecretFlow(accountType.AuthFlow)) {
             return Boolean(accountType.FieldSchema && accountType.FieldSchema.fields?.length > 0);
         }
-        if (!accountType.OAuthConfig || !this.isOAuthConfigSafe(accountType.OAuthConfig)) {
+        if (!accountType.OAuthConfig || !IsOAuthConfigSafe(accountType.OAuthConfig)) {
             return false;
         }
         const creds = await this.resolveOAuthCredentials(accountType);
@@ -637,15 +669,6 @@ export class UserConnectedAccountOAuthService {
             return null;
         }
         return { ClientId: clientId, ClientSecret: clientSecret, TenantId: tenantId };
-    }
-
-    private signState(payload: SignedStatePayload): string {
-        const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-        const sig = crypto
-            .createHmac('sha256', this.getHmacSecret())
-            .update(encoded)
-            .digest('base64url');
-        return `${encoded}.${sig}`;
     }
 
     private verifyAndConsumeState(
@@ -721,7 +744,7 @@ export class UserConnectedAccountOAuthService {
                 Origin: payload.origin ?? null,
             };
         }
-        const providedSessionHash = Buffer.from(hashSessionNonce(candidateNonce), 'utf8');
+        const providedSessionHash = Buffer.from(HashSessionNonce(candidateNonce), 'utf8');
         const expectedSessionHash = Buffer.from(payload.sessionHash, 'utf8');
         if (
             providedSessionHash.length !== expectedSessionHash.length ||
@@ -768,63 +791,8 @@ export class UserConnectedAccountOAuthService {
         }
     }
 
-    private resolveRequestedScopes(config: ResolvedOAuthTypeAppConfig, requested?: string | null): string {
-        const trimmed = (requested ?? '').trim();
-        if (!trimmed) {
-            return config.Scopes;
-        }
-        const delimiter = config.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
-        const allowed = new Set<string>();
-        for (const s of config.Scopes.split(/[\s,]+/).filter(Boolean)) {
-            allowed.add(s);
-        }
-        for (const opt of config.OAuthConfig.availableScopes ?? []) {
-            if (opt.scope?.trim()) {
-                allowed.add(opt.scope.trim());
-            }
-        }
-        const filtered = trimmed.split(/[\s,]+/).filter((s) => s && allowed.has(s));
-        if (filtered.length === 0) {
-            // M4: Never silently broaden back to defaults when every requested scope was disallowed.
-            throw new ConnectedAccountOAuthError(
-                400,
-                'invalid_scopes',
-                'None of the requested OAuth scopes are permitted for this connected account type.'
-            );
-        }
-        return filtered.join(delimiter);
-    }
-
     private getHmacSecret(): string {
         return this.hmacSecretOverride?.trim() || resolveDefaultHmacSecret();
-    }
-
-    private buildAuthorizeUrl(
-        config: ResolvedOAuthTypeAppConfig,
-        scopes: string,
-        state: string,
-        codeChallenge: string | null
-    ): string {
-        const authorizeEndpoint = InterpolateTenantUrlTemplate(config.OAuthConfig.authorizeUrl, config.TenantId);
-        const url = new URL(authorizeEndpoint);
-        url.searchParams.set('client_id', config.ClientId);
-        if (config.OAuthConfig.scopeParam !== 'user_scope') {
-            url.searchParams.set('response_type', 'code');
-        }
-        url.searchParams.set('redirect_uri', config.RedirectUri);
-        if (scopes) {
-            url.searchParams.set(config.OAuthConfig.scopeParam || 'scope', scopes);
-        }
-        url.searchParams.set('state', state);
-        if (codeChallenge) {
-            url.searchParams.set('code_challenge', codeChallenge);
-            url.searchParams.set('code_challenge_method', 'S256');
-        }
-        const extras = config.OAuthConfig.extraAuthorizeParams ?? {};
-        for (const [k, v] of Object.entries(extras)) {
-            url.searchParams.set(k, v);
-        }
-        return url.toString();
     }
 
     private async exchangeAuthorizationCode(
@@ -861,43 +829,20 @@ export class UserConnectedAccountOAuthService {
         }
 
         const tokenUrl = InterpolateTenantUrlTemplate(config.OAuthConfig.tokenUrl, config.TenantId);
-        const resp = await this.fetchFn(tokenUrl, { method: 'POST', headers, body: body.toString() });
+        const resp = await SafeOAuthHttpsFetch(
+            tokenUrl,
+            { method: 'POST', headers, body: body.toString() },
+            { FetchFn: this.customFetchFn }
+        );
         const data = (await resp.json()) as OAuthJsonObject;
-        if (!resp.ok || data['ok'] === false || typeof data['error'] === 'string') {
-            const errDesc =
-                (typeof data['error_description'] === 'string' && data['error_description']) ||
-                (typeof data['error'] === 'string' && data['error']) ||
-                'unknown error';
-            throw new Error(`OAuth token exchange failed (${resp.status}): ${errDesc}`);
-        }
-
-        const rootKey = config.OAuthConfig.tokenResponseRoot?.trim();
-        const nested =
-            rootKey && data[rootKey] && typeof data[rootKey] === 'object'
-                ? (data[rootKey] as OAuthJsonObject)
-                : null;
-
-        const accessToken = (ReadNestedString(nested, 'access_token') ?? ReadNestedString(data, 'access_token')) ?? '';
-        if (!accessToken) {
-            throw new Error(`OAuth token exchange for ${config.AccountType.Name} returned no access_token.`);
-        }
-        const refreshToken = ReadNestedString(nested, 'refresh_token') ?? ReadNestedString(data, 'refresh_token');
-        const tokenType = ReadNestedString(nested, 'token_type') ?? ReadNestedString(data, 'token_type') ?? 'Bearer';
-        const grantedScopes = ReadNestedString(nested, 'scope') ?? ReadNestedString(data, 'scope') ?? '';
-        const rawExpires = (nested?.['expires_in'] ?? data['expires_in']) as number | undefined;
-        const expiresAt =
-            typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires > 0
-                ? new Date(this.nowFn() + rawExpires * 1000)
-                : null;
-
-        return {
-            AccessToken: accessToken,
-            RefreshToken: refreshToken,
-            TokenType: tokenType,
-            GrantedScopes: grantedScopes,
-            ExpiresAt: expiresAt,
-            RawResponse: data,
-        };
+        return ParseOAuthTokenExchangeResponse({
+            TypeName: config.AccountType.Name,
+            OAuthConfig: config.OAuthConfig,
+            Status: resp.status,
+            Ok: resp.ok,
+            Data: data,
+            NowMs: this.nowFn(),
+        });
     }
 
     private async fetchVerifiedProfile(
@@ -909,9 +854,11 @@ export class UserConnectedAccountOAuthService {
         const userInfoUrlTemplate = config.OAuthConfig.userInfoUrl?.trim();
         if (userInfoUrlTemplate) {
             const userInfoUrl = InterpolateTenantUrlTemplate(userInfoUrlTemplate, config.TenantId);
-            const resp = await this.fetchFn(userInfoUrl, {
-                headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-            });
+            const resp = await SafeOAuthHttpsFetch(
+                userInfoUrl,
+                { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
+                { FetchFn: this.customFetchFn }
+            );
             if (resp.ok) {
                 userInfoJson = (await resp.json()) as OAuthJsonObject;
             } else if (!config.OAuthConfig.tokenResponseRoot) {

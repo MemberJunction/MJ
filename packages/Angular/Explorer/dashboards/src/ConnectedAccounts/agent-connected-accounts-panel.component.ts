@@ -11,11 +11,12 @@ import {
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { GroupByUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     ParseBindingAllowedScopes,
+    SanitizeConnectedAccountIconClass,
     SerializeBindingAllowedScopes,
 } from './connected-accounts-helpers';
 
@@ -102,6 +103,8 @@ export class AgentConnectedAccountsPanelComponent {
 
         try {
             const md = this.resolveProvider();
+            const currentUserId = md.CurrentUser?.ID?.trim() ?? null;
+            const ownerFilter = currentUserId ? `UserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
             this.aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
             const rv = RunView.FromMetadataProvider(md);
 
@@ -113,12 +116,13 @@ export class AgentConnectedAccountsPanelComponent {
                 },
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: `Status='Connected'`,
+                    ExtraFilter: `${ownerFilter} AND Status='Connected'`,
                     OrderBy: 'Type ASC, Label ASC',
                     ResultType: 'entity_object',
                 },
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     ResultType: 'entity_object',
                 },
             ]);
@@ -147,7 +151,7 @@ export class AgentConnectedAccountsPanelComponent {
                     Account: acct,
                     Type: acctType,
                     IdentityBadge: FormatAccountIdentityBadge(acct),
-                    IconClass: acctType?.IconClass || 'fa-solid fa-plug',
+                    IconClass: SanitizeConnectedAccountIconClass(acctType?.IconClass),
                     AvailableScopes: this.extractAvailableScopes(acctType),
                     BindingForAgent: agentBinding,
                     TotalBindingsOnAccount: accountBindings.length,

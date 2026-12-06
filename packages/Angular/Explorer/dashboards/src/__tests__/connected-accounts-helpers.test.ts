@@ -5,6 +5,7 @@ import type {
 } from '@memberjunction/core-entities';
 import {
     BuildConnectedAccountsAgentContext,
+    BuildInitialSecretFieldValues,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     FormatTokenExpiryRelative,
@@ -12,7 +13,10 @@ import {
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
     ParseBindingAllowedScopes,
+    SanitizeConnectedAccountIconClass,
+    SanitizeConnectedAccountLogoUrl,
     SerializeBindingAllowedScopes,
+    ValidateOAuthAuthorizeUrl,
     ValidateSecretFormInputs,
     type ConnectedAccountTypeCatalogItem,
 } from '../ConnectedAccounts/connected-accounts-helpers';
@@ -189,5 +193,45 @@ describe('connected-accounts-helpers', () => {
         expect(ctx['EnabledBindingCount']).toBe(2);
         expect(ctx['ConnectedAccounts']).toEqual(['Microsoft 365 (Work)']);
         expect(ctx['BindingsDrawerOpen']).toBe(true);
+    });
+
+    it('sanitizes unsafe IconClass, LogoURL, authorizeUrl, and prototype-key secret schema fields (XSS defense)', () => {
+        expect(SanitizeConnectedAccountIconClass('fa-brands fa-github')).toBe('fa-brands fa-github');
+        expect(SanitizeConnectedAccountIconClass('fa-solid fa-plug" onclick="alert(1)')).toBe('fa-solid fa-plug');
+        expect(SanitizeConnectedAccountIconClass('evil-class', 'fa-solid fa-robot')).toBe('fa-solid fa-robot');
+
+        expect(SanitizeConnectedAccountLogoUrl('https://cdn.example.com/logo.png')).toBe(
+            'https://cdn.example.com/logo.png'
+        );
+        expect(SanitizeConnectedAccountLogoUrl('javascript:alert(1)')).toBeNull();
+        expect(SanitizeConnectedAccountLogoUrl('data:image/svg+xml,<svg></svg>')).toBeNull();
+        expect(SanitizeConnectedAccountLogoUrl('http://cdn.example.com/logo.png')).toBeNull();
+        expect(SanitizeConnectedAccountLogoUrl('https://user:pass@cdn.example.com/logo.png')).toBeNull();
+
+        expect(ValidateOAuthAuthorizeUrl('https://login.microsoftonline.com/common/oauth2/v2.0/authorize')).toBe(
+            'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
+        );
+        expect(ValidateOAuthAuthorizeUrl('javascript:alert(1)')).toBeNull();
+        expect(ValidateOAuthAuthorizeUrl('http://localhost:4000/auth')).toBeNull();
+
+        const values = BuildInitialSecretFieldValues(
+            makeType({
+                AuthFlow: 'Personal Access Token',
+                FieldSchema: {
+                    fields: [
+                        { name: '__proto__', label: 'Proto', type: 'text', required: false },
+                        { name: 'username', label: 'Username', type: 'text', required: true },
+                    ],
+                },
+            })
+        );
+        expect(Object.hasOwn(values, '__proto__')).toBe(false);
+        expect(values['username']).toBe('');
+        expect(
+            ValidateSecretFormInputs(
+                { fields: [{ name: '__proto__', label: 'Proto', type: 'text', required: false }] },
+                {}
+            )
+        ).toMatch(/Invalid credential schema/);
     });
 });

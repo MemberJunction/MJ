@@ -344,6 +344,10 @@ mj-page-body {
     line-height: 1.45;
 }
 
+.ca-drawer-summary__hint {
+    margin-top: 6px;
+}
+
 .ca-drawer-section {
     display: flex;
     flex-direction: column;

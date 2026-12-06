@@ -1184,7 +1184,7 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         expect(userFirst?.UserAccessToken).toBe('user-oauth-secret-123');
         expect(getCredSpy).not.toHaveBeenCalled();
 
-        // Expired per-user OAuth token must NOT be used -> falls back to OrgCredential
+        // Expired per-user OAuth token on a connected account MUST fail closed (never escalate to OrgCredential)
         const expiredAccount = {
             ...mockAccount,
             ExpiresAt: pastDate,
@@ -1202,6 +1202,16 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                 Success: true,
                 Results: [mockToken],
             } as RunViewResult<MJUserConnectedAccountTokenEntity>);
+
+        const expiredBlocked = await resolver.ResolveForProvider(provider, alice);
+        expect(expiredBlocked).toBeNull();
+        expect(getCredSpy).not.toHaveBeenCalled();
+
+        // OrgCredential fallback works strictly when the user has ZERO non-Disconnected connected accounts
+        runViewSpy.mockResolvedValueOnce({
+            Success: true,
+            Results: [],
+        } as RunViewResult<MJUserConnectedAccountEntity>);
 
         const orgFallback = await resolver.ResolveForProvider(provider, alice);
         expect(orgFallback?.Mode).toBe('OrgCredential');

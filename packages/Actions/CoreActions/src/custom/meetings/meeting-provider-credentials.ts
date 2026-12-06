@@ -109,16 +109,16 @@ type UserOAuthResolutionOutcome =
  * Default credential resolver for {@link BaseTranscriptSource} and {@link BaseMeetingProvider}:
  *
  * 1. **Per-user OAuth FIRST:** Queries `MJ: User Connected Accounts` for `contextUser.ID` +
- *    `provider.ConnectedAccountProvider` with `Status = 'Connected'`, enforces type enablement
+ *    `provider.ConnectedAccountProvider` (all non-`Disconnected` accounts), enforces type enablement
  *    and fail-closed polymorphic bindings via {@link EvaluateConnectedAccountAccess}, and loads
  *    the encrypted 1:1 token vault row strictly under `System` authority.
- * 2. **No silent escalation on explicit denial:** When the user HAS a connected account for the
- *    provider but access was explicitly denied (unbound agent/app, disabled binding, disabled
- *    account type, or insufficient scope), fails closed (`null`) instead of silently falling
- *    back to the broader `OrgCredential`.
- * 3. **Org-wide fallback SECOND:** Only when the user has no connected account (or no valid
- *    unexpired token on an authorized account), resolves `provider.OrgCredentialID` via
- *    `CredentialEngine.Instance.GetCredential(...)` under `System` authority.
+ * 2. **No silent escalation on denial, revocation, or expiry:** When the user HAS a non-`Disconnected`
+ *    connected account for the provider that is denied (unbound agent/app, disabled binding, disabled
+ *    account type, insufficient scope), revoked, errored, or expired (or missing token), fails closed
+ *    (`null`) instead of silently falling back to the broader `OrgCredential`.
+ * 3. **Org-wide fallback SECOND:** Only when the user has zero non-`Disconnected` connected accounts for
+ *    the provider, resolves `provider.OrgCredentialID` via `CredentialEngine.Instance.GetCredential(...)`
+ *    under `System` authority.
  */
 export class DefaultMeetingCredentialResolver implements IMeetingCredentialResolver {
     private readonly subsystem: string;
@@ -147,11 +147,11 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             return userOutcome.Credential;
         }
         if (userOutcome.Status === 'denied') {
-            // Explicit binding/type/scope denial MUST NOT silently escalate to OrgCredential.
+            // Denied, revoked, errored, or expired user account MUST NOT silently escalate to OrgCredential.
             return null;
         }
 
-        // 2. Organization-wide credential FALLBACK (only when no connected user account was denied)
+        // 2. Organization-wide credential FALLBACK (only when no non-Disconnected user account exists)
         const orgCred = await this.tryResolveOrgCredential(provider, systemUser, options?.Provider);
         if (orgCred) {
             return orgCred;
@@ -172,7 +172,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         }
 
         const rv = options?.Provider ? RunView.FromMetadataProvider(options.Provider) : new RunView();
-        const accountFilter = `UserID = '${EscapeSQLString(contextUser.ID)}' AND Type = '${EscapeSQLString(connectedProvider)}' AND Status = 'Connected'`;
+        const accountFilter = `UserID = '${EscapeSQLString(contextUser.ID)}' AND Type = '${EscapeSQLString(connectedProvider)}' AND Status <> 'Disconnected'`;
         const accountResult = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
@@ -183,14 +183,21 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             systemUser
         );
 
-        if (!accountResult.Success || accountResult.Results.length === 0) {
+        if (!accountResult.Success) {
+            return { Status: 'denied' };
+        }
+        const candidateAccounts = accountResult.Results.filter((acct) => acct.Status !== 'Disconnected');
+        if (candidateAccounts.length === 0) {
             return { Status: 'no_account' };
         }
 
-        let anyAccessAllowed = false;
         let anyAccessDenied = false;
 
-        for (const account of accountResult.Results) {
+        for (const account of candidateAccounts) {
+            if (account.Status !== 'Connected') {
+                anyAccessDenied = true;
+                continue;
+            }
             const access = await EvaluateConnectedAccountAccess({
                 Account: account,
                 OwnerUserId: contextUser.ID,
@@ -205,7 +212,6 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
                 anyAccessDenied = true;
                 continue;
             }
-            anyAccessAllowed = true;
 
             const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
                 {
@@ -218,6 +224,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             );
 
             if (!tokenResult.Success || tokenResult.Results.length === 0) {
+                anyAccessDenied = true;
                 continue;
             }
 
@@ -225,6 +232,8 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             const parsedPayload = SafeJSONParse<StoredUserOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
             const accessToken = extractAccessToken(parsedPayload);
             if (!accessToken || isTokenExpired(account, parsedPayload)) {
+                // Expired or missing token on a connected account must fail closed rather than silently escalating to OrgCredential.
+                anyAccessDenied = true;
                 continue;
             }
 
@@ -240,10 +249,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             };
         }
 
-        if (anyAccessDenied && !anyAccessAllowed) {
-            return { Status: 'denied' };
-        }
-        return { Status: 'no_account' };
+        return anyAccessDenied ? { Status: 'denied' } : { Status: 'no_account' };
     }
 
     private async tryResolveOrgCredential(

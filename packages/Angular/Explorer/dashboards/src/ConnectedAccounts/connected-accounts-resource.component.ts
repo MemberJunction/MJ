@@ -8,7 +8,7 @@ import {
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { RegisterClass, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import type { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -21,31 +21,21 @@ import {
     type ConnectedAccountCategoryGroup,
     type ConnectedAccountStatusFilter,
     type ConnectedAccountTypeCatalogItem,
-    DEFAULT_OAUTH_POPUP_HEIGHT_PX,
-    DEFAULT_OAUTH_POPUP_WIDTH_PX,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     GroupConnectedAccountCards,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
+    LaunchOAuthConsentPopup,
     MergeConnectedAccountTypeCatalog,
     ParseBindingAllowedScopes,
+    ParseUrlOriginSafe,
     type RawConnectedAccountProviderAvailability,
     SerializeBindingAllowedScopes,
     type SimpleAgentBindingRow,
     type SimpleApplicationBindingRow,
     ValidateSecretFormInputs,
 } from './connected-accounts-helpers';
-
-interface OAuthPopupCompletionPayload {
-    type?: string;
-    typeId?: string | null;
-    provider?: string;
-    typeCode?: string;
-    status?: 'connected' | 'error';
-    externalEmail?: string | null;
-    error?: string | null;
-}
 
 /**
  * Top-level **My Connected Accounts** Explorer resource (`ConnectedAccountsResource`).
@@ -72,7 +62,7 @@ interface OAuthPopupCompletionPayload {
 })
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
-    private oauthMessageListener: ((event: MessageEvent) => void) | null = null;
+    private cleanupOAuthPopup: (() => void) | null = null;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -113,7 +103,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     private applicationsEntityId: string | null = null;
 
     public get IsOwnerAdmin(): boolean {
-        return this.ProviderToUse.CurrentUser?.Type === 'Owner';
+        return this.ProviderToUse.CurrentUser?.Type?.trim() === 'Owner';
     }
 
     public get ActiveFilterCount(): number {
@@ -206,6 +196,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
         try {
             const md = this.ProviderToUse;
+            const currentUserId = md.CurrentUser?.ID?.trim() ?? null;
+            const ownerFilter = currentUserId ? `UserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
             this.aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
             this.applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
             const rv = RunView.FromMetadataProvider(md);
@@ -219,11 +211,13 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 },
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     OrderBy: 'Type ASC, Label ASC',
                     ResultType: 'entity_object',
                 },
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+                    ExtraFilter: ownerFilter,
                     ResultType: 'entity_object',
                 },
                 {
@@ -471,7 +465,9 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                     throw new Error(account.LatestResult?.CompleteMessage || `Unable to disconnect ${type.Name}.`);
                 }
             }
-            this.SuccessMessage = `Disconnected ${type.Name} account and purged stored credentials.`;
+            this.SuccessMessage = conn
+                ? `Disconnected ${type.Name} account and purged stored credentials.`
+                : `Disconnected ${type.Name} account.`;
             await this.LoadData();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -609,25 +605,31 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
 
         try {
-            const md = this.ProviderToUse;
-            const currentUser = md.CurrentUser;
-            if (!currentUser?.ID) {
-                throw new Error('No authenticated user session.');
+            const conn = this.resolveApiConnection();
+            if (!conn) {
+                throw new Error('API connection is unavailable.');
             }
-            const entity = await md.GetEntityObject<MJUserConnectedAccountTypeEntity>(
-                USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
-                currentUser
+            const nextEnabled = !type.EnabledForOrg;
+            const resp = await fetch(
+                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/org-enabled`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${conn.Token}`,
+                    },
+                    body: JSON.stringify({ enabled: nextEnabled }),
+                }
             );
-            const loaded = await entity.Load(type.TypeId);
-            if (!loaded) {
-                throw new Error(`Unable to load account type '${type.Name}'.`);
+            const data = (await resp.json().catch(() => ({}))) as {
+                success?: boolean;
+                enabledForOrg?: boolean;
+                errorMessage?: string;
+            };
+            if (!resp.ok || !data.success) {
+                throw new Error(data.errorMessage || `Failed to update '${type.Name}'.`);
             }
-            entity.IsEnabledForOrg = !type.EnabledForOrg;
-            const saved = await entity.Save();
-            if (!saved) {
-                throw new Error(entity.LatestResult?.CompleteMessage || `Failed to update '${type.Name}'.`);
-            }
-            this.SuccessMessage = `${type.Name} ${entity.IsEnabledForOrg ? 'enabled' : 'disabled'} for your organization.`;
+            this.SuccessMessage = `${type.Name} ${data.enabledForOrg ? 'enabled' : 'disabled'} for your organization.`;
             await this.LoadData();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -741,41 +743,33 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 throw new Error(data.errorMessage || `Unable to start ${type.Name} connection flow.`);
             }
 
-            const expectedOrigin = this.parseOrigin(conn.BaseUrl);
+            const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
             if (!expectedOrigin) {
                 throw new Error('Unable to verify API origin for OAuth popup sign-in.');
             }
-            let popupWindow: Window | null = null;
             this.cleanupOAuthPopupListener();
-            this.oauthMessageListener = (event: MessageEvent) => {
-                if (event.origin !== expectedOrigin || (popupWindow && event.source !== popupWindow)) {
-                    return;
-                }
-                const payload = event.data as OAuthPopupCompletionPayload | null;
-                if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
-                    return;
-                }
-                this.cleanupOAuthPopupListener();
-                this.BusyKeys.delete(key);
-                if (payload.status === 'connected') {
-                    this.SuccessMessage = `${type.Name} account connected${payload.externalEmail ? ` (${payload.externalEmail})` : ''}.`;
-                    void this.LoadData();
-                } else {
-                    this.ErrorMessage = payload.error || `Unable to connect ${type.Name}.`;
+            this.cleanupOAuthPopup = LaunchOAuthConsentPopup({
+                AuthorizeUrl: data.authorizeUrl,
+                ExpectedOrigin: expectedOrigin,
+                ExpectedTypeCode: type.Code,
+                OnComplete: (payload) => {
+                    this.cleanupOAuthPopup = null;
+                    this.BusyKeys.delete(key);
+                    if (payload.status === 'connected') {
+                        this.SuccessMessage = `${type.Name} account connected${payload.externalEmail ? ` (${payload.externalEmail})` : ''}.`;
+                        void this.LoadData();
+                    } else {
+                        this.ErrorMessage = payload.error || `Unable to connect ${type.Name}.`;
+                        this.cdr.markForCheck();
+                    }
+                },
+                OnManualClose: () => {
+                    this.cleanupOAuthPopup = null;
+                    this.BusyKeys.delete(key);
                     this.cdr.markForCheck();
-                }
-            };
-            window.addEventListener('message', this.oauthMessageListener);
-
-            const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
-            const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
-            popupWindow = window.open(
-                data.authorizeUrl,
-                'mj-connected-account-oauth',
-                `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
-            );
-            if (!popupWindow) {
-                this.cleanupOAuthPopupListener();
+                },
+            });
+            if (!this.cleanupOAuthPopup) {
                 this.BusyKeys.delete(key);
                 this.ErrorMessage = 'Popup was blocked by your browser. Allow popups and try again.';
                 this.cdr.markForCheck();
@@ -856,18 +850,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
     }
 
-    private parseOrigin(url: string): string | null {
-        try {
-            return new URL(url).origin;
-        } catch {
-            return null;
-        }
-    }
-
     private cleanupOAuthPopupListener(): void {
-        if (this.oauthMessageListener) {
-            window.removeEventListener('message', this.oauthMessageListener);
-            this.oauthMessageListener = null;
+        if (this.cleanupOAuthPopup) {
+            this.cleanupOAuthPopup();
+            this.cleanupOAuthPopup = null;
         }
     }
 

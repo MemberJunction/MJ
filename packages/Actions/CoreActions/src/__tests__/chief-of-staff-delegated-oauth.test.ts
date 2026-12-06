@@ -581,4 +581,56 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         });
         expect(disabledType).toBeNull();
     });
+
+    it('fails closed without silent UtilityMailboxesOnly or EnterprisePolicy escalation when connected account is Expired or binding denied', async () => {
+        // Provider permits Org fallback / UtilityMailboxesOnly ONLY when user has zero connected account;
+        // an existing Expired/Revoked/unbound/scope-denied account MUST deny outright rather than silently escalating!
+        mockProvidersList.length = 0;
+        mockProvidersList.push({
+            ...buildUtilityOnlyProviderEntity('Microsoft Graph'),
+            EnterpriseScopeMode: 'FullTenantDirectory',
+        } as unknown as MJCommunicationProviderEntity);
+
+        const expiredAccount = {
+            ID: 'acct-expired-1',
+            UserID: aliceUser.ID,
+            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Type: 'Microsoft 365',
+            ExternalEmail: 'alice@contoso.com',
+            Status: 'Expired',
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const activeM365Type = {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+        };
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeM365Type] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [expiredAccount] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const emailAction = new ManageMyEmailInboxAction();
+        const res = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+    });
 });

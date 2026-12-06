@@ -1,14 +1,16 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentUserPolicyEntity,
     MJAIBridgeAgentIdentityEntity,
     MJCommunicationProviderEntity,
     ResolveRequiredScopesForCommunicationChannel,
+    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
@@ -26,7 +28,9 @@ import {
     BuildDelegatedProviderCredentials,
     DefaultUserDelegatedOAuthTokenResolver,
     type DelegatedCommunicationProviderCredentials,
+    type DelegatedOAuthResolutionDecision,
     type IUserDelegatedOAuthTokenResolver,
+    MapCommunicationProviderToConnectedAccountProvider,
     type UserDelegatedOAuthToken,
 } from './user-delegated-oauth-resolver';
 
@@ -316,21 +320,111 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         metadataProvider?: IMetadataProvider,
         trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
     ): Promise<UserDelegatedOAuthToken | null> {
+        const decision = await this.resolveDelegatedOAuthDecision(
+            providerName,
+            contextUser,
+            channel,
+            metadataProvider,
+            trustedCaller
+        );
+        return decision.Status === 'resolved' ? decision.Token : null;
+    }
+
+    protected async resolveDelegatedOAuthDecision(
+        providerName: string,
+        contextUser: UserInfo,
+        channel: 'Mail' | 'Calendar',
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
+    ): Promise<DelegatedOAuthResolutionDecision> {
         const trustedAgentId = trustedCaller?.AgentId?.trim() || null;
         const trustedAppId = trustedCaller?.ApplicationId?.trim() || null;
         // Fail closed when no server-stamped caller identity is present: LLM tool inputs cannot choose a binding.
         if (!trustedAgentId && !trustedAppId) {
-            return null;
+            const hasAccount = await this.hasNonDisconnectedPersonalAccount(
+                providerName,
+                contextUser,
+                metadataProvider
+            );
+            return hasAccount
+                ? { Status: 'denied', Reason: 'missing_caller_identity' }
+                : { Status: 'no_account' };
         }
         const resolver =
             BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
             new DefaultUserDelegatedOAuthTokenResolver();
-        return resolver.ResolveTokenForCommunicationProvider(providerName, contextUser, metadataProvider, {
+        const opts = {
             AgentId: trustedAgentId,
             ApplicationId: trustedAppId,
             RequiredScopes: ResolveRequiredScopesForCommunicationChannel(providerName, channel),
             RequireExplicitBinding: true,
-        });
+        };
+        if (typeof resolver.ResolveTokenDecisionForCommunicationProvider === 'function') {
+            return resolver.ResolveTokenDecisionForCommunicationProvider(
+                providerName,
+                contextUser,
+                metadataProvider,
+                opts
+            );
+        }
+        const token = await resolver.ResolveTokenForCommunicationProvider(
+            providerName,
+            contextUser,
+            metadataProvider,
+            opts
+        );
+        if (token) {
+            return { Status: 'resolved', Token: token };
+        }
+        const hasAccount = await this.hasNonDisconnectedPersonalAccount(
+            providerName,
+            contextUser,
+            metadataProvider
+        );
+        return hasAccount
+            ? { Status: 'denied', Reason: 'delegated_oauth_denied' }
+            : { Status: 'no_account' };
+    }
+
+    private async hasNonDisconnectedPersonalAccount(
+        providerName: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<boolean> {
+        const connectedType = MapCommunicationProviderToConnectedAccountProvider(providerName);
+        if (!connectedType || !contextUser?.ID?.trim()) {
+            return false;
+        }
+        try {
+            const systemUser =
+                (metadataProvider ? await WellKnownUserSource.Instance.GetSystemUser(metadataProvider) : null) ??
+                UserCache.Instance.GetSystemUser() ??
+                null;
+            if (!systemUser) {
+                return false;
+            }
+            const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+            const res = await rv.RunView<{ ID: string; Status?: string }>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Type='${EscapeSQLString(connectedType)}' AND Status<>'Disconnected'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            return Boolean(
+                res.Success &&
+                    res.Results.some(
+                        (acct) =>
+                            typeof acct.Status === 'string' &&
+                            acct.Status.trim().length > 0 &&
+                            acct.Status !== 'Disconnected'
+                    )
+            );
+        } catch {
+            return false;
+        }
     }
 
     /** Strips sensitive delegated credentials before exposing a gate decision in action output reports. */
@@ -364,15 +458,30 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
 
         // User-token-first: check for the signed-in user's own active delegated connected account
         // BEFORE falling back to enterprise scope mode / utility mailbox gates.
-        // Strictly binds against server-stamped `trustedCaller` (never LLM-supplied params).
+        // Strictly binds against server-stamped `trustedCaller` (never LLM-supplied params) and NEVER
+        // silently escalates to enterprise credentials when a personal connected account is denied/expired/revoked.
         if (!preferUtilityMailbox) {
-            const delegated = await this.resolveDelegatedOAuthToken(
+            const delegatedDecision = await this.resolveDelegatedOAuthDecision(
                 providerEntity.Name,
                 contextUser,
                 channel,
                 metadataProvider,
                 trustedCaller
             );
+            if (delegatedDecision.Status === 'denied') {
+                return {
+                    Allowed: false,
+                    TargetMailbox: userEmail,
+                    UsingUtilityMailbox: false,
+                    UsingDelegatedOAuth: true,
+                    ScopeMode: scopeMode,
+                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                    Message: `Personal delegated OAuth connection for '${providerEntity.Name}' was denied (${delegatedDecision.Reason}); enterprise credential fallback is blocked.`,
+                    CanReadMail: false,
+                    CanReadCalendar: false,
+                };
+            }
+            const delegated = delegatedDecision.Status === 'resolved' ? delegatedDecision.Token : null;
             if (delegated) {
                 const targetMailbox = delegated.ExternalEmail?.trim().toLowerCase() || userEmail || 'me';
                 const delegatedCredentials = BuildDelegatedProviderCredentials(delegated);

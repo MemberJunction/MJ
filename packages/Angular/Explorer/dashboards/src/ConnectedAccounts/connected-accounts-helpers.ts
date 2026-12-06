@@ -1,13 +1,16 @@
-import type {
-    ConnectedAccountAuthFlow,
-    ConnectedAccountFieldSchema,
-    ConnectedAccountOAuthConfig,
-    ConnectedAccountScopeOption,
-    ConnectedAccountTypeCategory,
-    ConnectedAccountTypeStatus,
+import {
+    FORBIDDEN_PROTOTYPE_KEYS,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
+    type ConnectedAccountAuthFlow,
+    type ConnectedAccountFieldSchema,
+    type ConnectedAccountOAuthConfig,
+    type ConnectedAccountScopeOption,
+    type ConnectedAccountTypeCategory,
+    type ConnectedAccountTypeStatus,
+    ValidateConnectedAccountIconClass,
+    ValidateConnectedAccountLogoUrl,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -17,6 +20,16 @@ import { BoundNameList } from '../shared/agent-tool-validation';
 export const DEFAULT_OAUTH_POPUP_WIDTH_PX = 600;
 /** Standard OAuth consent popup window height in CSS pixels. */
 export const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
+/** Maximum character length allowed for an OAuth consent authorization URL before popup launch. */
+const MAX_AUTHORIZE_URL_LENGTH = 2048;
+/** Polling interval (ms) to detect manual user dismissal of the OAuth popup window. */
+const OAUTH_POPUP_CLOSE_POLL_MS = 500;
+/** Fallback Font Awesome icon class used when a type lacks a valid icon class. */
+export const DEFAULT_CONNECTED_ACCOUNT_ICON_CLASS = 'fa-solid fa-plug';
+/** Fallback Font Awesome icon class used for Application binding target rows. */
+export const DEFAULT_APPLICATION_ICON_CLASS = 'fa-solid fa-grid-2';
+/** Fallback Font Awesome icon class used for AI Agent binding target rows. */
+export const DEFAULT_AGENT_ICON_CLASS = 'fa-solid fa-robot';
 /** Milliseconds in one minute for human-readable token expiry formatting. */
 const MS_PER_MINUTE = 60 * 1000;
 /** Milliseconds in one hour for human-readable token expiry formatting. */
@@ -79,6 +92,144 @@ export interface ConnectedAccountBindingTargetOption {
 }
 
 export type ConnectedAccountStatusFilter = 'all' | 'connected' | 'available';
+
+/** Returns a sanitized Font Awesome class string, or `fallback` when the input fails strict token validation. */
+export function SanitizeConnectedAccountIconClass(
+    raw: string | null | undefined,
+    fallback: string = DEFAULT_CONNECTED_ACCOUNT_ICON_CLASS
+): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return fallback;
+    }
+    return ValidateConnectedAccountIconClass(trimmed) === null ? trimmed : fallback;
+}
+
+/** Returns a strictly validated `https:` logo URL with no embedded credentials, or `null` if unsafe/invalid. */
+export function SanitizeConnectedAccountLogoUrl(raw: string | null | undefined): string | null {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    return ValidateConnectedAccountLogoUrl(trimmed) === null ? trimmed : null;
+}
+
+/** Safely parses an absolute or root-relative URL into its `.origin` without throwing. */
+export function ParseUrlOriginSafe(url: string): string | null {
+    try {
+        const baseHref = typeof window !== 'undefined' ? window.location.href : undefined;
+        return new URL(url, baseHref).origin;
+    } catch {
+        return null;
+    }
+}
+
+/** Validates that a server-returned OAuth authorize URL is strictly `https:` without embedded credentials. */
+export function ValidateOAuthAuthorizeUrl(rawUrl: string | null | undefined): string | null {
+    const trimmed = (rawUrl ?? '').trim();
+    if (!trimmed || trimmed.length > MAX_AUTHORIZE_URL_LENGTH) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+            return null;
+        }
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
+
+/** Completion payload posted back from the MJAPI OAuth callback HTML window via `postMessage`. */
+export interface OAuthConsentPopupResult {
+    type?: string;
+    typeId?: string | null;
+    provider?: string;
+    typeCode?: string;
+    slug?: string;
+    status?: 'connected' | 'error';
+    externalEmail?: string | null;
+    error?: string | null;
+}
+
+/**
+ * Opens an OAuth consent popup after validating `https:` scheme, enforcing strict `event.origin`
+ * AND `event.source === popupWindow`, and monitoring `popupWindow.closed` so manual dismissal
+ * resets busy state immediately. Returns an idempotent cleanup callback safe for `ngOnDestroy`.
+ */
+export function LaunchOAuthConsentPopup(params: {
+    AuthorizeUrl: string;
+    ExpectedOrigin: string;
+    ExpectedTypeCode?: string;
+    OnComplete: (payload: OAuthConsentPopupResult) => void;
+    OnManualClose: () => void;
+}): (() => void) | null {
+    const safeUrl = ValidateOAuthAuthorizeUrl(params.AuthorizeUrl);
+    if (!safeUrl) {
+        throw new Error('Server returned an unsafe OAuth authorization URL.');
+    }
+
+    let popupWindow: Window | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let cleaned = false;
+
+    const cleanup = (): void => {
+        if (cleaned) {
+            return;
+        }
+        cleaned = true;
+        window.removeEventListener('message', messageHandler);
+        if (pollTimer !== null) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    };
+
+    const messageHandler = (event: MessageEvent): void => {
+        if (event.origin !== params.ExpectedOrigin || !popupWindow || event.source !== popupWindow) {
+            return;
+        }
+        const payload = event.data as OAuthConsentPopupResult | null;
+        if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
+            return;
+        }
+        if (params.ExpectedTypeCode && payload.typeCode && payload.typeCode !== params.ExpectedTypeCode) {
+            return;
+        }
+        cleanup();
+        params.OnComplete(payload);
+    };
+
+    window.addEventListener('message', messageHandler);
+
+    const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
+    const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
+    const windowSlug = params.ExpectedTypeCode ? params.ExpectedTypeCode.replace(/[^a-zA-Z0-9_-]/g, '_') : 'flow';
+    popupWindow = window.open(
+        safeUrl,
+        `mj-connected-account-oauth-${windowSlug}-${Date.now()}`,
+        `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
+    );
+    if (!popupWindow) {
+        cleanup();
+        return null;
+    }
+
+    pollTimer = setInterval(() => {
+        try {
+            if (popupWindow && popupWindow.closed) {
+                cleanup();
+                params.OnManualClose();
+            }
+        } catch {
+            cleanup();
+            params.OnManualClose();
+        }
+    }, OAUTH_POPUP_CLOSE_POLL_MS);
+
+    return cleanup;
+}
 
 /** Returns true when `authFlow` uses OAuth2 authorization-code popup sign-in. */
 export function IsOAuthAuthFlow(authFlow: ConnectedAccountAuthFlow): boolean {
@@ -179,9 +330,18 @@ export function ValidateSecretFormInputs(
         return 'This account type does not have a configured credential form schema.';
     }
     for (const field of schema.fields) {
-        const val = (values[field.name] ?? '').trim();
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(field.name)) {
+            return 'Invalid credential schema field configuration.';
+        }
+        const raw = Object.hasOwn(values, field.name) ? values[field.name] : '';
+        const val = (typeof raw === 'string' ? raw : '').trim();
         if (field.required && !val) {
             return `${field.label || field.name} is required.`;
+        }
+        if (val && field.type === 'url') {
+            if (!ValidateOAuthAuthorizeUrl(val)) {
+                return `${field.label || field.name} must be a valid HTTPS URL.`;
+            }
         }
     }
     return null;
@@ -392,7 +552,7 @@ export function BuildBindingTargetOptions(params: {
                       RecordID: a.ID,
                       Name: a.Name?.trim() || 'Unnamed Agent',
                       Subtitle: isPersonal ? 'Personal agent' : 'Shared agent',
-                      IconClass: a.IconClass || 'fa-solid fa-robot',
+                      IconClass: SanitizeConnectedAccountIconClass(a.IconClass, DEFAULT_AGENT_ICON_CLASS),
                   };
               })
         : [];
@@ -404,7 +564,7 @@ export function BuildBindingTargetOptions(params: {
               RecordID: app.ID,
               Name: app.Name,
               Subtitle: app.Description?.slice(0, 80) || 'Explorer Application',
-              IconClass: app.Icon || 'fa-solid fa-grid-2',
+              IconClass: SanitizeConnectedAccountIconClass(app.Icon, DEFAULT_APPLICATION_ICON_CLASS),
           }))
         : [];
 
@@ -456,8 +616,8 @@ export function MergeConnectedAccountTypeCatalog(
             Code: e.Code,
             Category: e.Category,
             Description: e.Description ?? null,
-            IconClass: e.IconClass ?? null,
-            LogoURL: e.LogoURL ?? null,
+            IconClass: SanitizeConnectedAccountIconClass(e.IconClass ?? server?.iconClass),
+            LogoURL: SanitizeConnectedAccountLogoUrl(e.LogoURL ?? server?.logoUrl),
             AuthFlow: e.AuthFlow,
             AllowMultiplePerUser: Boolean(e.AllowMultiplePerUser),
             EnabledForOrg: enabledForOrg,
@@ -511,6 +671,9 @@ export function BuildInitialSecretFieldValues(
 ): Record<string, string> {
     const values: Record<string, string> = {};
     for (const field of type.FieldSchema?.fields ?? []) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(field.name)) {
+            continue;
+        }
         if (field.type === 'password') {
             values[field.name] = '';
         } else if (field.isExternalEmail && existingAccount?.ExternalEmail) {
