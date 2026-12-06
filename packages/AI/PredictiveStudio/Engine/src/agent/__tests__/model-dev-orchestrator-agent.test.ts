@@ -279,6 +279,19 @@ describe('attack 21: the gate on prompt decisions', () => {
     expect(superNext.mock.calls[0][2]).toBe(step);
   });
 
+  // A7b W2 suite run 20F2615C (pure-noise-w2-3, -4, -7): the prompt called the Data Scout, or the Experiment Designer,
+  // with terminateAfter, the framework ended the run on the sub-agent's success, and no draft, profile or decline ran.
+  it.each(['Data Scout', 'Experiment Designer', 'Goal Analyst'])('Task 14b: a %s call the prompt asks to end the run on runs, and the run goes on', async (name) => {
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name, message: 'scout it', terminateAfter: true }, newPayload: { ...PLAN } } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params(), step);
+    expect(superNext).toHaveBeenCalledTimes(1);
+    const ran = superNext.mock.calls[0][2] as BaseAgentNextStep;
+    expect(ran.step).toBe('Sub-Agent');
+    expect(ran.subAgent?.name).toBe(name);
+    expect(ran.subAgent?.message).toBe('scout it');
+    expect(ran.subAgent?.terminateAfter).toBe(false);
+  });
+
   // The framework runs a Retry it is handed as the prompt, so a replaced step must go to the control path here: found by
   // G4.1 at runtime (an approved run's prompt kept naming the builder until ProgressStalled paused it).
   it('in request-build, a prompt decision naming the Pipeline Builder goes to the control path: claim, then the code dispatch, no prompt', async () => {

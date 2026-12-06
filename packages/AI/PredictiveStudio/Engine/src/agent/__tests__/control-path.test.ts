@@ -439,3 +439,20 @@ describe('Task 14b: identifier features (a profile\'s near-unique fields)', () =
     expect(AgentControlPath.ExcludeIdentifierFeatures(slices, [])).toBe(slices);
   });
 });
+
+describe('Task 14b (A7b W2 20F2615C): a sub-agent call the prompt decided never ends the run', () => {
+  it('terminateAfter is cleared on a copy; the decided step is not changed', () => {
+    const decided = step({ step: 'Sub-Agent', subAgent: { name: 'Data Scout', message: 'go', terminateAfter: true } });
+    const kept = AgentControlPath.KeepRunAfterSubAgent(decided);
+    expect(kept).not.toBe(decided);
+    expect(kept.subAgent).toEqual({ name: 'Data Scout', message: 'go', terminateAfter: false });
+    expect(decided.subAgent?.terminateAfter).toBe(true);
+  });
+
+  it('a sub-agent call that does not end the run, and every other step, is returned as it is', () => {
+    const goOn = step({ step: 'Sub-Agent', subAgent: { name: 'Data Scout', message: 'go', terminateAfter: false } });
+    const chat = step({ step: 'Chat', message: 'which year?' });
+    expect(AgentControlPath.KeepRunAfterSubAgent(goOn)).toBe(goOn);
+    expect(AgentControlPath.KeepRunAfterSubAgent(chat)).toBe(chat);
+  });
+});

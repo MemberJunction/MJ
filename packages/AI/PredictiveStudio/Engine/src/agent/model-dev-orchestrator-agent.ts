@@ -480,7 +480,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** A step the prompt decided: gated, noted, then executed by the framework. */
-  private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, decided: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
+  private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, prompted: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
+    const decided = AgentControlPath.KeepRunAfterSubAgent<P>(prompted);
     const payload = this.payloadOf(params, decided);
     const facts = await this.LoadControlFacts(params, payload);
     const state = AgentControlPath.StateOf(facts);

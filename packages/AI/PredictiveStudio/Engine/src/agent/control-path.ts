@@ -401,6 +401,17 @@ export class AgentControlPath {
   }
 
   /**
+   * A sub-agent call the prompt decided never ends the run (A7b W2 suite run `20F2615C`, D6-T14b-10): with
+   * `terminateAfter` the framework ends the run on the sub-agent's success, so a session ended on the Data Scout or the
+   * Experiment Designer with no draft, profile, decline or presented plan. The call runs and the control path decides
+   * what follows. Returns a copy with `terminateAfter: false`, or the step itself when it does not end the run.
+   */
+  public static KeepRunAfterSubAgent<P>(step: BaseAgentNextStep<P>): BaseAgentNextStep<P> {
+    if (step.step !== 'Sub-Agent' || !step.subAgent?.terminateAfter) return step;
+    return { ...step, subAgent: { ...step.subAgent, terminateAfter: false } };
+  }
+
+  /**
    * The step a prompt decided, allowed by `state` or replaced. `gather` and the repair states (`draft-unit`,
    * `draft-protocol`, `validate-plan`) allow the planning sub-agents and the neutral steps; every other state allows
    * only the neutral steps. A replaced step in `report` ends the run with the report's
