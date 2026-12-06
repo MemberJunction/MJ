@@ -312,7 +312,7 @@
   transition: filter 140ms ease;
 }
 .end-pill:hover {
-  filter: brightness(0.92);
+  background: var(--mj-status-error-hover);
 }
 .start-live-pill {
   display: inline-flex;

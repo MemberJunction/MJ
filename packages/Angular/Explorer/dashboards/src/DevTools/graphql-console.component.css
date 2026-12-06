@@ -833,8 +833,8 @@ mj-code-editor.gc-editor--vars ::ng-deep .cm-editor {
     transition: background 0.15s, transform 0.1s;
 }
 .gc-run-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .gc-run-btn:active:not(:disabled) { transform: scale(0.98); }
 .gc-run-btn:disabled {

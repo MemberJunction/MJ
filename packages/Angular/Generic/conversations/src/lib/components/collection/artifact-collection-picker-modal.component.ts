@@ -439,12 +439,12 @@ interface SaveResult {
     .check.checked {
       background: var(--mj-brand-primary);
       border-color: var(--mj-brand-primary);
-      color: #fff;
+      color: var(--mj-brand-on-primary);
     }
     .check.locked {
       background: var(--mj-status-success);
       border-color: var(--mj-status-success);
-      color: #fff;
+      color: var(--mj-status-on-success);
     }
     .check.dashed {
       border-style: dashed;

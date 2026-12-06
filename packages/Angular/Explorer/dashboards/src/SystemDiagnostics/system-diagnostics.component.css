@@ -145,7 +145,7 @@
 
 .source-btn.active {
     background: var(--mj-status-success);
-    color: white;
+    color: var(--mj-status-on-success);
 }
 
 .source-btn i {
@@ -318,7 +318,7 @@
 
 .engine-action-btn:hover:not(:disabled) {
     background: var(--mj-status-success);
-    color: white;
+    color: var(--mj-status-on-success);
 }
 
 .engine-action-btn:disabled {
@@ -675,7 +675,7 @@ mj-accordion-panel.severity-optimization ::ng-deep .mj-accordion-header-row { ba
 
 .action-btn.active {
     background: var(--mj-status-success);
-    color: white;
+    color: var(--mj-status-on-success);
 }
 
 /* Slow Queries Section */
@@ -1885,7 +1885,7 @@ mj-accordion-panel.severity-optimization ::ng-deep .mj-accordion-header-row { ba
     gap: 6px;
     padding: 8px 14px;
     background: var(--mj-status-success);
-    color: white;
+    color: var(--mj-status-on-success);
     border: none;
     border-radius: var(--mj-radius-md);
     font-size: 12px;
@@ -1895,7 +1895,7 @@ mj-accordion-panel.severity-optimization ::ng-deep .mj-accordion-header-row { ba
 }
 
 .export-btn:hover:not(:disabled) {
-    background: var(--mj-color-success-800);
+    background: var(--mj-status-success-hover);
     transform: translateY(-1px);
 }
 

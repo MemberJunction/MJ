@@ -127,11 +127,11 @@
 
 .btn-confirm.btn-primary {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
 }
 
 .btn-confirm.btn-primary:hover {
-  background: var(--mj-color-info-600);
+  background: var(--mj-brand-primary-hover);
 }
 
 .btn-confirm.btn-danger {

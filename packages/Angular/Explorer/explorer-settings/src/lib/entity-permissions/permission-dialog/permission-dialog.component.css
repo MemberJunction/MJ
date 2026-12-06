@@ -574,8 +574,8 @@
 }
 
 .modal-footer .btn.btn-secondary:active:not(:disabled) {
-  background: var(--mj-color-brand-700);
-  border-color: var(--mj-color-brand-700);
+  background: var(--mj-brand-primary-active);
+  border-color: var(--mj-brand-primary-active);
 }
 
 /* Primary Button - Dark, lightens on hover */

@@ -468,7 +468,7 @@
   cursor: pointer;
 }
 .properties-section .section-header .save-btn:hover {
-  background: var(--mj-color-success-700);
+  background: var(--mj-status-success-hover);
 }
 .properties-section .properties-form {
   flex: 1;
