@@ -270,3 +270,29 @@ describe('wave-4 integration: a target naming things that do not exist ends decl
     expect(t.Kind === 'repair' ? t.Reason : '').not.toContain('keep it as the user wrote it');
   });
 });
+
+describe('Task 14b: RequestedMissing — target names the person asked for that the database holds nowhere', () => {
+  const REQUEST = 'Build a predictive model for Missing Support SLA Violations using column PhantomOutcomeScore.';
+  const ref = (path: string, name: string, kind: 'entity' | 'field'): UnresolvedReference => ({ path, name, kind });
+
+  it('keeps a target column and entity the request names verbatim that resolve nowhere', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'PhantomOutcomeScore', 'field'), ref('TargetDefinition.EntityName', 'Missing Support SLA Violations', 'entity')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, REQUEST, ValidatorProvider())).toEqual(refs);
+  });
+
+  it('leaves out a column the request names that exists on another entity (a wrong entity is repaired, not declined)', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'Renewed', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Predict which members Renewed last year.', ValidatorProvider())).toEqual([]);
+  });
+
+  it('leaves out a name the request does not name (an invented label is repaired), and matches whole words only', () => {
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'Phantom', 'field')], REQUEST, ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'ChurnFlag', 'field')], REQUEST, ValidatorProvider())).toEqual([]);
+  });
+
+  it('leaves out non-target paths and answers [] with no request', () => {
+    const feature = ref('CandidateFeatures[0].Name', 'PhantomOutcomeScore', 'field');
+    expect(PlanMetadataValidator.RequestedMissing([feature], REQUEST, ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'PhantomOutcomeScore', 'field')], null, ValidatorProvider())).toEqual([]);
+  });
+});

@@ -323,9 +323,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const unresolved = unitCurrent && protocolCurrent && AgentControlPath.IsPlanComplete(payload) ? await this.unresolvedNames(params, payload) : null;
     const profile = unitCurrent ? this.profileFact(payload) : undefined;
     const targetUnresolved = this.unresolvedTarget(params, payload);
+    const requestedMissing = this.requestedMissing(params, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
-      RepairsUsed: this.repairsUsed, ...(profile ? { Profile: profile } : {}),
+      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, ...(profile ? { Profile: profile } : {}),
     };
   }
 
@@ -369,6 +370,13 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The plan's unresolved names: metadata (entities, fields, queries) and Feature Pipeline rows, through the run's provider. */
+  /** The unresolved target names the person's newest request names that the database holds nowhere (D6-T14b-17). */
+  private requestedMissing(params: ExecuteAgentParams, refs: readonly UnresolvedReference[]): UnresolvedReference[] {
+    const provider = this.ProviderToUse;
+    if (refs.length === 0 || !provider || !Array.isArray(provider.Entities)) return [];
+    return PlanMetadataValidator.RequestedMissing(refs, PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages), provider);
+  }
+
   private async unresolvedNames(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<UnresolvedReference[]> {
     const ctx = this.contextOf(params);
     if (!ctx) return [];

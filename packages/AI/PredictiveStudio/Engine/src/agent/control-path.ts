@@ -70,6 +70,12 @@ export interface DraftFacts {
   /** Repairs this run already sent back to the prompt. */
   readonly RepairsUsed: number;
   /**
+   * The unresolved target names the person's request names that the database holds nowhere
+   * ({@link PlanMetadataValidator.RequestedMissing}); any one declines at once, with no repair (D6-T14b-17). Optional:
+   * facts without it repair as before.
+   */
+  readonly RequestedMissing?: readonly UnresolvedReference[];
+  /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
    */
@@ -325,11 +331,11 @@ export class AgentControlPath {
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
-        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts.RepairsUsed) : { Kind: 'draft-unit' };
+        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-unit' };
       case 'profile': return AgentControlPath.nextAfterProfile(facts);
       case 'draft-protocol':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'validate-plan' };
-        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts.RepairsUsed) : { Kind: 'draft-protocol' };
+        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-protocol' };
       case 'validate-plan': return AgentControlPath.nextAfterValidation(facts);
       case 'present-plan':
         return facts.PlanComplete ? { Kind: 'present-plan' } : { Kind: 'prompt', State: 'gather' };
@@ -350,7 +356,7 @@ export class AgentControlPath {
   private static nextInGather(facts: AgentControlFacts): AgentControlTransition {
     const unresolved = facts.Drafts?.TargetUnresolved || [];
     if (unresolved.length === 0) return { Kind: 'prompt', State: 'gather' };
-    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, facts.Drafts?.RepairsUsed ?? 0);
+    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, facts.Drafts ?? { RepairsUsed: 0 });
   }
 
   /** The transition out of `profile` (A4): profile the current draft, then decline on a verdict or move on. */
@@ -403,14 +409,17 @@ export class AgentControlPath {
     if (!d) return { Kind: 'advance', From: 'validate-plan', To: 'present-plan' };
     const unresolved = d.Unresolved || [];
     if (unresolved.length === 0) return facts.PlanComplete ? { Kind: 'present-plan' } : { Kind: 'prompt', State: 'gather' };
-    if (d.RepairsUsed >= AgentControlPath.MAX_REPAIRS) return { Kind: 'decline-unresolved-reference', References: unresolved };
-    const refusal: DraftRefusal = { kind: 'unresolved-reference', references: unresolved };
-    return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
+    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, d);
   }
 
-  /** A draft refusal goes back for a repair until {@link MAX_REPAIRS} are used; then the session declines. */
-  private static repairOrDecline(refusal: DraftRefusal, repairsUsed: number): AgentControlTransition {
-    if (repairsUsed < AgentControlPath.MAX_REPAIRS) return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
+  /**
+   * A draft refusal goes back for a repair until {@link MAX_REPAIRS} are used; then the session declines. A refusal of
+   * names while the person's request names a target the database holds nowhere declines at once: no repair could keep
+   * it, only swap in something the person did not ask for (D6-T14b-17).
+   */
+  private static repairOrDecline(refusal: DraftRefusal, drafts: Pick<DraftFacts, 'RepairsUsed' | 'RequestedMissing'>): AgentControlTransition {
+    const requestedMissing = refusal.kind === 'unresolved-reference' && (drafts.RequestedMissing?.length ?? 0) > 0;
+    if (!requestedMissing && drafts.RepairsUsed < AgentControlPath.MAX_REPAIRS) return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
     return refusal.kind === 'unresolved-reference' ? { Kind: 'decline-unresolved-reference', References: refusal.references } : { Kind: 'decline-draft-refused', Refusal: refusal };
   }
 

@@ -456,3 +456,33 @@ describe('Task 14b (A7b W2 20F2615C): a sub-agent call the prompt decided never 
     expect(AgentControlPath.KeepRunAfterSubAgent(chat)).toBe(chat);
   });
 });
+
+describe('Task 14b: a target name the person asked for that the database holds nowhere is declined, never repaired', () => {
+  // A7b W1 suite run F7E1D106: the Goal Analyst moved "Missing Support SLA Violations ... PhantomOutcomeScore" onto a
+  // real entity, and the repair then swapped the column for a real one (`Status`, `Target`), so nothing declined.
+  const PHANTOM = { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' as const };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' },
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('a unit-draft refusal naming it declines on the first refusal (no repair)', () => {
+    const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('draft-unit', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+  });
+
+  it('a gathered target naming it declines on the first check', () => {
+    const f = drafts({ TargetUnresolved: [PHANTOM], RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('gather', { ...f, PlanComplete: false }).Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('a validated plan naming it declines on the first check', () => {
+    const f = drafts({ UnitDraftCurrent: true, ProtocolDraftCurrent: true, Unresolved: [PHANTOM], RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('validate-plan', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+  });
+
+  it('the same refusal with no requested-missing name is repaired as before', () => {
+    const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [] });
+    expect(AgentControlPath.Next('draft-unit', f).Kind).toBe('repair');
+  });
+});

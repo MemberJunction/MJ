@@ -189,6 +189,35 @@ export class PlanMetadataValidator {
   }
 
   /** Whether `entity` has a field named `name` (case-insensitive); false for a missing entity. */
+  /** The target paths whose name the person may have asked for (the entity predicted, its outcome column, the grain). */
+  public static readonly REQUESTABLE_TARGET_PATHS: readonly string[] = [
+    'TargetDefinition.EntityName', 'TargetDefinition.TargetVariable', 'TargetDefinition.Unit.GrainEntity', 'TargetDefinition.Unit.LabelColumn',
+  ];
+
+  /**
+   * The unresolved target names the person asked for that the database holds nowhere (A7b W1 suite run `F7E1D106`,
+   * D6-T14b-17): a reference at a {@link REQUESTABLE_TARGET_PATHS} path whose name the request contains as a whole word,
+   * and that resolves to no entity (an entity reference) or to no field of any entity (a field reference). Such a name
+   * cannot be repaired without substituting something the person did not ask for, so the session declines on it. A
+   * column that exists on another entity is not one: the drafted entity is wrong, and a repair fixes it.
+   */
+  public static RequestedMissing(refs: readonly UnresolvedReference[], personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): UnresolvedReference[] {
+    if (!personRequest) return [];
+    return refs.filter((r) => PlanMetadataValidator.REQUESTABLE_TARGET_PATHS.includes(r.path)
+      && PlanMetadataValidator.namesWholeWord(personRequest, r.name)
+      && (r.kind === 'entity'
+        ? !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
+        : !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
+  }
+
+  /** True when `text` contains `name` (trimmed, case-insensitive) bounded by non-word characters. */
+  private static namesWholeWord(text: string, name: string): boolean {
+    const wanted = (name || '').trim();
+    if (!wanted) return false;
+    const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^A-Za-z0-9_])${escaped}($|[^A-Za-z0-9_])`, 'i').test(text);
+  }
+
   public static HasField(entity: EntityInfo | null | undefined, name: string): boolean {
     const wanted = (name || '').trim().toLowerCase();
     return !!entity && wanted.length > 0 && entity.Fields.some((f) => f.Name.toLowerCase() === wanted);
