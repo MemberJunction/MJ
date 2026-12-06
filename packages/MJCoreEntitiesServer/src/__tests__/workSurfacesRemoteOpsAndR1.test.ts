@@ -6,6 +6,9 @@ import {
     ERR_PREFERENCE_DELETE_DENIED,
     ERR_USER_OPTED_OUT_STICKY,
     ERR_USER_OPTED_OUT_STICKY_DELETE,
+    OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_ID,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
@@ -13,6 +16,7 @@ import {
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { RegisterConnectedAccountProviderRevoker } from '../custom/MJUserConnectedAccountEntityServer.server';
 import {
     MJUserWorkSurfacePreferenceEntityServer,
     PurgeWorkSurfacesForConnectedAccount,
@@ -441,5 +445,188 @@ describe('Work Surfaces Remote Operations, B3 Opt-Out Survival & SF1/SF2 Guards'
             serverManagedFieldStates: [],
         });
         expect(allowed).toBeNull();
+    });
+
+    it('N2 + R4 + B3: WorkSurface.DisconnectConnectedAccount delegates to DisconnectUserConnectedAccounts, revokes before purge, keeps Home Thread notes by default, and respects owner vs System UserOptedOutAt', async () => {
+        const sysUser = makeUser(SYSTEM_USER_ID, 'Owner');
+        const aliceUser = makeUser(ALICE_ID, 'User');
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(sysUser);
+
+        const runScenario = async (opts: {
+            actor: UserInfo;
+            deleteHomeThreadNotes: boolean;
+        }) => {
+            const callOrder: string[] = [];
+            let tokenPurged = false;
+            let activityPurged = false;
+            let noteDeleted = false;
+
+            const acct = {
+                ID: 'acct-n2-1',
+                UserID: ALICE_ID,
+                Provider: 'Google' as const,
+                Status: 'Connected' as string,
+                DisconnectedAt: null as Date | null,
+                LastError: null as string | null,
+                Save: vi.fn(async () => {
+                    callOrder.push('account.save');
+                    return true;
+                }),
+            };
+            const tokenRow = {
+                ID: 'tok-n2-1',
+                UserConnectedAccountID: acct.ID,
+                EncryptedTokenJSON: JSON.stringify({ access_token: 'ya29.test', refresh_token: '1//refresh' }),
+                Delete: vi.fn(async () => {
+                    callOrder.push('token.delete');
+                    tokenPurged = true;
+                    return true;
+                }),
+            };
+            const prefRow = {
+                ID: 'pref-n2-1',
+                UserID: ALICE_ID,
+                WorkSurfaceTypeID: SURFACE_TYPE_ID,
+                UserConnectedAccountID: acct.ID as string | null,
+                IsEnabled: true,
+                IncludeDirectMessages: true,
+                SubscriptionID: 'sub-n2-1' as string | null,
+                SyncCursor: 'cur-1' as string | null,
+                AdminOptedInByUserID: null as string | null,
+                AdminOptedInAt: null as Date | null,
+                UserOptedOutAt: null as Date | null,
+                Save: vi.fn(async () => {
+                    callOrder.push('pref.save');
+                    return true;
+                }),
+            };
+            const actRow = {
+                ID: 'act-n2-1',
+                OwnerUserID: ALICE_ID,
+                WorkSurfaceTypeID: SURFACE_TYPE_ID,
+                UserConnectedAccountID: acct.ID,
+                ConversationDetailID: 'detail-n2-1',
+                Delete: vi.fn(async () => {
+                    callOrder.push('activity.delete');
+                    activityPurged = true;
+                    return true;
+                }),
+            };
+            const subObj = {
+                ID: 'sub-n2-1',
+                Load: vi.fn(async () => true),
+                Delete: vi.fn(async () => {
+                    callOrder.push('subscription.delete');
+                    return true;
+                }),
+            };
+            const noteObj = {
+                ID: 'detail-n2-1',
+                ConversationID: 'conv-n2-1',
+                UserID: ALICE_ID,
+                SourceTypeID: OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+                Load: vi.fn(async () => true),
+                Delete: vi.fn(async () => {
+                    callOrder.push('note.delete');
+                    noteDeleted = true;
+                    return true;
+                }),
+            };
+            const convObj = {
+                ID: 'conv-n2-1',
+                UserID: ALICE_ID,
+                Load: vi.fn(async () => true),
+            };
+
+            RegisterConnectedAccountProviderRevoker(async ({ Provider, Tokens }) => {
+                expect(Provider).toBe('Google');
+                expect(Tokens).toHaveLength(1);
+                callOrder.push('provider.revoke');
+            });
+
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (params: { EntityName: string; ResultType?: string }) => {
+                    if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                        return { Success: true, Results: [acct] };
+                    }
+                    if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                        if (params.ResultType === 'count_only') {
+                            return { Success: true, TotalRowCount: tokenPurged ? 0 : 1, Results: [] };
+                        }
+                        return { Success: true, Results: tokenPurged ? [] : [tokenRow] };
+                    }
+                    if (params.EntityName === USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME) {
+                        return { Success: true, Results: [prefRow] };
+                    }
+                    if (params.EntityName === WORK_ACTIVITY_ENTITY_NAME) {
+                        if (params.ResultType === 'count_only') {
+                            return { Success: true, TotalRowCount: activityPurged ? 0 : 1, Results: [] };
+                        }
+                        return { Success: true, Results: activityPurged ? [] : [actRow] };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }),
+            } as unknown as RunView);
+
+            const provider = {
+                ProviderType: 'Database',
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: Communication Subscriptions') {
+                        return subObj;
+                    }
+                    if (entityName === 'MJ: Conversation Details') {
+                        return noteObj;
+                    }
+                    if (entityName === 'MJ: Conversations') {
+                        return convObj;
+                    }
+                    throw new Error(`Unexpected entity ${entityName}`);
+                }),
+            } as unknown as IMetadataProvider;
+
+            try {
+                const op = new WorkSurfaceDisconnectConnectedAccountServerOperation();
+                const res = await op.ExecuteServer(
+                    {
+                        ConnectedAccountID: acct.ID,
+                        DeleteHomeThreadNotes: opts.deleteHomeThreadNotes,
+                    },
+                    { provider, user: opts.actor, emitProgress: () => undefined }
+                );
+                return { res, callOrder, prefRow, acct, noteDeleted };
+            } finally {
+                RegisterConnectedAccountProviderRevoker(null);
+            }
+        };
+
+        // 1. Owner disconnect with R4 default (DeleteHomeThreadNotes = false):
+        // revokes at provider BEFORE deleting tokens/activities/subscriptions, keeps Home Thread note, stamps UserOptedOutAt
+        const r4Default = await runScenario({ actor: aliceUser, deleteHomeThreadNotes: false });
+        expect(r4Default.res.Success).toBe(true);
+        expect(r4Default.res.Output?.Success).toBe(true);
+        expect(r4Default.res.Output?.DisabledPreferences).toBe(1);
+        expect(r4Default.res.Output?.DeletedActivities).toBe(1);
+        expect(r4Default.res.Output?.RemainingActivities).toBe(0);
+        expect(r4Default.res.Output?.SubscriptionsRemoved).toBe(1);
+        expect(r4Default.res.Output?.DeletedHomeThreadNotes).toBe(0);
+        expect(r4Default.noteDeleted).toBe(false);
+        expect(r4Default.prefRow.UserOptedOutAt).toBeInstanceOf(Date);
+        expect(r4Default.acct.Status).toBe('Disconnected');
+        expect(r4Default.callOrder.indexOf('provider.revoke')).toBe(0);
+        expect(r4Default.callOrder.indexOf('provider.revoke')).toBeLessThan(r4Default.callOrder.indexOf('token.delete'));
+        expect(r4Default.callOrder.indexOf('token.delete')).toBeLessThan(r4Default.callOrder.indexOf('activity.delete'));
+        expect(r4Default.callOrder.indexOf('subscription.delete')).toBeGreaterThan(r4Default.callOrder.indexOf('provider.revoke'));
+
+        // 2. Owner disconnect with explicit DeleteHomeThreadNotes = true: deletes Home Thread note too
+        const r4DeleteNotes = await runScenario({ actor: aliceUser, deleteHomeThreadNotes: true });
+        expect(r4DeleteNotes.res.Success).toBe(true);
+        expect(r4DeleteNotes.res.Output?.DeletedHomeThreadNotes).toBe(1);
+        expect(r4DeleteNotes.noteDeleted).toBe(true);
+
+        // 3. B3 System-initiated disconnect: never stamps UserOptedOutAt
+        const sysDisconnect = await runScenario({ actor: sysUser, deleteHomeThreadNotes: false });
+        expect(sysDisconnect.res.Success).toBe(true);
+        expect(sysDisconnect.res.Output?.Success).toBe(true);
+        expect(sysDisconnect.prefRow.UserOptedOutAt).toBeNull();
     });
 });

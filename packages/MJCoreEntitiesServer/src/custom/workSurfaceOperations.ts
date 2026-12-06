@@ -26,10 +26,9 @@ import {
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { PurgeConnectedAccountTokens } from './MJUserConnectedAccountEntityServer.server';
+import { DisconnectUserConnectedAccounts } from './MJUserConnectedAccountEntityServer.server';
 import {
     PurgeWorkSurfaceActivityAndSubscription,
-    PurgeWorkSurfacesForConnectedAccount,
     ValidateUserWorkSurfacePreferenceClientMutation,
 } from './MJUserWorkSurfacePreferenceEntityServer.server';
 import {
@@ -601,9 +600,11 @@ export async function DisconnectWorkSurfacePreferenceForUser(
 }
 
 /**
- * Disconnects a connected account for its owner (or System), deleting OAuth tokens and purging
- * all linked work surface activities/subscriptions atomically while honoring Sponsor Ruling R4
- * (`DeleteHomeThreadNotes` defaults to `false`).
+ * Disconnects a connected account for its owner (or System) by delegating to the canonical
+ * {@link DisconnectUserConnectedAccounts} implementation (N2): runs best-effort upstream provider
+ * token revocation BEFORE the database transaction, atomically purges OAuth tokens and all linked
+ * work-surface activities/subscriptions, honors Sponsor Ruling R4 (`DeleteHomeThreadNotes` defaults
+ * to `false`), and applies B3 opt-out semantics (`MarkUserOptedOut: false` for System disconnects).
  */
 export async function DisconnectConnectedAccountForUser(
     provider: IMetadataProvider,
@@ -633,108 +634,33 @@ export async function DisconnectConnectedAccountForUser(
             ErrorMessage: 'Authenticated user context is required.',
         };
     }
-    const systemUser = await resolveSystemActorOrThrow(provider, 'disconnecting connected account');
-    const acct = await provider.GetEntityObject<MJUserConnectedAccountEntity>(
-        USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-        systemUser
-    );
-    if (!(await acct.Load(params.ConnectedAccountID))) {
-        return {
-            Success: false,
-            DisabledPreferences: 0,
-            DeletedActivities: 0,
-            RemainingActivities: -1,
-            SubscriptionsRemoved: 0,
-            DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'Connected account not found or access denied.',
-        };
-    }
+
     const isSystemCaller = isStrictSystemActor(actingUser);
-    const isSelfCaller = UUIDsEqual(acct.UserID, actingUser.ID);
-    if (!isSystemCaller && !isSelfCaller) {
-        return {
-            Success: false,
-            DisabledPreferences: 0,
-            DeletedActivities: 0,
-            RemainingActivities: -1,
-            SubscriptionsRemoved: 0,
-            DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'Connected account not found or access denied.',
-        };
-    }
-
     try {
-        return await RunInEntityTransaction(
-            provider as Parameters<typeof RunInEntityTransaction>[0],
-            async () => {
-                const rv = RunView.FromMetadataProvider(provider);
-                // Pre-collect notes across BOTH UserConnectedAccountID and bound preferences' WorkSurfaceTypeIDs
-                let preCollectedDetailIds: string[] = [];
-                if (params.DeleteHomeThreadNotes) {
-                    const boundPrefs = await rv.RunView<{ WorkSurfaceTypeID: string }>(
-                        {
-                            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-                            ExtraFilter: `UserID='${EscapeSQLString(acct.UserID)}' AND UserConnectedAccountID='${EscapeSQLString(acct.ID)}'`,
-                            Fields: ['WorkSurfaceTypeID'],
-                            ResultType: 'simple',
-                        },
-                        systemUser
-                    );
-                    const surfaceIds = boundPrefs.Success
-                        ? Array.from(new Set(boundPrefs.Results.map((p) => p.WorkSurfaceTypeID).filter(Boolean)))
-                        : [];
-                    const filterParts = [`UserConnectedAccountID='${EscapeSQLString(acct.ID)}'`];
-                    if (surfaceIds.length > 0) {
-                        const inClause = surfaceIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-                        filterParts.push(`WorkSurfaceTypeID IN (${inClause})`);
-                    }
-                    const rows = await LoadAllMatchingWorkActivities(
-                        provider,
-                        `OwnerUserID='${EscapeSQLString(acct.UserID)}' AND (${filterParts.join(' OR ')}) AND ConversationDetailID IS NOT NULL`,
-                        systemUser,
-                        'WorkActivity ConversationDetailIDs for account disconnect'
-                    );
-                    preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
-                }
-
-                // Purge work surfaces FIRST with explicit MarkUserOptedOut (false for System disconnects,
-                // true for owner disconnects) before acct.Save() triggers the default entity cascade.
-                await PurgeConnectedAccountTokens(provider, acct.ID);
-                const purged = await PurgeWorkSurfacesForConnectedAccount(provider, acct.ID, acct.UserID, {
-                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
-                    MarkUserOptedOut: isSelfCaller && !isSystemCaller,
-                });
-
-                acct.Status = 'Disconnected';
-                if (!acct.DisconnectedAt) {
-                    acct.DisconnectedAt = new Date();
-                }
-                const saved = await acct.Save();
-                if (!saved) {
-                    throw new Error(
-                        acct.LatestResult?.CompleteMessage ?? 'Failed to save disconnected account.'
-                    );
-                }
-
-                let deletedNotes = purged.DeletedHomeThreadNotes;
-                if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
-                    deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
-                        UserID: acct.UserID,
-                        ConversationDetailIDs: preCollectedDetailIds,
-                        SystemUser: systemUser,
-                    });
-                }
-
-                return {
-                    Success: true,
-                    DisabledPreferences: purged.DisabledPreferences,
-                    DeletedActivities: purged.DeletedActivities,
-                    RemainingActivities: purged.RemainingActivities,
-                    SubscriptionsRemoved: purged.SubscriptionsRemoved,
-                    DeletedHomeThreadNotes: deletedNotes,
-                };
-            }
-        );
+        const result = await DisconnectUserConnectedAccounts(provider, actingUser, {
+            ConnectedAccountID: params.ConnectedAccountID,
+            DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+            MarkUserOptedOut: !isSystemCaller,
+        });
+        if (!result.Success) {
+            return {
+                Success: false,
+                DisabledPreferences: 0,
+                DeletedActivities: 0,
+                RemainingActivities: -1,
+                SubscriptionsRemoved: 0,
+                DeletedHomeThreadNotes: 0,
+                ErrorMessage: result.ErrorMessage ?? 'Connected account not found or access denied.',
+            };
+        }
+        return {
+            Success: true,
+            DisabledPreferences: result.DisabledPreferences,
+            DeletedActivities: result.DeletedActivities,
+            RemainingActivities: result.RemainingActivities,
+            SubscriptionsRemoved: result.SubscriptionsRemoved,
+            DeletedHomeThreadNotes: result.DeletedHomeThreadNotes,
+        };
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         LogError(`DisconnectConnectedAccountForUser failed: ${msg}`);
