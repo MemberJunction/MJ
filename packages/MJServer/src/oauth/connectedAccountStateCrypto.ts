@@ -29,6 +29,7 @@ const PKCE_BOX_HKDF_INFO = 'mj-connected-account-pkce-box-v1';
 const LAUNCH_SIGNING_HKDF_INFO = 'mj-connected-account-launch-sig-v1';
 const LAUNCH_BOX_HKDF_INFO = 'mj-connected-account-launch-box-v1';
 const COOKIE_BINDING_HKDF_INFO = 'mj-connected-account-cbb-v1';
+const COOKIE_BINDING_BOX_AAD = Buffer.from('mj-connected-account-cb-box-v1', 'utf8');
 
 /** Maps each OAuth slug to its fixed HTTPS authorize origin and required path pattern. */
 export function BuildSanitizedProviderAuthorizeRedirectUrl(
@@ -156,19 +157,18 @@ export function GeneratePkcePair(): { CodeVerifier: string; CodeChallenge: strin
     return { CodeVerifier: pkceValue, CodeChallenge: codeChallenge };
 }
 
-/** Generates a high-entropy CSPRNG browser-binding cookie value and its HKDF/HMAC-SHA256 base64url digest (`cbh`). */
+/** Generates a high-entropy CSPRNG browser-binding cookie value and its HKDF/AES-256-GCM sealed box (`cbh`). */
 export function GenerateBrowserBindingNonce(
     hmacSecretOverride?: string,
     publicUrlOverride?: string
 ): { Nonce: string; Digest: string } {
     const rawValue = crypto.randomBytes(BROWSER_BINDING_BYTE_LENGTH).toString('base64url');
     const masterKey = ResolveStateHmacSecret(hmacSecretOverride, publicUrlOverride);
-    const bindingKey = deriveHkdfKey(masterKey, COOKIE_BINDING_HKDF_INFO);
-    const digest = crypto.createHmac('sha256', bindingKey).update(rawValue, 'utf8').digest('base64url');
-    return { Nonce: rawValue, Digest: digest };
+    const sealedBox = encryptAesGcmBox(masterKey, COOKIE_BINDING_HKDF_INFO, rawValue, COOKIE_BINDING_BOX_AAD);
+    return { Nonce: rawValue, Digest: sealedBox };
 }
 
-/** Constant-time HKDF/HMAC-SHA256 verification tying `rawCookieValue` to `expectedDigest` (`cbh`). */
+/** Constant-time verification comparing `rawCookieValue` against the unsealed HKDF/AES-256-GCM browser-binding nonce. */
 export function VerifyBrowserBindingNonce(
     rawCookieValue: string | null | undefined,
     expectedDigest: string,
@@ -180,10 +180,12 @@ export function VerifyBrowserBindingNonce(
         return false;
     }
     const masterKey = ResolveStateHmacSecret(hmacSecretOverride, publicUrlOverride);
-    const bindingKey = deriveHkdfKey(masterKey, COOKIE_BINDING_HKDF_INFO);
-    const actualDigest = crypto.createHmac('sha256', bindingKey).update(trimmed, 'utf8').digest('base64url');
-    const actualBuf = Buffer.from(actualDigest, 'utf8');
-    const expectedBuf = Buffer.from(expectedDigest, 'utf8');
+    const unsealedNonce = decryptAesGcmBox(masterKey, COOKIE_BINDING_HKDF_INFO, expectedDigest, COOKIE_BINDING_BOX_AAD);
+    if (!unsealedNonce) {
+        return false;
+    }
+    const actualBuf = Buffer.from(trimmed, 'utf8');
+    const expectedBuf = Buffer.from(unsealedNonce, 'utf8');
     return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 

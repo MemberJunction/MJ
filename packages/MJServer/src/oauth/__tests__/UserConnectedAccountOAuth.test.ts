@@ -1003,8 +1003,11 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
         await withServer(app, async (base) => {
             const started = await service.StartConnectFlow('google', aliceUser, { Origin: 'https://explorer.example.com' });
             const pair = GenerateBrowserBindingNonce(TEST_HMAC_SECRET);
+            expect(pair.Digest).not.toContain(pair.Nonce);
             expect(VerifyBrowserBindingNonce(pair.Nonce, pair.Digest, TEST_HMAC_SECRET)).toBe(true);
             expect(VerifyBrowserBindingNonce('wrong-nonce', pair.Digest, TEST_HMAC_SECRET)).toBe(false);
+            expect(VerifyBrowserBindingNonce(pair.Nonce, `${pair.Digest}x`, TEST_HMAC_SECRET)).toBe(false);
+            expect(VerifyBrowserBindingNonce(pair.Nonce, pair.Digest, `${TEST_HMAC_SECRET}-other`)).toBe(false);
             const cbRes = await fetch(
                 `${base}/google/callback?code=${encodeURIComponent('</script><script>alert(1)</script>')}&state=${encodeURIComponent(started.State)}`,
                 { headers: { Cookie: `mj_oauth_cb=${encodeURIComponent(started.BrowserBindingNonce)}` } }
