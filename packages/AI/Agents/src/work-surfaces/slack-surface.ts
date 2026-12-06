@@ -182,9 +182,9 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             return { Items: [], NextCursor: cursor };
         }
 
+        const effectiveNowMs = (now ?? new Date()).getTime();
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, SLACK_CURSOR_PREFIX);
-        const effectiveNowMs = (now ?? new Date()).getTime();
         const passEndSec = cursorState.Drain?.PassEnd ?? (effectiveNowMs / 1000).toFixed(6);
         const windowStartSec =
             cursorState.Watermark ??

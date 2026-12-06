@@ -311,13 +311,14 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             return { Items: [], NextCursor: cursor };
         }
 
+        const effectiveNow = now ?? new Date();
+        const effectiveNowMs = effectiveNow.getTime();
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, TEAMS_CURSOR_PREFIX);
-        const effectiveNow = now ?? new Date();
         const passEndIso = cursorState.Drain?.PassEnd ?? effectiveNow.toISOString();
         const windowStartIso =
             cursorState.Watermark ??
-            new Date(effectiveNow.getTime() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
+            new Date(effectiveNowMs - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
         const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];

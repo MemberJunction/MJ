@@ -862,4 +862,106 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             { PlatformUserID: 'aad-2', Email: null, DisplayName: 'Unmatched Guest', IsBot: false },
         ]);
     });
+
+    it('derives initial lookback windows and sync watermarks deterministically from options.Now instead of wall-clock time', async () => {
+        const user = makeUser();
+        const historicalNow = new Date('2020-06-15T12:00:00.000Z');
+        const expectedWindowStartIso = '2020-06-14T12:00:00.000Z';
+        const expectedSlackOldest = String(Math.floor(Date.parse(expectedWindowStartIso) / 1000));
+        const expectedSlackLatest = (historicalNow.getTime() / 1000).toFixed(6);
+
+        const teamsSurface = makeTeamsSurfaceType();
+        const teamsPref = makePreference(teamsSurface.ID, ACCT_MS_ID, {
+            SelectedChannelsJSON: JSON.stringify([{ id: 'team-1::chan-hist', name: 'History' }]),
+            SyncCursor: null,
+        });
+        const teamsOAuth: IWorkSurfaceOAuthResolver = {
+            ResolveForPreference: vi.fn(async () => ({
+                ConnectedAccount: {
+                    ID: ACCT_MS_ID,
+                    UserID: ALICE_ID,
+                    Provider: 'Microsoft 365',
+                    Status: 'Connected',
+                    ExternalAccountID: 'aad-alice',
+                } as MJUserConnectedAccountEntity,
+                AccessToken: 'ms-tok',
+            })),
+        };
+        const teamsStore = makeStore();
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    value: [
+                        {
+                            id: 'm-hist-old',
+                            messageType: 'message',
+                            createdDateTime: '2020-06-14T11:59:59.000Z',
+                            body: { contentType: 'text', content: 'outside lookback' },
+                        },
+                        {
+                            id: 'm-hist-in',
+                            messageType: 'message',
+                            createdDateTime: '2020-06-15T11:30:00.000Z',
+                            body: { contentType: 'text', content: 'inside lookback' },
+                        },
+                    ],
+                }),
+                { status: 200 }
+            )
+        );
+
+        const teamsRes = await new TeamsChatSurface().SyncForUserPreference(teamsSurface, teamsPref, user, {
+            OAuthResolver: teamsOAuth,
+            ActivityStore: teamsStore,
+            Now: historicalNow,
+        });
+        expect(teamsRes.Status).toBe('Synced');
+        expect(teamsRes.ItemsRecorded).toBe(1);
+        expect(teamsStore.Rows[0].Key).toBe('channel:team-1::chan-hist:m-hist-in');
+        expect(decodeURIComponent(String(fetchMock.mock.calls[0][0]))).toContain(
+            `lastModifiedDateTime gt ${expectedWindowStartIso}`
+        );
+        expect(teamsPref.SyncCursor).toBe(`teams-v3:${historicalNow.toISOString()}`);
+
+        const slackSurface = makeSlackSurfaceType();
+        const slackPref = makePreference(slackSurface.ID, ACCT_SLACK_ID, {
+            SelectedChannelsJSON: JSON.stringify([{ id: 'C_HIST', name: 'history' }]),
+            SyncCursor: null,
+        });
+        const slackOAuth: IWorkSurfaceOAuthResolver = {
+            ResolveForPreference: vi.fn(async () => ({
+                ConnectedAccount: {
+                    ID: ACCT_SLACK_ID,
+                    UserID: ALICE_ID,
+                    Provider: 'Slack',
+                    Status: 'Connected',
+                    ExternalAccountID: 'U_ALICE',
+                } as MJUserConnectedAccountEntity,
+                AccessToken: 'xoxp-tok',
+            })),
+        };
+        const slackStore = makeStore();
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ok: true,
+                    has_more: false,
+                    messages: [{ ts: '1592220600.000100', user: 'U_BOB', text: 'historical message' }],
+                }),
+                { status: 200 }
+            )
+        );
+
+        const slackRes = await new SlackSurface().SyncForUserPreference(slackSurface, slackPref, user, {
+            OAuthResolver: slackOAuth,
+            ActivityStore: slackStore,
+            Now: historicalNow,
+        });
+        expect(slackRes.Status).toBe('Synced');
+        expect(slackRes.ItemsRecorded).toBe(1);
+        const slackUrl = String(fetchMock.mock.calls[1][0]);
+        expect(slackUrl).toContain(`oldest=${expectedSlackOldest}`);
+        expect(slackUrl).toContain(`latest=${expectedSlackLatest}`);
+        expect(slackPref.SyncCursor).toBe(`slack-v3:${expectedSlackLatest}`);
+    });
 });

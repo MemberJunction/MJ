@@ -233,11 +233,13 @@ export class MicrosoftMailSurface extends BaseWorkSurfaceSource {
         _preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const select = 'id,conversationId,parentFolderId,subject,bodyPreview,receivedDateTime,webLink,from,toRecipients,ccRecipients,categories,sensitivity';
         const buildInitialUrl = (): string => {
-            const sinceIso = new Date(Date.now() - INITIAL_MAIL_LOOKBACK_HOURS * 3600000).toISOString();
+            const effectiveNowMs = (now ?? new Date()).getTime();
+            const sinceIso = new Date(effectiveNowMs - INITIAL_MAIL_LOOKBACK_HOURS * 3600000).toISOString();
             return `${MS_GRAPH_API_BASE}/me/mailFolders('Inbox')/messages/delta?$top=${maxItems}&$select=${select}&$filter=${encodeURIComponent(`receivedDateTime ge ${sinceIso}`)}`;
         };
 
@@ -414,7 +416,8 @@ export class GmailSurface extends BaseWorkSurfaceSource {
         _preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        ownerUser: UserInfo
+        ownerUser: UserInfo,
+        _now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         let messageIds: string[] = [];
         let nextCursor: string | null = cursor;
@@ -624,12 +627,13 @@ export class MicrosoftCalendarSurface extends BaseWorkSurfaceSource {
         _preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const buildInitialUrl = (): string => {
-            const now = Date.now();
-            const startIso = new Date(now - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
-            const endIso = new Date(now + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
+            const effectiveNowMs = (now ?? new Date()).getTime();
+            const startIso = new Date(effectiveNowMs - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
+            const endIso = new Date(effectiveNowMs + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
             return `${MS_GRAPH_API_BASE}/me/calendarView/delta?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$top=${maxItems}`;
         };
 
@@ -785,15 +789,16 @@ export class GoogleCalendarSurface extends BaseWorkSurfaceSource {
         _preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const buildBaseUrl = (activeCursor: string | null): string => {
             if (activeCursor && activeCursor.trim().length > 0) {
                 return `${GCAL_API_BASE}/calendars/primary/events?syncToken=${encodeURIComponent(activeCursor.trim())}&maxResults=${maxItems}`;
             }
-            const now = Date.now();
-            const timeMin = new Date(now - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
-            const timeMax = new Date(now + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
+            const effectiveNowMs = (now ?? new Date()).getTime();
+            const timeMin = new Date(effectiveNowMs - CALENDAR_LOOKBACK_HOURS * 3600000).toISOString();
+            const timeMax = new Date(effectiveNowMs + CALENDAR_LOOKAHEAD_HOURS * 3600000).toISOString();
             return `${GCAL_API_BASE}/calendars/primary/events?singleEvents=true&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&maxResults=${maxItems}`;
         };
 
