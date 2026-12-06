@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    ERR_WORK_ACTIVITY_CROSS_USER_DENIED,
+    ERR_WORK_ACTIVITY_OWNER_REQUIRED,
     type MJUserConnectedAccountEntity,
     type MJUserWorkSurfacePreferenceEntity,
     type MJWorkActivityEntity,
@@ -206,10 +208,10 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                 { entity: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME, userId: ALICE_ID },
             ]);
 
-            // Cross-user read or write under Alice's store MUST be refused fail-closed
+            // Cross-user read or write under Alice's store MUST be refused fail-closed with exact error code (SF6)
             await expect(
                 store.ExistsByExternalKey(BOB_ID, WORK_SURFACE_TYPE_IDS.MICROSOFT_MAIL, 'msg-bob')
-            ).rejects.toThrow(/cross-user|owner/i);
+            ).rejects.toThrow(ERR_WORK_ACTIVITY_CROSS_USER_DENIED);
             await expect(
                 store.InsertActivity({
                     OwnerUserID: BOB_ID,
@@ -222,8 +224,35 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                     },
                     Summary: 'Should not write',
                 })
-            ).rejects.toThrow(/cross-user|owner/i);
+            ).rejects.toThrow(ERR_WORK_ACTIVITY_CROSS_USER_DENIED);
             expect(saveSpy).not.toHaveBeenCalled();
+
+            // Positive control (SF6): Alice inserting her own row succeeds
+            const aliceActId = await store.InsertActivity({
+                OwnerUserID: ALICE_ID,
+                WorkSurfaceTypeID: WORK_SURFACE_TYPE_IDS.MICROSOFT_MAIL,
+                UserConnectedAccountID: ACCT_ID,
+                Item: {
+                    ExternalItemKey: 'msg-alice-own',
+                    ActivityKind: 'Email',
+                    OccurredAt: new Date(),
+                },
+                Summary: 'Alice own summary',
+            });
+            expect(aliceActId).toBe('new-act-1');
+            expect(saveSpy).toHaveBeenCalledTimes(1);
+
+            // Minor: ExistsByExternalKey throws fail-closed when query returns Success: false
+            const failingProvider = {
+                RunView: vi.fn(async () => ({ Success: false, ErrorMessage: 'DB offline', Results: [] })),
+            } as unknown as IMetadataProvider;
+            await expect(
+                new DefaultWorkActivityStore(failingProvider, alice).ExistsByExternalKey(
+                    ALICE_ID,
+                    WORK_SURFACE_TYPE_IDS.MICROSOFT_MAIL,
+                    'msg-err'
+                )
+            ).rejects.toThrow('ExistsByExternalKey query failed');
         });
 
         it('RunWorkActivityAttentionPass refuses to evaluate or update a WorkActivity row owned by another user', async () => {
@@ -878,10 +907,10 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
             expect(calledUrls.some((u) => u.includes('conversations.history'))).toBe(false);
         });
 
-        it('I8: DefaultWorkActivityStore fails closed when constructed without a valid ownerUser', () => {
+        it('I8: DefaultWorkActivityStore fails closed with ERR_WORK_ACTIVITY_OWNER_REQUIRED when constructed without a valid ownerUser', () => {
             expect(
                 () => new DefaultWorkActivityStore(undefined, { ID: '' } as UserInfo)
-            ).toThrow(/requires a valid ownerUser/);
+            ).toThrow(ERR_WORK_ACTIVITY_OWNER_REQUIRED);
         });
     });
 });

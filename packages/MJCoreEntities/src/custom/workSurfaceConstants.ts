@@ -24,6 +24,30 @@ export const WORK_SURFACE_ADMIN_OPT_IN_AUDIT_LOG_TYPE_NAME = 'Work Surface Admin
 /** Machine-readable error code returned when an administrator attempts to re-enable a work surface over a sticky user opt-out (R1). */
 export const ERR_USER_OPTED_OUT_STICKY = 'ERR_USER_OPTED_OUT_STICKY' as const;
 
+/** Machine-readable error code returned when a non-System caller attempts to delete a preference row that records a sticky user opt-out (B3 / R1). */
+export const ERR_USER_OPTED_OUT_STICKY_DELETE = 'ERR_USER_OPTED_OUT_STICKY_DELETE' as const;
+
+/** Machine-readable error code returned when a non-System caller attempts to delete another user's work surface preference row (B3 / R1). */
+export const ERR_PREFERENCE_DELETE_DENIED = 'ERR_PREFERENCE_DELETE_DENIED' as const;
+
+/** Machine-readable error code returned when an administrator attempts to pre-select channels while creating another user's work surface preference (SF1 / R1). */
+export const ERR_ADMIN_CANNOT_PRESELECT_CHANNELS = 'ERR_ADMIN_CANNOT_PRESELECT_CHANNELS' as const;
+
+/** Machine-readable error code returned when a non-self administrator attempts to supply ExclusionsJSON or SelectedChannelsJSON on an existing user preference (SF2). */
+export const ERR_ADMIN_CANNOT_MODIFY_USER_PRIVACY_SCOPE = 'ERR_ADMIN_CANNOT_MODIFY_USER_PRIVACY_SCOPE' as const;
+
+/** Machine-readable error code returned when a caller without Owner/System privileges attempts an administrator work-surface opt-in (R1 / B2). */
+export const ERR_WORK_SURFACE_ADMIN_REQUIRED = 'ERR_WORK_SURFACE_ADMIN_REQUIRED' as const;
+
+/** Machine-readable error code returned when a non-owner attempts to delete another user's Home Thread notes on disconnect (R4). */
+export const ERR_WORK_SURFACE_NOTES_DELETE_DENIED = 'ERR_WORK_SURFACE_NOTES_DELETE_DENIED' as const;
+
+/** Machine-readable error code returned when a work-activity store detects a cross-user read or write attempt (F9). */
+export const ERR_WORK_ACTIVITY_CROSS_USER_DENIED = 'ERR_WORK_ACTIVITY_CROSS_USER_DENIED' as const;
+
+/** Machine-readable error code returned when a work-activity store is invoked without a valid ownerUser (F9). */
+export const ERR_WORK_ACTIVITY_OWNER_REQUIRED = 'ERR_WORK_ACTIVITY_OWNER_REQUIRED' as const;
+
 /** Fallback per-surface daily USD cap used only when a `WorkSurfaceType` omits `DefaultDailyCostCapUSD`. */
 export const DEFAULT_SURFACE_DAILY_COST_CAP_USD = 1;
 

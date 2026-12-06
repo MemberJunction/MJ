@@ -32,8 +32,20 @@ import {
 } from './strategic-divergence-analyzer';
 import { SanitizeWorkSurfaceErrorMessage } from './work-surface-types';
 
+/**
+ * Hard safety gate (G3 / SF5): autonomous proactive sub-agent dispatch from observed work
+ * surfaces stays hard-off by default until F14 closes. Even if a user policy specifies
+ * `AutoWithinBounds`, production runs clamp it to `'Off'` unless explicitly overridden.
+ */
+export const PROACTIVE_AUTO_MODE_GATED_OFF = true;
+
 /** Optional proactive research delegation & strategic alignment monitoring hooks for `RunWorkActivityAttentionPass`. */
 export interface WorkActivityProactiveDelegationOptions {
+    /**
+     * Explicit opt-in override for isolated test harnesses verifying future F14 `AutoWithinBounds`
+     * paths while {@link PROACTIVE_AUTO_MODE_GATED_OFF} keeps production auto-dispatch hard-off (G3).
+     */
+    AllowAutoDispatchOverride?: boolean;
     /** Resolves the per-user {@link ProactiveDelegationPolicy}; always normalized and intersected with the user's `MJ: AI Agent User Policies` ceiling. */
     PolicyResolver?: (
         ownerUser: UserInfo
@@ -120,7 +132,14 @@ export async function RunProactiveDelegationForUser(params: {
                   }
                 : null;
         }
-        const policy = ResolveEffectiveProactiveDelegationPolicy(userPolicyCeiling, rawPolicy);
+        const resolvedPolicy = ResolveEffectiveProactiveDelegationPolicy(userPolicyCeiling, rawPolicy);
+        // G3 hard-off default: until F14 closes, AutoWithinBounds is clamped to Off unless explicitly overridden.
+        const policy: ProactiveDelegationPolicy =
+            PROACTIVE_AUTO_MODE_GATED_OFF &&
+            !proactiveOptions.AllowAutoDispatchOverride &&
+            resolvedPolicy.mode === 'AutoWithinBounds'
+                ? { ...resolvedPolicy, mode: 'Off' }
+                : resolvedPolicy;
         const stateStore =
             proactiveOptions.StateStore ??
             new DefaultWorkActivityDelegationStore(provider, defaultWorkSurfaceTypeId);

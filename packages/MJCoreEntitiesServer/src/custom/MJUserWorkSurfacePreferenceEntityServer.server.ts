@@ -20,6 +20,8 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    ERR_PREFERENCE_DELETE_DENIED,
+    ERR_USER_OPTED_OUT_STICKY_DELETE,
     MJCommunicationSubscriptionEntity,
     MJUserConnectedAccountEntity,
     MJUserWorkSurfacePreferenceEntity,
@@ -133,6 +135,7 @@ export async function PurgeWorkSurfaceActivityAndSubscription(
     }
 ): Promise<{
     DeletedActivities: number;
+    RemainingActivities: number;
     SubscriptionRemoved: boolean;
     DeletedHomeThreadNotes: number;
 }> {
@@ -143,76 +146,87 @@ export async function PurgeWorkSurfaceActivityAndSubscription(
     const rv = RunView.FromMetadataProvider(provider);
     const activityFilter = `OwnerUserID='${EscapeSQLString(params.UserID)}' AND WorkSurfaceTypeID='${EscapeSQLString(params.WorkSurfaceTypeID)}'`;
 
-    const rows = await LoadAllMatchingWorkActivities(
-        provider,
-        activityFilter,
-        systemUser,
-        `WorkActivity rows for purge (${params.WorkSurfaceTypeID})`
-    );
-
-    const detailIdsToDelete: string[] = [];
-    let deletedActivities = 0;
-    for (const row of rows) {
-        if (params.DeleteHomeThreadNotes && row.ConversationDetailID) {
-            detailIdsToDelete.push(row.ConversationDetailID);
-        }
-        const deleted = await row.Delete();
-        if (!deleted) {
-            throw new Error(
-                `Failed to delete WorkActivity row ${row.ID}: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`
+    // B4: run activity deletion, post-delete count verification, optional Home Thread note
+    // deletion, and local CommunicationSubscription cleanup atomically inside an entity transaction.
+    // Note: all six work-surface drivers are polling-only today (no external Graph/Google/Slack
+    // push subscriptions are provisioned yet); any stale local subscription record is removed here.
+    return RunInEntityTransaction(
+        provider as Parameters<typeof RunInEntityTransaction>[0],
+        async () => {
+            const rows = await LoadAllMatchingWorkActivities(
+                provider,
+                activityFilter,
+                systemUser,
+                `WorkActivity rows for purge (${params.WorkSurfaceTypeID})`
             );
-        }
-        deletedActivities++;
-    }
 
-    const verify = await rv.RunView(
-        {
-            EntityName: WORK_ACTIVITY_ENTITY_NAME,
-            ExtraFilter: activityFilter,
-            ResultType: 'count_only',
-        },
-        systemUser
-    );
-    if (!verify.Success || verify.TotalRowCount !== 0) {
-        throw new Error(
-            `Post-purge WorkActivity verification failed (${params.WorkSurfaceTypeID}): remaining=${verify.TotalRowCount}`
-        );
-    }
+            const detailIdsToDelete: string[] = [];
+            let deletedActivities = 0;
+            for (const row of rows) {
+                if (params.DeleteHomeThreadNotes && row.ConversationDetailID) {
+                    detailIdsToDelete.push(row.ConversationDetailID);
+                }
+                const deleted = await row.Delete();
+                if (!deleted) {
+                    throw new Error(
+                        `Failed to delete WorkActivity row ${row.ID}: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                    );
+                }
+                deletedActivities++;
+            }
 
-    let deletedHomeThreadNotes = 0;
-    if (params.DeleteHomeThreadNotes && detailIdsToDelete.length > 0) {
-        deletedHomeThreadNotes = await PurgeWorkSurfaceHomeThreadNotes(provider, {
-            UserID: params.UserID,
-            ConversationDetailIDs: detailIdsToDelete,
-            SystemUser: systemUser,
-        });
-    }
-
-    let subscriptionRemoved = false;
-    const subId = params.SubscriptionID?.trim();
-    if (subId) {
-        const subEntity = await provider.GetEntityObject<MJCommunicationSubscriptionEntity>(
-            'MJ: Communication Subscriptions',
-            systemUser
-        );
-        if (await subEntity.Load(subId)) {
-            const deletedSub = await subEntity.Delete();
-            if (!deletedSub) {
+            const verify = await rv.RunView(
+                {
+                    EntityName: WORK_ACTIVITY_ENTITY_NAME,
+                    ExtraFilter: activityFilter,
+                    ResultType: 'count_only',
+                },
+                systemUser
+            );
+            const remaining = verify.Success ? verify.TotalRowCount : -1;
+            if (!verify.Success || remaining !== 0) {
                 throw new Error(
-                    `Failed to delete CommunicationSubscription ${subId} during work surface disconnect: ${
-                        subEntity.LatestResult?.CompleteMessage ?? 'unknown error'
-                    }`
+                    `Post-purge WorkActivity verification failed (${params.WorkSurfaceTypeID}): deleted=${deletedActivities}, remaining=${remaining}`
                 );
             }
-            subscriptionRemoved = true;
-        }
-    }
 
-    return {
-        DeletedActivities: deletedActivities,
-        SubscriptionRemoved: subscriptionRemoved,
-        DeletedHomeThreadNotes: deletedHomeThreadNotes,
-    };
+            let deletedHomeThreadNotes = 0;
+            if (params.DeleteHomeThreadNotes && detailIdsToDelete.length > 0) {
+                deletedHomeThreadNotes = await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                    UserID: params.UserID,
+                    ConversationDetailIDs: detailIdsToDelete,
+                    SystemUser: systemUser,
+                });
+            }
+
+            let subscriptionRemoved = false;
+            const subId = params.SubscriptionID?.trim();
+            if (subId) {
+                const subEntity = await provider.GetEntityObject<MJCommunicationSubscriptionEntity>(
+                    'MJ: Communication Subscriptions',
+                    systemUser
+                );
+                if (await subEntity.Load(subId)) {
+                    const deletedSub = await subEntity.Delete();
+                    if (!deletedSub) {
+                        throw new Error(
+                            `Failed to delete CommunicationSubscription ${subId} during work surface disconnect: ${
+                                subEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                            }`
+                        );
+                    }
+                    subscriptionRemoved = true;
+                }
+            }
+
+            return {
+                DeletedActivities: deletedActivities,
+                RemainingActivities: remaining,
+                SubscriptionRemoved: subscriptionRemoved,
+                DeletedHomeThreadNotes: deletedHomeThreadNotes,
+            };
+        }
+    );
 }
 
 /**
@@ -232,6 +246,7 @@ export async function PurgeWorkSurfacesForConnectedAccount(
 ): Promise<{
     DisabledPreferences: number;
     DeletedActivities: number;
+    RemainingActivities: number;
     SubscriptionsRemoved: number;
     DeletedHomeThreadNotes: number;
 }> {
@@ -241,127 +256,138 @@ export async function PurgeWorkSurfacesForConnectedAccount(
     );
     const rv = RunView.FromMetadataProvider(provider);
     const deleteNotes = Boolean(options?.DeleteHomeThreadNotes);
+    // B3: system-initiated disconnects (e.g. expired/revoked token) must NOT stamp UserOptedOutAt
+    // as if the person explicitly opted out; only explicit owner-initiated disconnects set it.
+    const markUserOptedOut = options?.MarkUserOptedOut === true;
 
-    let disabledPreferences = 0;
-    let deletedActivities = 0;
-    let subscriptionsRemoved = 0;
-    let deletedHomeThreadNotes = 0;
+    return RunInEntityTransaction(
+        provider as Parameters<typeof RunInEntityTransaction>[0],
+        async () => {
+            let disabledPreferences = 0;
+            let deletedActivities = 0;
+            let subscriptionsRemoved = 0;
+            let deletedHomeThreadNotes = 0;
 
-    // 1. Disable preferences referencing this connected account & purge their surface rows + subscriptions
-    const prefLookup = await rv.RunView<MJUserWorkSurfacePreferenceEntity>(
-        {
-            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
-            ResultType: 'entity_object',
-        },
-        systemUser
-    );
-    if (!prefLookup.Success) {
-        throw new Error(
-            `Failed to load UserWorkSurfacePreference rows for account ${connectedAccountId}: ${prefLookup.ErrorMessage}`
-        );
-    }
-
-    for (const pref of prefLookup.Results) {
-        const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
-            UserID: pref.UserID,
-            WorkSurfaceTypeID: pref.WorkSurfaceTypeID,
-            SubscriptionID: pref.SubscriptionID,
-            DeleteHomeThreadNotes: deleteNotes,
-        });
-        deletedActivities += purged.DeletedActivities;
-        deletedHomeThreadNotes += purged.DeletedHomeThreadNotes;
-        if (purged.SubscriptionRemoved) {
-            subscriptionsRemoved++;
-        }
-
-        pref.IsEnabled = false;
-        pref.IncludeDirectMessages = false;
-        pref.UserConnectedAccountID = null;
-        pref.SubscriptionID = null;
-        pref.SyncCursor = null;
-        pref.AdminOptedInByUserID = null;
-        pref.AdminOptedInAt = null;
-        if (options?.MarkUserOptedOut !== false) {
-            pref.UserOptedOutAt = new Date();
-        }
-        const saved = await pref.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to disable UserWorkSurfacePreference ${pref.ID} during account disconnect: ${
-                    pref.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`
+            // 1. Disable preferences referencing this connected account & purge their surface rows + subscriptions
+            const prefLookup = await rv.RunView<MJUserWorkSurfacePreferenceEntity>(
+                {
+                    EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
+                    ResultType: 'entity_object',
+                },
+                systemUser
             );
-        }
-        disabledPreferences++;
-    }
+            if (!prefLookup.Success) {
+                throw new Error(
+                    `Failed to load UserWorkSurfacePreference rows for account ${connectedAccountId}: ${prefLookup.ErrorMessage}`
+                );
+            }
 
-    // 2. Delete any remaining WorkActivity rows still linked directly by UserConnectedAccountID
-    const directActivityFilter = ownerUserId
-        ? `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}' AND OwnerUserID='${EscapeSQLString(ownerUserId)}'`
-        : `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`;
-    const directRows = await LoadAllMatchingWorkActivities(
-        provider,
-        directActivityFilter,
-        systemUser,
-        `WorkActivity rows for connected account ${connectedAccountId}`
-    );
-    const directDetailIdsByUser = new Map<string, string[]>();
-    for (const row of directRows) {
-        if (deleteNotes && row.ConversationDetailID && row.OwnerUserID) {
-            const bucket = directDetailIdsByUser.get(row.OwnerUserID) ?? [];
-            bucket.push(row.ConversationDetailID);
-            directDetailIdsByUser.set(row.OwnerUserID, bucket);
-        }
-        const deleted = await row.Delete();
-        if (!deleted) {
-            throw new Error(
-                `Failed to delete WorkActivity ${row.ID} for connected account ${connectedAccountId}: ${
-                    row.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`
+            for (const pref of prefLookup.Results) {
+                const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
+                    UserID: pref.UserID,
+                    WorkSurfaceTypeID: pref.WorkSurfaceTypeID,
+                    SubscriptionID: pref.SubscriptionID,
+                    DeleteHomeThreadNotes: deleteNotes,
+                });
+                deletedActivities += purged.DeletedActivities;
+                deletedHomeThreadNotes += purged.DeletedHomeThreadNotes;
+                if (purged.SubscriptionRemoved) {
+                    subscriptionsRemoved++;
+                }
+
+                pref.IsEnabled = false;
+                pref.IncludeDirectMessages = false;
+                pref.UserConnectedAccountID = null;
+                pref.SubscriptionID = null;
+                pref.SyncCursor = null;
+                pref.AdminOptedInByUserID = null;
+                pref.AdminOptedInAt = null;
+                if (markUserOptedOut) {
+                    pref.UserOptedOutAt = new Date();
+                }
+                const saved = await pref.Save();
+                if (!saved) {
+                    throw new Error(
+                        `Failed to disable UserWorkSurfacePreference ${pref.ID} during account disconnect: ${
+                            pref.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }`
+                    );
+                }
+                disabledPreferences++;
+            }
+
+            // 2. Delete any remaining WorkActivity rows still linked directly by UserConnectedAccountID
+            const directActivityFilter = ownerUserId
+                ? `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}' AND OwnerUserID='${EscapeSQLString(ownerUserId)}'`
+                : `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`;
+            const directRows = await LoadAllMatchingWorkActivities(
+                provider,
+                directActivityFilter,
+                systemUser,
+                `WorkActivity rows for connected account ${connectedAccountId}`
             );
-        }
-        deletedActivities++;
-    }
+            const directDetailIdsByUser = new Map<string, string[]>();
+            for (const row of directRows) {
+                if (deleteNotes && row.ConversationDetailID && row.OwnerUserID) {
+                    const bucket = directDetailIdsByUser.get(row.OwnerUserID) ?? [];
+                    bucket.push(row.ConversationDetailID);
+                    directDetailIdsByUser.set(row.OwnerUserID, bucket);
+                }
+                const deleted = await row.Delete();
+                if (!deleted) {
+                    throw new Error(
+                        `Failed to delete WorkActivity ${row.ID} for connected account ${connectedAccountId}: ${
+                            row.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }`
+                    );
+                }
+                deletedActivities++;
+            }
 
-    if (deleteNotes) {
-        for (const [uid, detailIds] of directDetailIdsByUser) {
-            deletedHomeThreadNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
-                UserID: uid,
-                ConversationDetailIDs: detailIds,
-                SystemUser: systemUser,
-            });
-        }
-    }
+            if (deleteNotes) {
+                for (const [uid, detailIds] of directDetailIdsByUser) {
+                    deletedHomeThreadNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                        UserID: uid,
+                        ConversationDetailIDs: detailIds,
+                        SystemUser: systemUser,
+                    });
+                }
+            }
 
-    const verify = await rv.RunView(
-        {
-            EntityName: WORK_ACTIVITY_ENTITY_NAME,
-            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
-            ResultType: 'count_only',
-        },
-        systemUser
+            const verify = await rv.RunView(
+                {
+                    EntityName: WORK_ACTIVITY_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
+                    ResultType: 'count_only',
+                },
+                systemUser
+            );
+            const remaining = verify.Success ? verify.TotalRowCount : -1;
+            if (!verify.Success || remaining !== 0) {
+                throw new Error(
+                    `Post-disconnect WorkActivity verification failed for connected account ${connectedAccountId}: deleted=${deletedActivities}, remaining=${remaining}`
+                );
+            }
+
+            return {
+                DisabledPreferences: disabledPreferences,
+                DeletedActivities: deletedActivities,
+                RemainingActivities: remaining,
+                SubscriptionsRemoved: subscriptionsRemoved,
+                DeletedHomeThreadNotes: deletedHomeThreadNotes,
+            };
+        }
     );
-    if (!verify.Success || verify.TotalRowCount !== 0) {
-        throw new Error(
-            `Post-disconnect WorkActivity verification failed for connected account ${connectedAccountId}: remaining=${verify.TotalRowCount}`
-        );
-    }
-
-    return {
-        DisabledPreferences: disabledPreferences,
-        DeletedActivities: deletedActivities,
-        SubscriptionsRemoved: subscriptionsRemoved,
-        DeletedHomeThreadNotes: deletedHomeThreadNotes,
-    };
 }
 
 /**
  * Registers the fail-closed `PreRunView` + single-record read guard on
- * `MJ: User Work Surface Preferences` enforcing `UserID = contextUser.ID` for non-`System`,
- * non-`Owner` callers while allowing `System` and org administrators (`User.Type === 'Owner'`,
- * per Sponsor Ruling R1). Note: DB-level row filters (F7) still restrict `UI` role queries to
- * the owning user; enterprise admin provisioning uses `AdminSetWorkSurfaceOptInForUser`.
+ * `MJ: User Work Surface Preferences` enforcing `UserID = contextUser.ID` for all non-`System`
+ * callers (SF2). Administrators (`User.Type === 'Owner'`) do NOT receive direct read access to
+ * other users' private exclusion lists or channel selections; enterprise admin opt-in runs
+ * exclusively through the `WorkSurface.AdminSetOptIn` Remote Operation, which returns minimal
+ * status without exposing exclusions or channels.
  */
 export function RegisterUserWorkSurfacePreferenceReadSecurityHook(): void {
     const store = GetGlobalObjectStore();
@@ -377,7 +403,7 @@ export function RegisterUserWorkSurfacePreferenceReadSecurityHook(): void {
         ) {
             return params;
         }
-        if (isStrictSystemUser(contextUser) || isOrgAdminUser(contextUser)) {
+        if (isStrictSystemUser(contextUser)) {
             return params;
         }
         if (!contextUser?.ID) {
@@ -394,7 +420,7 @@ export function RegisterUserWorkSurfacePreferenceReadSecurityHook(): void {
     RegisterEntitySingleRecordReadChecker(
         USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
         async (_provider, contextUser, _entityName, record) => {
-            if (isStrictSystemUser(contextUser) || isOrgAdminUser(contextUser)) {
+            if (isStrictSystemUser(contextUser)) {
                 return true;
             }
             if (!contextUser?.ID) {
@@ -411,14 +437,16 @@ export function RegisterUserWorkSurfacePreferenceReadSecurityHook(): void {
 
 /**
  * Server-side entity subclass for `MJ: User Work Surface Preferences`:
- * 1. Owner-scoped read/write/delete, with controlled enterprise admin (`User.Type === 'Owner'`)
- *    opt-in per R1 (strictly preserving R3 for DMs and preventing admins from weakening owner
- *    exclusions or widening existing channel lists).
+ * 1. Owner-only read (`RegisterUserWorkSurfacePreferenceReadSecurityHook` + `InnerLoad`) and
+ *    owner-only delete (refusing deletes while sticky `UserOptedOutAt` is set per B3), with
+ *    controlled enterprise admin (`User.Type === 'Owner'`) opt-in per R1 (DMs remain strictly
+ *    owner-only per R3; admin create requires empty `SelectedChannelsJSON` per SF1; admin writes
+ *    cannot modify existing `ExclusionsJSON`/`SelectedChannelsJSON` per SF2).
  * 2. Verifies org availability (`WorkSurfaceType.IsActive && WorkSurfaceType.IsEnabledForOrg`)
  *    and connected-account ownership before allowing `IsEnabled = true`.
  * 3. Persists narrowed scope first (inside a transaction when supported) and retroactively purges
  *    covered `MJ: Work Activities` rows and linked push subscriptions on switch-off, DM toggle-off,
- *    channel deselection, added exclusions, or deletion (F10 / R4).
+ *    channel deselection, added exclusions, or deletion (F10 / R4 / B4).
  */
 @RegisterClass(BaseEntity, USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME)
 export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePreferenceEntity {
@@ -431,7 +459,7 @@ export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePr
             return false;
         }
         const actor = this.ContextCurrentUser;
-        if (isStrictSystemUser(actor) || isOrgAdminUser(actor)) {
+        if (isStrictSystemUser(actor)) {
             return true;
         }
         if (!actor || !UUIDsEqual(this.UserID, actor.ID)) {
@@ -634,7 +662,9 @@ export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePr
                 provider as Parameters<typeof RunInEntityTransaction>[0],
                 runSaveAndPurge
             );
-        } catch {
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`MJUserWorkSurfacePreferenceEntityServer.Save failed (${this.ID || 'new'}): ${msg}`);
             return false;
         }
     }
@@ -646,9 +676,27 @@ export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePr
         }
 
         const user = this.ContextCurrentUser;
-        if (!isStrictSystemUser(user) && !isOrgAdminUser(user)) {
+        const isSystemUser = isStrictSystemUser(user);
+        if (!isSystemUser) {
+            // B3: no non-System caller (including Owner/admin) may delete another user's preference row.
             if (!user || !UUIDsEqual(this.UserID, user.ID)) {
-                this.recordDenied('You can only delete your own work surface preferences.', 'delete');
+                this.recordDenied(
+                    `${ERR_PREFERENCE_DELETE_DENIED}: You can only delete your own work surface preferences.`,
+                    'delete'
+                );
+                return false;
+            }
+            // B3: sticky user opt-out must survive deletion — refuse deleting a row while
+            // UserOptedOutAt is set so an admin can never recreate the row without the opt-out marker.
+            const hasStickyOptOut =
+                this.UserOptedOutAt !== undefined &&
+                this.UserOptedOutAt !== null &&
+                String(this.UserOptedOutAt).trim() !== '';
+            if (hasStickyOptOut) {
+                this.recordDenied(
+                    `${ERR_USER_OPTED_OUT_STICKY_DELETE}: Cannot delete a work surface preference while an explicit user opt-out is recorded; leave it disabled so administrators cannot re-enable it over your choice.`,
+                    'delete'
+                );
                 return false;
             }
         }
@@ -686,7 +734,9 @@ export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePr
                     return true;
                 }
             );
-        } catch {
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`MJUserWorkSurfacePreferenceEntityServer.Delete failed (${prefId || 'new'}): ${msg}`);
             return false;
         }
     }

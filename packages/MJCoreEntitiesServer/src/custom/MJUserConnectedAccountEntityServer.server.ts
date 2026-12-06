@@ -321,9 +321,12 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             previousStatus !== 'Disconnected';
 
         if (transitioningToDisconnected) {
+            const isOwnerDisconnect = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDisconnect,
+                });
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
@@ -356,9 +359,12 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         }
 
         if (this.IsSaved && this.ID) {
+            const isOwnerDelete = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDelete,
+                });
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(

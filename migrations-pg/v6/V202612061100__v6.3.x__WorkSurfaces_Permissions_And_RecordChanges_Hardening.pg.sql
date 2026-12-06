@@ -1,3 +1,4 @@
+-- @mj-pg-provenance: split-bake v1 (mj migrate convert --split --bake-codegen)
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612061100__v6.3.x__WorkSurfaces_Permissions_And_RecordChanges_Hardening.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -505,7 +506,6 @@ SELECT
     u.*,
     MJUser_UserID."Name" AS "User",
     MJWorkSurfaceType_WorkSurfaceTypeID."Name" AS "WorkSurfaceType",
-    MJCommunicationSubscription_SubscriptionID."AddressOrMailbox" AS "Subscription",
     MJUser_AdminOptedInByUserID."Name" AS "AdminOptedInByUser"
 FROM
     "__mj"."UserWorkSurfacePreference" AS u
@@ -517,10 +517,6 @@ LEFT OUTER JOIN
     "__mj"."WorkSurfaceType" AS MJWorkSurfaceType_WorkSurfaceTypeID
   ON
     "u"."WorkSurfaceTypeID" = MJWorkSurfaceType_WorkSurfaceTypeID."ID"
-LEFT OUTER JOIN
-    "__mj"."CommunicationSubscription" AS MJCommunicationSubscription_SubscriptionID
-  ON
-    "u"."SubscriptionID" = MJCommunicationSubscription_SubscriptionID."ID"
 LEFT OUTER JOIN
     "__mj"."User" AS MJUser_AdminOptedInByUserID
   ON

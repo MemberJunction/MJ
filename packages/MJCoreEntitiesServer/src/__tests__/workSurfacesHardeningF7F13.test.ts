@@ -752,13 +752,13 @@ describe('Work Surfaces Hardening Server & Migration Guards (F7, F8, F10, F12, F
         expect(discPref.IncludeDirectMessages).toBe(false);
         expect(aliceDisc.DeletedHomeThreadNotes).toBe(0);
 
-        // Non-self admin cannot delete another user's Home Thread notes on disconnect
+        // Non-self admin cannot invoke owner-only DisconnectWorkSurfacePreferenceForUser (nor delete Home Thread notes)
         const adminDeleteNotesRefused = await DisconnectWorkSurfacePreferenceForUser(discProvider, adminUser, {
             PreferenceID: 'pref-disc-1',
             DeleteHomeThreadNotes: true,
         });
         expect(adminDeleteNotesRefused.Success).toBe(false);
-        expect(adminDeleteNotesRefused.ErrorMessage).toContain('Home Thread notes');
+        expect(adminDeleteNotesRefused.ErrorMessage).toBe('Work surface preference not found or access denied.');
 
         vi.restoreAllMocks();
     });

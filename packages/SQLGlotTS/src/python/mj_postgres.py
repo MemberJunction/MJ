@@ -111,6 +111,8 @@ class MJPostgres(Postgres):
             grant_option_prefix: str = "",
             grant_option_suffix: str = "",
         ) -> str:
+            # NOTE for sqlglot upgrades: overrides sqlglot's private Generator._grant_or_revoke_sql
+            # helper (not part of sqlglot's public API). Re-verify signature and call sites on upgrades.
             # T-SQL omits the object kind on `GRANT/REVOKE EXECUTE ON [schema].[spName]`,
             # whereas PostgreSQL requires `ON ROUTINE` (covers both FUNCTION and PROCEDURE).
             if not expression.args.get("kind"):

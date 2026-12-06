@@ -41,6 +41,32 @@
             </div>
         }
 
+        @if (PendingConfirmation) {
+            <div class="cos-alert cos-alert--error" role="alertdialog" aria-modal="false">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <div>
+                    <strong>{{ PendingConfirmation.Title }}</strong>
+                    <p>{{ PendingConfirmation.Message }}</p>
+                    <div class="cos-card__actions">
+                        <button
+                            mjButton
+                            variant="danger"
+                            size="sm"
+                            (click)="ConfirmPendingAction()">
+                            {{ PendingConfirmation.ConfirmLabel }}
+                        </button>
+                        <button
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            (click)="CancelPendingConfirmation()">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            </div>
+        }
+
         @if (AdminEnabledSurfaces.length > 0) {
             <div class="cos-alert cos-alert--info" role="status">
                 <i class="fa-solid fa-circle-info"></i>
@@ -89,7 +115,7 @@
                                         variant="outline"
                                         size="sm"
                                         [disabled]="BusyKeys.has('acct:' + account.ID)"
-                                        (click)="DisconnectAccount(account)">
+                                        (click)="RequestDisconnectAccount(account)">
                                         Disconnect &amp; Remove Data
                                     </button>
                                 </div>
@@ -105,7 +131,7 @@
                 <i class="fa-solid fa-sliders"></i> Work Surfaces
             </h2>
             <p class="cos-section__subtitle">
-                Everything starts off by default. Disabling a surface or disconnecting an account removes its OAuth tokens, subscriptions, and recorded activity rows while keeping Home Thread notes unless you opt in below.
+                Everything starts off by default. Turning off a single surface clears its recorded activity rows while keeping your connected account's OAuth tokens active for any other surfaces sharing that account. Disconnecting a connected account deletes its OAuth tokens and turns off all surfaces bound to it. Home Thread notes are kept as your history unless you opt in below.
             </p>
             <label class="cos-checkbox-option">
                 <input
@@ -169,7 +195,7 @@
                                 [variant]="row.IsEnabled ? 'outline' : 'primary'"
                                 size="sm"
                                 [disabled]="!row.SurfaceType.IsEnabledForOrg || BusyKeys.has('surface:' + row.SurfaceType.ID) || (!row.IsEnabled && row.SurfaceType.ConnectedAccountProvider && !row.ConnectedAccount)"
-                                (click)="ToggleSurface(row)">
+                                (click)="RequestToggleSurface(row)">
                                 {{ row.IsEnabled ? 'Turn Off & Clear' : 'Turn On' }}
                             </button>
                         </div>

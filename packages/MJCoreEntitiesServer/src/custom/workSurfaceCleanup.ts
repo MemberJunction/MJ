@@ -5,6 +5,7 @@ import {
 } from '@memberjunction/core';
 import {
     DoesStoredWorkActivityMatchExclusions,
+    ERR_ADMIN_CANNOT_PRESELECT_CHANNELS,
     ERR_USER_OPTED_OUT_STICKY,
     ExpandWorkSurfaceChannelMatchKeys,
     type MJConversationDetailEntity,
@@ -240,7 +241,13 @@ export function CheckAdminScopeWidening(params: {
         return 'Administrators cannot disable excludePrivateEvents on another user\'s work surface preference.';
     }
 
+    const nextChannels = parseSelectedChannels(params.nextSelectedChannelsJSON);
     if (!params.isSaved) {
+        // SF1: admin-created preference rows must start with empty SelectedChannelsJSON so an
+        // administrator cannot pre-select specific channels on another person's behalf.
+        if (nextChannels.length > 0) {
+            return `${ERR_ADMIN_CANNOT_PRESELECT_CHANNELS}: Administrators cannot pre-select channels when creating another user's work surface preference.`;
+        }
         return null;
     }
 
@@ -266,7 +273,6 @@ export function CheckAdminScopeWidening(params: {
     }
 
     const prevChannels = parseSelectedChannels(params.previousSelectedChannelsJSON);
-    const nextChannels = parseSelectedChannels(params.nextSelectedChannelsJSON);
     if (nextChannels.length > 0) {
         const prevChannelKeys = new Set<string>();
         for (const ch of prevChannels) {

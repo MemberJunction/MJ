@@ -420,7 +420,9 @@ export async function RunWorkActivityAttentionPass(
     }
 
     const workActivityEntityId =
-        md.Entities.find((e) => e.Name === WORK_ACTIVITY_ENTITY_NAME)?.ID ?? '';
+        (typeof md.EntityByName === 'function'
+            ? md.EntityByName(WORK_ACTIVITY_ENTITY_NAME)?.ID
+            : md.Entities?.find((e) => e.Name === WORK_ACTIVITY_ENTITY_NAME)?.ID) ?? '';
     const evaluator = options?.Evaluator ?? new DefaultWorkActivityAttentionEvaluator();
     const poster = options?.HomeThreadPoster ?? new DefaultWorkActivityHomeThreadPoster(options?.Provider);
 

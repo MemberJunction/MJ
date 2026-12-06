@@ -7,6 +7,8 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    ERR_WORK_ACTIVITY_CROSS_USER_DENIED,
+    ERR_WORK_ACTIVITY_OWNER_REQUIRED,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserWorkSurfacePreferenceEntity,
@@ -278,7 +280,7 @@ export class DefaultWorkActivityStore implements IWorkActivityStore {
     constructor(provider: IMetadataProvider | undefined, ownerUser: UserInfo) {
         if (!ownerUser?.ID?.trim()) {
             throw new Error(
-                'DefaultWorkActivityStore requires a valid ownerUser; unscoped reads and writes are forbidden.'
+                `${ERR_WORK_ACTIVITY_OWNER_REQUIRED}: DefaultWorkActivityStore requires a valid ownerUser; unscoped reads and writes are forbidden.`
             );
         }
         this.provider = provider;
@@ -288,16 +290,18 @@ export class DefaultWorkActivityStore implements IWorkActivityStore {
     private resolveOwnerOrThrow(targetOwnerUserId: string, overrideOwner?: UserInfo): UserInfo {
         const effectiveOwner = overrideOwner ?? this.boundOwnerUser;
         if (!effectiveOwner?.ID?.trim()) {
-            throw new Error('Refusing WorkActivity operation without an authenticated ownerUser.');
+            throw new Error(
+                `${ERR_WORK_ACTIVITY_OWNER_REQUIRED}: Refusing WorkActivity operation without an authenticated ownerUser.`
+            );
         }
         if (overrideOwner && !UUIDsEqual(overrideOwner.ID, this.boundOwnerUser.ID)) {
             throw new Error(
-                'Refusing cross-user WorkActivity operation: override owner does not match bound ownerUser.'
+                `${ERR_WORK_ACTIVITY_CROSS_USER_DENIED}: Refusing cross-user WorkActivity operation: override owner does not match bound ownerUser.`
             );
         }
         if (!UUIDsEqual(targetOwnerUserId, effectiveOwner.ID)) {
             throw new Error(
-                'Refusing cross-user WorkActivity operation: target owner does not match authenticated ownerUser.'
+                `${ERR_WORK_ACTIVITY_CROSS_USER_DENIED}: Refusing cross-user WorkActivity operation: target owner does not match authenticated ownerUser.`
             );
         }
         return effectiveOwner;
@@ -320,7 +324,12 @@ export class DefaultWorkActivityStore implements IWorkActivityStore {
             },
             effectiveOwner
         );
-        return Boolean(res.Success && res.TotalRowCount > 0);
+        if (!res.Success) {
+            throw new Error(
+                `ExistsByExternalKey query failed for WorkSurfaceType ${workSurfaceTypeId}: ${res.ErrorMessage || 'unknown error'}`
+            );
+        }
+        return res.TotalRowCount > 0;
     }
 
     public async UpdateExistingCalendarEvent(input: {

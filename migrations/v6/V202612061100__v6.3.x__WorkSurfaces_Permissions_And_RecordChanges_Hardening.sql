@@ -36,6 +36,11 @@
 -- 3. (F7) Seed owner-only RowLevelSecurityFilter rows and lock down
 --    EntityPermission rows inline for WorkSurfaceType,
 --    UserWorkSurfacePreference, and WorkActivity.
+--    Note on `OR [Name] =` guards in the hand-written idempotency blocks:
+--    databases that ran prior CodeGen/metadata pushes may hold a row under
+--    a different UUID for the same canonical unique Name, so matching by
+--    ID OR Name prevents duplicate-key failures while remaining idempotent
+--    on fresh installs.
 -- 4. (F8) Set TrackRecordChanges = 0, AllowCaching = 0, and
 --    TrustServerCacheCompletely = 0 on UserWorkSurfacePreference and
 --    WorkActivity, and remove any pre-existing RecordChange rows (plus

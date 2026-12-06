@@ -47,6 +47,28 @@ const DEFAULT_MAX_ITEMS_PER_SYNC = 25;
 const HARD_MAX_ITEMS_PER_SYNC = 100;
 /** Matches SQL column `WorkActivity.ExternalItemKey nvarchar(500)`. */
 const MAX_EXTERNAL_KEY_LENGTH = 500;
+/** Minimum verbatim raw-body overlap (R2) that triggers fallback to a metadata-only summary. */
+const RAW_BODY_ECHO_MIN_CHARS = 80;
+
+/**
+ * R2 defense-in-depth guard: returns `true` when an injected summarizer echoes any verbatim
+ * substring of length {@link RAW_BODY_ECHO_MIN_CHARS} from the ephemeral `SnippetForSummary`.
+ */
+function summaryEchoesRawBody(summary: string, snippetForSummary: string | null | undefined): boolean {
+    const cleanBody = (snippetForSummary ?? '').replace(/\s+/g, ' ').trim();
+    if (cleanBody.length < RAW_BODY_ECHO_MIN_CHARS) {
+        return false;
+    }
+    const cleanSummary = summary.replace(/\s+/g, ' ').trim().toLowerCase();
+    const lowerBody = cleanBody.toLowerCase();
+    for (let offset = 0; offset + RAW_BODY_ECHO_MIN_CHARS <= lowerBody.length; offset++) {
+        const probe = lowerBody.slice(offset, offset + RAW_BODY_ECHO_MIN_CHARS);
+        if (cleanSummary.includes(probe)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Options accepted by {@link BaseWorkSurfaceSource.SyncForUserPreference}. */
 export interface WorkSurfaceSyncOptions {
@@ -275,11 +297,15 @@ export abstract class BaseWorkSurfaceSource {
                     continue;
                 }
 
-                // 5. Generate short model summary in memory; never persist raw message body
+                // 5. Generate short model summary in memory; never persist raw message body (R2).
+                // If an injected summarizer echoes raw body text verbatim, degrade safely to metadata-only.
                 const summaryResult = await summarizer.Summarize(item, surfaceType);
                 const cost = Math.max(0, Number(summaryResult.CostUSD) || 0);
                 dailySpend += cost;
                 spendAdded += cost;
+                const safeSummary = summaryEchoesRawBody(summaryResult.Summary, item.SnippetForSummary)
+                    ? (await new DefaultWorkSurfaceSummarizer().Summarize(item, surfaceType)).Summary
+                    : summaryResult.Summary;
 
                 // 6. Repeat live preference check right before InsertActivity to close the window
                 // during async LLM summarization (I1).
@@ -304,7 +330,7 @@ export abstract class BaseWorkSurfaceSource {
                     WorkSurfaceTypeID: surfaceType.ID,
                     UserConnectedAccountID: oauth.ConnectedAccount.ID,
                     Item: { ...item, ExternalItemKey: externalKey },
-                    Summary: summaryResult.Summary,
+                    Summary: safeSummary,
                     OwnerUser: ownerUser,
                 });
                 itemsRecorded++;

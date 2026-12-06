@@ -1,5 +1,6 @@
 import {
     type IMetadataProvider,
+    LogError,
     RunInEntityTransaction,
     RunView,
     type UserInfo,
@@ -8,7 +9,11 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
+    ERR_ADMIN_CANNOT_MODIFY_USER_PRIVACY_SCOPE,
+    ERR_ADMIN_CANNOT_PRESELECT_CHANNELS,
     ERR_USER_OPTED_OUT_STICKY,
+    ERR_WORK_SURFACE_ADMIN_REQUIRED,
+    ERR_WORK_SURFACE_NOTES_DELETE_DENIED,
     type MJAuditLogEntity,
     type MJUserConnectedAccountEntity,
     type MJUserWorkSurfacePreferenceEntity,
@@ -76,6 +81,7 @@ export interface AdminSetWorkSurfaceOptInResult {
     PreferenceID?: string;
     Created?: boolean;
     AuditLogID?: string;
+    RemainingActivities?: number;
     ErrorCode?: string;
     ErrorMessage?: string;
 }
@@ -104,7 +110,8 @@ export async function AdminSetWorkSurfaceOptInForUser(
     if (!actingUser?.ID?.trim() || (!isSystem && !isAdmin)) {
         return {
             Success: false,
-            ErrorMessage: 'Only organization administrators (Owner) may manage another user\'s work surface opt-in.',
+            ErrorCode: ERR_WORK_SURFACE_ADMIN_REQUIRED,
+            ErrorMessage: `${ERR_WORK_SURFACE_ADMIN_REQUIRED}: Only organization administrators (Owner) may manage another user's work surface opt-in.`,
         };
     }
 
@@ -159,6 +166,23 @@ export async function AdminSetWorkSurfaceOptInForUser(
     const previousSelectedChannelsJSON = isSaved ? pref.SelectedChannelsJSON : null;
     const previousSubscriptionId = isSaved ? pref.SubscriptionID : null;
 
+    const isSelf = UUIDsEqual(actingUser.ID, targetUserId);
+    // SF2 content-independent guard: a non-self administrator updating an existing preference may
+    // never supply ExclusionsJSON or SelectedChannelsJSON, preventing confirmation oracles against
+    // the owner's private exclusion lists or channel selections.
+    if (
+        isSaved &&
+        !isSelf &&
+        !isSystem &&
+        (params.ExclusionsJSON !== undefined || params.SelectedChannelsJSON !== undefined)
+    ) {
+        return {
+            Success: false,
+            ErrorCode: ERR_ADMIN_CANNOT_MODIFY_USER_PRIVACY_SCOPE,
+            ErrorMessage: `${ERR_ADMIN_CANNOT_MODIFY_USER_PRIVACY_SCOPE}: Administrators cannot modify another user's ExclusionsJSON or SelectedChannelsJSON.`,
+        };
+    }
+
     const nextEnabled = params.IsEnabled !== undefined ? Boolean(params.IsEnabled) : (isSaved ? previousEnabled : false);
     const nextCap =
         params.DailyCostCapUSD !== undefined
@@ -205,15 +229,17 @@ export async function AdminSetWorkSurfaceOptInForUser(
     if (refusal) {
         const errorCode = refusal.startsWith(ERR_USER_OPTED_OUT_STICKY)
             ? ERR_USER_OPTED_OUT_STICKY
-            : undefined;
+            : refusal.startsWith(ERR_ADMIN_CANNOT_PRESELECT_CHANNELS)
+              ? ERR_ADMIN_CANNOT_PRESELECT_CHANNELS
+              : undefined;
         return { Success: false, ErrorCode: errorCode, ErrorMessage: refusal };
     }
 
-    const isSelf = UUIDsEqual(actingUser.ID, targetUserId);
     if (params.DeleteHomeThreadNotes && !isSelf && !isSystem) {
         return {
             Success: false,
-            ErrorMessage: 'Only the owning user or System may delete Home Thread notes during disconnect.',
+            ErrorCode: ERR_WORK_SURFACE_NOTES_DELETE_DENIED,
+            ErrorMessage: `${ERR_WORK_SURFACE_NOTES_DELETE_DENIED}: Only the owning user or System may delete Home Thread notes during disconnect.`,
         };
     }
 
@@ -303,9 +329,10 @@ export async function AdminSetWorkSurfaceOptInForUser(
         }
     }
 
-    // R1 requirement #3: every admin opt-in MUST write a durable MJ: Audit Logs record fail-closed.
-    // Wrap preference save + audit log save in a single transaction when the provider supports it.
+    // R1 requirement #3 & B4: wrap preference save, audit log save, and any switch-off activity/
+    // subscription purge inside a single entity transaction when supported so partial failures roll back.
     let auditLogId: string | undefined;
+    let remainingActivities = 0;
     const executeSaveAndAudit = async (): Promise<{ ok: boolean; err?: string }> => {
         const saved = await pref.Save();
         if (!saved) {
@@ -349,6 +376,22 @@ export async function AdminSetWorkSurfaceOptInForUser(
             }
             auditLogId = auditLog.ID;
         }
+        if (transitioningOff) {
+            const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
+                UserID: targetUserId,
+                WorkSurfaceTypeID: surfaceTypeId,
+                SubscriptionID: previousSubscriptionId,
+                DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+            });
+            remainingActivities = purged.RemainingActivities;
+            if (params.DeleteHomeThreadNotes && detailIdsToDelete.length > 0) {
+                await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                    UserID: targetUserId,
+                    ConversationDetailIDs: detailIdsToDelete,
+                    SystemUser: systemUser,
+                });
+            }
+        }
         return { ok: true };
     };
 
@@ -361,26 +404,12 @@ export async function AdminSetWorkSurfaceOptInForUser(
             return { Success: false, ErrorMessage: outcome.err };
         }
     } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`AdminSetWorkSurfaceOptInForUser failed: ${msg}`);
         return {
             Success: false,
-            ErrorMessage: error instanceof Error ? error.message : String(error),
+            ErrorMessage: 'Unable to update work surface preference.',
         };
-    }
-
-    if (transitioningOff) {
-        await PurgeWorkSurfaceActivityAndSubscription(provider, {
-            UserID: targetUserId,
-            WorkSurfaceTypeID: surfaceTypeId,
-            SubscriptionID: previousSubscriptionId,
-            DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
-        });
-        if (params.DeleteHomeThreadNotes && detailIdsToDelete.length > 0) {
-            await PurgeWorkSurfaceHomeThreadNotes(provider, {
-                UserID: targetUserId,
-                ConversationDetailIDs: detailIdsToDelete,
-                SystemUser: systemUser,
-            });
-        }
     }
 
     return {
@@ -388,11 +417,12 @@ export async function AdminSetWorkSurfaceOptInForUser(
         PreferenceID: pref.ID,
         Created: !isSaved,
         AuditLogID: auditLogId,
+        RemainingActivities: remainingActivities,
     };
 }
 
 /**
- * Disconnects a single work surface preference for the acting user (or org admin / System),
+ * Disconnects a single work surface preference for the acting user (or System),
  * purging `MJ: Work Activities` rows and push subscriptions while honoring Sponsor Ruling R4
  * (Home Thread notes are kept by default unless `DeleteHomeThreadNotes: true` is explicitly set).
  */
@@ -406,14 +436,17 @@ export async function DisconnectWorkSurfacePreferenceForUser(
 ): Promise<{
     Success: boolean;
     DeletedActivities: number;
+    RemainingActivities: number;
     SubscriptionRemoved: boolean;
     DeletedHomeThreadNotes: number;
+    ErrorCode?: string;
     ErrorMessage?: string;
 }> {
     if (!actingUser?.ID?.trim()) {
         return {
             Success: false,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionRemoved: false,
             DeletedHomeThreadNotes: 0,
             ErrorMessage: 'Authenticated user context is required.',
@@ -428,94 +461,123 @@ export async function DisconnectWorkSurfacePreferenceForUser(
         return {
             Success: false,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionRemoved: false,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'Work surface preference not found.',
+            ErrorMessage: 'Work surface preference not found or access denied.',
         };
     }
     const isSelfCaller = UUIDsEqual(pref.UserID, actingUser.ID);
     const isSystemCaller = isStrictSystemActor(actingUser);
-    const allowed = isSystemCaller || isOrgAdminActor(actingUser) || isSelfCaller;
-    if (!allowed) {
+    if (!isSystemCaller && !isSelfCaller) {
         return {
             Success: false,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionRemoved: false,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'You can only disconnect your own work surface preferences.',
-        };
-    }
-    if (params.DeleteHomeThreadNotes && !isSelfCaller && !isSystemCaller) {
-        return {
-            Success: false,
-            DeletedActivities: 0,
-            SubscriptionRemoved: false,
-            DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'Only the owning user or System may delete Home Thread notes during disconnect.',
+            ErrorMessage: 'Work surface preference not found or access denied.',
         };
     }
 
     const previousSubscriptionId = pref.SubscriptionID;
-    let preCollectedDetailIds: string[] = [];
-    if (params.DeleteHomeThreadNotes) {
-        const rows = await LoadAllMatchingWorkActivities(
-            provider,
-            `OwnerUserID='${EscapeSQLString(pref.UserID)}' AND WorkSurfaceTypeID='${EscapeSQLString(pref.WorkSurfaceTypeID)}' AND ConversationDetailID IS NOT NULL`,
-            systemUser,
-            'WorkActivity ConversationDetailIDs for disconnect'
+    try {
+        return await RunInEntityTransaction(
+            provider as Parameters<typeof RunInEntityTransaction>[0],
+            async () => {
+                const rv = RunView.FromMetadataProvider(provider);
+                const activityFilter = `OwnerUserID='${EscapeSQLString(pref.UserID)}' AND WorkSurfaceTypeID='${EscapeSQLString(pref.WorkSurfaceTypeID)}'`;
+                const preCountRes = await rv.RunView(
+                    {
+                        EntityName: 'MJ: Work Activities',
+                        ExtraFilter: activityFilter,
+                        ResultType: 'count_only',
+                    },
+                    systemUser
+                );
+                const preExistingCount = preCountRes.Success ? preCountRes.TotalRowCount : 0;
+
+                let preCollectedDetailIds: string[] = [];
+                if (params.DeleteHomeThreadNotes) {
+                    const rows = await LoadAllMatchingWorkActivities(
+                        provider,
+                        `${activityFilter} AND ConversationDetailID IS NOT NULL`,
+                        systemUser,
+                        'WorkActivity ConversationDetailIDs for disconnect'
+                    );
+                    preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
+                }
+
+                pref.IsEnabled = false;
+                pref.IncludeDirectMessages = false;
+                pref.SubscriptionID = null;
+                pref.SyncCursor = null;
+                pref.AdminOptedInByUserID = null;
+                pref.AdminOptedInAt = null;
+                if (isSelfCaller && !isSystemCaller) {
+                    pref.UserOptedOutAt = new Date();
+                }
+
+                // B4 / I1: persist disabled state and purge activities/subscriptions atomically inside one transaction.
+                const saved = await pref.Save();
+                if (!saved) {
+                    return {
+                        Success: false,
+                        DeletedActivities: 0,
+                        RemainingActivities: -1,
+                        SubscriptionRemoved: false,
+                        DeletedHomeThreadNotes: 0,
+                        ErrorMessage: pref.LatestResult?.CompleteMessage ?? 'Failed to save disconnected preference.',
+                    };
+                }
+
+                const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
+                    UserID: pref.UserID,
+                    WorkSurfaceTypeID: pref.WorkSurfaceTypeID,
+                    SubscriptionID: previousSubscriptionId,
+                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+                });
+
+                let deletedNotes = purged.DeletedHomeThreadNotes;
+                if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
+                    deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                        UserID: pref.UserID,
+                        ConversationDetailIDs: preCollectedDetailIds,
+                        SystemUser: systemUser,
+                    });
+                }
+
+                const totalDeletedActivities = Math.max(
+                    purged.DeletedActivities,
+                    Math.max(0, preExistingCount - purged.RemainingActivities)
+                );
+
+                return {
+                    Success: true,
+                    DeletedActivities: totalDeletedActivities,
+                    RemainingActivities: purged.RemainingActivities,
+                    SubscriptionRemoved: purged.SubscriptionRemoved,
+                    DeletedHomeThreadNotes: deletedNotes,
+                };
+            }
         );
-        preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
-    }
-
-    pref.IsEnabled = false;
-    pref.IncludeDirectMessages = false;
-    pref.SubscriptionID = null;
-    pref.SyncCursor = null;
-    pref.AdminOptedInByUserID = null;
-    pref.AdminOptedInAt = null;
-    if (UUIDsEqual(pref.UserID, actingUser.ID)) {
-        pref.UserOptedOutAt = new Date();
-    }
-
-    // Persist narrowed state first (I1), then ensure activities/subscriptions (and optional R4 notes) are purged.
-    const saved = await pref.Save();
-    if (!saved) {
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`DisconnectWorkSurfacePreferenceForUser failed: ${msg}`);
         return {
             Success: false,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionRemoved: false,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: pref.LatestResult?.CompleteMessage ?? 'Failed to save disconnected preference.',
+            ErrorMessage: 'Unable to disconnect work surface preference.',
         };
     }
-
-    const purged = await PurgeWorkSurfaceActivityAndSubscription(provider, {
-        UserID: pref.UserID,
-        WorkSurfaceTypeID: pref.WorkSurfaceTypeID,
-        SubscriptionID: previousSubscriptionId,
-        DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
-    });
-
-    let deletedNotes = purged.DeletedHomeThreadNotes;
-    if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
-        deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
-            UserID: pref.UserID,
-            ConversationDetailIDs: preCollectedDetailIds,
-            SystemUser: systemUser,
-        });
-    }
-
-    return {
-        Success: true,
-        DeletedActivities: purged.DeletedActivities,
-        SubscriptionRemoved: purged.SubscriptionRemoved,
-        DeletedHomeThreadNotes: deletedNotes,
-    };
 }
 
 /**
  * Disconnects a connected account for its owner (or System), deleting OAuth tokens and purging
- * all linked work surface activities/subscriptions while honoring Sponsor Ruling R4
+ * all linked work surface activities/subscriptions atomically while honoring Sponsor Ruling R4
  * (`DeleteHomeThreadNotes` defaults to `false`).
  */
 export async function DisconnectConnectedAccountForUser(
@@ -529,8 +591,10 @@ export async function DisconnectConnectedAccountForUser(
     Success: boolean;
     DisabledPreferences: number;
     DeletedActivities: number;
+    RemainingActivities: number;
     SubscriptionsRemoved: number;
     DeletedHomeThreadNotes: number;
+    ErrorCode?: string;
     ErrorMessage?: string;
 }> {
     if (!actingUser?.ID?.trim()) {
@@ -538,6 +602,7 @@ export async function DisconnectConnectedAccountForUser(
             Success: false,
             DisabledPreferences: 0,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionsRemoved: 0,
             DeletedHomeThreadNotes: 0,
             ErrorMessage: 'Authenticated user context is required.',
@@ -553,69 +618,109 @@ export async function DisconnectConnectedAccountForUser(
             Success: false,
             DisabledPreferences: 0,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionsRemoved: 0,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'Connected account not found.',
+            ErrorMessage: 'Connected account not found or access denied.',
         };
     }
-    if (!isStrictSystemActor(actingUser) && !UUIDsEqual(acct.UserID, actingUser.ID)) {
+    const isSystemCaller = isStrictSystemActor(actingUser);
+    const isSelfCaller = UUIDsEqual(acct.UserID, actingUser.ID);
+    if (!isSystemCaller && !isSelfCaller) {
         return {
             Success: false,
             DisabledPreferences: 0,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionsRemoved: 0,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: 'You can only disconnect your own connected accounts.',
+            ErrorMessage: 'Connected account not found or access denied.',
         };
     }
 
-    let preCollectedDetailIds: string[] = [];
-    if (params.DeleteHomeThreadNotes) {
-        const rows = await LoadAllMatchingWorkActivities(
-            provider,
-            `OwnerUserID='${EscapeSQLString(acct.UserID)}' AND UserConnectedAccountID='${EscapeSQLString(acct.ID)}' AND ConversationDetailID IS NOT NULL`,
-            systemUser,
-            'WorkActivity ConversationDetailIDs for account disconnect'
+    try {
+        return await RunInEntityTransaction(
+            provider as Parameters<typeof RunInEntityTransaction>[0],
+            async () => {
+                const rv = RunView.FromMetadataProvider(provider);
+                // Pre-collect notes across BOTH UserConnectedAccountID and bound preferences' WorkSurfaceTypeIDs
+                let preCollectedDetailIds: string[] = [];
+                if (params.DeleteHomeThreadNotes) {
+                    const boundPrefs = await rv.RunView<{ WorkSurfaceTypeID: string }>(
+                        {
+                            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                            ExtraFilter: `UserID='${EscapeSQLString(acct.UserID)}' AND UserConnectedAccountID='${EscapeSQLString(acct.ID)}'`,
+                            Fields: ['WorkSurfaceTypeID'],
+                            ResultType: 'simple',
+                        },
+                        systemUser
+                    );
+                    const surfaceIds = boundPrefs.Success
+                        ? Array.from(new Set(boundPrefs.Results.map((p) => p.WorkSurfaceTypeID).filter(Boolean)))
+                        : [];
+                    const filterParts = [`UserConnectedAccountID='${EscapeSQLString(acct.ID)}'`];
+                    if (surfaceIds.length > 0) {
+                        const inClause = surfaceIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                        filterParts.push(`WorkSurfaceTypeID IN (${inClause})`);
+                    }
+                    const rows = await LoadAllMatchingWorkActivities(
+                        provider,
+                        `OwnerUserID='${EscapeSQLString(acct.UserID)}' AND (${filterParts.join(' OR ')}) AND ConversationDetailID IS NOT NULL`,
+                        systemUser,
+                        'WorkActivity ConversationDetailIDs for account disconnect'
+                    );
+                    preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
+                }
+
+                // Purge work surfaces FIRST with explicit MarkUserOptedOut (false for System disconnects,
+                // true for owner disconnects) before acct.Save() triggers the default entity cascade.
+                await PurgeConnectedAccountTokens(provider, acct.ID);
+                const purged = await PurgeWorkSurfacesForConnectedAccount(provider, acct.ID, acct.UserID, {
+                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+                    MarkUserOptedOut: isSelfCaller && !isSystemCaller,
+                });
+
+                acct.Status = 'Disconnected';
+                if (!acct.DisconnectedAt) {
+                    acct.DisconnectedAt = new Date();
+                }
+                const saved = await acct.Save();
+                if (!saved) {
+                    throw new Error(
+                        acct.LatestResult?.CompleteMessage ?? 'Failed to save disconnected account.'
+                    );
+                }
+
+                let deletedNotes = purged.DeletedHomeThreadNotes;
+                if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
+                    deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
+                        UserID: acct.UserID,
+                        ConversationDetailIDs: preCollectedDetailIds,
+                        SystemUser: systemUser,
+                    });
+                }
+
+                return {
+                    Success: true,
+                    DisabledPreferences: purged.DisabledPreferences,
+                    DeletedActivities: purged.DeletedActivities,
+                    RemainingActivities: purged.RemainingActivities,
+                    SubscriptionsRemoved: purged.SubscriptionsRemoved,
+                    DeletedHomeThreadNotes: deletedNotes,
+                };
+            }
         );
-        preCollectedDetailIds = rows.map((r) => r.ConversationDetailID ?? '').filter(Boolean);
-    }
-
-    acct.Status = 'Disconnected';
-    if (!acct.DisconnectedAt) {
-        acct.DisconnectedAt = new Date();
-    }
-    const saved = await acct.Save();
-    if (!saved) {
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`DisconnectConnectedAccountForUser failed: ${msg}`);
         return {
             Success: false,
             DisabledPreferences: 0,
             DeletedActivities: 0,
+            RemainingActivities: -1,
             SubscriptionsRemoved: 0,
             DeletedHomeThreadNotes: 0,
-            ErrorMessage: acct.LatestResult?.CompleteMessage ?? 'Failed to save disconnected account.',
+            ErrorMessage: 'Unable to disconnect connected account.',
         };
     }
-
-    await PurgeConnectedAccountTokens(provider, acct.ID);
-    const purged = await PurgeWorkSurfacesForConnectedAccount(provider, acct.ID, acct.UserID, {
-        DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
-        MarkUserOptedOut: UUIDsEqual(acct.UserID, actingUser.ID),
-    });
-
-    let deletedNotes = purged.DeletedHomeThreadNotes;
-    if (params.DeleteHomeThreadNotes && preCollectedDetailIds.length > 0) {
-        deletedNotes += await PurgeWorkSurfaceHomeThreadNotes(provider, {
-            UserID: acct.UserID,
-            ConversationDetailIDs: preCollectedDetailIds,
-            SystemUser: systemUser,
-        });
-    }
-
-    return {
-        Success: true,
-        DisabledPreferences: purged.DisabledPreferences,
-        DeletedActivities: purged.DeletedActivities,
-        SubscriptionsRemoved: purged.SubscriptionsRemoved,
-        DeletedHomeThreadNotes: deletedNotes,
-    };
 }
