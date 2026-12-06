@@ -33,20 +33,25 @@ import {
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
+import { FileStorageEngine } from '@memberjunction/storage';
 import { UserTurn } from './agent-live-shared';
 import { CollectRunTree, DeepDeleteRunTrees, DeleteMatching } from './_it-live-agent-harness';
 import {
     RegisterFakeImageGenerator,
     RegisterFakeVideoGenerator,
+    UseMemoryStorage,
 } from './video-studio-fakes';
 
 const BUNDLE = 'video-studio-live-smoke';
 const SETTLE_MS = Number(process.env.AGENT_LIVE_SETTLE_MS ?? 3000);
 
+type MemoryStorageFixture = Exclude<Awaited<ReturnType<typeof UseMemoryStorage>>, string>;
+
 interface VideoStudioLiveSmokeFixture {
     RootRunIDs: string[];
     ExtraPromptRunIDs: string[];
     FileIDs: string[];
+    Storage?: MemoryStorageFixture;
 }
 
 let liveSmokeFixture: VideoStudioLiveSmokeFixture | undefined;
@@ -242,11 +247,23 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         LoadVideoStudioAgent();
         await AIEngine.Instance.Config(false, ctx.User);
         await AIEngineBase.Instance.Config(false, ctx.User);
-        liveSmokeFixture = {
+        await FileStorageEngine.Instance.Config(false, ctx.User, ctx.Provider);
+
+        const fixture: VideoStudioLiveSmokeFixture = {
             RootRunIDs: [],
             ExtraPromptRunIDs: [],
             FileIDs: [],
         };
+        if (!FileStorageEngine.Instance.HasStorageAccounts) {
+            const storage = await UseMemoryStorage(ctx);
+            if (typeof storage === 'string') {
+                throw new Error(
+                    `${BUNDLE} Setup: no file storage accounts are configured and UseMemoryStorage failed (${storage})`,
+                );
+            }
+            fixture.Storage = storage;
+        }
+        liveSmokeFixture = fixture;
     },
     Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         const f = liveSmokeFixture;
@@ -283,10 +300,21 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             await DeleteMatching(ctx.Provider, ctx.User, 'MJ: AI Prompt Runs', `ID IN (${quotedPr})`);
         }
 
+        const fileFilters: string[] = [];
         const uniqueFiles = [...new Set(f.FileIDs)];
         if (uniqueFiles.length > 0) {
             const quotedFiles = uniqueFiles.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', `ID IN (${quotedFiles})`);
+            fileFilters.push(`ID IN (${quotedFiles})`);
         }
+        const storageKeys = f.Storage?.Driver.Keys ?? [];
+        if (storageKeys.length > 0) {
+            const quotedKeys = storageKeys.map((k) => `'${EscapeSQLString(k)}'`).join(',');
+            fileFilters.push(`ProviderKey IN (${quotedKeys})`);
+        }
+        if (fileFilters.length > 0) {
+            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', fileFilters.join(' OR '));
+        }
+
+        await f.Storage?.restore();
     },
 });
