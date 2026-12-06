@@ -23,9 +23,9 @@ decision not to.
   Server and PostgreSQL. A claim in a push note is not evidence; quote the gate's own pass line.
 - No Live Model exceptions (sponsor ruling, 6 Dec, replacing the earlier exception ruling the same
   day): every slice runs both suites on both databases with the working vendor keys, and every
-  failing bundle is fixed or shown failing identically on `next` with an issue filed. A missing
-  key, LM Studio not running, or a timeout is something to fix in the environment and rerun, not
-  a reason to skip.
+  failing bundle is fixed and rerun until it passes. A failure that is not the slice's own is fixed
+  in its own PR into `next` first. A missing key, LM Studio not running, or a timeout is something
+  to fix in the environment and rerun, not a reason to skip; no budget is raised to get green.
 - The standing rules of the Canon run still apply: no threshold or budget is raised to get green,
   every cap is a recorded setting and hitting it is reported, model calls go through the managed
   prompt runner, server code acts as the calling user, nothing autonomous ships switched on.
