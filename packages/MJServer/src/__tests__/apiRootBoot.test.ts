@@ -38,6 +38,9 @@ const { stubRouter, stubHandler } = await vi.hoisted(async () => {
 vi.mock('../rest/OAuthCallbackHandler.js', () => ({
     CreateOAuthCallbackHandler: () => ({ callbackRouter: stubRouter(), authenticatedRouter: stubRouter() }),
 }));
+vi.mock('../oauth/UserConnectedAccountOAuthRoutes.js', () => ({
+    CreateUserConnectedAccountOAuthRouters: () => ({ PublicRouter: stubRouter(), AuthenticatedRouter: stubRouter() }),
+}));
 vi.mock('../rest/SignatureWebhookHandler.js', () => ({ CreateSignatureWebhookHandler: stubRouter }));
 vi.mock('../rest/CommsWebhookHandler.js', () => ({ CreateCommsWebhookHandler: stubRouter }));
 vi.mock('../rest/MediaStreamHandler.js', () => ({ CreateMediaStreamRouter: stubRouter }));

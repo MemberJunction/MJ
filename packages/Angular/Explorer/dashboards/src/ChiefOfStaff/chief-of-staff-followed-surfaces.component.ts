@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
-import { RunView } from '@memberjunction/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
+import { ResolveMJAPIURL, RunView } from '@memberjunction/core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJUserConnectedAccountEntity,
@@ -15,7 +15,8 @@ import {
     type WorkSurfaceExclusionRules,
     type WorkSurfaceSelectedChannel,
 } from '@memberjunction/core-entities';
-import { RegisterClass, SafeJSONParse, UUIDMap } from '@memberjunction/global';
+import { RegisterClass, SafeJSONParse, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
+import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
 /** Explicit confirmation prompt state for destructive disconnect actions (SF4). */
@@ -30,6 +31,48 @@ export interface PendingDisconnectConfirmation {
     Account?: MJUserConnectedAccountEntity;
 }
 
+/** OAuth provider availability option returned by `GET /oauth/connected-accounts/providers`. */
+export interface ConnectedAccountProviderOption {
+    Provider: MJUserConnectedAccountEntity['Provider'];
+    Slug: 'microsoft365' | 'google' | 'slack' | 'zoom';
+    IconClass: string;
+    EnabledForOrg: boolean;
+    Configured: boolean;
+    Available: boolean;
+}
+
+interface RawOAuthProviderAvailability {
+    provider?: MJUserConnectedAccountEntity['Provider'];
+    slug?: 'microsoft365' | 'google' | 'slack' | 'zoom';
+    enabledForOrg?: boolean;
+    configured?: boolean;
+    available?: boolean;
+}
+
+interface OAuthPopupCompletionMessage {
+    type?: string;
+    provider?: string;
+    slug?: string;
+    status?: 'pending_completion' | 'error';
+    code?: string | null;
+    state?: string | null;
+    externalEmail?: string | null;
+    error?: string | null;
+}
+
+/** Standard OAuth consent popup window width in CSS pixels. */
+const DEFAULT_OAUTH_POPUP_WIDTH_PX = 600;
+/** Standard OAuth consent popup window height in CSS pixels. */
+const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
+/** Polling interval (ms) checking whether the user closed the OAuth popup manually. */
+const OAUTH_POPUP_CLOSE_POLL_MS = 400;
+/** Allowed external OAuth authorization hostnames matching supported connected account providers. */
+const ALLOWED_OAUTH_AUTHORIZE_HOSTS: readonly string[] = Object.freeze([
+    'login.microsoftonline.com',
+    'accounts.google.com',
+    'slack.com',
+    'zoom.us',
+]);
 /** Display view-model combining a work surface registry row with the user's own opt-in preference. */
 export interface FollowedSurfaceRow {
     SurfaceType: MJWorkSurfaceTypeEntity;
@@ -73,13 +116,17 @@ export interface FollowedSurfaceRow {
     styleUrls: ['./chief-of-staff-pages.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent implements OnInit {
+export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
+    private oauthMessageListener: ((event: MessageEvent) => void) | null = null;
+    private oauthPopupRef: Window | null = null;
+    private oauthPopupCloseTimer: ReturnType<typeof setInterval> | null = null;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
     public SearchText = '';
     public ConnectedAccounts: MJUserConnectedAccountEntity[] = [];
+    public AvailableProviders: ConnectedAccountProviderOption[] = [];
     public SurfaceRows: FollowedSurfaceRow[] = [];
     public RecentActivities: MJWorkActivityEntity[] = [];
     public BusyKeys = new Set<string>();
@@ -107,6 +154,15 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         );
     }
 
+    public get ConnectableProviders(): ConnectedAccountProviderOption[] {
+        return this.AvailableProviders.filter(
+            (opt) => opt.EnabledForOrg && !this.IsProviderConnected(opt.Provider)
+        );
+    }
+
+    public IsProviderConnected(provider: MJUserConnectedAccountEntity['Provider']): boolean {
+        return this.ConnectedAccounts.some((acct) => acct.Status === 'Connected' && acct.Provider === provider);
+    }
     public get FilteredActivities(): MJWorkActivityEntity[] {
         const q = this.SearchText.trim().toLowerCase();
         if (!q) {
@@ -138,6 +194,11 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.registerAgentTools();
         await this.LoadData();
         this.NotifyLoadComplete();
+    }
+
+    public override ngOnDestroy(): void {
+        this.cleanupOAuthPopupListener();
+        super.ngOnDestroy();
     }
 
     public async LoadData(): Promise<void> {
@@ -224,11 +285,115 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 };
             });
 
+            await this.loadAvailableOAuthProviders();
             this.publishAgentContext();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
         } finally {
             this.IsLoading = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public async ConnectAccount(option: ConnectedAccountProviderOption): Promise<void> {
+        const key = `connect:${option.Slug}`;
+        if (!option.Available || this.BusyKeys.has(key)) {
+            return;
+        }
+        const conn = this.resolveApiConnection();
+        const expectedOrigin = conn ? this.parseOrigin(conn.BaseUrl) : null;
+        if (!conn || !expectedOrigin) {
+            this.ErrorMessage = 'API connection origin is unavailable for OAuth sign-in.';
+            this.cdr.markForCheck();
+            return;
+        }
+
+        this.BusyKeys.add(key);
+        this.ErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            const response = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(option.Slug)}/start`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${conn.Token}`,
+                },
+                body: JSON.stringify({ origin: window.location.origin }),
+            });
+            const data = (await response.json()) as {
+                authorizeUrl?: string;
+                launchUrl?: string;
+                errorMessage?: string;
+            };
+            if (!response.ok || !data.authorizeUrl) {
+                throw new Error(data.errorMessage || `Unable to start ${option.Provider} connection flow.`);
+            }
+            if (!this.isSafeAuthorizeUrl(data.authorizeUrl)) {
+                throw new Error(`Refused unsafe OAuth authorization URL returned for ${option.Provider}.`);
+            }
+            let popupTargetUrl = data.authorizeUrl;
+            if (data.launchUrl) {
+                if (!this.isSafeLaunchUrl(data.launchUrl, expectedOrigin, option.Slug)) {
+                    throw new Error(`Refused untrusted OAuth launch URL returned for ${option.Provider}.`);
+                }
+                popupTargetUrl = data.launchUrl;
+            }
+
+            this.cleanupOAuthPopupListener();
+            const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
+            const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
+            const popup = window.open(
+                popupTargetUrl,
+                'mj-connected-account-oauth',
+                `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
+            );
+            if (!popup) {
+                this.cleanupOAuthPopupListener();
+                this.BusyKeys.delete(key);
+                this.ErrorMessage = 'Popup was blocked by the browser. Please allow popups and try again.';
+                this.cdr.markForCheck();
+                return;
+            }
+            this.oauthPopupRef = popup;
+
+            this.oauthMessageListener = (event: MessageEvent) => {
+                if (!expectedOrigin || event.origin !== expectedOrigin) {
+                    return;
+                }
+                if (!this.oauthPopupRef || event.source !== this.oauthPopupRef) {
+                    return;
+                }
+                const payload = event.data as OAuthPopupCompletionMessage | null;
+                if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
+                    return;
+                }
+                if (payload.slug !== option.Slug) {
+                    return;
+                }
+                this.cleanupOAuthPopupListener();
+                if (payload.status === 'pending_completion' && payload.code && payload.state) {
+                    void this.completeOAuthConnection(conn, option, payload.code, payload.state, key);
+                } else {
+                    this.BusyKeys.delete(key);
+                    this.ErrorMessage = payload.error || `Unable to connect ${option.Provider}.`;
+                    this.cdr.markForCheck();
+                }
+            };
+            window.addEventListener('message', this.oauthMessageListener);
+
+            this.oauthPopupCloseTimer = setInterval(() => {
+                if (this.oauthPopupRef?.closed) {
+                    this.cleanupOAuthPopupListener();
+                    this.BusyKeys.delete(key);
+                    this.cdr.markForCheck();
+                }
+            }, OAUTH_POPUP_CLOSE_POLL_MS);
+        } catch (error) {
+            this.cleanupOAuthPopupListener();
+            this.BusyKeys.delete(key);
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
             this.cdr.markForCheck();
         }
     }
@@ -387,7 +552,9 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             if (!provider.CurrentUser) {
                 throw new Error('No authenticated user session.');
             }
-            // B2 / SF4: disconnect account, purge tokens/activities, and handle R4 note cleanup on the server.
+            // B2 / SF4 / N2: disconnect via the server Remote Operation, which delegates to the
+            // canonical DisconnectUserConnectedAccounts flow (provider revocation + atomic token/surface
+            // purge + optional R4 Home Thread note cleanup).
             const opRes = await new WorkSurfaceDisconnectConnectedAccountOperation().Execute(
                 {
                     ConnectedAccountID: account.ID,
@@ -455,6 +622,161 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         }
     }
 
+    private resolveApiConnection(): { BaseUrl: string; Token: string } | null {
+        const provider = this.ProviderToUse;
+        if (!(provider instanceof GraphQLDataProvider)) {
+            return null;
+        }
+        const cfg = provider.ConfigData;
+        const explicitUrl = ResolveMJAPIURL(cfg?.MJAPIURL);
+        const fallbackUrl = cfg?.URL ? TrimTrailingSlashes(cfg.URL.replace(/\/graphql\/?$/i, '')) : '';
+        const baseUrl = explicitUrl || fallbackUrl;
+        const token = cfg?.Token?.trim() ?? '';
+        if (!baseUrl || !token) {
+            return null;
+        }
+        return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
+    }
+
+    private parseOrigin(url: string): string | null {
+        try {
+            const parsed = new URL(url);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                return null;
+            }
+            return parsed.origin;
+        } catch {
+            return null;
+        }
+    }
+
+    private async completeOAuthConnection(
+        conn: { BaseUrl: string; Token: string },
+        option: ConnectedAccountProviderOption,
+        code: string,
+        state: string,
+        busyKey: string
+    ): Promise<void> {
+        try {
+            const resp = await fetch(
+                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(option.Slug)}/complete`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${conn.Token}`,
+                    },
+                    body: JSON.stringify({ code, state }),
+                }
+            );
+            const data = (await resp.json().catch(() => ({}))) as { success?: boolean; errorMessage?: string };
+            if (!resp.ok || !data.success) {
+                throw new Error(data.errorMessage || `Unable to complete ${option.Provider} connection.`);
+            }
+            await this.LoadData();
+        } catch (error) {
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.BusyKeys.delete(busyKey);
+            this.cdr.markForCheck();
+        }
+    }
+
+    private isSafeAuthorizeUrl(rawUrl: string): boolean {
+        try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol !== 'https:') {
+                return false;
+            }
+            const hostname = parsed.hostname.toLowerCase();
+            return ALLOWED_OAUTH_AUTHORIZE_HOSTS.includes(hostname);
+        } catch {
+            return false;
+        }
+    }
+
+    private isSafeLaunchUrl(
+        rawUrl: string,
+        expectedOrigin: string,
+        expectedSlug: ConnectedAccountProviderOption['Slug']
+    ): boolean {
+        try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                return false;
+            }
+            if (parsed.origin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+                return false;
+            }
+            return parsed.pathname.toLowerCase().endsWith(`/oauth/connected-accounts/${expectedSlug}/start-redirect`);
+        } catch {
+            return false;
+        }
+    }
+
+    private async loadAvailableOAuthProviders(): Promise<void> {
+        const conn = this.resolveApiConnection();
+        if (!conn) {
+            this.AvailableProviders = [];
+            return;
+        }
+        try {
+            const response = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${conn.Token}`,
+                    Accept: 'application/json',
+                },
+            });
+            if (!response.ok) {
+                return;
+            }
+            const data = (await response.json()) as { providers?: RawOAuthProviderAvailability[] };
+            const items = Array.isArray(data.providers) ? data.providers : [];
+            this.AvailableProviders = items
+                .filter(
+                    (item): item is Required<RawOAuthProviderAvailability> =>
+                        Boolean(item.provider && item.slug)
+                )
+                .map((item) => ({
+                    Provider: item.provider,
+                    Slug: item.slug,
+                    IconClass: this.providerIconClass(item.provider),
+                    EnabledForOrg: Boolean(item.enabledForOrg),
+                    Configured: Boolean(item.configured),
+                    Available: Boolean(item.available),
+                }));
+        } catch {
+            // Non-fatal: keep existing provider availability when server endpoint is unreachable.
+        }
+    }
+
+    private cleanupOAuthPopupListener(): void {
+        if (this.oauthMessageListener) {
+            window.removeEventListener('message', this.oauthMessageListener);
+            this.oauthMessageListener = null;
+        }
+        if (this.oauthPopupCloseTimer !== null) {
+            clearInterval(this.oauthPopupCloseTimer);
+            this.oauthPopupCloseTimer = null;
+        }
+        this.oauthPopupRef = null;
+    }
+
+    private providerIconClass(provider: MJUserConnectedAccountEntity['Provider']): string {
+        switch (provider) {
+            case 'Microsoft 365':
+                return 'fa-brands fa-microsoft';
+            case 'Google':
+                return 'fa-brands fa-google';
+            case 'Slack':
+                return 'fa-brands fa-slack';
+            case 'Zoom':
+                return 'fa-solid fa-video';
+            default:
+                return 'fa-solid fa-plug';
+        }
+    }
     private publishAgentContext(): void {
         this.navigationService.SetAgentContext(this, {
             Page: 'followed-surfaces',
