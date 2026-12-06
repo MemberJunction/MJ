@@ -42,6 +42,8 @@ export class EntityRecordNameResult {
  * only rows the user's read row filter allows. Without an acting user there is no lookup.
  *
  * A withheld name answers `Success: false` with the same status as a record that does not exist.
+ * In the batch query, an entity the caller cannot read answers the same way for its items, so the
+ * rest of the batch still resolves.
  * Callers already treat "no name" as "show the primary key", and the identical answer keeps this
  * query from becoming a probe that distinguishes "restricted" from "missing".
  */
@@ -69,10 +71,33 @@ export class EntityRecordNameResolver extends ResolverBase {
     for (const i of info) {
       // Per item, because the batch spans entities: one denied entity must not fail the whole
       // batch, and must not be answered from another entity's grant either.
-      this.CheckUserReadPermissions(i.EntityName, userPayload, md);
+      if (!this.userCanReadEntity(i.EntityName, userPayload, md)) {
+        result.push(this.notFoundResult(i.EntityName, new CompositeKey(i.CompositeKey.KeyValuePairs)));
+        continue;
+      }
       result.push(await this.InnerGetEntityRecordName(md, i.EntityName, i.CompositeKey, userPayload));
     }
     return result;
+  }
+
+  /** Whether the caller may read the entity; a denial answers false instead of throwing. */
+  private userCanReadEntity(entityName: string, userPayload: UserPayload, md: DatabaseProviderBase): boolean {
+    try {
+      this.CheckUserReadPermissions(entityName, userPayload, md);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The answer for a name the caller cannot have: identical for a missing, restricted or unreadable record. */
+  private notFoundResult(entityName: string, pk: CompositeKey): EntityRecordNameResult {
+    return {
+      Success: false,
+      Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
+      CompositeKey: pk,
+      EntityName: entityName,
+    };
   }
 
   async InnerGetEntityRecordName(
@@ -88,13 +113,7 @@ export class EntityRecordNameResolver extends ResolverBase {
       // The acting user is what field- and row-level security are applied for.
       const recordName = contextUser ? await md.GetEntityRecordName(e.Name, pk, contextUser) : '';
       if (recordName) return { Success: true, Status: 'OK', CompositeKey: pk, RecordName: recordName, EntityName };
-      else
-        return {
-          Success: false,
-          Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
-          CompositeKey: pk,
-          EntityName,
-        };
+      else return this.notFoundResult(EntityName, pk);
     } else return { Success: false, Status: `Entity ${EntityName} not found`, CompositeKey: pk, EntityName };
   }
 }
