@@ -101,9 +101,19 @@ export function BuildContrastReport(
     const elevatedBg = t['--mj-surface-elevated-bg'] ?? t['--mj-bg-surface-elevated'] ?? t['--mj-bg-surface'];
     const overlayBg = t['--mj-surface-overlay-bg'] ?? t['--mj-bg-surface-overlay'] ?? elevatedBg;
 
+    // Filled-control labels (mjButton, solid badges) are 14px semibold: WCAG normal text, so
+    // AA_TEXT, at every state the fill takes. AA_LARGE here let dark primary ship at 3.23:1 (MJ#3372).
     const pairs: PairSpec[] = [
-      { name: 'text-on-primary', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary'], required: AA_LARGE, clamp: 'bg' },
-      { name: 'text-on-primary (hover)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-hover'], required: AA_LARGE, clamp: 'bg' },
+      { name: 'text-on-primary', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-primary (hover)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-hover'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-primary (active)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-active'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-success', fg: t['--mj-status-on-success'], bg: t['--mj-status-success'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-success (hover)', fg: t['--mj-status-on-success'], bg: t['--mj-status-success-hover'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-warning', fg: t['--mj-status-on-warning'], bg: t['--mj-status-warning'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-warning (hover)', fg: t['--mj-status-on-warning'], bg: t['--mj-status-warning-hover'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-error', fg: t['--mj-status-on-error'], bg: t['--mj-status-error'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-error (hover)', fg: t['--mj-status-on-error'], bg: t['--mj-status-error-hover'], required: AA_TEXT, clamp: 'bg' },
+      { name: 'text-on-info', fg: t['--mj-status-on-info'], bg: t['--mj-status-info'], required: AA_TEXT, clamp: 'bg' },
       { name: 'text-on-accent', fg: t['--mj-brand-on-accent'], bg: t['--mj-brand-accent'], required: AA_LARGE, clamp: 'bg' },
       { name: 'text-primary-on-surface', fg: t['--mj-text-primary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
       { name: 'text-secondary-on-surface', fg: t['--mj-surface-base-text-secondary'] ?? t['--mj-text-secondary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
