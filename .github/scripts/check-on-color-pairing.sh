@@ -13,9 +13,16 @@
 #   WRONG:   background: var(--mj-status-success); color: var(--mj-text-inverse);
 #   RIGHT:   background: var(--mj-status-success); color: var(--mj-status-on-success);
 #
-# Checks each innermost { ... } block (and inline style="" attributes in .ts
-# templates, which land in a block of the surrounding code). Block comments are
-# stripped first, so documentation may quote the wrong form.
+# A label that is white in both themes (`white`, `#fff`, `--mj-color-neutral-0`)
+# fails the same way on a status fill, and on `--mj-brand-primary` / `-hover` /
+# `-active`, which dark mode lifts up the ramp under its dark `--mj-brand-on-primary`.
+#
+# Checks every { ... } block on its OWN declarations (nested SCSS children are
+# blanked out first), plus inline style="" attributes in .ts templates. Block
+# comments are stripped first, so documentation may quote the wrong form.
+# Not checked: a :hover / :active rule in another block that darkens the fill
+# under an inherited label. That pairing is by convention: use the paired
+# `--mj-brand-primary-hover` / `-active` or `--mj-status-*-hover` fill.
 #
 # Usage:
 #   ./check-on-color-pairing.sh                # check files changed vs origin/next
@@ -36,7 +43,7 @@ while [ $# -gt 0 ]; do
         --all) MODE="all"; shift ;;
         --file) MODE="single"; SINGLE_FILE="$2"; shift 2 ;;
         -h|--help)
-            sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *) echo "Unknown arg: $1" >&2; exit 2 ;;
     esac
@@ -48,20 +55,54 @@ find_offending() {
         # Strip block comments, preserving line count so reported numbers are real.
         s{/\*.*?\*/}{ "\n" x ($& =~ tr/\n//) }gse;
         my $src = $_;
-        # Rule bodies, plus inline style="" attributes (a template string need not sit in a block).
+        # Every { } block, with its direct children blanked out (same length, newlines kept), so a
+        # rule is judged on its OWN declarations: an SCSS parent whose fill and label sit beside a
+        # nested `&:hover { }` is still checked, and a child never lends the parent its declarations.
+        my (@stack, @ranges);
+        while ($src =~ /([{}])/g) {
+            if ($1 eq "{") { push @stack, [pos($src) - 1, []]; next; }
+            my $open = pop @stack or next;
+            my $close = pos($src) - 1;
+            push @{ $stack[-1][1] }, [$open->[0], $close] if @stack;
+            push @ranges, [$open->[0], $close, $open->[1]];
+        }
         my @blocks;
-        push @blocks, [$1, $-[1]] while $src =~ /\{([^{}]*)\}/g;
+        for my $r (@ranges) {
+            my ($open, $close, $kids) = @$r;
+            my $body = substr($src, $open + 1, $close - $open - 1);
+            for my $k (@$kids) {
+                my ($ko, $kc) = ($k->[0] - $open - 1, $k->[1] - $open - 1);
+                substr($body, $ko, $kc - $ko + 1) =~ s/[^\n]/ /g;
+            }
+            push @blocks, [$body, $open + 1];
+        }
+        # Inline style="" attributes too (a template string need not sit in a block).
         push @blocks, [$1, $-[1]] while $src =~ /style="([^"]*)"/g;
+
+        # A label that is white in BOTH themes, so it cannot follow a fill that moves.
+        my $fixed_white = qr/(?:white|\#fff(?:fff)?|var\(\s*--mj-color-neutral-0\s*[,)][^;"]*)(?![\w-])/i;
+        # A SOLID status fill: the bare token (a fallback is fine), not -bg / -text / -border / -hover.
+        my $status_fill = qr/background(?:-color)?\s*:\s*var\(\s*--mj-status-(?:success|warning|error|info)\s*[,)]/;
+        # The brand fill, which dark mode moves up the ramp (400/300/200) under its dark on-color.
+        my $brand_fill  = qr/background(?:-color)?\s*:\s*var\(\s*--mj-brand-primary(?:-hover|-active)?\s*[,)]/;
         my %seen;
+        my $report = sub {
+            my ($offset, $text) = @_;
+            return if $seen{$offset}++;   # an inline style inside a { } block is found twice
+            my $line = (substr($src, 0, $offset) =~ tr/\n//) + 1;
+            printf("%d\t%s\n", $line, $text);
+        };
         for my $b (@blocks) {
             my ($body, $start) = @$b;
-            # A SOLID status fill: the bare token, not its -bg / -text / -border / -hover variants.
-            next unless $body =~ /background(?:-color)?\s*:\s*var\(\s*--mj-status-(?:success|warning|error|info)\s*\)/;
-            while ($body =~ /(?:^|[\s;{"])(color\s*:\s*var\(\s*--mj-(?:text-inverse|brand-on-primary)\s*[,)][^;"]*)/g) {
-                my $offset = $start + $-[1];
-                next if $seen{$offset}++;   # an inline style inside a { } block is found twice
-                my $line = (substr($src, 0, $offset) =~ tr/\n//) + 1;
-                printf("%d\t%s\n", $line, $1);
+            if ($body =~ $status_fill) {
+                while ($body =~ /(?:^|[\s;{"])(color\s*:\s*(?:var\(\s*--mj-(?:text-inverse|brand-on-primary)\s*[,)][^;"]*|$fixed_white))/g) {
+                    $report->($start + $-[1], $1);
+                }
+            }
+            if ($body =~ $brand_fill) {
+                while ($body =~ /(?:^|[\s;{"])(color\s*:\s*$fixed_white)/g) {
+                    $report->($start + $-[1], $1);
+                }
             }
         }
     ' "$1"

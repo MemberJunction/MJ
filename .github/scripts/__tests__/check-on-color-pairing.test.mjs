@@ -76,4 +76,44 @@ describe('labels on solid status fills', () => {
     it('ignores a pairing quoted inside a comment', () => {
         expect(check('/* .a { background: var(--mj-status-error); color: var(--mj-text-inverse); } */\n').status).toBe(0);
     });
+
+    it('fails a status fill that carries a var() fallback', () => {
+        expect(check('.a { background: var(--mj-status-error, #ef4444); color: var(--mj-text-inverse, #ffffff); }\n').status).toBe(1);
+    });
+
+    it('fails a literal white label on a solid status fill', () => {
+        expect(check('.a {\n  background: var(--mj-status-success);\n  color: white;\n}\n').flagged).toEqual([3]);
+        expect(check('.a { background: var(--mj-status-success); color: #fff; }\n').status).toBe(1);
+        expect(check('.a { background: var(--mj-status-success); color: var(--mj-color-neutral-0); }\n').status).toBe(1);
+    });
+
+    it('checks an SCSS parent whose fill and label sit beside a nested rule', () => {
+        const scss = '.a {\n  background: var(--mj-status-error);\n  color: var(--mj-text-inverse);\n  &:hover { opacity: 1; }\n}\n';
+        expect(check(scss, 'scss').flagged).toEqual([3]);
+    });
+
+    it('does not lend a nested child its parent fill', () => {
+        const scss = '.a {\n  background: var(--mj-status-error);\n  .b { color: var(--mj-text-inverse); }\n}\n';
+        expect(check(scss, 'scss').status).toBe(0);
+    });
+
+    it('does not read a word that only starts with white as white', () => {
+        expect(check('.a { background: var(--mj-status-success); color: whitesmoke; }\n').status).toBe(0);
+    });
+});
+
+describe('labels on the brand fill', () => {
+    it('fails a literal white label on brand-primary, -hover and -active (dark mode lifts the fill)', () => {
+        expect(check('.a {\n  background: var(--mj-brand-primary);\n  color: white;\n}\n').flagged).toEqual([3]);
+        expect(check('.a { background: var(--mj-brand-primary-hover, #0060a0); color: #fff; }\n').status).toBe(1);
+        expect(check('.a { background-color: var(--mj-brand-primary-active); color: #ffffff; }\n').status).toBe(1);
+    });
+
+    it('passes --mj-brand-on-primary on the brand fill', () => {
+        expect(check('.a { background: var(--mj-brand-primary); color: var(--mj-brand-on-primary); }\n').status).toBe(0);
+    });
+
+    it('passes white on a brand tint (not the solid fill)', () => {
+        expect(check('.a { background: var(--mj-brand-primary-light); color: white; }\n').status).toBe(0);
+    });
 });
