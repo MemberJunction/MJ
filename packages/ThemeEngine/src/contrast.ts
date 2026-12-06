@@ -106,14 +106,6 @@ export function BuildContrastReport(
     const pairs: PairSpec[] = [
       { name: 'text-on-primary', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary'], required: AA_TEXT, clamp: 'bg' },
       { name: 'text-on-primary (hover)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-hover'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-primary (active)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-active'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-success', fg: t['--mj-status-on-success'], bg: t['--mj-status-success'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-success (hover)', fg: t['--mj-status-on-success'], bg: t['--mj-status-success-hover'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-warning', fg: t['--mj-status-on-warning'], bg: t['--mj-status-warning'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-warning (hover)', fg: t['--mj-status-on-warning'], bg: t['--mj-status-warning-hover'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-error', fg: t['--mj-status-on-error'], bg: t['--mj-status-error'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-error (hover)', fg: t['--mj-status-on-error'], bg: t['--mj-status-error-hover'], required: AA_TEXT, clamp: 'bg' },
-      { name: 'text-on-info', fg: t['--mj-status-on-info'], bg: t['--mj-status-info'], required: AA_TEXT, clamp: 'bg' },
       { name: 'text-on-accent', fg: t['--mj-brand-on-accent'], bg: t['--mj-brand-accent'], required: AA_LARGE, clamp: 'bg' },
       { name: 'text-primary-on-surface', fg: t['--mj-text-primary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
       { name: 'text-secondary-on-surface', fg: t['--mj-surface-base-text-secondary'] ?? t['--mj-text-secondary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
@@ -126,6 +118,22 @@ export function BuildContrastReport(
       { name: 'link-on-elevated', fg: t['--mj-surface-elevated-text-link'] ?? t['--mj-text-link'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
       { name: 'link-on-elevated (hover)', fg: t['--mj-surface-elevated-text-link-hover'] ?? t['--mj-text-link-hover'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
     ];
+
+    // Pairs added for MJ#3372. Derive() always emits these tokens, but hand-built and legacy persisted
+    // maps can predate them, so each pair is checked only when both of its tokens are present.
+    const filledControlPairs: ReadonlyArray<[name: string, fg: string, bg: string]> = [
+      ['text-on-primary (active)', '--mj-brand-on-primary', '--mj-brand-primary-active'],
+      ['text-on-success', '--mj-status-on-success', '--mj-status-success'],
+      ['text-on-success (hover)', '--mj-status-on-success', '--mj-status-success-hover'],
+      ['text-on-warning', '--mj-status-on-warning', '--mj-status-warning'],
+      ['text-on-warning (hover)', '--mj-status-on-warning', '--mj-status-warning-hover'],
+      ['text-on-error', '--mj-status-on-error', '--mj-status-error'],
+      ['text-on-error (hover)', '--mj-status-on-error', '--mj-status-error-hover'],
+      ['text-on-info', '--mj-status-on-info', '--mj-status-info'],
+    ];
+    for (const [name, fgKey, bgKey] of filledControlPairs) {
+      if (t[fgKey] && t[bgKey]) pairs.push({ name, fg: t[fgKey], bg: t[bgKey], required: AA_TEXT, clamp: 'bg' });
+    }
 
     if (canvasBg && t['--mj-text-primary'] && t['--mj-text-secondary']) {
       pairs.push(
