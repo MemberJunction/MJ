@@ -1,0 +1,205 @@
+import { describe, it, expect } from 'vitest';
+import {
+    EntityInfo,
+    IMetadataProvider,
+    ResolveVisibility,
+    RunViewParams,
+    RunViewResult,
+    UserInfo,
+} from '@memberjunction/core';
+import {
+    LoadCoreVisibilityRules,
+    VISIBILITY_PROVENANCE_ROW_LIMIT_REASON,
+} from '../../graph/policies/CoreVisibilityRules';
+
+const ENT_CONCEPTS = '11111111-1111-4000-8000-000000000001';
+const ENT_EDGES = '11111111-1111-4000-8000-000000000002';
+const ENT_CHUNKS = '11111111-1111-4000-8000-000000000003';
+const ENT_ITEMS = '11111111-1111-4000-8000-000000000004';
+const GRAPH_ID = '22222222-2222-4000-8000-000000000001';
+const CONCEPT_ID = '33333333-3333-4000-8000-000000000001';
+const PUBLIC_CHUNK = '44444444-4444-4000-8000-000000000001';
+const SECRET_CHUNK = '44444444-4444-4000-8000-000000000002';
+const PUBLIC_ITEM = '55555555-5555-4000-8000-000000000001';
+
+function makeUser(): UserInfo {
+    return new UserInfo(undefined, {
+        ID: '66666666-6666-4000-8000-000000000001',
+        Name: 'Reader',
+        Email: 'reader@example.com',
+        Type: 'User',
+        UserRoles: [{ UserID: '66666666-6666-4000-8000-000000000001', RoleID: 'r-ui', Role: 'UI' }],
+    });
+}
+
+function makeEntity(id: string, name: string): EntityInfo {
+    return {
+        ID: id,
+        Name: name,
+        DisplayNameOrName: name,
+        FirstPrimaryKey: { Name: 'ID' },
+        PrimaryKeys: [{ Name: 'ID' }],
+        Fields: [],
+        GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        UserExemptFromRowLevelSecurity: () => true,
+        GetEffectiveRowFilterWhereClause: () => '',
+        GetDeniedReadFields: () => new Set<string>(),
+        IsFieldReadableByUser: () => true,
+    } as unknown as EntityInfo;
+}
+
+describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', () => {
+    it('uses keyset AfterKey on ID so a delete between pages never skips a private SourcedFrom edge', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEntity(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEntity(ENT_ITEMS, 'MJ: Content Items'),
+        ];
+
+        // Build 5,001 SourcedFrom edges: 5,000 pointing to PUBLIC_CHUNK and the 5,001st pointing to SECRET_CHUNK.
+        // Simulate deleting edge #0 right after page 1 is served: OFFSET/StartRow would skip edge #5,000
+        // (the secret one!), whereas keyset AfterKey > 'edge-00004999' still returns edge #5,000!
+        const allEdges: Array<{ ID: string; SourceRecordID: string; TargetEntityID: string; TargetRecordID: string }> = [];
+        for (let i = 0; i < 5000; i++) {
+            allEdges.push({
+                ID: `edge-${String(i).padStart(8, '0')}`,
+                SourceRecordID: CONCEPT_ID,
+                TargetEntityID: ENT_CHUNKS,
+                TargetRecordID: PUBLIC_CHUNK,
+            });
+        }
+        allEdges.push({
+            ID: 'edge-00005000',
+            SourceRecordID: CONCEPT_ID,
+            TargetEntityID: ENT_CHUNKS,
+            TargetRecordID: SECRET_CHUNK,
+        });
+
+        let edgeCallCount = 0;
+        const observedEdgeCalls: RunViewParams[] = [];
+
+        const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: CONCEPT_ID, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Edges') {
+                edgeCallCount++;
+                observedEdgeCalls.push(params);
+                let live = allEdges.slice();
+                if (edgeCallCount === 2) {
+                    // Simulate a concurrent delete of the first row between page 1 and page 2!
+                    live = live.slice(1);
+                }
+                const afterId = params.AfterKey?.KeyValuePairs[0]?.Value;
+                if (typeof afterId === 'string') {
+                    live = live.filter((e) => e.ID > afterId);
+                }
+                const max = params.MaxRows ?? live.length;
+                const page = live.slice(0, max);
+                return { Success: true, Results: page, RowCount: page.length, TotalRowCount: page.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') {
+                const f = String(params.ExtraFilter ?? '').toLowerCase();
+                const rows = f.includes(PUBLIC_CHUNK.toLowerCase()) ? [{ ID: PUBLIC_CHUNK, ContentItemID: PUBLIC_ITEM }] : [];
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Content Items') {
+                const f = String(params.ExtraFilter ?? '').toLowerCase();
+                const rows = f.includes(PUBLIC_ITEM.toLowerCase()) ? [{ ID: PUBLIC_ITEM, ParentID: null, RootParentID: PUBLIC_ITEM, EntityRecordDocumentID: null }] : [];
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+        } as unknown as IMetadataProvider;
+
+        const decisions = await ResolveVisibility(
+            [{ EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: CONCEPT_ID }],
+            user,
+            { Provider: provider, Caller: 'CoreVisibilityRules.paging.test' },
+        );
+        const decision = Array.from(decisions.values())[0];
+
+        // Because the secret 5,001st edge was NOT skipped, concept is Redacted (1 public + 1 secret), NOT Allowed!
+        expect(decision.Outcome).toBe('Redacted');
+        expect(observedEdgeCalls).toHaveLength(2);
+        expect(observedEdgeCalls[0].StartRow).toBeUndefined();
+        expect(observedEdgeCalls[0].OrderBy).toBe('[ID] ASC');
+        expect(observedEdgeCalls[1].StartRow).toBeUndefined();
+        expect(observedEdgeCalls[1].AfterKey?.KeyValuePairs[0]?.Value).toBe('edge-00004999');
+    });
+
+    it('surfaces the 100,000-row ceiling reason (D38) on VisibilityDecision when exceeded', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+        ];
+
+        let pageNum = 0;
+        const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: CONCEPT_ID, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Edges') {
+                const offset = pageNum * 5000;
+                pageNum++;
+                const page = Array.from({ length: 5000 }, (_, i) => ({
+                    ID: `edge-${String(offset + i).padStart(8, '0')}`,
+                    SourceRecordID: CONCEPT_ID,
+                    TargetEntityID: ENT_CHUNKS,
+                    TargetRecordID: PUBLIC_CHUNK,
+                }));
+                return { Success: true, Results: page, RowCount: page.length, TotalRowCount: page.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+        } as unknown as IMetadataProvider;
+
+        const decisions = await ResolveVisibility(
+            [{ EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: CONCEPT_ID }],
+            user,
+            { Provider: provider, Caller: 'CoreVisibilityRules.paging.test' },
+        );
+        const decision = Array.from(decisions.values())[0];
+
+        expect(decision.Outcome).toBe('Hidden');
+        expect(decision.DecidingStep).toBe('Error');
+        expect(decision.Reason).toBe(VISIBILITY_PROVENANCE_ROW_LIMIT_REASON);
+    });
+});

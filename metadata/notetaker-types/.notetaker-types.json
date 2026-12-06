@@ -1,0 +1,15 @@
+[
+  {
+    "fields": {
+      "Code": "Standard",
+      "Name": "Standard Notetaker",
+      "Description": "Built-in horizontal MJ Core notetaker driver supporting desktop, mobile, and web capture with scratchpad-anchored enhancement and MJ Doc publishing.",
+      "DriverClass": "StandardNotetaker",
+      "DefaultConfiguration": "{\"failedShardRetryHours\":24,\"maxShardBytes\":2097152,\"enableDualTrackCapture\":true,\"redactEmailAddresses\":true}",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "78FF6C16-54D4-4DBA-B02F-B120540BD0C8"
+    }
+  }
+]

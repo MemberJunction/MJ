@@ -1,5 +1,227 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- f1c190c: BaseAgent Refactor Slice s13: Add `AIAgentStepType` metadata table and `StepTypeID` foreign keys (`AIAgentRunStep`, `AIAgentStep`) with `'Custom'` step type support, seed the 14 built-in step types in `metadata/agent-step-types`, introduce `BaseAgentStepHandler` and `AgentStepTypeRegistry` (Extension Point #1) replacing hardcoded step switches and type casts, wire per-agent `helperPlugins` resolution (Extension Point #3) with admin-only write checks and hard rejection of code-only security seams (`limits`, `actionPolicy`), and add comprehensive extension-point tests.
+- bed80a1: BaseAgent Refactor Slice s14: Add 3-table `IAgentConfiguration` settings cascade (`AIAgent.Configuration`, `AIAgentCategory.DefaultConfiguration`, `AIAgentType.DefaultAgentConfiguration`) with additive SQL backfill migration, lockstep `IAgentConfiguration` JSONType contract & tolerant parser, metadata deprecation of 49 `AIAgent` + 7 `AIAgentType` legacy columns (slated for v7.0 removal), bidirectional dirty-field sync in `MJAIAgentEntityServer` & new `MJAIAgentTypeEntityServer`, and full 3-table narrow-only cascade resolution in `AIEngineBase.ResolveEffectiveAgentProperties` and `AgentRunSetupHelper`.
+- e7a45da: Wave 0.1 Canon Full-Run Schema: adds `GraphPermission`, `SearchScopeGraph`, `AIAgentNoteSource`, `AIAgentLearningCycleProposal`, `AIAgentLearningCycleProposalSource`, `AIAgentContextItem`, additive Canon/learning/graph columns (`Provisional` status, concept effective dates, edge authority tier override, graph stale/non-human publish policies, `AIAgent.AllowInFlightMemorySearch`), SQL Server and PostgreSQL migrations, `spDeleteEntityWithCoreDependencies` updates, CodeGen entity/GraphQL/Angular artifacts, `IAgentContextItemDetails` JSONType, and polymorphic FK metadata bindings.
+- 0dafd1c: Wave 0.2 Canon Metadata: seeds `AuthoritativeFor` edge type and `MJ: Content Sources` / `MJ: Content Items` → `MJ: Graph Concepts` endpoints (D17), registers the `Graph Permissions` permission domain and `MJGraphPermissionProvider` in `@memberjunction/core-entities` and bootstrap class manifests (D3), adds D4 default `UI` Read access on `MJ Canon` paired with the `UI: Accessible Graphs` fail-closed RLS filter and graph type table permissions, and seeds D30 `Knowledge Hub` autonomy settings defaulting every decision class to `Review` with switched-off capabilities disabled.
+- c0a0ef2: Canon Wave 1b (Findings 116–183, Slice 6.1, Slice 1b.2, Slice 1b.3, Slice 1b.4, D68, D69):
+  - Isolated `GraphStage` done/retry/fatal/skipped state (`GraphOverlay:State`, `GraphOverlay:RetryCount`, `GraphOverlay:RetryNotBefore`, `GraphOverlay:RetryDelaySeconds`, `GraphOverlay:FatalReason`, `GraphOverlay:SkipReason`, `GraphFatal:<section>`, `GraphSkipped:<section>` keyed on content hash + full prompt/model/driver-capability fingerprint) with failure-only bounded retries (`canon.graph.maxRetries`, never charging retries on cancellation before section 1 or external batch cap stops while still bounding item-own unknown embedding cost), unified `IsGraphBuildingEnabled` + dirty-only server-side `MJContentSourceEntityServer`/`MJContentSourceTypeEntityServer` validation, non-persisted run-level overrides, PostgreSQL < 16 clear refusal in `GraphStage`, and `ISJSON`-guarded `Content Pipeline — Graph` `ScopeFilter` without touching `ContentItem.RetryAfter`/`RetryCount`.
+  - `@memberjunction/postgresql-dataprovider`: **behavior change for all callers** — `TransformExternalSQLClause` now translates `ISJSON(...)` (using PostgreSQL 16+ `pg_input_is_valid(..., 'jsonb')` with object/array guard, matching SQL Server `ISJSON`), `JSON_VALUE(...)` (using `jsonb_typeof(... #> ARRAY[...])` + `#>> ARRAY[...]` so JSON scalars return text, JSON objects, arrays, and `null` return SQL `NULL`, and malformed text returns `NULL` on PostgreSQL for all callers whereas SQL Server raises without an `ISJSON` guard; note that on SQL Server the `CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...)` guarded form requires a column operand and still raises at compile time on a malformed string literal), and ISO-8601 `CONVERT(..., 126|127)` in every `ExtraFilter` and `OrderBy` clause on PostgreSQL (linear-time single-pass quote scanning, zero `TRY_CAST`, zero regex JSON parsing, no version branch in SQL translation); also adds pool- and connection-target-memoized `SHOW server_version_num` detection (`ServerMajorVersion: number | null`, logging at most once per pool/connection target on failure without defaulting unknown to 14). Note also that rejected-concept name trimming in `CanonEmbeddingConfig.LookupRejectedConceptsByNameOrSynonym` uses SQL Server `TRIM(chars FROM [Name])`, which requires SQL Server compatibility level 140+ (SQL Server 2017+).
+  - `@memberjunction/ai-gemini`: expanded `GeminiLLM.GetFileCapabilities()` to declare support for `audio/mpeg`, `audio/flac`, `video/mpeg`, and `video/quicktime` for all callers.
+  - `@memberjunction/ai-core-plus` & `@memberjunction/ai-prompts`: report `StrippedMediaAttachments` on `AIPromptRunResult` when `AIPromptRunner` strips unsupported media blocks, and add opt-in media payload omission in persisted `AIPromptRun.Messages` via `AIPromptParams.OmitMediaPayloadsInRunLog` (opt-in and enabled by Canon only; default `AIPromptRunner` behavior unchanged).
+  - Slice 6.1 (D14, D15, D37, D44, D63–D65): mandatory Canon embedding configuration (`Canon Embedding` prompt + Knowledge Hub settings + fail-closed admin notification via `NotificationEngine`), shared chunk+concept vector space with stored chunk vector reuse, in-run concept vector visibility, single-embed concept sync with full embedding spend tracking, post-extraction `Graph Concept Resolution` model verdicts (`same`/`broader`/`narrower`/`distinct`/`conflicts`, rejected suppression, `proposedSynonym` edge attribute), delete vector cleanup, zero whole-graph loads, and D44 `CoverageScore`.
+  - Slice 1b.2 (D49, D57, D59): configuration-driven `Canon Extraction Strong`, `Canon Extraction Draft`, and cross-vendor `Canon Extraction Judge` tiers, corrected `REAL_DOCS_GOLD_CORPUS` v1.2.0 (29 edits + 15 approved additions), committed baseline/6.1/1b.4 producer rigs, live STRONG/DRAFT baselines, 5-run DRAFT variance, D49 judged precision, and deterministic Finding 20 exact replay verification (`IT202`/`IT203`).
+  - Slice 1b.3 (D60): multi-graph per-source routing with single-extraction fan-out, strict cross-graph reader isolation, Explorer `GraphOverlayConfigurationPanel` admin UI, and dual-DBMS `IT204`.
+  - Slice 1b.4 (D66): multimodal non-text extraction (images, PDFs, audio, video) with metadata-first size gating, single-call-per-media-file grouping, driver capability enforcement, untrusted media boundaries, and dual-DBMS `IT205`.
+  - D68: added `'Rejected'` lifecycle status to `MJ: Graph Concepts` (`GraphConcept.Status`) with end-to-end enforcement across candidate selection, concept matching, vector sync, and reader queries so rejected concepts are never offered for reuse or surfaced as active canon.
+  - D69: added the `Canon Reviewer` agent and blind human spot-audit workflow via `MJ: AI Agent Requests`, wired through `@memberjunction/server`, `@memberjunction/server-bootstrap`, and `@memberjunction/server-bootstrap-lite`.
+- ee1eeae: Canon Wave 2 ("reach"):
+  - **U2 Derived Edge Providers & Derived Tags (Slice 2.1):** Added derived edge providers across MJ metadata (`EntityMetadataEdgeProvider`, `UserViewMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `ActionMetadataEdgeProvider`, `AgentMetadataEdgeProvider`, `SkillMetadataEdgeProvider`, `TagMetadataEdgeProvider`, `ProvenanceAccessPolicies`) and `DerivedTagProvider`.
+  - **Authority per Concept (Slice 2.2):** Added `AuthoritativeFor` source-to-concept authority resolution (`CanonAuthorityResolver`) and per-concept authority ranking (`CanonGraphEngine.RankSourcesForConcepts`, `Rank Sources for Concepts` action).
+  - **Effective Dates in the Engine (Slice 2.3):** Added point-in-time `EffectiveAsOf` filtering across `GraphEngine`, `CanonGraphEngine`, `Find Graph Path`, `Get Concept Context`, and search/content ranking with supersession awareness.
+  - **Database Index Metadata & Weighted Path Ranking (Slice 2.4):** Added `MJ: Entity Indices` and `MJ: Entity Index Fields` schema + apply-time catalog seeds on SQL Server and PostgreSQL, lazy `ProviderBase.EnsureEntityIndexesLoaded()` hydration (zero eager boot overhead), `IndexProposalPersister` for DBAutoDoc, `WeightedPathFinder` exact A\* path ranking, D45 active-only entity guard, and the non-Canon `"MJ Schema"` graph.
+  - **Graph Links (Slice 2.5):** Added `MJ: Graph Links` polymorphic record-to-graph linking (`EntityIDFieldName: "EntityID"`), D70 read-isolation RLS filter (`UI: Accessible Graph Links`), server-side write gate and target-record readability validation (`MJGraphLinkEntityServer`), and `MJGraphPermissionEntityServer` + `MJUserRoleEntityServer` RLS cache invalidation.
+
+  ### Must-Ship Release Metadata Migration Note
+
+  The release's `Metadata_Sync` migration **must** ship the graph RLS filter rows from `metadata/row-level-security-filters/.graph-rls-filters.json` and the `MJ: Graph Links` permission bindings from `metadata/entity-permissions/.canon-graph-permissions.json`:
+  - `UI: Accessible Graph Links` RLS filter AND its three `MJ: Graph Links` `UI` role permission bindings (`ReadRLSFilterID`, `UpdateRLSFilterID`, `DeleteRLSFilterID`) — required for D70 read isolation on fresh installs and upgrades.
+  - `UI: Accessible Graphs` RLS filter — seeded in the metadata migration and intentionally kept unbound until Wave 3 binds graph, concept, and edge reads together.
+
+  ### Upgrade Note for Open App Authors
+
+  Running `mj codegen` against a database migrated to this release now captures `EntityIndex` and `EntityIndexField` metadata in CodeGen run logs (`WHERE NOT EXISTS` guarded and host-catalog-resolved for system-named constraints). Open Apps that include CodeGen-generated `EntityIndex` / `EntityIndexField` statements in their migrations **must** raise their `mjVersionRange` to require this release or newer so those tables exist on target installations.
+
+- 77de7d0: Add the `[__mj].[RecordArtifact]` polymorphic join table (SQL Server + deterministic PostgreSQL parity), register `EntityIDFieldName='EntityID'` on `MJ: Record Artifacts.RecordID`, update `spDeleteEntityWithCoreDependencies`, generate `MJRecordArtifactEntity` with synchronized server resolvers, Explorer form registrations, and bootstrap class-registration manifests, add default entity-level Read/Update permission delegation fallback and batched `DelegateEntityID` permission filtering (`FilterArtifactsByPermissionBatch` / `FilterReadableArtifactIDsBatch`) in `ArtifactPermissionEngine`, add `PromoteNoteToArtifact` / `LinkArtifactToRecord` in `@memberjunction/core-entities`, add the `DocRecordLink` ↔ `MessageCitation` / `MJ: Artifact Uses` citation unification bridge (`doc-citation-bridge.ts`) in `@memberjunction/ai-core-plus`, and add reusable `@memberjunction/ng-artifacts` primitives (`MJArtifactSlideoverService`, `<mj-artifact-slideover>`, `<mj-record-docs-list>`, and `<mj-embedded-doc-panel Mode="compact" | "full">`).
+
+### Patch Changes
+
+- 574531f: Complete `IAgentConfiguration` cascade wiring and strict `BaseAgentID` narrowing with the admin-only `Configuration.allowWidenFromBase` rebase escape hatch:
+  - **Schema & Types:** Added `allowWidenFromBase?: boolean | null` to `IAgentConfiguration` (synced into `@memberjunction/ai-core-plus` and `MJCoreEntities` generated types) and validated it in `ValidateAgentConfigurationJson`.
+  - **Rebase-Aware Cascade Fold & All 12 `payload.*` Properties:** Shared `FoldRebaseAwareChain` and narrowing helpers (`IntersectPayloadPathSets`, `NarrowPayloadScope`, `NarrowAttachmentRootPath`, `NarrowScopeConfigObjects`) in `@memberjunction/ai-core-plus`; wired rebase-aware narrowing across `BaseAIEngine.ResolveEffectiveAgentProperties`, `ResolveAgentRunLimits`, `AgentTreeBudgetTracker.ResolveEffectiveMaxIterationsPerRun`, additive `StartingPayloadValidationSchemas` / `FinalPayloadValidationSchemas`, `ScopeConfig`, `ArtifactCreationMode`, `AttachmentRootPath`, `MessageMode`, memory/context ceilings, `AutoArchiveEnabled`, `AgentTypePromptParams` gates (`enableHandoff`, `enableTaskGraphs`), and all 5 relational grant resolvers (`Actions`, `Relationships`/`SubAgents`, `Skills`, `ClientTools`, `Modalities`).
+  - **Save-Time Alignment & Relational Join Guards:** Locked `allowWidenFromBase` to administrators, enforced non-widening for all users (including administrators) on derived agents unless `allowWidenFromBase: true`, kept `Isolation` minimums / transitive `CanRun` / `..` traversal rejection / `mj.config.cjs` ceilings unconditional, validated cross-cascade `MinExecutionsPerRun <= MaxExecutionsPerRun`, and added server entity validation hooks on `MJ: AI Agent Actions`, `Relationships`, `Skills`, `Client Tools`, and `Modalities`.
+  - **Runtime Call Sites & Source-Scan Ratchet:** Completed runtime wiring (`AgentPayloadHelper` multi-schema validation, `AgentSkillsHelper`, `AgentContextAssembler`, `sub-agent-consult.ts`) and added a structural source-scan ratchet test preventing future direct reads of deprecated `AIAgent` config columns outside `SafeResolveEffectiveAgentProperties`.
+
+- 00cb061: Adversarial review hardening, documentation suite, and live integration coverage (`IT195`) for the BaseAgent refactor:
+  - Enforce monotonic narrow-only configuration resolution across all tiers (`AgentType` → parent/child `Category` → `BaseAgentID` chain), stricter-of-two JSON vs. legacy column semantics, prototype-pollution guards (`__proto__`/`constructor`/`prototype` rejected and stripped), full enum/range/seam validation, and bidirectional `Save()` sync (including explicit null/key-removal reset).
+  - Enforce multi-hop `BaseAgentID` ancestor ceilings (treating `null` on derived creates/edits as inherit while rejecting dirty null-clears of previously bounded limits), lock `CategoryID`/`TypeID` changes and `helperPlugins` edits/clears for non-admins, and expand code-only helper seams (`limits`, `actionPolicy`, `setup`, `steps`, `actions`, `subAgents`) across save-time and run-time checks.
+  - Wire `AgentLivenessWatchdog` across sub-agent delegation, long-running actions, realtime sessions, progress callbacks, and `HarnessAgentBase` / custom `executeAgentInternal` overrides; honor subclass `DefaultAgentTimeoutMS` overrides; disable streaming-heartbeat auto-promotion when `Liveness.Enabled === false`; and scope long-running `undici` `fetch` timeouts (`ConfigureLongRunningAIFetch`) to AI provider SDK calls (`OpenAILLM`, `AnthropicLLM`) without replacing the host's process-global dispatcher or crashing on `ProxyAgent`.
+  - Harden `AgentStuckDetector` to defer directives during native tool-calling turns, reset on changing poll results or intervening mutating calls/sub-agent delegations, age out injected directive fingerprints, exempt Flow agents, and incorporate action metadata (`Verb`, `DisallowWhenTainted`) alongside refined read-only token classification.
+  - Fail closed on custom `BaseAgentStepHandler` `AllowedInUnapprovedPlanMode` (`false` default, `row && handler` evaluation, `row || handler` budget), prevent disabling built-in step types, add Flow `Custom` step dispatch (rejecting built-in keys), preserve Plan Mode approval and caller-requested `planMode` across checkpointed resume (`ctx.AgentRun.LastRunID` / `AgentRun.PlanMode`), clamp `MaxIterationsPerRun` across the `BaseAgentID` ancestor chain at runtime, and wire `DefaultPromptEffortLevel`, `MaxExecutionsPerRun`, `MessageMode`/`MaxMessages`, `ScopeConfig`, `RecordingDefault`, `ConversationSummaryPromptID`, and `SkillActivationMode` through `SafeResolveEffectiveAgentProperties` / `ResolveEffectiveAgentProperties` (`payload.*`, `InlineStorageThresholdBytes`, `MinExecutionsPerRun`, `DefaultArtifactTypeID`, `ChatHandlingOption`, retention/archive keys, and `AgentRunner.ts`'s `ArtifactCreationMode` persist decision remain direct-column reads tracked for follow-up).
+  - **Behavioral & TypeScript notes:**
+    - `BaseAgent.Execute<C = unknown, R = unknown>` default type arguments changed from `<C = any, R = any>` to `<C = unknown, R = unknown>` for strict typing; callers reading `.payload` untyped should provide explicit type parameters or narrow `result.payload`.
+    - Default hard wall-clock ceiling moves from 2 h to 72 h when liveness supervision is active (paired with the 15-minute sliding inactivity timeout); subclass `DefaultAgentTimeoutMS` overrides continue to be honored, and setting `limits.Liveness.Enabled: false` restores fixed-wall-clock non-streaming behavior.
+    - Derived agents now enforce narrow-only semantics across `SearchScopeAccess` (chain minimum), `AllowMemoryWrite` (monotonic `AND`), and nearest non-default for `InjectNotes`/`DeclareActionsAsNativeTools`. Existing derived non-instantiable rows with `SearchScopeAccess = 'None'` are backfilled with `{"scope":{"searchScopeAccess":"None"}}` in `V202611271804` to preserve pre-PR restriction on upgrade.
+    - **Admin-only Category & Agent Type governance (`MJ: AI Agent Categories`, `MJ: AI Agent Types`):** Because these tables now carry org-wide narrow-only policies and `helperPlugins` (`DefaultConfiguration` / `DefaultAgentConfiguration`), `MJAIAgentCategoryEntityServer` and `MJAIAgentTypeEntityServer` restrict create, update, and delete to administrator roles (`Owner`, `System Administrator`, `Administrator`, `Admin`, `Administration`, `Agent Administrator`) and system contexts — `Developer` and `Integration` roles can no longer mutate agent categories or agent types directly. Stock `Agent Administrator` permissions in `metadata/entity-permissions/.agent-instance-permissions.json` now include `CanRead` on `MJ: AI Agent Permissions` and full CRUD (`CanRead`/`CanCreate`/`CanUpdate`/`CanDelete`) on `MJ: AI Agent Categories` and `MJ: AI Agent Types`.
+  - Deepen all per-helper unit test suites, narrow `@memberjunction/ai-agents` barrel exports to exclude `@internal` compat/sub-helper classes, add `IT195` live integration checks, upgrade `file-line-limit` to per-file ratchet caps, and publish the four canonical agent guides and README overhauls.
+
+- c1bcf3e: Add pure `BaseCanonMemberAdapter` subclasses for all 11 F1 Canon member entities, `CanonMemberAdapterRegistry` core-override guards, fingerprinted `Stale` detection, and Decision D20 `StaleMemberPolicy` enforcement across `GraphEngine` and `QueryMetadataEdgeProvider`, and refresh server bootstrap class-registration manifests.
+  - Adapter admission applies in every graph, not only `MJ Canon`; stale members render with their approved snapshot name and a `Stale — update pending review` badge (`FormatGovernedNodeLabel`) in the Canon document.
+  - Decision D53 (`MJ: Actions`): any action carrying code (`Generated`/`Runtime` type, stored `Code`, or `RuntimeActionConfiguration`) is Canon only when `Active` and `CodeApprovalStatus = 'Approved'`; hand-written `Custom` actions are Canon when `Active`. Field-bag rows missing the approval columns fail closed to `Proposed`.
+  - `MJActionEntityServer` decides whether an action carries code from both its stored and new values, so flipping `Type` to `Custom` (with or without a `Code` edit) resets approval to `Pending`, `Custom` actions with code get the same self-approval refusal and server stamping, and actions with no code clear client-sent approval stamps (`CodeApprovedByUserID`, `CodeApprovedAt`).
+  - Known limit: actions are not fingerprinted, so an action never reports `Stale`.
+  - Decision D55: a query, component, user view or dashboard marked Approved with no fingerprint on record (approved before fingerprints existed, or seeded by a migration) evaluates `Approved`. The first time the server evaluates it, `CanonFingerprintRecording` asks the registered `BaseCanonFingerprintRecorder` (`CanonFingerprintRecorderServer` in `@memberjunction/core-entities-server`) to record the fingerprint of the definition as it stands then on the server's own provider with bounded concurrency, retrying if a write returns `false` and without caching a missing recorder. The entity's server class (`RecordMissingApprovedFingerprintAsync`) writes it marked `recorded-after-approval:` without touching the approver, the approval time or the status (skipping `MJ: User Views` saves that would mutate `WhereClause` via Smart Filter regeneration); no schema change.
+  - Non-approving definition edits to an `Approved` row with no stored fingerprint (`MJ: Queries`, `MJ: Query SQLs`, `MJ: Query Parameters` via new `MJQueryParameterEntityServer`, `MJ: Components`, `MJ: User Views`, `MJ: Dashboards`) record the pre-write stored definition's marked fingerprint first so the edited row immediately evaluates `Stale` and leaves `CanonContext`.
+  - `GenericDatabaseProvider.ValidateQueryApprovalAsync` (`RequireApproved`) invokes and awaits server fingerprint recording for an `Approved` query lacking a fingerprint and re-reads the stored approval before comparing, allowing unedited seeded queries to execute while refusing post-edit runs.
+  - IT198 (`canon-wave1-u1`) adds U1.3 (D53 action approval), U1.4 (D55 with structural `ChangesJSON` parsing), and U1.5 (Findings 62 and 63).
+  - D55 metadata-push ruling: a metadata push (`mj sync push`, and `mj sync watch`) delivers seeded content, so it is not an edit. `PushService` opens the explicit server operation `MetadataSync.Push` (`RunAsMetadataPush` / `IsMetadataPushInProgress` in `@memberjunction/core-entities-server`) around each record save and delete it makes, and around the `?create` lookup records it writes. Inside it the pre-edit fingerprint recording, and the parent recording before a dialect or parameter row edit, are skipped. An unrecorded approved query a push changes stays approved, and the server records the pushed definition at its first evaluation. Writes made for a user (through the client boundary, or by an agent's action) still record first. A test scans the source tree so nothing else opens the operation.
+  - Release note (follows from D20): a push that changes the definition (SQL, dialect or parameter rows) of a seeded approved query that already has a fingerprint leaves it `Stale`. It is refused wherever an approved query is required (`RequireApproved`, `CanonContext`) until it is re-approved, unless the files carry the new approval.
+  - Finding 74: the D55 recording write is conditional. It runs the provider's locked concurrency check (`ConcurrencyCheck: 'enforce'`, baseline `ApprovedFingerprint: null`), so a fingerprint recorded after the evaluation read the row is never replaced. A query's "save in progress" marker is carried on that save's own async call chain, not shared process-wide. Dialect and parameter rows decide from their stored `QueryID` as well as the new one.
+  - Finding 76: `CanonFingerprintRecorderServer` records each fingerprint on its own `CreateIndependentInstance()` of the evaluation's provider (or the server's), never on a shared instance, and releases it afterwards. Its transactional write can therefore never join, or be rolled back with, another unit of work. With no provider that can make an independent instance, nothing is recorded.
+  - Finding 77: the run gate waits at most `RECORDING_WAIT_MS` (5 s) for the awaited D55 recording. If the recording has not finished by then (for example because the caller's own open transaction holds the query's row), the gate decides from the row as the caller sees it. With no fingerprint there, it refuses with its own "cannot be verified" reason, and the recording finishes once the lock is released. Finding 78: the gate's recording is foreground. It takes no write slot, and a still-queued background recording of the same item is started at once, so the wait never includes time queued behind background recordings. The cap of four concurrent writes still applies to background recordings.
+  - Finding 79: the run gate's recording wait is configurable through `LimitsConfigResolver` as `limits.Tuning.QueryApprovalRecordingWaitMs` in `mj.config.cjs` (code default 5000 ms, the value of the exported `RECORDING_WAIT_MS`). `GetQueryApprovalStateAsync` uses `options.RecordingWaitMs` when given, else the resolved limit; `@memberjunction/server`'s `limits` schema accepts the key, and CWP4 expects the configured wait.
+
+- Updated dependencies [574531f]
+- Updated dependencies [4a57159]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [8cf37fa]
+- Updated dependencies [4984822]
+- Updated dependencies [a122940]
+- Updated dependencies [f493540]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [87d85c0]
+- Updated dependencies [b399524]
+- Updated dependencies [d1db07c]
+- Updated dependencies [bc966ce]
+- Updated dependencies [2ec5505]
+- Updated dependencies [42f4bda]
+- Updated dependencies [66ef76e]
+- Updated dependencies [758370f]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [7a2f253]
+- Updated dependencies [66c73a9]
+- Updated dependencies [a47d519]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [09041a8]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [09041a8]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [a8b1649]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [45773bc]
+- Updated dependencies [1ff8a97]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [20ae080]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/core-entities-server@6.3.0-edge.3
+  - @memberjunction/ai-agents@6.3.0-edge.3
+  - @memberjunction/ai-agent-harness@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/ai-openai@6.3.0-edge.3
+  - @memberjunction/ai-anthropic@6.3.0-edge.3
+  - @memberjunction/core-actions@6.3.0-edge.3
+  - @memberjunction/ai-groq@6.3.0-edge.3
+  - @memberjunction/ai-cerebras@6.3.0-edge.3
+  - @memberjunction/ai-fireworks@6.3.0-edge.3
+  - @memberjunction/ai-mistral@6.3.0-edge.3
+  - @memberjunction/ai-ollama@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/actions@6.3.0-edge.3
+  - @memberjunction/generic-database-provider@6.3.0-edge.3
+  - @memberjunction/ai-prompts@6.3.0-edge.3
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.3
+  - @memberjunction/ai-vectors-qdrant@6.3.0-edge.3
+  - @memberjunction/ai-vectors-sqlserver@6.3.0-edge.3
+  - @memberjunction/ai-vectors-pgvector@6.3.0-edge.3
+  - @memberjunction/ai-gemini@6.3.0-edge.3
+  - @memberjunction/content-autotagging@6.3.0-edge.3
+  - @memberjunction/search-engine@6.3.0-edge.3
+  - @memberjunction/templates@6.3.0-edge.3
+  - @memberjunction/react-linter@6.3.0-edge.3
+  - @memberjunction/scheduling-engine@6.3.0-edge.3
+  - @memberjunction/scheduling-actions@6.3.0-edge.3
+  - @memberjunction/task-graph@6.3.0-edge.3
+  - @memberjunction/integration-engine@6.3.0-edge.3
+  - @memberjunction/ai-agent-manager@6.3.0-edge.3
+  - @memberjunction/ai-form-builder@6.3.0-edge.3
+  - @memberjunction/feature-pipelines@6.3.0-edge.3
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.3
+  - @memberjunction/tag-engine-base@6.3.0-edge.3
+  - @memberjunction/predictive-studio@6.3.0-edge.3
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.3
+  - @memberjunction/ai-reranker@6.3.0-edge.3
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.3
+  - @memberjunction/video-studio@6.3.0-edge.3
+  - @memberjunction/actions-apollo@6.3.0-edge.3
+  - @memberjunction/actions-bizapps-accounting@6.3.0-edge.3
+  - @memberjunction/actions-bizapps-crm@6.3.0-edge.3
+  - @memberjunction/actions-bizapps-formbuilders@6.3.0-edge.3
+  - @memberjunction/actions-bizapps-lms@6.3.0-edge.3
+  - @memberjunction/actions-bizapps-social@6.3.0-edge.3
+  - @memberjunction/actions-peopledatalabs@6.3.0-edge.3
+  - @memberjunction/communication-types@6.3.0-edge.3
+  - @memberjunction/doc-utils@6.3.0-edge.3
+  - @memberjunction/encryption@6.3.0-edge.3
+  - @memberjunction/queue@6.3.0-edge.3
+  - @memberjunction/storage@6.3.0-edge.3
+  - @memberjunction/record-cloning@6.3.0-edge.3
+  - @memberjunction/record-comparison@6.3.0-edge.3
+  - @memberjunction/record-set-processor@6.3.0-edge.3
+  - @memberjunction/rubrics@6.3.0-edge.3
+  - @memberjunction/scheduling-engine-base@6.3.0-edge.3
+  - @memberjunction/testing-engine@6.3.0-edge.3
+  - @memberjunction/work-queue-engine@6.3.0-edge.3
+  - @memberjunction/geo-core@6.3.0-edge.3
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.3
+  - @memberjunction/data-context-server@6.3.0-edge.3
+  - @memberjunction/rubrics-base@6.3.0-edge.3
+  - @memberjunction/work-queue-samples@6.3.0-edge.3
+  - @memberjunction/ai-assemblyai@6.3.0-edge.3
+  - @memberjunction/ai-azure@6.3.0-edge.3
+  - @memberjunction/ai-bedrock@6.3.0-edge.3
+  - @memberjunction/ai-betty@6.3.0-edge.3
+  - @memberjunction/ai-betty-bot@6.3.0-edge.3
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.3
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.3
+  - @memberjunction/ai-cloudflare@6.3.0-edge.3
+  - @memberjunction/ai-cohere@6.3.0-edge.3
+  - @memberjunction/ai-deepinfra@6.3.0-edge.3
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.3
+  - @memberjunction/ai-heygen@6.3.0-edge.3
+  - @memberjunction/ai-inception@6.3.0-edge.3
+  - @memberjunction/ai-inworld@6.3.0-edge.3
+  - @memberjunction/ai-lmstudio@6.3.0-edge.3
+  - @memberjunction/ai-llamacpp@6.3.0-edge.3
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.3
+  - @memberjunction/ai-minimax@6.3.0-edge.3
+  - @memberjunction/ai-openrouter@6.3.0-edge.3
+  - @memberjunction/ai-siliconflow@6.3.0-edge.3
+  - @memberjunction/ai-systemone@6.3.0-edge.3
+  - @memberjunction/ai-vertex@6.3.0-edge.3
+  - @memberjunction/ai-zhipu@6.3.0-edge.3
+  - @memberjunction/ai-xai@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

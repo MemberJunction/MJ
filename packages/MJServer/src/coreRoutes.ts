@@ -26,7 +26,9 @@ import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSession
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
-import { EventLoopStallMonitor, BuildHealthcheckPayload } from './eventLoopStallMonitor.js';
+import { Metadata } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { EventLoopStallMonitor, BuildHealthcheckPayload, type HealthcheckRLSEnforcementStatus } from './eventLoopStallMonitor.js';
 
 type RouteLog = Pick<StartupLogger, 'LogIf'>;
 
@@ -43,9 +45,25 @@ export interface CoreAuthenticatedRouters {
  * meet the auth middleware. These answer once the server is ready; before that the startup gate
  * (`startupGate.ts`) answers the same paths (503 with the phase, and 200 for liveness).
  */
+function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus | null {
+    const provider = Metadata.Provider; // global-provider-ok: readiness probe reflects the installed server provider's RLS health
+    if (!(provider instanceof GenericDatabaseProvider)) {
+        return null;
+    }
+    const report = provider.LastRLSEnforcementHealthReport;
+    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
+    if (report && report.Status !== 'healthy') {
+        return { status: report.Status, mode: report.Mode };
+    }
+    if (runtimeDriftCount > 0) {
+        return { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
+    }
+    return null;
+}
+
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
     app.get(ApiRoute('/healthcheck'), cors<cors.CorsRequest>(), (_req, res) => {
-        res.status(200).json(BuildHealthcheckPayload(eventLoopMonitor?.GetSnapshot() ?? null));
+        res.status(200).json(BuildHealthcheckPayload(eventLoopMonitor?.GetSnapshot() ?? null, getHealthcheckRLSEnforcementStatus()));
     });
     app.get(ApiRoute('/healthcheck/live'), cors<cors.CorsRequest>(), (_req, res) => {
         res.status(200).json({ status: 'alive' });

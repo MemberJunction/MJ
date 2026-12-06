@@ -368,9 +368,11 @@ mj app list
 # Show detailed info for one app
 mj app info acme-crm
 
-# Install from a GitHub repository, a multi-app repo subpath, or a local workspace folder
+# Install from a GitHub repository, a multi-app repo subpath, an unpublished Git branch/ref, or a local workspace folder
 mj app install https://github.com/acme/mj-crm
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --non-interactive
+mj app install https://github.com/MemberJunction/more-cheese --ref next
+mj app install https://github.com/MemberJunction/more-cheese --ref feat/new-ui --dep-ref next --local-workspace
 mj app install https://github.com/MemberJunction/Integrations/CRM/HubSpot
 mj app install ./openapps/analytics
 
@@ -1133,6 +1135,25 @@ mj queue validate-bindings --transport AWS-prod
 | `mj queue export-topology` | `-t, --transport` (req), `-o, --output` |
 | `mj queue import-bindings <file>` | `--json` |
 | `mj queue validate-bindings` | `-t, --transport`, `--json` |
+
+---
+
+### mj rls
+
+Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on SQL Server, `pol_rls_*` on PostgreSQL) against current `MJ: Entity Permissions` and `MJ: Row Level Security Filters` metadata without running a full CodeGen cycle.
+
+```bash
+# Reconcile policies using rlsEnforcement.mode from mj.config.cjs
+# (Update mj.config.cjs to `rlsEnforcement: { mode: 'sensitive' }` first before enabling)
+mj rls reconcile
+
+# Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
+mj rls reconcile --mode off
+```
+
+| Subcommand | Key Flags / Args |
+|------------|------------------|
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>` |
 
 ---
 

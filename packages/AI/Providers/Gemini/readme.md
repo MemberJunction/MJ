@@ -236,18 +236,23 @@ Every session's config comes from `BuildConnectConfig`: AUDIO output, input and 
 
 ### Model profiles
 
-`src/geminiLiveProfiles.ts` holds what each Live model accepts, as data rather than branches. Metadata (`ModelConfiguration.Realtime`) is the authority; the table is the fallback for a model whose rows are missing or stale.
+`src/geminiLiveProfiles.ts` holds what each Live model accepts, as data rather than branches. This table decides legality: no code reads `ModelConfiguration.Realtime.Tooling` or `IdleSignal` for it.
 
 | Model row | Thinking level | Tool scheduling | Idle signal | Video in | Provider default turn coverage |
 |---|---|---|---|---|---|
+| `gemini-4-live` | `minimal` (default) to `high` | at `minimal`: yes, blocking allowed. At `low`/`medium`/`high`: no; blocking is an error | `turnComplete` at `minimal`, `interactionStatus` above | 1 stream, 1 fps | all video |
 | `gemini-3.8-live-extended-thinking` | `low` / `medium` / `high` (default `medium`) | no; blocking is an error | `interactionStatus` | 1 stream, 1 fps | all video |
 | `gemini-3.8-live` | not accepted (thinkingConfig omitted) | yes; blocking allowed | `turnComplete` | 1 stream, 1 fps | all video |
 | `gemini-3.1-flash-live` | `minimal` to `high` | no | `turnComplete` | none | audio activity |
-| any other model | not sent | no | `turnComplete` | none | audio activity |
+| any other model | not sent | no; blocking allowed | `turnComplete` | none | audio activity |
 
-A model id matches the longest prefix. `MJ_GEMINI_LIVE_MODEL_ALIASES` (`<model id>=<known model id>`, comma-separated, read on each resolution) gives a model id the table doesn't know the profile of one it does; the catalog's `APIName` is still what Google is sent.
+**Thinking level.** On `gemini-4-live`, tool legality and the idle signal depend on the thinking level the session sends (the row's `DeepThinking` facts). `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel)` applies them at `low`, `medium` and `high`; the driver passes the level the built config sends, so the mint pact, the server session and tool behavior agree with the wire. A server-bridged session on an `interactionStatus` profile holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, or after `GEMINI_INTERACTION_IDLE_BACKSTOP_MS` (15 s) with no frame, like the browser client.
 
-**Per endpoint.** `ResolveGeminiLiveProfile(model, endpoint)` resolves a row for `'developer'` (the default) or `'enterprise'`, adding:
+**Unknown models** get the fallback row, which sends nothing a known model refuses: no thinking level, no `enableAffectiveDialog`. `proactiveAudio: false` is never sent on any model (`gemini-4-live` closes the setup on it).
+
+A model id matches a row only when it is the row's id or a version of it (`-preview…`, `-latest…`, `-exp…` as a whole word, or `-<digit>…`). Any other continuation names another model: `gemini-4-live-translate` and `gemini-3.8-live-extended-thinking` do not inherit `gemini-4-live` or `gemini-3.8-live`. `MJ_GEMINI_LIVE_MODEL_ALIASES` (`<model id>=<known model id>`, comma-separated, read on each resolution) gives a model id the table doesn't know the profile of one it does; the catalog's `APIName` is still what Google is sent.
+
+**Per endpoint.** `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel?)` resolves a row for `'developer'` (the default) or `'enterprise'`, adding:
 
 - what the model renders there (`GEMINI_LIVE_ENDPOINT_OVERLAYS`): `SupportsAvatarOutput`, `AvatarOutputEncoding`, `AvatarAudioMuxed`. Only `gemini-3.8-live` on Gemini Enterprise renders a live avatar (`video/mp4; codecs="avc1.42c01f, mp4a.40.2"`, voice inside the MP4). An overlay matches one row exactly, so Extended Thinking never inherits it. On the Developer API, `gemini-3.8-live` refuses every avatar field and returns audio for a VIDEO request.
 - what the endpoint accepts whatever the model (`GEMINI_LIVE_ENDPOINT_PROFILES`): `AcceptedTurnCoverages`. The Developer API accepts `audioActivityOnly` and `audioActivityAndAllVideo`; Gemini Enterprise accepts only `audioActivityOnly` (Vertex AI closes the setup on `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`).

@@ -1,5 +1,83 @@
 # @memberjunction/ng-artifacts
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 77de7d0: Add the `[__mj].[RecordArtifact]` polymorphic join table (SQL Server + deterministic PostgreSQL parity), register `EntityIDFieldName='EntityID'` on `MJ: Record Artifacts.RecordID`, update `spDeleteEntityWithCoreDependencies`, generate `MJRecordArtifactEntity` with synchronized server resolvers, Explorer form registrations, and bootstrap class-registration manifests, add default entity-level Read/Update permission delegation fallback and batched `DelegateEntityID` permission filtering (`FilterArtifactsByPermissionBatch` / `FilterReadableArtifactIDsBatch`) in `ArtifactPermissionEngine`, add `PromoteNoteToArtifact` / `LinkArtifactToRecord` in `@memberjunction/core-entities`, add the `DocRecordLink` ↔ `MessageCitation` / `MJ: Artifact Uses` citation unification bridge (`doc-citation-bridge.ts`) in `@memberjunction/ai-core-plus`, and add reusable `@memberjunction/ng-artifacts` primitives (`MJArtifactSlideoverService`, `<mj-artifact-slideover>`, `<mj-record-docs-list>`, and `<mj-embedded-doc-panel Mode="compact" | "full">`).
+
+### Patch Changes
+
+- 2e5ff2f: Emit `DraftContentChanged` from `MarkdownArtifactViewerComponent` on local markdown and `contenteditable` DOM edits, flush pending viewer edits before working-state autosave and explicit version saves in `MJEmbeddedDocPanelComponent`, disable `Save Version` when no changes are pending, and surface server autosave failures cleanly instead of reporting a synced draft.
+- be86b49: Upgrade MJ Docs with shared document design presets, paginated layout, atomic agent batch/preflight tools, and lossless `.docx` Track Changes, Comments, and `:::mj-block` round-trip, and fix overflow-menu clipping across Docs, Sheets, and Slides:
+  - **Shared Document Design Presets & Paginated Sheet View (`@memberjunction/core-entities`, `@memberjunction/ng-artifacts`)**: Added five presets (`modern-clean`, `executive-memo`, `technical-spec`, `client-proposal`, `editorial`) shared across canvas, `.docx`, and PDF print via YAML frontmatter (`designPreset`, `pageSize`, `orientation`, `watermark`, `runningHeader`, `runningFooter`), hidden raw frontmatter prose on canvas/print, added `Cmd/Ctrl+K` design/layout/export commands, and added a 28px status footer with a clickable Words / Characters / Characters (no spaces) cycler persisted via `UserInfoEngine`.
+  - **Agent Document Tool Ergonomics (`@memberjunction/ai-agents`)**: Added `get_design_options`, `set_design_preset`, `export_preflight`, and atomic `batch` (transactional rollback, nested-batch guard, revision-hash & lock checks) to `DocumentToolLibrary`, registered `set_design_preset` and `batch` in `MUTATING_ARTIFACT_TOOL_NAMES`, and added a hostile-parameter fuzz test suite.
+  - **Pragmatic `.docx` Interop & Export Studio (`@memberjunction/ng-artifacts`)**: Added zip-bomb-bounded OOXML inspection (`docProps/custom.xml`, native Word Track Changes `<w:ins>`/`<w:del>`, Margin Comments `word/comments.xml`, fidelity counters), preset-styled Clean vs. Markup `.docx` & PDF export, lossless `:::mj-block` and preset rehydration on `.docx` re-import with an Import Fidelity Banner, and a native `<dialog closedby="any">` Export & Preflight Studio with wide-table quick-fix and strict preflight mode.
+  - **Docs, Sheets & Slides Overflow Menu Clipping Fix (`@memberjunction/ng-artifacts`)**: Rendered `.mj-docs-more-menu`, `.mj-sheets-more-menu`, and `.mj-slides-more-menu` outside their `overflow-x: auto` toolbars at `z-index: 200` so the `...` Tools & View menu always floats cleanly above content.
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [ac297da]
+- Updated dependencies [f386d68]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [35d99bb]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-notifications@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-code-editor@6.3.0-edge.3
+  - @memberjunction/ng-query-viewer@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-trees@6.3.0-edge.3
+  - @memberjunction/ng-composer@6.3.0-edge.3
+  - @memberjunction/ng-export-service@6.3.0-edge.3
+  - @memberjunction/ng-media-player@6.3.0-edge.3
+  - @memberjunction/excel-addin@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+  - @memberjunction/ai-diagrams@6.3.0-edge.3
+  - @memberjunction/video-studio-core@6.3.0-edge.3
+  - @memberjunction/ng-pagination@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

@@ -1119,7 +1119,7 @@
       "Name": "Find Graph Path",
       "OperationKey": "Graph.FindPath",
       "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Semantic Graph",
-      "Description": "Find the fewest-hop path between two nodes of a semantic graph (default MJ Canon) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over GraphEngine.FindPath.",
+      "Description": "Find the fewest-hop path between two nodes of active semantic graphs (all active Canon graphs the caller can read when GraphName is omitted) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates and their graphs. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over CanonGraphEngine.FindPathAcrossGraphs.",
       "InputTypeName": "GraphFindPathInput",
       "InputTypeDefinition": "@file:types/graph-find-path.input.ts",
       "InputTypeIsArray": false,
@@ -1136,8 +1136,8 @@
       "ID": "AD37D3E6-0FAD-49F8-8FEB-572BE22CCF1D"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:54.700Z",
-      "checksum": "205b349b81283bd308b4e181fc6a7f5548c87657db12dcfb4cd712ae6450e645"
+      "lastModified": "2026-12-02T00:03:11.625Z",
+      "checksum": "88f88d2316839b811e19b009688636c2f31f13b9d0410713dcdef6c32ab86936"
     }
   },
   {

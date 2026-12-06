@@ -1,0 +1,105 @@
+[
+  {
+    "fields": {
+      "Name": "Export Canon Bundle",
+      "Description": "Exports a caller-visible Canon graph into a portable JSON bundle (Wave 8 Slice 8.1 / MJ#6811) containing Approved concepts, typed edges, authority tiers, and provenance pointers (never raw private source text).",
+      "DriverClass": "Export Canon Bundle",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-export",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name or ID of an active Canon graph the caller has Read permission on.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeProvisional",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, includes Provisional concepts alongside Approved (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000012"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BundleJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Serialized MJ-Canon-Bundle 1.0.0 JSON document.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000013"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of visible concepts exported.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000014"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of typed concept edges exported.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000015"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactedOrHiddenCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of concepts omitted because the caller lacks full visibility.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000016"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F8100001-8A11-4F1A-9B01-000000000010"
+    }
+  }
+]

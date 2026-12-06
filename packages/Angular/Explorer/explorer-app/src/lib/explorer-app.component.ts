@@ -27,8 +27,8 @@ import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign,
 import { WorkspaceInitializerService } from '@memberjunction/ng-workspace-initializer';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap/types';
 import { ValidateExplorerEnvironment } from './environment-validation';
-import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, ExplorerTourHost } from '@memberjunction/ng-explorer-core';
-import { NavigationService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
+import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, ExplorerTourHost, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
+import { NavigationService, SharedService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -432,6 +432,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private destroy$ = new Subject<void>();
+  private readonly sharedService = inject(SharedService, { optional: true });
 
   constructor(
     private router: Router,
@@ -596,6 +597,19 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
             && (this.bridge.OverlayActive$.value || this.IsChatRoute);
           return isViewingConvo;
+        };
+
+        // Navigate directly to the notification's target when the user clicks a live push toast
+        this.notifications.OnPushNotificationClick = (statusObj: Record<string, unknown>) => {
+          if (!this.sharedService) {
+            return;
+          }
+          void HandlePushNotificationToastClick(statusObj, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          });
         };
 
         // Start server connectivity monitoring

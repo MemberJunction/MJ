@@ -7,7 +7,8 @@
  * @module @memberjunction/sqlserver-dataprovider/types
  */
 
-import { ProviderConfigDataBase, UserInfo, DiagnosticContext } from '@memberjunction/core';
+import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
+import type { SameBatchRLSStampResult } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 
 /**
@@ -67,6 +68,16 @@ export interface SQLExecutionContext {
   ) => Promise<void>;
   /** Function to clear transaction reference on EREQINPROG */
   clearTransaction?: () => void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** When true, stamps `mj.*` SESSION_CONTEXT keys in the same batch before executing SQL. */
+  EnableRLSSessionStamping?: boolean;
+  /** Resolves the normalized RLS session stamp for the current SQL execution. */
+  ResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
+  /** Generic same-batch RLS stamping template bound from `GenericDatabaseProvider`. */
+  PrepareSameBatchRLSStamp?: (
+    sql: string,
+    contextUser: UserInfo | null | undefined,
+    options?: object & { description?: string }
+  ) => SameBatchRLSStampResult;
 }
 
 /**
@@ -108,6 +119,12 @@ export class SQLServerProviderConfigData extends ProviderConfigDataBase<SQLServe
   get CheckRefreshIntervalSeconds(): number {
     return this.Data.CheckRefreshIntervalSeconds;
   }
+
+  /**
+   * Optional database-level RLS rollout configuration applied immediately after provider metadata
+   * loads and BEFORE `StartupManager.Startup` runs (matching the PostgreSQL startup order).
+   */
+  public RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
 
   constructor(
     connectionPool: sql.ConnectionPool,

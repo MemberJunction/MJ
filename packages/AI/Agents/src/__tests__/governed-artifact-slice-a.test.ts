@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    ArtifactMetadataEngine,
     ArtifactPermissionEngine,
     DocumentLiveBlockEngine,
     RegisterSpreadsheetWorkerRunner,
@@ -590,6 +591,79 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
         });
         expect(listRes.result.success).toBe(true);
         expect((listRes.result.data as { count: number }).count).toBe(1);
+    });
+
+    it('ListWorkspaceArtifacts omits live typeEntity with circular Socket references so output is always JSON-serializable', async () => {
+        const user = makeUser(ACTOR_ID);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: false,
+            CanShare: false,
+            Reason: 'Owner',
+        });
+
+        class MockReadableState {
+            public pipes: MockSocket[] = [];
+        }
+        class MockSocket {
+            public _readableState = new MockReadableState();
+            constructor() {
+                this._readableState.pipes.push(this);
+            }
+        }
+        const circularTypeEntity = {
+            ID: 'type-md-1',
+            Name: 'Markdown Document',
+            DriverClass: 'MarkdownArtifactViewerPlugin',
+            ContentType: 'text/markdown',
+            _Provider: { Socket: new MockSocket() },
+        };
+        expect(() => JSON.stringify(circularTypeEntity)).toThrow(/circular/i);
+
+        vi.spyOn(ArtifactMetadataEngine.Instance, 'FindArtifactType').mockReturnValue(
+            circularTypeEntity as object as MJArtifactTypeEntity,
+        );
+
+        const provider: Pick<IMetadataProvider, 'RunView'> = {
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: ART_ID, UserID: ACTOR_ID, Name: 'Acme Notes', Type: 'Markdown Document' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'ver-1',
+                                ArtifactID: ART_ID,
+                                VersionNumber: 1,
+                                Name: 'Acme Notes',
+                                ContentMode: 'Text',
+                                Content: '# Acme Notes\n\nSummary body.',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+        };
+
+        const res = await GovernedArtifactService.Instance.ListWorkspaceArtifacts({
+            provider: provider as IMetadataProvider,
+            contextUser: user,
+            search: 'Acme',
+        });
+
+        expect(res.success).toBe(true);
+        expect(res.artifacts).toHaveLength(1);
+        expect(res.artifacts[0].driverClass).toBe('MarkdownArtifactViewerPlugin');
+        expect(res.artifacts[0].typeEntity).toBeUndefined();
+        expect('typeEntity' in res.artifacts[0]).toBe(false);
+        expect(() => JSON.stringify(res)).not.toThrow();
     });
 
     it('[A-P1-3] emits exit presence in finally for standalone InspectGovernedArtifact failure', async () => {

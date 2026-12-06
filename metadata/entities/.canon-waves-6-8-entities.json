@@ -1,0 +1,77 @@
+[
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1): GraphExtractionEvaluationRun is system-written graph-scoped evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Extraction Evaluation Runs",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Runs"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1): GraphExtractionEvaluationItem is system-written graph-scoped evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Extraction Evaluation Items",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Items"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1): GraphScorecardRun is system-written per-graph evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Scorecard Runs",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Runs"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 & A57 (PR #7191 Findings S1 & S7): GraphScorecardMeasure is system-written per-graph scorecard evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Scorecard Measures",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Measures"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1): GraphMetricTriggerEvent is system-written graph-scoped trigger event evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Metric Trigger Events",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Metric Trigger Events"
+    }
+  }
+]

@@ -1,0 +1,176 @@
+name: One Contract S0-Core Gates (G1-G7)
+
+on:
+  pull_request:
+    branches:
+      - next
+      - 'sf/epic-*'
+    paths:
+      - 'packages/UI/primitives-core/**'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/one-contract-s0-gates.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: one-contract-s0-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  s0-core-gates:
+    name: Build, UI-Layers, Unit/Parity Tests, and Gates G1-G7
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup workspace, pnpm, and Node.js
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build @memberjunction/ui-primitives-core and verify strict types
+        run: |
+          pnpm --filter @memberjunction/ui-primitives-core run build
+          pnpm --filter @memberjunction/ui-primitives-core run test:types
+
+      - name: Verify UI layers, ESM imports, and CSS token gates
+        run: |
+          # Build @memberjunction/standards directly (zero workspace runtime deps) instead of
+          # invoking packages/MJCLI, which requires building the full monorepo before running.
+          pnpm --filter @memberjunction/standards run build
+          node --input-type=module -e "import { LoadConfig, RunStandards, FormatSummary, ExitCodeFor } from './packages/Standards/dist/index.js'; const cfg = LoadConfig('.'); cfg.Checks = { 'ui-layers': { ...cfg.Checks['ui-layers'], Roots: ['packages/UI'] } }; const s = await RunStandards('.', cfg); console.log(FormatSummary(s, cfg)); process.exit(ExitCodeFor(s));"
+          node .github/scripts/check-esm-imports.mjs packages/UI
+          ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/tokens.css
+          ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/primitives.css
+
+      - name: Run deterministic catalog and CSS/sensitivity gates (G1, G2, G4, G5, G7)
+        run: pnpm --filter @memberjunction/ui-primitives-core run gates:run
+
+      - name: Run Vitest unit, React Native, G3 parity, and 100% core coverage suites
+        run: pnpm --filter @memberjunction/ui-primitives-core run test:coverage
+
+      - name: Install Chromium for Gate G6
+        run: |
+          set -euo pipefail
+
+          can_launch_chromium() {
+            local exe="${1:-}"
+            PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$exe" node --input-type=module -e "
+              import { createRequire } from 'node:module';
+              const req = createRequire(import.meta.url);
+              const { chromium } = req('./packages/UI/primitives-core/node_modules/@playwright/test');
+              const exe = (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || '').trim();
+              try {
+                const browser = await chromium.launch({
+                  headless: true,
+                  ...(exe ? { executablePath: exe } : {}),
+                });
+                await browser.close();
+              } catch (err) {
+                console.error(err instanceof Error ? err.message : String(err));
+                process.exit(1);
+              }
+            "
+          }
+
+          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium --only-shell; then
+            echo "::warning::playwright install chromium --only-shell failed; retrying full chromium install"
+            pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium || true
+          fi
+
+          if can_launch_chromium ""; then
+            echo "Playwright bundled Chromium launched cleanly."
+            exit 0
+          fi
+
+          echo "::warning::Playwright Chromium launch failed; attempting system dependency install"
+          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium-headless-shell \
+            && ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium; then
+            echo "::warning::playwright install-deps failed; falling back to Ubuntu-only apt-get install"
+            APT_TMP="$(mktemp -d)"
+            trap 'rm -rf "$APT_TMP"' EXIT
+            if ! sudo apt-get update -o Acquire::Retries=3; then
+              echo "::warning::full apt-get update failed; retrying with Ubuntu official sources only"
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                cp /etc/apt/sources.list.d/ubuntu.sources "$APT_TMP/"
+                sudo apt-get update -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$APT_TMP" || true
+              elif [ -f /etc/apt/sources.list ]; then
+                sudo apt-get update -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=/dev/null || true
+              fi
+            fi
+            PKGS="fonts-liberation"
+            for pkg in \
+              libasound2 \
+              libatk-bridge2.0-0 \
+              libatk1.0-0 \
+              libatspi2.0-0 \
+              libcairo2 \
+              libcups2 \
+              libdbus-1-3 \
+              libdrm2 \
+              libgbm1 \
+              libglib2.0-0 \
+              libnspr4 \
+              libnss3 \
+              libpango-1.0-0 \
+              libx11-6 \
+              libx11-xcb1 \
+              libxcb1 \
+              libxcomposite1 \
+              libxdamage1 \
+              libxext6 \
+              libxfixes3 \
+              libxkbcommon0 \
+              libxrandr2 \
+              libxshmfence1; do
+              if apt-cache policy "${pkg}t64" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+                PKGS="$PKGS ${pkg}t64"
+              elif apt-cache policy "$pkg" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+                PKGS="$PKGS $pkg"
+              fi
+            done
+            sudo apt-get install -y -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 --no-install-recommends $PKGS || true
+          fi
+
+          if can_launch_chromium ""; then
+            echo "Playwright bundled Chromium launched cleanly after system deps install."
+            exit 0
+          fi
+
+          for candidate in \
+            "${CHROME_BIN:-}" \
+            "$(command -v google-chrome || true)" \
+            "$(command -v chromium || true)" \
+            "$(command -v chromium-browser || true)" \
+            /usr/bin/google-chrome \
+            /usr/bin/chromium \
+            /usr/bin/chromium-browser; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              echo "Testing pre-installed Chromium candidate: $candidate"
+              if can_launch_chromium "$candidate"; then
+                echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=$candidate" >> "$GITHUB_ENV"
+                echo "Using pre-installed Chromium executable at $candidate for Gate G6."
+                exit 0
+              fi
+            fi
+          done
+
+          echo "::error::Unable to install or launch any headless Chromium binary for Gate G6"
+          exit 1
+
+      - name: Run Gate G6 Playwright + axe-core Chromium suite
+        run: pnpm --filter @memberjunction/ui-primitives-core run test:e2e
+
+      - name: Upload Gate G6 Playwright screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: one-contract-s0-g6-screenshots
+          path: packages/UI/primitives-core/tests/playwright/__artifacts__/*.png
+          if-no-files-found: warn

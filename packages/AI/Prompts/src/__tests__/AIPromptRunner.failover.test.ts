@@ -219,6 +219,7 @@ class FakePromptRun {
   public Inserted: Record<string, unknown> = {};
   [k: string]: unknown;
   NewRecord(): boolean { this.ID = `pr-${++prSeq}`; return true; }
+  GetFieldByName(): null { return null; }
   async Save(): Promise<boolean> {
     this.saveCount++;
     const sent = this.fields();

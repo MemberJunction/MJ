@@ -1,5 +1,66 @@
 # @memberjunction/mobile-app
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- a8b1649: Add typed TSX `ComponentSpec` Babel compilation with JSX parity (Gate G9), extended `BuildStylesFromTheme` design and container surface contrast tokens, `GenerateComponentSpecDeclarations` + strict `erasableSyntaxOnly` Gate G8 `TypeCheckTsxComponentSpec`, TSX mode in `ComponentLinter` with `no-unsafe-eval-or-dom`, Hermes compiler preset preservation, and offline `axe-core` `RunAccessibilityAudit` in `@memberjunction/react-test-harness`.
+- c6f8909: Add MobileApp S2 Wave 1 support for Component dashboard parts (`COMPONENT_PART_TYPE_ID`) and Card Grid layouts, `WidgetHostProps` (`sizeClass`, `placementId`, `surfaceKind`, `settings`, record/action intents), P11 `RunView` Date vs `RunQuery` ISO-string WebView bridge normalization, closed `ops.Execute` allowlist enforcement against `spec.dataRequirements.remoteOperations`, P7 local React 19 WebView bundle + Gate G10 SRI + `tokens.css`/`primitives.css` asset resolution with `props.primitives` injection, `@memberjunction/ui-primitives-core` token derivation and all 10 native RN MJ UI Primitives with primitive-only swap-in detection, and P18 `MobileUpdateHostAdapter` (`expo-updates` + SemVer `minSupportedClientVersion` store-upgrade gate + one-tap `UpdateBanner`).
+- 7f9fcb8: Add deterministic UI primitives adoption audit script (`scripts/audit-ui-primitives-adoption.mjs`) and headless-CI-safe MobileApp preview verification script (`packages/MobileApp/scripts/verify-mobile-preview.mjs`) with full Vitest unit test coverage and updated package documentation.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [839ee11]
+- Updated dependencies [ac297da]
+- Updated dependencies [ab313db]
+- Updated dependencies [f386d68]
+- Updated dependencies [59ab658]
+- Updated dependencies [a8b1649]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [70f63ab]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [7f9fcb8]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ui-primitives-core@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/react-runtime@6.3.0-edge.3
+  - @memberjunction/conversations-runtime@6.3.0-edge.3
+  - @memberjunction/realtime-runtime@6.3.0-edge.3
+  - @memberjunction/ai-realtime-client@6.3.0-edge.3
+  - @memberjunction/markdown-core@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

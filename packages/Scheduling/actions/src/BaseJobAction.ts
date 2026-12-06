@@ -1,17 +1,43 @@
 import { BaseAction } from '@memberjunction/actions';
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, UserInfo, RunView, IMetadataProvider } from '@memberjunction/core';
-import { MJScheduledJobEntity } from '@memberjunction/core-entities';
+import { MJScheduledJobEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
 import cronParser from 'cron-parser';
+
+/**
+ * Strongly-typed status union derived from the generated `MJScheduledJobEntity`.
+ */
+export type ScheduledJobStatus = MJScheduledJobEntity['Status'];
+
+/**
+ * Plain lookup projection returned when querying `MJ: Scheduled Job Types`.
+ */
+export interface ScheduledJobTypeSummary {
+    ID: MJScheduledJobTypeEntity['ID'];
+    Name: MJScheduledJobTypeEntity['Name'];
+    DriverClass: MJScheduledJobTypeEntity['DriverClass'];
+}
 
 /**
  * Base class for all Scheduled Job-related actions.
  * Provides common functionality for job operations including validation,
- * filtering, and entity loading.
+ * filtering, job-type resolution, and entity loading.
  */
 @RegisterClass(BaseAction, 'Base Job Action')
 export abstract class BaseJobAction extends BaseAction {
+    protected static readonly VALID_JOB_STATUSES: readonly ScheduledJobStatus[] = [
+        'Active',
+        'Disabled',
+        'Expired',
+        'Paused',
+        'Pending'
+    ];
+
+    protected get validStatusList(): string {
+        return BaseJobAction.VALID_JOB_STATUSES.join(', ');
+    }
+
     /**
      * Validate cron expression format
      *
@@ -59,7 +85,17 @@ export abstract class BaseJobAction extends BaseAction {
             };
         }
 
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+        if (!IsValidUUID(jobId)) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: `Invalid JobID '${jobId}': must be a valid UUID`
+                }
+            };
+        }
+
+        const md = provider ?? new Metadata();
         const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
 
         const loadResult = await job.Load(jobId);
@@ -78,14 +114,104 @@ export abstract class BaseJobAction extends BaseAction {
     }
 
     /**
+     * Extracts the job type parameter from `JobTypeID`, falling back to optional
+     * `JobType` or `JobTypeName` aliases so callers can supply either a UUID or a name.
+     */
+    protected getJobTypeInput(params: RunActionParams): string | undefined {
+        return (
+            this.getParamValue(params, 'JobTypeID') ??
+            this.getParamValue(params, 'JobType') ??
+            this.getParamValue(params, 'JobTypeName')
+        );
+    }
+
+    /**
+     * Resolves and validates a job type identifier (UUID, `Name`, or `DriverClass`) against
+     * `MJ: Scheduled Job Types`, preventing invalid GUIDs from reaching SQL Server.
+     */
+    protected async resolveJobTypeId(
+        jobTypeInput: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<{ jobTypeId?: string; error?: ActionResultSimple }> {
+        const trimmed = jobTypeInput.trim();
+        if (trimmed.length === 0) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: 'JobTypeID cannot be empty'
+                }
+            };
+        }
+
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+        const result = await rv.RunView<ScheduledJobTypeSummary>({
+            EntityName: 'MJ: Scheduled Job Types',
+            Fields: ['ID', 'Name', 'DriverClass'],
+            ResultType: 'simple'
+        }, contextUser);
+
+        if (!result.Success) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'FAILED',
+                    Message: `Failed to load scheduled job types: ${result.ErrorMessage}`
+                }
+            };
+        }
+
+        const jobTypes = result.Results || [];
+        const validTypesSummary = this.formatValidJobTypes(jobTypes);
+
+        if (IsValidUUID(trimmed)) {
+            const matchedById = jobTypes.find(jt => UUIDsEqual(jt.ID, trimmed));
+            if (matchedById) {
+                return { jobTypeId: matchedById.ID };
+            }
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: `Scheduled job type with ID '${trimmed}' was not found. Valid MJ: Scheduled Job Types: ${validTypesSummary}`
+                }
+            };
+        }
+
+        const lower = trimmed.toLowerCase();
+        const matchedByName =
+            jobTypes.find(jt => jt.Name?.trim().toLowerCase() === lower) ??
+            jobTypes.find(jt => jt.DriverClass?.trim().toLowerCase() === lower);
+
+        if (matchedByName) {
+            return { jobTypeId: matchedByName.ID };
+        }
+
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'VALIDATION_ERROR',
+                Message: `Invalid JobTypeID '${trimmed}': not a valid UUID or recognized job type name. Valid MJ: Scheduled Job Types: ${validTypesSummary}`
+            }
+        };
+    }
+
+    private formatValidJobTypes(jobTypes: ReadonlyArray<ScheduledJobTypeSummary>): string {
+        if (jobTypes.length === 0) {
+            return '(none configured)';
+        }
+        return jobTypes.map(jt => `'${jt.Name}' (${jt.ID})`).join(', ');
+    }
+
+    /**
      * Validate job status value
      *
      * @param status - The status value to validate
      * @returns True if the status is valid
      */
-    protected isValidStatus(status: string): boolean {
-        const validStatuses = ['Active', 'Disabled', 'Expired', 'Paused', 'Pending'];
-        return validStatuses.includes(status);
+    protected isValidStatus(status: string): status is ScheduledJobStatus {
+        return (BaseJobAction.VALID_JOB_STATUSES as readonly string[]).includes(status);
     }
 
     /**
@@ -194,7 +320,7 @@ export abstract class BaseJobAction extends BaseAction {
      * @param name - Output parameter name
      * @param value - Output parameter value
      */
-    protected addOutputParam(params: RunActionParams, name: string, value: unknown): void {
+    protected addOutputParam<T>(params: RunActionParams, name: string, value: T): void {
         params.Params.push({
             Name: name,
             Value: value,

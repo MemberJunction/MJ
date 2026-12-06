@@ -1,6 +1,10 @@
 import { LogError, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual, UUIDSet } from "@memberjunction/global";
-import type { MJAIAgentEntity, MJAIAgentPermissionEntity } from "@memberjunction/core-entities";
+import {
+    ComputeDirectAIAgentPermissions,
+    type MJAIAgentEntity,
+    type MJAIAgentPermissionEntity,
+} from "@memberjunction/core-entities";
 import { AIEngineBase } from "./BaseAIEngine";
 
 const MAX_INHERITANCE_DEPTH = 5;
@@ -38,8 +42,9 @@ export type AgentPermissionSubject = Pick<MJAIAgentEntity, 'ID' | 'OwnerUserID'>
 export class AIAgentPermissionHelper {
     /**
      * Pure synchronous computation of effective permissions for a single agent row WITHOUT
-     * walking `BaseAgentID` ancestors. Applies the 2x2 zero-ACL rule and hierarchical
-     * permission implication (`Delete -> Edit -> Run -> View`).
+     * walking `BaseAgentID` ancestors. Delegates directly to {@link ComputeDirectAIAgentPermissions}
+     * in `@memberjunction/core-entities` so graph access policies and `AIAgentPermissionHelper`
+     * always share one single source of truth (Finding 308).
      */
     private static computeDirectPermissions(
         agent: AgentPermissionSubject,
@@ -47,62 +52,7 @@ export class AIAgentPermissionHelper {
         user: UserInfo,
         userRoleIds: UUIDSet
     ): EffectiveAgentPermissions {
-        const isOwner = UUIDsEqual(agent.OwnerUserID, user.ID);
-        if (isOwner) {
-            return {
-                canView: true,
-                canRun: true,
-                canEdit: true,
-                canDelete: true,
-                isOwner: true,
-            };
-        }
-
-        const agentPermissions = allPermissions.filter(p => UUIDsEqual(p.AgentID, agent.ID));
-
-        if (agentPermissions.length === 0) {
-            // 2x2 matrix: derived agents with 0 ACL rows are private to OwnerUserID;
-            // root catalog agents with 0 ACL rows remain open (View + Run) by default.
-            const isDerived = agent.BaseAgentID != null && String(agent.BaseAgentID).trim().length > 0;
-            if (isDerived) {
-                return {
-                    canView: false,
-                    canRun: false,
-                    canEdit: false,
-                    canDelete: false,
-                    isOwner: false,
-                };
-            }
-            return {
-                canView: true,
-                canRun: true,
-                canEdit: false,
-                canDelete: false,
-                isOwner: false,
-            };
-        }
-
-        const matchingPermissions = agentPermissions.filter(
-            p => UUIDsEqual(p.UserID, user.ID) || (p.RoleID != null && userRoleIds.Has(p.RoleID))
-        );
-
-        const hasDelete = matchingPermissions.some(p => p.CanDelete === true);
-        const hasEdit = matchingPermissions.some(p => p.CanEdit === true);
-        const hasRun = matchingPermissions.some(p => p.CanRun === true);
-        const hasView = matchingPermissions.some(p => p.CanView === true);
-
-        const canDelete = hasDelete;
-        const canEdit = hasDelete || hasEdit;
-        const canRun = hasDelete || hasEdit || hasRun;
-        const canView = hasDelete || hasEdit || hasRun || hasView;
-
-        return {
-            canView,
-            canRun,
-            canEdit,
-            canDelete,
-            isOwner: false,
-        };
+        return ComputeDirectAIAgentPermissions(agent, allPermissions, user, userRoleIds);
     }
 
     /**

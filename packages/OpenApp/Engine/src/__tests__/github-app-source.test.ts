@@ -10,8 +10,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../github/github-client.js', () => ({
     FetchManifestFromGitHub: vi.fn(),
+    FetchManifestAtRef: vi.fn(),
     DownloadMigrations: vi.fn(),
+    DownloadMigrationsAtRef: vi.fn(),
     ValidateGitHubTag: vi.fn(),
+    ValidateGitHubRef: vi.fn(),
     GetLatestVersion: vi.fn(),
     DescribeUnresolvedVersion: vi.fn(),
     ListGitHubReleases: vi.fn(),
@@ -21,8 +24,11 @@ vi.mock('../github/github-client.js', () => ({
 import { GitHubAppSource } from '../source/github-app-source.js';
 import {
     FetchManifestFromGitHub,
+    FetchManifestAtRef,
     DownloadMigrations,
+    DownloadMigrationsAtRef,
     ValidateGitHubTag,
+    ValidateGitHubRef,
     GetLatestVersion,
     DescribeUnresolvedVersion,
     ListGitHubReleases,
@@ -88,5 +94,30 @@ describe('GitHubAppSource', () => {
 
         expect([...versions].sort()).toEqual(['1.0.0', '1.2.0', '1.3.0']);
         expect(ListGitHubReleases).toHaveBeenCalledWith('https://github.com/acme/mj-crm', OPTIONS);
+    });
+
+    it('routes manifest, migrations, validation, and ForManifest through raw git ref helpers when Ref is set', async () => {
+        vi.mocked(ValidateGitHubRef).mockResolvedValue({ Exists: true, CommitSha: 'deadbeef' });
+        vi.mocked(FetchManifestAtRef).mockResolvedValue({ Success: true, ManifestJSON: '{"name":"more-cheese"}' });
+        vi.mocked(DownloadMigrationsAtRef).mockResolvedValue({ Success: true, LocalPath: '/tmp/target', Files: ['V1__init.sql'] });
+
+        const source = new GitHubAppSource(REPO, { GitHubOptions: OPTIONS, Subpath: 'CRM/HubSpot', Ref: 'next' });
+
+        expect(await source.ValidateRef('next')).toEqual({ Exists: true, CommitSha: 'deadbeef' });
+        expect(ValidateGitHubRef).toHaveBeenCalledWith(REPO, 'next', OPTIONS);
+
+        expect(await source.FetchManifest(undefined)).toEqual({ Success: true, ManifestJSON: '{"name":"more-cheese"}' });
+        expect(FetchManifestAtRef).toHaveBeenCalledWith(REPO, 'next', OPTIONS, 'CRM/HubSpot');
+        expect(FetchManifestFromGitHub).not.toHaveBeenCalled();
+
+        const appFiles = source.ForManifest({ name: 'connector-hubspot', repository: REPO });
+        expect(appFiles.Ref).toBe('next');
+        expect(await appFiles.CopySqlDirectory('migrations', undefined, '/tmp/target')).toEqual({
+            Success: true,
+            LocalPath: '/tmp/target',
+            Files: ['V1__init.sql'],
+        });
+        expect(DownloadMigrationsAtRef).toHaveBeenCalledWith(REPO, 'next', 'migrations', '/tmp/target', OPTIONS, 'CRM/HubSpot');
+        expect(DownloadMigrations).not.toHaveBeenCalled();
     });
 });

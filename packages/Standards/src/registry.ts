@@ -18,6 +18,7 @@ import { MigrationStringCollationCheck } from './checks/migration-string-collati
 import { AgentSkillGovernanceCheck } from './checks/agent-skill-governance.js';
 import { LimitsLiteralsCheck } from './checks/limits-literals.js';
 import { TourAnchorsCheck } from './checks/tour-anchors.js';
+import { FileLineLimitCheck } from './checks/file-line-limit.js';
 
 /**
  * Every registered standard.
@@ -40,6 +41,7 @@ export const STANDARD_CHECKS: readonly StandardCheck[] = [
     AgentSkillGovernanceCheck,
     LimitsLiteralsCheck,
     TourAnchorsCheck,
+    FileLineLimitCheck,
 ];
 
 /** Look up a check by its config key. */

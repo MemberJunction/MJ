@@ -1,5 +1,16 @@
 # @memberjunction/ai-cloudflare
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

@@ -205,3 +205,11 @@ export {
     type RecordingShardDrainPass,
     type RecordingShardRelease,
 } from './session/RecordingShardDrain';
+export {
+    BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS,
+    NotetakerBrowserCaptureSession,
+    type BrowserNotetakerCaptureState,
+    type BrowserNotetakerDisclosureMethod,
+    type IBrowserNotetakerMediaHost,
+    type IBrowserNotetakerTransport,
+} from './session/NotetakerBrowserCaptureSession';

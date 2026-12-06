@@ -34,7 +34,8 @@ export const SQL_SERVER_LEXICAL: DialectLexicalRules = Object.freeze({
  */
 const SQL_SERVER_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
     'openrowset', 'openquery', 'opendatasource', 'openxml',
-    'fn_get_audit_file', 'fn_xe_file_target_read_file', 'fn_trace_gettable'
+    'fn_get_audit_file', 'fn_xe_file_target_read_file', 'fn_trace_gettable',
+    'fn_rls_*'
 ];
 
 /** Keywords that begin a T-SQL statement that writes data, changes the schema or runs code. */
@@ -49,7 +50,7 @@ const SQL_SERVER_WRITE_STATEMENT_KEYWORDS: readonly string[] = Object.freeze([
  * statement in the same batch.
  */
 const SQL_SERVER_STATEMENT_KEYWORDS: readonly string[] = [
-    'SET', 'DECLARE', 'WAITFOR', 'USE', 'PRINT', 'RAISERROR', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVE', 'GOTO', 'RETURN',
+    'SET', 'SETUSER', 'REVERT', 'DECLARE', 'WAITFOR', 'USE', 'PRINT', 'RAISERROR', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVE', 'GOTO', 'RETURN',
     'IF', 'WHILE', 'BREAK', 'CONTINUE', 'OPEN', 'CLOSE', 'DEALLOCATE', 'CHECKPOINT', 'READTEXT', 'WRITETEXT', 'UPDATETEXT',
 ];
 

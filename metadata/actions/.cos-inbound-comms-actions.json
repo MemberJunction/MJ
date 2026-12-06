@@ -1,0 +1,184 @@
+[
+  {
+    "fields": {
+      "Name": "Reply To Inbound Message",
+      "Description": "Sends or drafts a governed reply to an inbound MJ: Communication Logs (Direction='Receiving') message using the inbound provider and an authorized MJ: AI Bridge Agent Identities address or phone number. Enforces normalized MJ: AI Agent User Policy Communication Channels modes (Disabled, Receive Only, Draft Only, Reply With Approval, Reply Autonomous), cryptographically bound approval verification, and SMS STOP suppression compliance.",
+      "DriverClass": "Reply To Inbound Message",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-reply"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CommunicationLogID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the inbound MJ: Communication Logs record (Direction='Receiving') to reply to.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Body",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Reply message body text to draft or send.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Subject",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional subject line override for Email replies; defaults to 'Re: <original subject>'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovedRequestID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ID of an Approved MJ: AI Agent Requests record bound to this exact reply when channel mode is 'Reply With Approval'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRequestID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the pending MJ: AI Agent Requests record created when channel policy requires approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON summary of the reply outcome, draft payload, approval requirement, or send result.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F010006"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Reply sent successfully through the inbound communication provider."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DRAFT_ONLY",
+            "IsSuccess": true,
+            "Description": "Channel policy Mode='Draft Only'; draft reply prepared without sending."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "APPROVAL_REQUIRED",
+            "IsSuccess": true,
+            "Description": "Channel policy Mode='Reply With Approval'; pending approval request created."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHANNEL_MODE_DENIED",
+            "IsSuccess": false,
+            "Description": "Channel policy Mode is 'Disabled' or 'Receive Only'; replies are not permitted."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RECIPIENT_SUPPRESSED",
+            "IsSuccess": false,
+            "Description": "Recipient has opted out (active MJ: Communication Suppressions record); outbound SMS/Phone reply refused."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "IDENTITY_NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "No active authorized MJ: AI Bridge Agent Identities record matches the inbound recipient address."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020006"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_INBOUND_LOG",
+            "IsSuccess": false,
+            "Description": "Target MJ: Communication Logs record does not have Direction='Receiving'."
+          },
+          "primaryKey": {
+            "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020007"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F000001"
+    }
+  }
+]

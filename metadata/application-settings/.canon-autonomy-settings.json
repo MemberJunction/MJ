@@ -1,0 +1,107 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.policyApprovalEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D30): policy-based automatic approval across all classes is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "7D45A1AD-C60C-432C-87D0-988066555058"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.448Z",
+      "checksum": "eb886dfd8c20033bb4e9436f5375d26e6df4f564d38026d41fa32ddbdf9ade68"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.aiReviewerApprovalEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D30): AI-reviewer automatic approval is OFF by default; AI reviewer records advisory decisions only while classes remain in Review."
+    },
+    "primaryKey": {
+      "ID": "FD567220-FF70-482C-84CB-7B50749F03F6"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.464Z",
+      "checksum": "867a994b1134541c0f3273574904b7926296e8a7d220f58362ffc6351b0396e1"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.randomHoldoutEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D34): random holdout evaluation across Canon classes is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "9238E961-32F4-44DE-879F-B577EF5CB9A1"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.479Z",
+      "checksum": "572e9dcaad921e3f54b0be68bed4b58b248e8d832605411c8bf4a50bcd29c2e1"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.dreamingEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D27): REM dreaming recombination pass in MemoryManagerAgent is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "30138C1F-E1AC-489C-992F-860840423B1D"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.493Z",
+      "checksum": "de5e133a4d3750ab8d56d8fa516c85dfbef224256f02f0efe18bc8554b075789"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.harnessRefinerEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D27): offline Harness Refiner optimization pass is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "6128734F-2C3C-4960-89BD-95D99874B1FB"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.508Z",
+      "checksum": "acf7bac0d196e69f5f3a171ab6b078d24b5b8326a2f5b3b8f8f80940b9ea1dfe"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.contextResolverEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (U5): CanonContextResolver routing replacement flag is OFF by default; existing routes stay active until compared."
+    },
+    "primaryKey": {
+      "ID": "DE990CEA-E5A2-474C-8810-C5C136C3056F"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.523Z",
+      "checksum": "6f56f9020270a0bac1d1a9d887acfd10d47566ac8ab907e5a73067159969441a"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.retrospectiveProposalsEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D36): scheduled retrospective self-proposals from Canon usage traces are OFF by default."
+    },
+    "primaryKey": {
+      "ID": "CEFA6D69-F066-4CB4-9CEA-31BDEFE3291E"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.539Z",
+      "checksum": "a3cbc55fa68812724e1d316830c1427814062a9125b8ddd598dd69b8371490ed"
+    }
+  }
+]

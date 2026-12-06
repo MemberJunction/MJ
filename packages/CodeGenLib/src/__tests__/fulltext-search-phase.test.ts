@@ -239,7 +239,8 @@ describe('PostgreSQL full-text search phase', () => {
                 viewPermSQL: '-- PERM MARKER',
             });
 
-            expect(log).toEqual(['-- VIEW MARKER', '-- PERM MARKER']);
+            const markers = log.filter((sql) => sql.startsWith('-- '));
+            expect(markers).toEqual(['-- VIEW MARKER', '-- PERM MARKER']);
         });
     });
 

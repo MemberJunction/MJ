@@ -295,7 +295,7 @@ related-entity grids. At runtime, registered `BaseFormPanel`s can:
 - **replace some fields of one section** (`replacesFieldNames`) — at the top or bottom of that section (`sectionPosition`)
 - **sit inside a section** (`inSectionKey` + `sectionPosition`) — at its top or bottom, replacing nothing
 
-Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/form-contributions.md`](../plans/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
+Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/complete/form-contributions.md`](../plans/complete/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
 
 `replacesSectionKey` is the CodeGen `SectionKey` on the baked `<mj-collapsible-panel>` (camelCase of the section name — look at the generated form HTML). Must name a concrete `entity`, not `'*'`.
 

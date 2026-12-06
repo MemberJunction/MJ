@@ -47,12 +47,28 @@ describe('ParseEntityConfiguration', () => {
         expect(ParseEntityConfiguration('   ')).toBeNull();
     });
 
-    it('parses a form bag', () => {
+    it('parses a form bag including DefaultWidthMode', () => {
         const parsed = ParseEntityConfiguration(JSON.stringify({
-            UI: { Form: { Layout: 'left-nav', RelatedRolePolicy: 'smart', PrimaryRelatedBudget: 4 } },
+            UI: {
+                Form: {
+                    Layout: 'left-nav',
+                    RelatedRolePolicy: 'smart',
+                    PrimaryRelatedBudget: 4,
+                    DefaultWidthMode: 'full-width',
+                },
+            },
         }));
         expect(parsed?.UI?.Form?.Layout).toBe('left-nav');
         expect(parsed?.UI?.Form?.PrimaryRelatedBudget).toBe(4);
+        expect(parsed?.UI?.Form?.DefaultWidthMode).toBe('full-width');
+
+        const centeredParsed = ParseEntityConfiguration(JSON.stringify({
+            UI: { Form: { DefaultWidthMode: 'centered' } },
+        }));
+        expect(centeredParsed?.UI?.Form?.DefaultWidthMode).toBe('centered');
+
+        const omittedParsed = ParseEntityConfiguration(JSON.stringify({ UI: { Form: {} } }));
+        expect(omittedParsed?.UI?.Form?.DefaultWidthMode).toBeUndefined();
     });
 });
 
@@ -139,8 +155,11 @@ describe('ResolveFormLayout', () => {
         expect(ResolveFormLayout({ Layout: 'left-nav' }, 2)).toBe('left-nav');
     });
 
-    it('auto switches at the threshold (default 8)', () => {
+    it('auto switches at the threshold (default 2)', () => {
+        expect(DEFAULT_AUTO_LEFT_NAV_AT).toBe(2);
+        expect(ResolveFormLayout(null, 1)).toBe('accordion');
         expect(ResolveFormLayout(null, DEFAULT_AUTO_LEFT_NAV_AT - 1)).toBe('accordion');
+        expect(ResolveFormLayout(undefined, 2)).toBe('left-nav');
         expect(ResolveFormLayout(undefined, DEFAULT_AUTO_LEFT_NAV_AT)).toBe('left-nav');
         expect(ResolveFormLayout({ AutoLeftNavAt: 3 }, 3)).toBe('left-nav');
         expect(ResolveFormLayout({ Layout: 'auto', AutoLeftNavAt: 3 }, 2)).toBe('accordion');

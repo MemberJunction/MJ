@@ -27,6 +27,8 @@ import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
+import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -422,7 +424,7 @@ export class AgentRunner {
         provider?: IMetadataProvider;
         message?: string;
         status?: MJConversationDetailEntity['Status'];
-    }): Promise<MJConversationDetailEntityExtended> {
+    } & TurnSourceProvenance): Promise<MJConversationDetailEntityExtended> {
         const md = args.provider || this._provider;
         const reply = await md.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', args.contextUser);
         reply.MarkServerAuthoredReply();
@@ -433,12 +435,9 @@ export class AgentRunner {
         reply.Status = args.status ?? 'In-Progress';
         reply.HiddenToUser = false;
         reply.AgentID = args.agentId;
-        if (args.parentId) {
-            reply.ParentID = args.parentId;
-        }
-        if (args.testRunId) {
-            reply.TestRunID = args.testRunId; // test execution traceability
-        }
+        if (args.parentId) reply.ParentID = args.parentId;
+        if (args.testRunId) reply.TestRunID = args.testRunId; // test execution traceability
+        StampConversationDetailSourceProvenance(reply, args);
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
         }
@@ -504,7 +503,7 @@ export class AgentRunner {
              * (run, steps, prompt runs, artifacts) are still written as `params.contextUser`.
              */
             ConversationWriter?: UserInfo;
-        }
+        } & TurnSourceProvenance
     ): Promise<{
         /** The agent execution result */
         agentResult: ExecuteAgentResult<R>;
@@ -661,10 +660,8 @@ export class AgentRunner {
                 userMessageDetail.HiddenToUser = false;
                 userMessageDetail.BranchID = params.ConversationBranchID ?? null;
 
-                // Link to test run if provided (for test execution traceability)
-                if (options.testRunId) {
-                    userMessageDetail.TestRunID = options.testRunId;
-                }
+                if (options.testRunId) userMessageDetail.TestRunID = options.testRunId;
+                StampConversationDetailSourceProvenance(userMessageDetail, options);
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
@@ -676,12 +673,9 @@ export class AgentRunner {
                 // Step 3: Create conversation detail for agent response
                 LogStatus('Creating conversation detail for agent response');
                 agentResponseDetail = await this.CreateAgentReplyDetail({
-                    conversationId,
-                    branchId: params.ConversationBranchID ?? null,
-                    agentId: params.agent.ID,
-                    contextUser: conversationWriter,
-                    testRunId: options.testRunId,
-                    provider: md
+                    conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
+                    contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
+                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId,
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -759,17 +753,16 @@ export class AgentRunner {
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                conversationMessages: turnProvenance.messages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.
                 // data.conversationId stays populated as well — prompt templates and agent
                 // context consumers read it from the data bag.
                 conversationId,
-                data: {
-                    ...params.data,
-                    conversationId,
-                },
+                data: { ...params.data, conversationId, ...turnProvenance.dataFields },
                 // Always set — an EMPTY array records "this conversation was scanned and has none",
                 // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.
                 // (BaseAgent tests `inputArtifacts?.length`, so [] and undefined behave identically there.)
@@ -892,13 +885,17 @@ export class AgentRunner {
                     return [];
                 }
                 if (agentResult.success && agentResponseDetailId && agentResult.fileOutputs?.length) {
+                    const effectiveFileProps =
+                        typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
+                            ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
+                            : null;
                     return this.ProcessFileArtifacts(
                         agentResult.fileOutputs,
                         agentResponseDetailId,
                         contextUser,
                         agentResult.resolvedStorageAccountId,
                         md,
-                        params.agent.AcceptUnregisteredFiles
+                        effectiveFileProps?.AcceptUnregisteredFiles ?? params.agent.AcceptUnregisteredFiles
                     );
                 }
                 return [];
@@ -1922,30 +1919,20 @@ export class AgentRunner {
         await AIEngine.Instance.Config(false, contextUser);
         const agentsById = IndexByUUID(AIEngine.Instance.Agents);
         let agent = (agentRun?.AgentID ? agentsById.Get(agentRun.AgentID) : undefined) ?? fallbackAgent;
-        let creationMode = agent?.ArtifactCreationMode;
-
-        // When an orchestrator with ArtifactCreationMode='Never' or 'System Only' (or no
-        // DefaultArtifactTypeID, such as Sage) delegates a folded single-node task graph (or
-        // sub-agent step) to a specialist agent (such as Query Builder or Research Agent) that
-        // DOES produce user-visible artifacts, resolve the artifact creation mode and
-        // DefaultArtifactTypeID from the last completed Sub-Agent step's specialist agent so
-        // the specialist's deliverable artifact is persisted with the specialist's
-        // DefaultArtifactTypeID and visibility.
-        if ((creationMode === 'Never' || creationMode === 'System Only' || !agent?.DefaultArtifactTypeID) && agentRun?.Steps?.length) {
+        const initEff = agent ? SafeResolveEffectiveAgentProperties(agent) : undefined;
+        let creationMode = initEff?.ArtifactCreationMode ?? agent?.ArtifactCreationMode;
+        if ((creationMode === 'Never' || creationMode === 'System Only' || !(initEff?.DefaultArtifactTypeID ?? agent?.DefaultArtifactTypeID)) && agentRun?.Steps?.length) {
             for (let i = agentRun.Steps.length - 1; i >= 0; i--) {
                 const step = agentRun.Steps[i];
                 if (step.StepType === 'Sub-Agent' && step.Success && !AgentRunner.isRelatedSubAgentStep(step)) {
                     const subAgentId = step.TargetID || step.SubAgentRun?.AgentID;
-                    const delegatedAgent = subAgentId
-                        ? agentsById.Get(subAgentId)
-                        : undefined;
-                    if (
-                        delegatedAgent &&
-                        delegatedAgent.ArtifactCreationMode !== 'Never' &&
-                        (delegatedAgent.DefaultArtifactTypeID != null || delegatedAgent.ArtifactCreationMode === 'Always')
-                    ) {
+                    const delegatedAgent = subAgentId ? agentsById.Get(subAgentId) : undefined;
+                    const delEff = delegatedAgent ? SafeResolveEffectiveAgentProperties(delegatedAgent) : undefined;
+                    const delMode = delEff?.ArtifactCreationMode ?? delegatedAgent?.ArtifactCreationMode;
+                    const delTypeId = delEff?.DefaultArtifactTypeID ?? delegatedAgent?.DefaultArtifactTypeID;
+                    if (delegatedAgent && delMode !== 'Never' && (delTypeId != null || delMode === 'Always')) {
                         agent = delegatedAgent;
-                        creationMode = delegatedAgent.ArtifactCreationMode;
+                        creationMode = delMode;
                         break;
                     }
                 }
@@ -2850,7 +2837,7 @@ export class AgentRunner {
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
         artifact.TypeID = payloadArtifactTypeID
-            || agent?.DefaultArtifactTypeID
+            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
             || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
 
         artifact.UserID = contextUser.ID;

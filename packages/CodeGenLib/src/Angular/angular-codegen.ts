@@ -767,7 +767,7 @@ export class ${entity.ClassName}FormComponent extends BaseFormComponent {
                   const formHTML = this.generateSectionHTMLForAngular(entity, section);
                   // Use category-specific icon from metadata if available, otherwise fall back to keyword matching
                   const categoryInfo = fieldCategories ? fieldCategories[section.Name] : undefined;
-                  const icon = categoryInfo?.icon || this.getIconForCategory(section.Name);
+                  const icon = this.normalizeIconClass(categoryInfo?.icon) || this.getIconForCategory(section.Name);
                   // NOTE: We'll set the UniqueKey later in generateSingleEntityTypeScriptForAngular()
                   // For now, just use a placeholder that will be replaced
                   const sectionKey = this.camelCase(section.Name);
@@ -1028,19 +1028,19 @@ ${indentedFormHTML}
 
             // First, check for custom icon
             if (relatedEntity.DisplayIconType === 'Custom' && relatedEntity.DisplayIcon && relatedEntity.DisplayIcon.length > 0) {
-                icon = `<span class="${relatedEntity.DisplayIcon} tab-header-icon"></span>`;
-                iconClass = relatedEntity.DisplayIcon;
+                iconClass = this.normalizeIconClass(relatedEntity.DisplayIcon) || 'fa-solid fa-table';
+                icon = `<span class="${iconClass} tab-header-icon"></span>`;
             }
             // If no custom icon, try to use the related entity's icon
             else {
                 const re: EntityInfo | undefined = md.EntityByID(relatedEntity.RelatedEntityID)
                 if (re && re.Icon && re.Icon.length > 0) {
-                    icon = `<span class="${re.Icon} tab-header-icon"></span>`;
-                    iconClass = re.Icon;
+                    iconClass = this.normalizeIconClass(re.Icon) || 'fa-solid fa-table';
+                    icon = `<span class="${iconClass} tab-header-icon"></span>`;
                 }
                 else {
                     // Fall back to default table icon
-                    iconClass = 'fa fa-table';
+                    iconClass = 'fa-solid fa-table';
                 }
             }
 
@@ -1132,9 +1132,9 @@ ${componentCodeWithIndent}
                 const tabName = relatedEntity.DisplayName || relatedEntity.RelatedEntity;
 
                 // Determine icon from the related entity
-                let iconClass = 'fa fa-link';
+                let iconClass = 'fa-solid fa-link';
                 if (re && re.Icon && re.Icon.length > 0) {
-                    iconClass = re.Icon;
+                    iconClass = this.normalizeIconClass(re.Icon) || 'fa-solid fa-link';
                 }
 
                 // Build a unique section key
@@ -1281,61 +1281,92 @@ ${componentCodeWithIndent}
       }
 
       /**
-       * Maps category names to appropriate Font Awesome icon classes
+       * Normalizes any Font Awesome icon class string (legacy `fa fa-*`, FA Pro `fa-light`/`fa-duotone`/`fa-thin`,
+       * or renamed FA5 glyphs) to Font Awesome 6 Free Solid (`fa-solid fa-*`).
+       */
+      protected normalizeIconClass(icon: string | null | undefined): string {
+          const trimmed = (icon ?? '').trim();
+          if (!trimmed) {
+              return '';
+          }
+          const iconRenameMap: Record<string, string> = {
+              'fa-map-marker-alt': 'fa-location-dot',
+              'fa-cog': 'fa-gear',
+              'fa-sliders-h': 'fa-sliders',
+              'fa-info-circle': 'fa-circle-info',
+              'fa-calendar': 'fa-calendar-days',
+          };
+          const replacedPrefixes = new Set(['fa', 'fa-light', 'fa-duotone', 'fa-thin', 'fa-regular', 'fa-brands', 'fas', 'far', 'fal', 'fad', 'fat', 'fab']);
+          const tokens = trimmed.split(/\s+/).filter(Boolean);
+          const glyphTokens: string[] = [];
+          for (const token of tokens) {
+              if (token === 'fa-solid' || replacedPrefixes.has(token)) {
+                  continue;
+              }
+              glyphTokens.push(iconRenameMap[token] ?? token);
+          }
+          if (glyphTokens.length === 0) {
+              return 'fa-solid fa-circle-info';
+          }
+          return `fa-solid ${glyphTokens.join(' ')}`;
+      }
+
+      /**
+       * Maps category names to Font Awesome 6 Free Solid icon classes (`fa-solid fa-*`).
        * @param category The category name to map
-       * @returns Font Awesome icon class string
+       * @returns Font Awesome 6 Free Solid icon class string
        */
       protected getIconForCategory(category: string): string {
           const lowerCategory = category.toLowerCase();
 
           // Address/Location categories
           if (lowerCategory.includes('address') || lowerCategory.includes('location')) {
-              return 'fa fa-map-marker-alt';
+              return 'fa-solid fa-location-dot';
           }
           // Contact Information
           if (lowerCategory.includes('contact')) {
-              return 'fa fa-address-card';
+              return 'fa-solid fa-address-card';
           }
           // Financial/Pricing categories
           if (lowerCategory.includes('pric') || lowerCategory.includes('cost') ||
               lowerCategory.includes('payment') || lowerCategory.includes('financial') ||
               lowerCategory.includes('billing')) {
-              return 'fa fa-dollar-sign';
+              return 'fa-solid fa-dollar-sign';
           }
           // Date/Time categories
           if (lowerCategory.includes('date') || lowerCategory.includes('time') ||
               lowerCategory.includes('schedule')) {
-              return 'fa fa-calendar';
+              return 'fa-solid fa-calendar-days';
           }
           // Status/State categories
           if (lowerCategory.includes('status') || lowerCategory.includes('state')) {
-              return 'fa fa-flag';
+              return 'fa-solid fa-flag';
           }
           // Metadata/Technical categories
           if (lowerCategory.includes('metadata') || lowerCategory.includes('technical') ||
               lowerCategory.includes('system')) {
-              return 'fa fa-cog';
+              return 'fa-solid fa-gear';
           }
           // Description/Details categories
           if (lowerCategory.includes('description') || lowerCategory.includes('detail')) {
-              return 'fa fa-align-left';
+              return 'fa-solid fa-align-left';
           }
           // Settings/Configuration categories
           if (lowerCategory.includes('setting') || lowerCategory.includes('config') ||
               lowerCategory.includes('preference')) {
-              return 'fa fa-sliders-h';
+              return 'fa-solid fa-sliders';
           }
           // Shipping/Delivery categories
           if (lowerCategory.includes('ship') || lowerCategory.includes('delivery')) {
-              return 'fa fa-truck';
+              return 'fa-solid fa-truck';
           }
           // User/Person categories
           if (lowerCategory.includes('user') || lowerCategory.includes('person') ||
               lowerCategory.includes('customer') || lowerCategory.includes('employee')) {
-              return 'fa fa-user';
+              return 'fa-solid fa-user';
           }
           // Default icon for uncategorized sections
-          return 'fa fa-info-circle';
+          return 'fa-solid fa-circle-info';
       }
 
       /**

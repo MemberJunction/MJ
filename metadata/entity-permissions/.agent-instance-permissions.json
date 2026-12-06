@@ -37,5 +37,185 @@
       "lastModified": "2026-11-24T20:27:53.147Z",
       "checksum": "b1e61b31ef76b6854ed60bf989d6b0f3663588092a0f81503d8267d8f405d89e"
     }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Permissions",
+      "RoleID": "@lookup:MJ: Roles.Name=Agent Administrator",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Permissions&RoleID=@lookup:MJ: Roles.Name=Agent Administrator&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.621Z",
+      "checksum": "cd12c79b2ab5a5a7545c7b4b6d479aef7c81d85b81238c21d3cc5bee2c610cc3"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Categories",
+      "RoleID": "@lookup:MJ: Roles.Name=Agent Administrator",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Categories&RoleID=@lookup:MJ: Roles.Name=Agent Administrator&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.660Z",
+      "checksum": "8cd9eb9810e87f2a7b4c309cbc5fed6baf15bf4108c11c9d19add8c8b486d404"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Agent Administrator",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&RoleID=@lookup:MJ: Roles.Name=Agent Administrator&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.688Z",
+      "checksum": "076ab5643d4aa8bcf2a1a3ddbc5f05835a3dd2583d60b7c57a78162b79a7ecfb"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Step Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Agent Administrator",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "343A5947-26D2-453C-A122-F5F2FDD65E49"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.740Z",
+      "checksum": "4f234d3b730a155b5fe47ccead93ff15230687fef84dacb0289bff142b2115f8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Categories",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Categories&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.756Z",
+      "checksum": "51f749dd611c84548d534f3723ca2b8342c6ff2e65e8365e8a780a1fdd9e94a5"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Categories",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Categories&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.763Z",
+      "checksum": "53912e27f7ff1db0b8a546c760b956d0eba9808eeb8faac9f21e248d5d347b4e"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.771Z",
+      "checksum": "8db1d559f0d617ef7407ad141a927203201a80d9b571afec6e05470768778413"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.779Z",
+      "checksum": "305693b02834da580081d1178f57a5181bbe6c49c437d806d56a060f1f99b805"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Step Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Step Types&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.789Z",
+      "checksum": "60d8ba5ce0f1a017e12e02997f0492b6d14f7b1651f2354ffac81f932ce16a1d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Step Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Step Types&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.796Z",
+      "checksum": "7c0c6adb3848df660f8b04f011b62daefdc6bc51221524ac63d8e136f35b4415"
+    }
   }
 ]

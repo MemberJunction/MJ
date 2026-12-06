@@ -1,0 +1,888 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { EncodeRecordingShard } from '@memberjunction/ai-core-plus';
+import {
+    BaseNotetaker,
+    CreateDefaultNotetakerEnhancementAdapter,
+    CreateDefaultNotetakerSttAdapter,
+    NotetakerPolicyError,
+    RedactNotetakerEmails,
+    RestoreNotetakerEmails,
+    RunNotetakerAudioRetentionSweep,
+    SplitPcm16WavIntoWindows,
+    StandardNotetaker,
+} from '../notetaker';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { MAX_ASSEMBLY_SHARDS } from '../realtime/realtime-recording-opus-assembly';
+
+const OWNER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
+const TYPE_ID = '33333333-3333-4333-8333-333333333333';
+const SESSION_ID = '44444444-4444-4444-8444-444444444444';
+const TRANSCRIPT_ID = '55555555-5555-4555-8555-555555555555';
+const RUN_ID = '66666666-6666-4666-8666-666666666666';
+const NOTE_ID = '77777777-7777-4777-8777-777777777777';
+const ARTIFACT_ID = '88888888-8888-4888-8888-888888888888';
+const ARTIFACT_TYPE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const SESSION_ENTITY_ID = '99999999-9999-4999-8999-999999999999';
+
+function makePcm16Wav(sampleRate: number, durationSec: number): Buffer {
+    const sampleCount = Math.floor(sampleRate * durationSec);
+    const dataBytes = sampleCount * 2;
+    const buf = Buffer.alloc(44 + dataBytes);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(36 + dataBytes, 4);
+    buf.write('WAVE', 8, 'ascii');
+    buf.write('fmt ', 12, 'ascii');
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write('data', 36, 'ascii');
+    buf.writeUInt32LE(dataBytes, 40);
+    return buf;
+}
+
+function makeUser(id: string, name: string): UserInfo {
+    return new UserInfo(null, { ID: id, Name: name, Type: 'User', UserRoles: [] });
+}
+
+interface FakeEntityRecord {
+    ID: string;
+    [key: string]: string | number | boolean | Date | null | undefined | object | ((...args: never[]) => unknown);
+}
+
+describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(makeUser(OWNER_ID, 'System'));
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(false);
+    });
+
+    it('enforces mandatory disclosure and refuses bot-join attempts in StartSession', async () => {
+        const provider = { Entities: [], RunView: vi.fn(), GetEntityObject: vi.fn() } as Partial<IMetadataProvider> as IMetadataProvider;
+        const notetaker = new StandardNotetaker({ Provider: provider });
+        const owner = makeUser(OWNER_ID, 'Alice');
+
+        await expect(
+            notetaker.StartSession(
+                {
+                    BotJoin: true,
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording for private notes.',
+                    DisclosurePostedAt: new Date('2026-12-05T10:00:00Z'),
+                },
+                owner
+            )
+        ).rejects.toThrow(NotetakerPolicyError);
+
+        await expect(
+            notetaker.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: '   ',
+                    DisclosurePostedAt: new Date('2026-12-05T10:00:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+    });
+
+    it('runs end-to-end dual-track capture, deterministic Mic->Owner attribution, immediate shard purge, immutable scratchpad enhancement with email redaction, and MJ Doc publishing', async () => {
+        const tables = new Map<string, FakeEntityRecord[]>();
+        const getTable = (name: string): FakeEntityRecord[] => {
+            const list = tables.get(name) ?? [];
+            tables.set(name, list);
+            return list;
+        };
+
+        getTable('MJ: Notetaker Types').push({
+            ID: TYPE_ID,
+            Code: 'Standard',
+            Name: 'Standard Notetaker',
+            DriverClass: 'StandardNotetaker',
+            EnhancementPromptID: null,
+            DefaultConfigurationObject: { redactEmailAddresses: true },
+        });
+        getTable('MJ: Artifact Types').push({
+            ID: ARTIFACT_TYPE_ID,
+            Name: 'Markdown',
+        });
+
+        let idSeq = 1;
+        const nextId = (entityName: string): string => {
+            if (entityName === 'MJ: Notetaker Sessions') return SESSION_ID;
+            if (entityName === 'MJ: Transcripts') return TRANSCRIPT_ID;
+            if (entityName === 'MJ: Transcription Runs') return RUN_ID;
+            if (entityName === 'MJ: Notetaker Notes') return NOTE_ID;
+            if (entityName === 'MJ: Artifacts') return ARTIFACT_ID;
+            idSeq += 1;
+            return `aaaaaaaa-aaaa-4aaa-8aaa-${String(idSeq).padStart(12, '0')}`;
+        };
+
+        const createEntityHandle = (entityName: string, initial?: FakeEntityRecord): FakeEntityRecord => {
+            const rec: FakeEntityRecord = initial ?? { ID: '' };
+            const handle: FakeEntityRecord = {
+                ...rec,
+                get ScratchpadAnchorsJSONObject() {
+                    const raw = handle['ScratchpadAnchorsJSON'];
+                    if (typeof raw === 'string' && raw.length > 0) {
+                        return JSON.parse(raw) as object;
+                    }
+                    return null;
+                },
+                Load: vi.fn(async (id: string) => {
+                    const found = getTable(entityName).find((r) => r.ID.toLowerCase() === id.toLowerCase());
+                    if (!found) return false;
+                    Object.assign(handle, found);
+                    return true;
+                }),
+                Save: vi.fn(async () => {
+                    const table = getTable(entityName);
+                    if (!handle.ID) {
+                        handle.ID = nextId(entityName);
+                    }
+                    const snapshot: FakeEntityRecord = { ID: handle.ID };
+                    for (const [k, v] of Object.entries(handle)) {
+                        if (typeof v !== 'function' && k !== 'ScratchpadAnchorsJSONObject') {
+                            snapshot[k] = v;
+                        }
+                    }
+                    const idx = table.findIndex((r) => r.ID.toLowerCase() === snapshot.ID.toLowerCase());
+                    if (idx >= 0) {
+                        table[idx] = snapshot;
+                    } else {
+                        table.push(snapshot);
+                    }
+                    return true;
+                }),
+                Delete: vi.fn(async () => {
+                    const table = getTable(entityName);
+                    const idx = table.findIndex((r) => r.ID.toLowerCase() === handle.ID.toLowerCase());
+                    if (idx >= 0) table.splice(idx, 1);
+                    return true;
+                }),
+            };
+            return handle;
+        };
+
+        const provider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => createEntityHandle(entityName)),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+                const table = getTable(params.EntityName);
+                let rows = [...table];
+                const filter = params.ExtraFilter ?? '';
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    const chMatch = /AudioChannel = '([^']+)'/.exec(filter);
+                    const idxMatch = /ShardIndex = (\d+)/.exec(filter);
+                    rows = rows.filter(
+                        (r) =>
+                            (!chMatch || r['AudioChannel'] === chMatch[1]) &&
+                            (!idxMatch || Number(r['ShardIndex']) === Number(idxMatch[1]))
+                    );
+                }
+                if (params.EntityName === 'MJ: Artifact Versions' && filter.includes('ArtifactID =')) {
+                    const artMatch = /ArtifactID = '([^']+)'/.exec(filter);
+                    rows = rows
+                        .filter((r) => !artMatch || String(r['ArtifactID']).toLowerCase() === artMatch[1].toLowerCase())
+                        .sort((a, b) => Number(b['VersionNumber']) - Number(a['VersionNumber']));
+                }
+                if (params.EntityName === 'MJ: Transcription Runs' && filter.includes('TranscriptID =')) {
+                    const trMatch = /TranscriptID = '([^']+)'/.exec(filter);
+                    rows = rows
+                        .filter((r) => !trMatch || String(r['TranscriptID']).toLowerCase() === trMatch[1].toLowerCase())
+                        .sort((a, b) => Number(b['RunNumber']) - Number(a['RunNumber']));
+                }
+                const results =
+                    params.ResultType === 'entity_object'
+                        ? rows.map((r) => createEntityHandle(params.EntityName, r))
+                        : rows;
+                return { Success: true, Results: results };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const sttMock = {
+            TranscribeAudio: vi.fn(async (params: { FileName: string }) => {
+                if (params.FileName.includes('-mic.wav')) {
+                    return {
+                        Success: true,
+                        Transcript: 'Let us ship Wave 7 today, email alice@example.com.',
+                        DurationSeconds: 5,
+                        Segments: [
+                            {
+                                StartMs: 500,
+                                EndMs: 4500,
+                                Text: 'Let us ship Wave 7 today, email alice@example.com.',
+                                IsFinal: true,
+                            },
+                        ],
+                        DiarizationMethod: 'None' as const,
+                    };
+                }
+                return {
+                    Success: true,
+                    Transcript: 'Sounds good from my side.',
+                    DurationSeconds: 5,
+                    Segments: [
+                        {
+                            StartMs: 5000,
+                            EndMs: 8000,
+                            SpeakerKey: 'SPEAKER_01',
+                            Text: 'Sounds good from my side.',
+                            IsFinal: true,
+                        },
+                    ],
+                    DiarizationMethod: 'CloudDiarization' as const,
+                };
+            }),
+        };
+
+        let receivedRedactedTranscript = '';
+        const enhancerMock = {
+            EnhanceNotes: vi.fn(async (params: { TranscriptChunks: ReadonlyArray<string>; ScratchpadMarkdown: string }) => {
+                receivedRedactedTranscript = params.TranscriptChunks.join('\n');
+                const tokenMatch = /\[REDACTED_EMAIL_\d+\]/.exec(receivedRedactedTranscript);
+                return {
+                    Success: true,
+                    MarkdownBody: `## Summary\nAction: email ${tokenMatch ? tokenMatch[0] : 'MISSING'} based on scratchpad: ${params.ScratchpadMarkdown}`,
+                    AIPromptRunID: null,
+                };
+            }),
+        };
+
+        const notetaker = new StandardNotetaker({
+            Provider: provider,
+            SpeechToText: sttMock,
+            Enhancer: enhancerMock,
+            DecodeChannelShards: async () => ({ Wav: Buffer.from('RIFF....WAVE'), DurationMs: 8_500 }),
+            Now: () => new Date('2026-12-05T10:15:00Z'),
+        });
+
+        const owner = makeUser(OWNER_ID, 'Alice Owner');
+        const other = makeUser(OTHER_USER_ID, 'Bob Outsider');
+
+        // 1. Start session with mandatory disclosure & default 'Delete After Transcription'
+        const session = await notetaker.StartSession(
+            {
+                Title: 'Q4 Launch Sync',
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Taking notes for Q4 Launch Sync.',
+                DisclosurePostedAt: new Date('2026-12-05T10:00:00Z'),
+                Participants: [
+                    { DisplayName: 'Remote Carol', Email: 'carol@example.com', Role: 'Attendee', CanRead: true },
+                ],
+            },
+            owner
+        );
+        expect(session.ID).toBe(SESSION_ID);
+        expect(session.AudioRetentionPolicy).toBe('Delete After Transcription');
+        expect(session.VisibilityScope).toBe('Private');
+
+        // 2. Append live human scratchpad anchor
+        const anchor = await notetaker.AppendScratchpadAnchor(
+            { SessionID: session.ID, NoteLine: '- Key decision: ship Wave 7 today', RecordingOffsetMs: 2_000 },
+            owner
+        );
+        expect(anchor.timestampMs).toBe(2_000);
+
+        // 3. Ingest dual-track MJOPUS1 shards (Mic + System), verify SHA-256 idempotency + non-owner refusal
+        const micShardBytes = EncodeRecordingShard({
+            ShardIndex: 0,
+            StartSample: 0,
+            SampleCount: 960,
+            PacketCount: 1,
+            Packets: [new Uint8Array([1, 2, 3, 4])],
+        });
+        const sysShardBytes = EncodeRecordingShard({
+            ShardIndex: 0,
+            StartSample: 0,
+            SampleCount: 960,
+            PacketCount: 1,
+            Packets: [new Uint8Array([5, 6, 7, 8])],
+        });
+
+        await expect(
+            notetaker.IngestShard(
+                { SessionID: session.ID, AudioChannel: 'Mic', ShardBytes: micShardBytes, RecordedAt: new Date('2026-12-05T10:01:00Z') },
+                other
+            )
+        ).rejects.toMatchObject({ Code: 'UNAUTHORIZED' });
+
+        const ing1 = await notetaker.IngestShard(
+            { SessionID: session.ID, AudioChannel: 'Mic', ShardBytes: micShardBytes, RecordedAt: new Date('2026-12-05T10:01:00Z') },
+            owner
+        );
+        expect(ing1.Deduplicated).toBe(false);
+
+        const ingDup = await notetaker.IngestShard(
+            { SessionID: session.ID, AudioChannel: 'Mic', ShardBytes: micShardBytes, RecordedAt: new Date('2026-12-05T10:01:00Z') },
+            owner
+        );
+        expect(ingDup.Deduplicated).toBe(true);
+
+        await notetaker.IngestShard(
+            { SessionID: session.ID, AudioChannel: 'System', ShardBytes: sysShardBytes, RecordedAt: new Date('2026-12-05T10:01:00Z') },
+            owner
+        );
+        expect(getTable('MJ: Notetaker Recording Shards')).toHaveLength(2);
+
+        // 4. Finalize & transcribe: Mic deterministically maps SpeakerUserID=OWNER_ID, shards purged immediately, AudioFileID=null
+        const fin = await notetaker.FinalizeAndTranscribe(session.ID, owner);
+        expect(fin.DiarizationMethod).toBe('DualTrack');
+        expect(fin.SegmentCount).toBe(2);
+        expect(fin.ShardsPurgedCount).toBe(2);
+        expect(fin.AudioFileID).toBeNull();
+        expect(getTable('MJ: Notetaker Recording Shards')).toHaveLength(0);
+
+        const savedSegs = getTable('MJ: Transcript Segments');
+        expect(savedSegs[0]['AudioChannel']).toBe('Mic');
+        expect(savedSegs[0]['SpeakerUserID']).toBe(OWNER_ID);
+        expect(savedSegs[0]['SpeakerKey']).toBe('MIC_OWNER');
+        expect(savedSegs[1]['AudioChannel']).toBe('System');
+        expect(savedSegs[1]['SpeakerKey']).toBe('SPEAKER_01');
+
+        // 5. Enhance notes: email redacted before LLM and restored after; ScratchpadMarkdown strictly immutable
+        const noteRes = await notetaker.GenerateEnhancedNotes({ SessionID: session.ID }, owner);
+        expect(receivedRedactedTranscript).not.toContain('alice@example.com');
+        expect(receivedRedactedTranscript).toMatch(/\[REDACTED_EMAIL_\d+\]/);
+        expect(noteRes.MarkdownBody).toContain('alice@example.com');
+        expect(noteRes.ScratchpadPreserved).toBe(true);
+        expect(noteRes.Citations).toHaveLength(1);
+        expect(getTable('MJ: Notetaker Sessions')[0]['ScratchpadMarkdown']).toBe('- Key decision: ship Wave 7 today');
+
+        // 6. Publish note to MJ Doc artifact delegated to MJ: Notetaker Sessions (ADV-2: TypeID populated & republish increments VersionNumber)
+        const pub = await notetaker.PublishNoteToArtifact(noteRes.NoteID, owner);
+        expect(pub.ArtifactID).toBe(ARTIFACT_ID);
+        expect(pub.DelegateEntityID).toBe(SESSION_ENTITY_ID);
+        expect(pub.DelegateRecordID).toBe(SESSION_ID);
+        expect(getTable('MJ: Artifacts')[0]['TypeID']).toBe(ARTIFACT_TYPE_ID);
+        expect(getTable('MJ: Artifact Versions')[0]['VersionNumber']).toBe(1);
+
+        const repub = await notetaker.PublishNoteToArtifact(noteRes.NoteID, owner);
+        expect(repub.ArtifactID).toBe(ARTIFACT_ID);
+        expect(getTable('MJ: Artifact Versions').map((v) => v['VersionNumber'])).toEqual([1, 2]);
+
+        // 7. ADV-5: calling FinalizeAndTranscribe on a Completed session rejects with INVALID_STATE without corrupting status to Failed
+        await expect(notetaker.FinalizeAndTranscribe(session.ID, owner)).rejects.toMatchObject({ Code: 'INVALID_STATE' });
+        expect(getTable('MJ: Notetaker Sessions')[0]['Status']).toBe('Completed');
+    });
+
+    it('ADV-1: refuses silent truncation and preserves shards when a channel exceeds MAX_ASSEMBLY_SHARDS', async () => {
+        const overflowShards = Array.from({ length: MAX_ASSEMBLY_SHARDS + 1 }, (_, i) => ({
+            ID: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+            NotetakerSessionID: SESSION_ID,
+            AudioChannel: 'Mic',
+            ShardIndex: i,
+            Data: 'AAAA',
+            Delete: vi.fn().mockResolvedValue(true),
+        }));
+        const sessionObj: FakeEntityRecord = {
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Recording',
+            AudioRetentionPolicy: 'Delete After Transcription',
+            ShardsPurgedAt: null,
+            ErrorMessage: null,
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const provider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async () => sessionObj),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return { Success: true, Results: overflowShards };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const notetaker = new StandardNotetaker({ Provider: provider });
+        await expect(notetaker.FinalizeAndTranscribe(SESSION_ID, makeUser(OWNER_ID, 'Alice'))).rejects.toThrow(
+            /exceeds MAX_ASSEMBLY_SHARDS/i
+        );
+        expect(sessionObj['ShardsPurgedAt']).toBeNull();
+        expect(sessionObj['Status']).toBe('Failed');
+    });
+
+    it('ADV-3: SplitPcm16WavIntoWindows downsamples 48 kHz WAVs and splits large recordings into <=20 MiB windows with exact offsets', () => {
+        // 30-second 48 kHz mono PCM16 WAV = 2,880,044 bytes -> downsampled 16 kHz = 960,044 bytes
+        const wav48k = makePcm16Wav(48_000, 30);
+        // Use a small maxWindowBytes (400 KB) to exercise multi-window splitting deterministically
+        const windows = SplitPcm16WavIntoWindows(wav48k, 400_000);
+        expect(windows.length).toBeGreaterThanOrEqual(3);
+        expect(windows[0].StartOffsetMs).toBe(0);
+        for (let i = 1; i < windows.length; i++) {
+            expect(windows[i].StartOffsetMs).toBeGreaterThan(windows[i - 1].StartOffsetMs);
+            expect(windows[i].WavBytes.byteLength).toBeLessThanOrEqual(400_000);
+        }
+        // Verify final window sample rate header is 16 kHz
+        expect(windows[0].WavBytes.readUInt32LE(24)).toBe(16_000);
+    });
+
+    it('ADV-4: RunNotetakerAudioRetentionSweep / PurgeSessionRecordingShards refuses to stamp ShardsPurgedAt when any Delete() fails', async () => {
+        const failedShard = {
+            ID: 'shard-fail',
+            NotetakerSessionID: SESSION_ID,
+            Delete: vi.fn().mockResolvedValue(false),
+        };
+        const sessionObj = {
+            ID: SESSION_ID,
+            Status: 'Failed',
+            ShardsPurgedAt: null,
+            FailedShardsRetainUntil: new Date('2026-12-01T00:00:00Z'),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const provider = {
+            GetEntityObject: vi.fn(),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Sessions' && params.ExtraFilter?.includes("Status = 'Failed'")) {
+                    return { Success: true, Results: [sessionObj] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    return { Success: true, Results: [failedShard] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const sweep = await RunNotetakerAudioRetentionSweep(makeUser(OWNER_ID, 'System'), {
+            Provider: provider,
+            Now: new Date('2026-12-05T10:00:00Z'),
+        });
+        expect(sweep.Failures.length).toBe(1);
+        expect(sessionObj.ShardsPurgedAt).toBeNull();
+        expect(sessionObj.Save).not.toHaveBeenCalled();
+    });
+
+    it('ADV-6: CreateDefaultNotetakerEnhancementAdapter executes AIPromptRunner with redacted transcript and fails when prompt is unconfigured', async () => {
+        const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+            success: true,
+            rawResult: '## Enhanced Notes\nEmail [REDACTED_EMAIL_1]',
+            promptRun: { ID: 'prompt-run-123' },
+        } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+        const promptObj = { ID: 'prompt-1', Load: vi.fn().mockResolvedValue(true) };
+        const provider = {
+            GetEntityObject: vi.fn().mockResolvedValue(promptObj),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+        const adapter = CreateDefaultNotetakerEnhancementAdapter(provider);
+
+        // Fails explicitly when EnhancementPromptID is null
+        const unconfigured = await adapter.EnhanceNotes({
+            SessionTitle: 'Sync',
+            TemplateName: null,
+            TemplateSectionsMarkdown: '',
+            TemplatePromptInstructions: null,
+            EnhancementPromptID: null,
+            TranscriptChunks: ['Hello [REDACTED_EMAIL_1]'],
+            ScratchpadMarkdown: '- Note',
+            ScratchpadAnchors: [],
+            DomainContext: {},
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        });
+        expect(unconfigured.Success).toBe(false);
+        expect(unconfigured.ErrorMessage).toMatch(/EnhancementPromptID/);
+
+        // Executes AIPromptRunner when prompt ID is configured
+        const configured = await adapter.EnhanceNotes({
+            SessionTitle: 'Sync',
+            TemplateName: 'Default',
+            TemplateSectionsMarkdown: '',
+            TemplatePromptInstructions: null,
+            EnhancementPromptID: 'prompt-1',
+            TranscriptChunks: ['Hello [REDACTED_EMAIL_1]'],
+            ScratchpadMarkdown: '- Note',
+            ScratchpadAnchors: [],
+            DomainContext: {},
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        });
+        expect(configured.Success).toBe(true);
+        expect(configured.AIPromptRunID).toBe('prompt-run-123');
+        expect(configured.MarkdownBody).toContain('[REDACTED_EMAIL_1]');
+        expect(execSpy).toHaveBeenCalledTimes(1);
+        expect(CreateDefaultNotetakerSttAdapter).toBeTypeOf('function');
+    });
+
+    it('RedactNotetakerEmails and RestoreNotetakerEmails round-trip consistently', () => {
+        const { Redacted, TokenToEmail } = RedactNotetakerEmails('Contact a@b.com and c@d.org (cc a@b.com).');
+        expect(Redacted).toBe('Contact [REDACTED_EMAIL_1] and [REDACTED_EMAIL_2] (cc [REDACTED_EMAIL_1]).');
+        expect(RestoreNotetakerEmails(Redacted, TokenToEmail)).toBe('Contact a@b.com and c@d.org (cc a@b.com).');
+    });
+
+    it('RunNotetakerAudioRetentionSweep purges expired retained audio files and clears AudioFileID', async () => {
+        const deletedBlobs: string[] = [];
+        const sessionObj = {
+            ID: SESSION_ID,
+            AudioFileID: 'file-1',
+            AudioRetentionPolicy: 'Retain Temporarily',
+            AudioDeleteAfterAt: new Date('2026-12-01T00:00:00Z'),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const fileObj = {
+            ID: 'file-1',
+            ProviderKey: 'notetaker/s1/audio.wav',
+            Load: vi.fn().mockResolvedValue(true),
+            Delete: vi.fn().mockResolvedValue(true),
+        };
+        const provider = {
+            GetEntityObject: vi.fn().mockResolvedValue(fileObj),
+            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+                if (params.ExtraFilter?.includes('AudioFileID IS NOT NULL')) {
+                    return { Success: true, Results: [sessionObj] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const sweep = await RunNotetakerAudioRetentionSweep(makeUser(OWNER_ID, 'System'), {
+            Provider: provider,
+            Now: new Date('2026-12-05T10:00:00Z'),
+            DeleteStorageBlob: async (f) => {
+                deletedBlobs.push(f.ProviderKey);
+            },
+        });
+        expect(sweep.Failures).toEqual([]);
+        expect(sweep.RetainedAudioFilesDeleted).toBe(1);
+        expect(deletedBlobs).toEqual(['notetaker/s1/audio.wav']);
+        expect(sessionObj.AudioFileID).toBeNull();
+        expect(fileObj.Delete).toHaveBeenCalledTimes(1);
+    });
+
+    it('ADV-5: racing FinalizeAndTranscribe (Recording, retry-from-Failed, stale Transcribing reclaim) & GenerateEnhancedNotes use real three-way conflict semantics so exactly one caller wins', async () => {
+        // Real MJCore DetectFieldConcurrencyConflicts three-way rule: conflict ONLY when stored !== baseline AND stored !== newValue
+        const runThreeWayRace = async (initialState: {
+            Status: string;
+            EndedAt: Date | null;
+            ConfigurationJSON: string | null;
+            __mj_UpdatedAt: Date;
+        }) => {
+            const dbRow: Record<string, unknown> = {
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                AudioRetentionPolicy: 'Delete After Transcription',
+                TranscriptID: null,
+                ShardsPurgedAt: null,
+                ...initialState,
+            };
+            const makeSessionHandle = () => {
+                const h: FakeEntityRecord = {
+                    ...dbRow,
+                    Load: vi.fn(async () => {
+                        Object.assign(h, dbRow);
+                        return true;
+                    }),
+                    Save: vi.fn(async (opts?: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> }) => {
+                        if (opts?.ConcurrencyCheck === 'enforce' && opts.ConcurrencyBaseline) {
+                            for (const [field, baseline] of Object.entries(opts.ConcurrencyBaseline)) {
+                                const stored = dbRow[field] ?? null;
+                                const nextVal = h[field] ?? null;
+                                // Real three-way conflict check: rejects ONLY if stored !== baseline AND stored !== newValue
+                                if (stored !== (baseline ?? null) && stored !== nextVal) {
+                                    return false;
+                                }
+                            }
+                        }
+                        for (const [k, v] of Object.entries(h)) {
+                            if (typeof v !== 'function') dbRow[k] = v;
+                        }
+                        return true;
+                    }),
+                };
+                return h;
+            };
+
+            let sttCalls = 0;
+            const provider = {
+                Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: Notetaker Sessions') return makeSessionHandle();
+                    return {
+                        ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn().mockResolvedValue(true),
+                        Delete: vi.fn().mockResolvedValue(true),
+                    };
+                }),
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: Notetaker Recording Shards' && params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-1', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+
+            const fixedNow = new Date('2026-12-05T15:00:00Z');
+            const notetaker = new StandardNotetaker({
+                Provider: provider,
+                Now: () => fixedNow,
+                DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 1_000 }),
+                SpeechToText: {
+                    TranscribeAudio: async () => {
+                        sttCalls += 1;
+                        return { Success: true, Transcript: 'Hi', Segments: [{ StartMs: 0, EndMs: 500, Text: 'Hi', IsFinal: true }] };
+                    },
+                },
+            });
+
+            const owner = makeUser(OWNER_ID, 'Alice');
+            const [r1, r2] = await Promise.allSettled([
+                notetaker.FinalizeAndTranscribe(SESSION_ID, owner),
+                notetaker.FinalizeAndTranscribe(SESSION_ID, owner),
+            ]);
+            const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+            const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+            expect(fulfilled).toHaveLength(1);
+            expect(rejected).toHaveLength(1);
+            expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ Code: 'INVALID_STATE' });
+            expect(sttCalls).toBe(1);
+            expect(dbRow['Status']).toBe('Enhancing');
+            expect(dbRow['ConfigurationJSON']).toBeNull();
+        };
+
+        // 1) First finalize from Recording (same millisecond clock — proves EndedAt tie cannot defeat lease token!)
+        await runThreeWayRace({
+            Status: 'Recording',
+            EndedAt: null,
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-05T14:55:00Z'),
+        });
+        // 2) Retry from Failed (EndedAt already set — Status is identical on both racers!)
+        await runThreeWayRace({
+            Status: 'Failed',
+            EndedAt: new Date('2026-12-05T14:50:00Z'),
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-05T14:55:00Z'),
+        });
+        // 3) Stale Transcribing reclaim (>2h old — proves Save writes new unique token & is NOT a no-op!)
+        await runThreeWayRace({
+            Status: 'Transcribing',
+            EndedAt: new Date('2026-12-05T12:00:00Z'),
+            ConfigurationJSON: JSON.stringify({
+                _lease: { token: 'old-crashed-worker', phase: 'Transcribing', claimedAt: '2026-12-05T12:00:00Z', heartbeatAt: '2026-12-05T12:00:00Z' },
+            }),
+            __mj_UpdatedAt: new Date('2026-12-05T12:00:00Z'),
+        });
+
+        // 4) ADV-5 & ADV-22: Concurrent GenerateEnhancedNotes on a Failed session with Ready transcript — recovers cleanly & exactly 1 wins!
+        const enhDb: Record<string, unknown> = {
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Failed',
+            TranscriptID: TRANSCRIPT_ID,
+            NotetakerTypeID: TYPE_ID,
+            ScratchpadMarkdown: '- human note',
+            ConfigurationJSON: null,
+        };
+        let enhanceCalls = 0;
+        const enhProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') {
+                    const h: FakeEntityRecord = {
+                        ...enhDb,
+                        Load: vi.fn(async () => {
+                            Object.assign(h, enhDb);
+                            return true;
+                        }),
+                        Save: vi.fn(async (opts?: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> }) => {
+                            if (opts?.ConcurrencyCheck === 'enforce' && opts.ConcurrencyBaseline) {
+                                for (const [field, baseline] of Object.entries(opts.ConcurrencyBaseline)) {
+                                    const stored = enhDb[field] ?? null;
+                                    const nextVal = h[field] ?? null;
+                                    if (stored !== (baseline ?? null) && stored !== nextVal) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            for (const [k, v] of Object.entries(h)) {
+                                if (typeof v !== 'function') enhDb[k] = v;
+                            }
+                            return true;
+                        }),
+                    };
+                    return h;
+                }
+                if (entityName === 'MJ: Transcripts') {
+                    return { ID: TRANSCRIPT_ID, Status: 'Ready', ActiveTranscriptionRunID: RUN_ID, Load: vi.fn().mockResolvedValue(true) };
+                }
+                return { ID: NOTE_ID, Save: vi.fn().mockResolvedValue(true) };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Types') {
+                    return { Success: true, Results: [{ ID: TYPE_ID, Code: 'Standard', Name: 'Standard', DriverClass: 'StandardNotetaker', EnhancementPromptID: null }] };
+                }
+                if (params.EntityName === 'MJ: Transcript Segments') {
+                    return { Success: true, Results: [{ ID: 's1', Sequence: 0, StartMs: 0, EndMs: 500, AudioChannel: 'Mic', SpeakerKey: 'MIC_OWNER', SpeakerLabel: 'Alice', Text: 'Ship it.' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const enhNotetaker = new StandardNotetaker({
+            Provider: enhProvider,
+            Enhancer: {
+                EnhanceNotes: async () => {
+                    enhanceCalls += 1;
+                    return { Success: true, MarkdownBody: '## Notes\nShipped.', AIPromptRunID: null };
+                },
+            },
+        });
+        const [e1, e2] = await Promise.allSettled([
+            enhNotetaker.GenerateEnhancedNotes({ SessionID: SESSION_ID }, makeUser(OWNER_ID, 'Alice')),
+            enhNotetaker.GenerateEnhancedNotes({ SessionID: SESSION_ID }, makeUser(OWNER_ID, 'Alice')),
+        ]);
+        expect([e1, e2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        expect([e1, e2].filter((r) => r.status === 'rejected')).toHaveLength(1);
+        expect(enhanceCalls).toBe(1);
+        expect(enhDb['Status']).toBe('Completed');
+    });
+
+    it('ADV-5 & ADV-16: retry from Failed increments RunNumber & clears ErrorMessage; post-commit purge/hook failures keep Status=Enhancing', async () => {
+        const storedSession: FakeEntityRecord = {
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Failed',
+            ErrorMessage: 'Prior transient STT error',
+            FailedShardRetentionUntil: new Date('2026-12-06T00:00:00Z'),
+            TranscriptID: TRANSCRIPT_ID,
+            ShardsPurgedAt: null,
+            AudioRetentionPolicy: 'Delete After Transcription',
+        };
+        const savedRunNumbers: number[] = [];
+        const provider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') {
+                    const h: FakeEntityRecord = {
+                        ...storedSession,
+                        Load: vi.fn(async () => {
+                            Object.assign(h, storedSession);
+                            return true;
+                        }),
+                        Save: vi.fn(async () => {
+                            for (const [k, v] of Object.entries(h)) {
+                                if (typeof v !== 'function') storedSession[k] = v;
+                            }
+                            return true;
+                        }),
+                    };
+                    return h;
+                }
+                if (entityName === 'MJ: Transcripts') {
+                    return {
+                        ID: TRANSCRIPT_ID,
+                        Status: 'Failed',
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn().mockResolvedValue(true),
+                    };
+                }
+                const rec: FakeEntityRecord = {
+                    ID: entityName === 'MJ: Transcription Runs' ? RUN_ID : 'seg-1',
+                    Save: vi.fn(async () => {
+                        if (entityName === 'MJ: Transcription Runs' && typeof rec['RunNumber'] === 'number') {
+                            savedRunNumbers.push(rec['RunNumber']);
+                        }
+                        return true;
+                    }),
+                };
+                return rec;
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Transcription Runs') {
+                    return { Success: true, Results: [{ RunNumber: 1 }] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'") || !params.ExtraFilter?.includes('AudioChannel')) {
+                        // Simulate purge failure AFTER commit: Delete() returns false!
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-retry', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(false) }],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        class ThrowingHookNotetaker extends BaseNotetaker {
+            protected override async afterSessionTranscribed(): Promise<void> {
+                throw new Error('Downstream hook boom');
+            }
+        }
+
+        const nt = new ThrowingHookNotetaker({
+            Provider: provider,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async () => ({
+                    Success: true,
+                    Transcript: 'Retry succeeded',
+                    Segments: [{ StartMs: 0, EndMs: 500, Text: 'Retry succeeded', IsFinal: true }],
+                }),
+            },
+        });
+
+        const res = await nt.FinalizeAndTranscribe(SESSION_ID, makeUser(OWNER_ID, 'Alice'));
+        expect(res.TranscriptID).toBe(TRANSCRIPT_ID);
+        expect(savedRunNumbers[0]).toBe(2);
+        // Post-commit purge failure & throwing hook MUST NOT flip session back to Failed!
+        expect(storedSession['Status']).toBe('Enhancing');
+        expect(storedSession['ErrorMessage']).toBeNull();
+        expect(storedSession['FailedShardRetentionUntil']).toBeNull();
+        expect(storedSession['ShardsPurgedAt']).toBeNull();
+    });
+
+    it('ADV-17 & ADV-18: retention janitor recovers stuck Transcribing sessions to Failed and moves abandoned Recording sessions to Cancelled', async () => {
+        const stuckTranscribing = {
+            ID: '11111111-2222-4333-8444-555555555555',
+            Status: 'Transcribing',
+            ErrorMessage: null as string | null,
+            FailedShardRetentionUntil: null as Date | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const abandonedRecording = {
+            ID: '22222222-2222-4333-8444-555555555555',
+            Status: 'Recording',
+            ErrorMessage: null as string | null,
+            ShardsPurgedAt: null as Date | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const provider = {
+            GetEntityObject: vi.fn(),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; Fields?: string[] }) => {
+                if (params.EntityName === 'MJ: Notetaker Sessions' && params.ExtraFilter?.startsWith("Status = 'Transcribing'")) {
+                    return { Success: true, Results: [stuckTranscribing] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Sessions' && params.ExtraFilter?.includes('ShardsPurgedAt IS NULL')) {
+                    return { Success: true, Results: [abandonedRecording] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Recording Shards' && params.Fields?.includes('RecordedAt')) {
+                    return { Success: true, Results: [{ RecordedAt: new Date('2026-12-03T00:00:00Z') }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const sweep = await RunNotetakerAudioRetentionSweep(makeUser(OWNER_ID, 'System'), {
+            Provider: provider,
+            Now: new Date('2026-12-05T10:00:00Z'),
+        });
+        expect(sweep.Failures).toEqual([]);
+        expect(stuckTranscribing.Status).toBe('Failed');
+        expect(stuckTranscribing.FailedShardRetentionUntil).toBeInstanceOf(Date);
+        expect(abandonedRecording.Status).toBe('Cancelled');
+        expect(abandonedRecording.ShardsPurgedAt).toBeInstanceOf(Date);
+    });
+});

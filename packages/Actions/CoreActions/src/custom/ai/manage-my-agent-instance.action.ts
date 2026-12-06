@@ -14,9 +14,10 @@ import {
     AgentUserPolicyEngine,
     ApplyDefaultAgentUserPolicyValues,
     MJAIAgentEntityExtended,
-    ParseAgentInstantiationConfig,
+    ResolveAgentInstantiationConfig,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { SetHomeConversation } from '@memberjunction/ai-agents';
 
 type ManageInstanceOperation = 'Create' | 'Update' | 'ListMine' | 'SetPrimary' | 'Archive';
 
@@ -155,13 +156,26 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        // Check maxInstancesPerUser hint before DB roundtrip
-        const instConfig = ParseAgentInstantiationConfig(baseAgent.TypeConfiguration);
-        const maxPerUser = instConfig?.maxInstancesPerUser;
-        if (maxPerUser != null && maxPerUser > 0) {
+        // Check maxInstancesPerUser hint before DB roundtrip (reads canonical Configuration.instantiation
+        // with multi-hop inheritance and fallback to legacy TypeConfiguration.instantiation, C-R1-5)
+        const effectiveBase = AIEngine.Instance.ResolveEffectiveAgentProperties(baseAgent);
+        const instConfig = ResolveAgentInstantiationConfig(
+            effectiveBase.Configuration ?? baseAgent.Configuration,
+            effectiveBase.TypeConfiguration ?? baseAgent.TypeConfiguration
+        );
+        const rawMaxPerUser = instConfig?.maxInstancesPerUser;
+        const maxPerUser =
+            typeof rawMaxPerUser === 'number' && Number.isFinite(rawMaxPerUser) && Math.floor(rawMaxPerUser) >= 1
+                ? Math.floor(rawMaxPerUser)
+                : null;
+        if (maxPerUser != null) {
             const rootBase = AIEngine.Instance.GetRootAgent(baseAgent.ID) ?? baseAgent;
             const existingForRoot = AIEngine.Instance.GetUserDerivedAgents(contextUser).filter((a) => {
-                if (a.Status !== 'Active' || !UUIDsEqual(a.OwnerUserID, contextUser.ID)) {
+                if (
+                    a.Status !== 'Active' ||
+                    (a.InstantiationMode ?? 'None') !== 'None' ||
+                    !UUIDsEqual(a.OwnerUserID, contextUser.ID)
+                ) {
                     return false;
                 }
                 const r = AIEngine.Instance.GetRootAgent(a.ID);
@@ -177,7 +191,6 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             }
         }
 
-        const effectiveBase = AIEngine.Instance.ResolveEffectiveAgentProperties(baseAgent);
         const description = this.getStringParam(params, 'Description');
         const iconClass = this.getStringParam(params, 'IconClass');
         const logoUrl = this.getStringParam(params, 'LogoURL');
@@ -842,7 +855,26 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             if (!currentName || currentName === 'new chat' || currentName === 'chief of staff') {
                 conv.Name = `Chat with ${newAgentName}`;
             }
-            return await conv.Save();
+            const saved = await conv.Save();
+            if (saved) {
+                // Master Plan §6.2: the onboarding conversation becomes the new personal agent's home thread.
+                try {
+                    await SetHomeConversation({
+                        userId: contextUser.ID,
+                        agentId: newAgentId,
+                        conversationId,
+                        contextUser,
+                        provider: md,
+                    });
+                } catch (homeErr) {
+                    LogError(
+                        `ManageMyAgentInstanceAction: re-pinned conversation "${conversationId}" but could not set HomeConversationID: ${
+                            homeErr instanceof Error ? homeErr.message : String(homeErr)
+                        }`
+                    );
+                }
+            }
+            return saved;
         } catch (error) {
             LogError(
                 `ManageMyAgentInstanceAction: unable to re-pin conversation "${conversationId}": ${

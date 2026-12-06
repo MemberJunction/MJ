@@ -44,8 +44,20 @@ import {
 import { LogError, CompositeKey, KeyValuePair, Metadata, RunView, RunViewParams, RunViewResult, RunQueryParams, RunQueryResult, DataSnapshot, DataTable, MJColumnDescriptor } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ComponentMetadataEngine, UserInfoEngine } from '@memberjunction/core-entities';
-import { ComponentUtilities, SimpleRunView, SimpleRunQuery } from '@memberjunction/interactive-component-types';
+import { ComponentUtilities, SimpleRunView, SimpleRunQuery, JsonObject, IsJsonObject } from '@memberjunction/interactive-component-types';
 import { ExportComponentToPDF, PdfOrientation } from '../export/component-pdf-export';
+import { ComponentFrameHost, SandboxTransportFactory } from '../sandbox/component-frame-host';
+import { SandboxHostOperationExecutor } from '../sandbox/bridge-data-provider';
+import { SandboxFrameConfigOptions } from '../sandbox/sandbox-frame-config';
+import { SandboxErrorPayload, SandboxEventPayload } from '../sandbox/sandbox-protocol';
+
+/**
+ * Execution isolation mode for `<mj-react-component>`:
+ * - `'in-realm'` (default): preserves existing in-process React rendering for 100% backward compatibility.
+ * - `'iframe-opaque'`: mounts the component inside an opaque-origin `<iframe sandbox="allow-scripts">`
+ *   with strict CSP and fail-closed `ComponentAccessPolicy` RPC bridging.
+ */
+export type SandboxMode = 'iframe-opaque' | 'in-realm';
 
 /**
  * A captured RunView/RunQuery result with its original parameters.
@@ -101,9 +113,26 @@ export interface UserSettingsChangedEvent {
   standalone: false,
   selector: 'mj-react-component',
   template: `
-    <div class="react-component-wrapper">
+    @if (SandboxMode === 'iframe-opaque') {
+      <mj-component-frame-host
+        [Component]="Component"
+        [Provider]="ProviderToUse"
+        [ComponentProps]="SandboxComponentProps"
+        [SavedUserSettings]="SandboxSavedUserSettings"
+        [Styles]="SandboxStyles"
+        [FrameConfig]="SandboxFrameConfig"
+        [OperationExecutor]="SandboxOperationExecutor"
+        [TransportFactory]="SandboxTransportFactory"
+        (Ready)="OnSandboxReady()"
+        (ComponentEvent)="OnSandboxComponentEvent($event)"
+        (FrameError)="OnSandboxFrameError($event)"
+        (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+        (UserSettingsChanged)="OnSandboxUserSettingsChanged($event)">
+      </mj-component-frame-host>
+    }
+    <div class="react-component-wrapper" [hidden]="SandboxMode === 'iframe-opaque'">
       <div #container class="react-component-container" [class.loading]="!isInitialized"></div>
-      @if (!isInitialized && !hasError) {
+      @if (!isInitialized && !hasError && SandboxMode === 'in-realm') {
         <div class="loading-overlay">
           <div class="loading-spinner">
             <i class="fa-solid fa-spinner fa-spin"></i>
@@ -221,6 +250,91 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   get enableLogging(): boolean {
     return this.EnableLogging;
   }
+  /**
+   * Opt-in execution isolation mode. Defaults to `'in-realm'` for 100% backward compatibility.
+   */
+  private _sandboxMode: SandboxMode = 'in-realm';
+  private viewInitialized = false;
+
+  @Input()
+  set SandboxMode(value: SandboxMode) {
+    const normalized: SandboxMode = value === 'iframe-opaque' ? 'iframe-opaque' : 'in-realm';
+    if (normalized === this._sandboxMode) {
+      return;
+    }
+    this._sandboxMode = normalized;
+    if (this.viewInitialized && !this.isDestroying) {
+      if (normalized === 'iframe-opaque') {
+        this.cleanup();
+        this.HasError = false;
+        this.cdr.markForCheck();
+      } else {
+        this.IsInitialized = false;
+        this.HasError = false;
+        this.cdr.markForCheck();
+        void this.initializeComponent();
+      }
+    }
+  }
+  get SandboxMode(): SandboxMode {
+    return this._sandboxMode;
+  }
+
+  /** Optional CSP and origin configuration when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxFrameConfig?: SandboxFrameConfigOptions;
+
+  /** Optional host operation executor when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxOperationExecutor?: SandboxHostOperationExecutor;
+
+  /** Optional custom transport factory when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxTransportFactory?: SandboxTransportFactory;
+
+  @ViewChild(ComponentFrameHost) FrameHost?: ComponentFrameHost;
+
+  /** JSON-safe projection of {@link ComponentProps} for the opaque-origin frame host. */
+  public get SandboxComponentProps(): JsonObject {
+    return IsJsonObject(this._componentProps) ? this._componentProps : {};
+  }
+
+  /** JSON-safe projection of {@link SavedUserSettings} for the opaque-origin frame host. */
+  public get SandboxSavedUserSettings(): JsonObject {
+    return IsJsonObject(this._savedUserSettings) ? this._savedUserSettings : {};
+  }
+
+  /** JSON-safe projection of {@link Styles} for the opaque-origin frame host. */
+  public get SandboxStyles(): JsonObject | undefined {
+    const styles = this._styles;
+    return IsJsonObject(styles) ? styles : undefined;
+  }
+
+  /** Handles readiness emitted by `<mj-component-frame-host>` in `'iframe-opaque'` mode. */
+  public OnSandboxReady(): void {
+    this.IsInitialized = true;
+    this.HasError = false;
+    this.ResolvedComponentSpec = this.Component ?? null;
+    this.cdr.markForCheck();
+    this.Initialized.emit();
+  }
+
+  /** Forwards sandbox frame component events through {@link ComponentEvent}. */
+  public OnSandboxComponentEvent(event: SandboxEventPayload): void {
+    this.ComponentEvent.emit({ type: event.EventName, payload: event.Args });
+  }
+
+  /** Forwards sandbox frame/policy errors through {@link ComponentEvent}. */
+  public OnSandboxFrameError(error: SandboxErrorPayload): void {
+    if (!error.Recoverable) {
+      this.HasError = true;
+    }
+    this.ComponentEvent.emit({ type: 'error', payload: error });
+    this.cdr.markForCheck();
+  }
+
+  /** Persists and bubbles user settings updates from the sandboxed frame. */
+  public OnSandboxUserSettingsChanged(settings: JsonObject): void {
+    this.handleSaveUserSettings(settings);
+  }
+
   @Input() UseComponentManager: boolean = true;
 
   /** @deprecated Use {@link UseComponentManager}. */
@@ -588,6 +702,12 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   }
 
   async ngAfterViewInit() {
+    this.viewInitialized = true;
+    if (this.SandboxMode === 'iframe-opaque') {
+      this.cdr.detectChanges();
+      return;
+    }
+
     // Try to get registry size safely
     let registrySize = 'N/A';
     try {
@@ -636,6 +756,15 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   private async reinitializeComponent() {
     // Don't reinitialize if we're being destroyed
     if (this.isDestroying) {
+      return;
+    }
+
+    if (this.SandboxMode === 'iframe-opaque') {
+      this.IsInitialized = false;
+      this.HasError = false;
+      this.ResolvedComponentSpec = null;
+      this.FrameHost?.Remount();
+      this.cdr.markForCheck();
       return;
     }
 

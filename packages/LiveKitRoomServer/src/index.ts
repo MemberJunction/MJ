@@ -29,7 +29,20 @@ export {
   type AgentRoomSession,
 } from './livekit-agent-room-coordinator';
 
-export { LiveKitEgressService, WsToHttpUrl, wsToHttpUrl, type EgressClientLike, type StartRecordingParams, type RecordingInfo } from './livekit-egress-service';
+export {
+  LiveKitEgressService,
+  BuildEgressUpload,
+  WsToHttpUrl,
+  wsToHttpUrl,
+  type EgressClientLike,
+  type EgressStorageSink,
+  type EgressS3Sink,
+  type EgressGCPSink,
+  type EgressAzureSink,
+  type EgressServerConfiguredSink,
+  type StartRecordingParams,
+  type RecordingInfo,
+} from './livekit-egress-service';
 
 export { LiveKitParticipantService, type ParticipantUpdateClientLike, type ParticipantUpdateResult } from './livekit-participant-service';
 

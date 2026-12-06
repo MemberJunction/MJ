@@ -230,11 +230,13 @@ const DECORATOR = 'RefuseScopeLimitedPrincipals';
 const CLASS_GUARDED: Record<string, string[]> = {
     'APIKeyResolver.ts': ['APIKeyResolver'],
     'AutotagPipelineResolver.ts': ['AutotagPipelineResolver'],
+    'CanonStewardResolver.ts': ['CanonStewardResolver'],
     'DuplicateEntryCheckResolver.ts': ['DuplicateEntryCheckResolver'],
     'EntityCommunicationsResolver.ts': ['ReportResolver'],
     'FetchEntityVectorsResolver.ts': ['FetchEntityVectorsResolver'],
     'GenerateSeedTaxonomyResolver.ts': ['GenerateSeedTaxonomyResolver'],
     'GetDataContextDataResolver.ts': ['GetDataContextDataResolver'],
+    'HomeConversationResolver.ts': ['HomeConversationResolver'],
     'IntegrationDiscoveryResolver.ts': ['IntegrationDiscoveryResolver'],
     'MCPResolver.ts': ['MCPResolver'],
     'MeetingResolver.ts': ['MeetingResolver'],

@@ -1,0 +1,194 @@
+[
+  {
+    "fields": {
+      "Name": "Review Canon Proposals",
+      "Description": "Runs the independent Canon Proposal AI Reviewer (Wave 5 Slice 5.2 / D33 / D41 / A7) across open Awaiting Approval proposals using the cross-vendor Canon Proposal Reviewer model configuration (strictly distinct from ProposingModelID when set), evaluates governed automatic promotion (Slice 5.3 / D31 / D32), optionally processes expired Provisional items (D28), and returns read-only D41 blind-sample autonomy suggestions.",
+      "DriverClass": "Review Canon Proposals",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-scale-balanced",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to process. When omitted, processes across all active graphs the caller has Use permission on.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2F734A1F-972E-45B5-80E4-86AC4B43D0D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional single unreviewed Awaiting Approval proposal ID to review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0B9DF577-138D-450D-AED7-C9AA8F8BF0FB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxProposals",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of unreviewed Awaiting Approval proposals to process in one run (bounded by canon.aiReview.maxBatchSize).",
+            "IsRequired": false,
+            "DefaultValue": "20"
+          },
+          "primaryKey": {
+            "ID": "F39D6090-AC9E-4C10-8BD6-A19F88670E36"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromote",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default), evaluates governed automatic promotion (ApplyAutomaticProposalPromotion) after an AI Reviewer Approve verdict.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "3886DCE3-92B6-41EB-9190-B3E8F5BF25A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunAIReview",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default), runs independent AI review across pending proposals using the Canon Proposal Reviewer configuration.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "98A24EA5-963F-4F1A-8C33-4D867874A345"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunProvisionalExpiry",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, scans expired D28 Provisional concepts and edges and raises ratification review requests (independent from AI review per Finding 749).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "3A54E036-0FA7-43E7-9D3C-4E8AE6BED634"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResetProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ID of a Failed or attempt-capped Awaiting Approval proposal whose AI review attempt state should be reset to Pending before running the batch (requires Owner or per-graph Approve permission).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C8A3F214-7D6E-49B2-9E15-3A8D4C92E107"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals reviewed by the AI Reviewer in this run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4DD2B2F9-AC65-4FE2-A6BF-B8F0744F123E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of reviewed proposals promoted automatically under governed decision-class rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "83C06220-6B00-4780-9946-710B5FE81A5E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of D28 ratification review requests raised for expired Provisional items.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6330E547-0620-4D2D-9CA8-6B3496DC72AF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunCounterfactualReplay",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true with ProposalID, runs D34 counterfactual replay verification (LoadPastDecisionReplayTrials + ManagedPromptCanonReplayResponder + cross-vendor ManagedPromptCanonReplayJudge) against persisted historical decisions.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "A91E4C2B-7F3A-4B18-9D21-6E8B5F0C1D44"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReplayMaxTrials",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional trial count for counterfactual replay (bounded by Knowledge Hub setting canon.replay.maxTrials).",
+            "IsRequired": false,
+            "DefaultValue": "10"
+          },
+          "primaryKey": {
+            "ID": "B42D9F1A-3C6E-4A85-8F12-9A7C3D2E5B66"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F119B40B-46BF-43A0-84EE-790D2C2D8461"
+    }
+  }
+]

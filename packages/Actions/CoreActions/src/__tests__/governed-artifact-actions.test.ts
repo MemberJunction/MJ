@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { MJArtifactTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays } from '@memberjunction/global';
 import { GovernedArtifactService } from '@memberjunction/ai-agents';
 import { CreateGovernedArtifactAction } from '../custom/artifacts/create-governed-artifact.action';
@@ -492,5 +493,117 @@ describe('Governed Artifact CoreActions', () => {
         expect(unattributedRes.Success).toBe(false);
         expect(unattributedRes.ResultCode).toBe('PERMISSION_DENIED');
         expect(refreshSpy).not.toHaveBeenCalled();
+    });
+
+    it('ListWorkspaceArtifactsAction projects plain DTOs and never throws on circular Socket references in typeEntity or prototype provider', async () => {
+        // Reproduce the exact SQL Server tedious Socket circular graph: Socket._readableState.pipes[0] -> Socket
+        class MockReadableState {
+            public pipes: MockSocket[] = [];
+        }
+        class MockSocket {
+            public _readableState = new MockReadableState();
+            constructor() {
+                this._readableState.pipes.push(this);
+            }
+        }
+        class MockSQLProvider {
+            public PoolSocket = new MockSocket();
+        }
+        class MockArtifactTypeEntity {
+            public ID = 'type-md-1';
+            public Name = 'Markdown Document';
+            public DriverClass = 'MarkdownArtifactViewerPlugin';
+            public _Provider: MockSQLProvider;
+            constructor(providerWithSocket: MockSQLProvider) {
+                this._Provider = providerWithSocket;
+            }
+        }
+        const sharedProviderWithSocket = new MockSQLProvider();
+        // Attach a circular Socket reference onto the prototype chain as well as the instance property
+        Object.defineProperty(MockArtifactTypeEntity.prototype, 'ProviderToUse', {
+            value: sharedProviderWithSocket,
+            enumerable: true,
+            configurable: true,
+        });
+        const liveTypeEntity = new MockArtifactTypeEntity(sharedProviderWithSocket);
+
+        // Sanity check: raw JSON.stringify on the live entity MUST reproduce the circular Socket crash
+        expect(() => JSON.stringify(liveTypeEntity)).toThrow(/circular/i);
+
+        vi.spyOn(GovernedArtifactService.Instance, 'ListWorkspaceArtifacts').mockResolvedValue({
+            success: true,
+            artifacts: [
+                {
+                    artifactId: 'D2222222-2222-4222-8222-222222222011',
+                    versionId: 'D3333333-3333-4333-8333-333333333011',
+                    versionNumber: 1,
+                    name: 'Acme Q4 Executive Summary',
+                    typeName: 'Markdown Document',
+                    typeEntity: liveTypeEntity as object as MJArtifactTypeEntity,
+                    driverClass: 'MarkdownArtifactViewerPlugin',
+                    canEdit: true,
+                    sections: ['Executive Summary'],
+                    embeddedCharts: [
+                        {
+                            ArtifactID: 'D2222222-2222-4222-8222-222222222011',
+                            ArtifactName: 'Acme Q4 Executive Summary',
+                            VersionNumber: 1,
+                            WorksheetName: 'Summary',
+                            ChartID: 'chart-1',
+                            ChartTitle: 'Deflection Trend',
+                            RangeAddress: 'A1:B10',
+                        },
+                    ],
+                    summaryPreview: '# Acme Q4 Executive Summary',
+                },
+            ],
+        });
+
+        const listAction = new ListWorkspaceArtifactsAction();
+        const listParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-4', Name: 'List Workspace Artifacts' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'Search', Type: 'Input', Value: 'Acme' },
+                { Name: 'MaxResults', Type: 'Input', Value: 100 },
+            ],
+        };
+        (listParams as { Provider?: IMetadataProvider }).Provider = provider;
+
+        const listRes = await listAction.Run(listParams);
+        expect(listRes.Success).toBe(true);
+        expect(listRes.ResultCode).toBe('SUCCESS');
+
+        // Full result, params, and GraphQL CopyScalarsAndArrays projection must serialize without throwing
+        expect(() => JSON.stringify(listRes)).not.toThrow();
+        expect(() => JSON.stringify(listParams.Params)).not.toThrow();
+        expect(() => projectOutputsLikeActionResolver(listParams.Params)).not.toThrow();
+
+        const artifactsParam = listParams.Params.find((p) => p.Name === 'Artifacts');
+        expect(Array.isArray(artifactsParam?.Value)).toBe(true);
+        const projectedList = artifactsParam?.Value as Array<Record<string, string | number | boolean | object | undefined>>;
+        expect(projectedList).toHaveLength(1);
+        expect(projectedList[0].constructor).toBe(Object);
+        expect(projectedList[0]).not.toHaveProperty('typeEntity');
+        expect(projectedList[0]).toMatchObject({
+            artifactId: 'D2222222-2222-4222-8222-222222222011',
+            versionId: 'D3333333-3333-4333-8333-333333333011',
+            versionNumber: 1,
+            name: 'Acme Q4 Executive Summary',
+            typeName: 'Markdown Document',
+            driverClass: 'MarkdownArtifactViewerPlugin',
+            canEdit: true,
+            sections: ['Executive Summary'],
+            summaryPreview: '# Acme Q4 Executive Summary',
+        });
+
+        const parsedMessage = JSON.parse(listRes.Message ?? '{}') as {
+            count: number;
+            artifacts: Array<Record<string, string | number | boolean | object | undefined>>;
+        };
+        expect(parsedMessage.count).toBe(1);
+        expect(parsedMessage.artifacts).toHaveLength(1);
+        expect(parsedMessage.artifacts[0]).not.toHaveProperty('typeEntity');
     });
 });

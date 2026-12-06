@@ -37,7 +37,7 @@ export class MJConversationFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false },
             { sectionKey: 'mJConversationBranches', sectionName: 'Conversation Branches', isExpanded: false },
             { sectionKey: 'mJConversationsParentID', sectionName: 'Conversations (Parent ID)', isExpanded: false },
-            { sectionKey: 'mJTourRuns', sectionName: 'Tour Runs', isExpanded: false }
+            { sectionKey: 'mJAIAgentUserPolicies', sectionName: 'AI Agent User Policies', isExpanded: false }
         ]);
     }
 }

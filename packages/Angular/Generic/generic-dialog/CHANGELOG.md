@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/ng-generic-dialog
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

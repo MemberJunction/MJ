@@ -20,7 +20,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { BaseEntity, DatabaseProviderBase, RunView } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, RLSSessionContext, RunView } from '@memberjunction/core';
 import type { MJOpenAppDependencyEntity, MJOpenAppEntity, MJOpenAppInstallHistoryEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import {
@@ -350,14 +350,21 @@ async function dependenciesOf(ctx: IntegrationCheckContext, app: AppRow): Promis
 
 async function schemaExists(ctx: IntegrationCheckContext, schema: string): Promise<boolean> {
     const db = databaseProvider(ctx);
-    return SchemaExists(db.Dialect.CanonicalSchemaName(schema), db);
+    return RLSSessionContext.Instance.RunWithUser(ctx.User, () =>
+        SchemaExists(db.Dialect.CanonicalSchemaName(schema), db),
+    );
 }
 
 /** The widget labels in id order, joined with commas. */
 async function widgetLabels(ctx: IntegrationCheckContext, schema: string): Promise<string> {
     const db = databaseProvider(ctx);
     const table = db.Dialect.QuoteSchema(db.Dialect.CanonicalSchemaName(schema), 'widget');
-    const rows = await db.ExecuteSQL<{ label: string }>(`SELECT label FROM ${table} ORDER BY id`);
+    const rows = await db.ExecuteSQL<{ label: string }>(
+        `SELECT label FROM ${table} ORDER BY id`,
+        undefined,
+        { description: 'open-app-local-source widgetLabels' },
+        ctx.User,
+    );
     return rows.map((row) => row.label).join(',');
 }
 
@@ -371,11 +378,17 @@ function countActions(history: HistoryRow[], action: HistoryRow['Action']): numb
 }
 
 /** True when the login can create and drop schemas. */
-async function canChangeSchemas(db: DatabaseProviderBase): Promise<boolean> {
+async function canChangeSchemas(ctx: IntegrationCheckContext): Promise<boolean> {
+    const db = databaseProvider(ctx);
     const sql = db.Dialect.PlatformKey === 'postgresql'
         ? `SELECT CASE WHEN has_database_privilege(current_database(), 'CREATE') THEN 1 ELSE 0 END AS n`
         : `SELECT CASE WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_ROLEMEMBER('db_owner') = 1 THEN 1 ELSE 0 END AS n`;
-    const rows = await db.ExecuteSQL<{ n: number }>(sql);
+    const rows = await db.ExecuteSQL<{ n: number }>(
+        sql,
+        undefined,
+        { description: 'open-app-local-source check create schema privilege' },
+        ctx.User,
+    );
     return Number(rows[0]?.n) === 1;
 }
 
@@ -633,7 +646,9 @@ async function removeIfInstalled(ctx: IntegrationCheckContext, name: string): Pr
     if (!app || app.Status === 'Removed') {
         return;
     }
-    const result = await RemoveApp({ AppName: name, Force: true }, engineRun(ctx).Context);
+    const result = await RLSSessionContext.Instance.RunWithUser(ctx.User, () =>
+        RemoveApp({ AppName: name, Force: true }, engineRun(ctx).Context),
+    );
     if (!result.Success) {
         throw new Error(result.ErrorMessage ?? 'RemoveApp failed');
     }
@@ -643,7 +658,9 @@ async function dropIfPresent(ctx: IntegrationCheckContext, schema: string): Prom
     if (!(await schemaExists(ctx, schema))) {
         return;
     }
-    const result = await DropAppSchema(schema, databaseProvider(ctx), { CoreSchema: ctx.Schema ?? '__mj' });
+    const result = await RLSSessionContext.Instance.RunWithUser(ctx.User, () =>
+        DropAppSchema(schema, databaseProvider(ctx), { CoreSchema: ctx.Schema ?? '__mj' }),
+    );
     if (!result.Success) {
         throw new Error(result.ErrorMessage ?? 'DropAppSchema failed');
     }
@@ -698,7 +715,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         };
         // Published before the first write, so teardown can clean up a partial setup.
         ctx.OpenAppLocalSourceFixture = fixture;
-        fixture.CanChangeSchemas = await canChangeSchemas(databaseProvider(ctx));
+        fixture.CanChangeSchemas = await canChangeSchemas(ctx);
         writeConsumerRepo(repoRoot);
         writeMainApp(fixture);
         writeRefusedApps(fixture);
@@ -706,7 +723,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         writeDependencyApps(fixture);
         writeMovedApp(fixture);
     },
-    Teardown: async (ctx: IntegrationCheckContext) => {
+    Teardown: async (ctx: IntegrationCheckContext) => RLSSessionContext.Instance.RunWithUser(ctx.User, async () => {
         const fixture = ctx.OpenAppLocalSourceFixture;
         if (!fixture) {
             return;
@@ -725,5 +742,5 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         rmSync(fixture.OutsideFolder, { recursive: true, force: true });
         ctx.OpenAppLocalSourceFixture = undefined;
         steps.ThrowIfAnyFailed();
-    },
+    }),
 });

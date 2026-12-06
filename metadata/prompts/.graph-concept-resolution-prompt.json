@@ -1,0 +1,28 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Concept Resolution",
+      "Description": "Judges how a newly extracted candidate Canon concept relates to its nearest readable existing concepts retrieved from Canon's vector space (D14/D15/D37/D63). Returns a strict JSON verdict (same, broader, narrower, distinct, or conflicts) with the matched concept ID and rationale.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/knowledge-hub/graph-concept-resolution.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Default",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "primaryKey": {
+      "ID": "797DE74D-8AF7-4D7B-9433-F58D52749FBE"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:50.753Z",
+      "checksum": "19fa2aa96d36330fd6ae584f292ffc389318ce8b2710684df812791d210e7276"
+    }
+  }
+]

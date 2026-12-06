@@ -32,6 +32,7 @@ import { LoadingTheme, LoadingAnimationType, AnimationStep, getActiveTheme } fro
 import { AppAccessDialogComponent, AppAccessDialogConfig, AppAccessDialogResult } from './components/dialogs/app-access-dialog.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMenuDivider, ApplicationInfoRef } from '../user-menu';
+import { MJUserImpersonationService } from '../user-impersonation';
 import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
@@ -185,6 +186,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   set unreadNotificationCount(value) {
     this.UnreadNotificationCount = value;
   } // Notification badge count
+
+  /** True while the header Notifications dropdown popover is open. */
+  NotificationsPopoverOpen = false;
 
   // Global Activity indicator (P3)
   ActivityItems: ActivityItem[] = [];
@@ -471,6 +475,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // 'launcher' | 'compact' | 'auto' — invalid/absent values fall back
           // to 'auto' (compact under a handful of apps, launcher otherwise)
           appSwitcherStyle: rawStyle === 'launcher' || rawStyle === 'compact' ? rawStyle : 'auto',
+          // No Instance Config key: each application opts in with its TopNavLocation.
+          navBarApps: true,
           appNav: engine.GetBoolean('Shell.AppNav.Enabled', true),
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
@@ -613,6 +619,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config presentation style for the app switcher (launcher/compact/auto). */
   get AppSwitcherStyle(): AppSwitcherStyle {
       return this.chromeFlags.appSwitcherStyle;
+  }
+  /**
+   * Gate for the header app buttons (apps placed by `TopNavLocation`). Independent of
+   * {@link ShowAppSwitcher}: a host policy may hide the switcher and keep these.
+   */
+  get ShowNavBarApps(): boolean {
+      return this.chromeFlags.navBarApps;
   }
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
@@ -853,6 +866,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
   private readonly tourHost = inject(ExplorerTourHost, { optional: true });
   @ViewChild('tourHostCmp') private tourHostComponent?: MJTourHostComponent;
+  private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
   public DiagnosticDialogOpen = false;
 
   // Guided Tours & Help launcher state
@@ -1978,7 +1992,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             return true;
           } else {
             await this.appManager.SetActiveApp(app.ID);
-            console.warn('handleMissingTabForUrl: nav item not found:', navItemName, 'in app:', appPath);
+            console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
+            // Fall back to the app's default permitted nav item so deep-linking to a
+            // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
+            const fallbackNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
+            if (fallbackNavItem) {
+              this.navigationService.OpenNavItem(
+                app.ID,
+                fallbackNavItem,
+                app.GetColor()
+              );
+              return true;
+            }
           }
         }
         return false;
@@ -3351,6 +3376,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.UserMenuVisible = !this.UserMenuVisible;
 
     if (this.UserMenuVisible) {
+      this.NotificationsPopoverOpen = false;
+      this.ActivityOpen = false;
       // Close menu when clicking outside .user-menu. CAPTURE phase so clicks whose
       // bubbling something stopped (e.g. the origin crumb's GL-focus
       // stoppers) still dismiss the menu, while clicks inside .user-menu reach their item handler.
@@ -3425,7 +3452,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       availableThemes: this.themeService.AvailableThemes,
       appliedTheme: this.themeService.AppliedTheme,
       feedbackEnabled,
-      showAdminMenuItems: this.ShowAdminMenuItems
+      showAdminMenuItems: this.ShowAdminMenuItems,
+      canImpersonate: this.impersonationService?.CanImpersonate ?? false,
+      isImpersonating: this.impersonationService?.IsImpersonating ?? false
     };
 
     // Initialize menu
@@ -3462,6 +3491,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.refreshMenuElements();
       this.cdr.detectChanges();
     });
+
+    // Subscribe to user impersonation capability & active session changes
+    if (this.impersonationService) {
+      this.impersonationService.State$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe((state) => {
+        if (this.userMenu) {
+          this.userMenu.UpdateContext({
+            canImpersonate: state.canImpersonate,
+            isImpersonating: state.activeTarget !== null
+          });
+        }
+        this.refreshMenuElements();
+        this.cdr.detectChanges();
+      });
+      void this.impersonationService.CheckCanImpersonate();
+    }
   }
 
   /**
@@ -3574,6 +3620,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     if (result.message === 'tours-and-help') {
       this.OpenToursFromMenu();
+      return;
+    }
+
+    if (result.message === 'view-as-user') {
+      this.UserMenuVisible = false;
+      this.impersonationService?.OpenDialog();
+      return;
+    }
+
+    if (result.message === 'exit-impersonation') {
+      this.UserMenuVisible = false;
+      await this.impersonationService?.ExitImpersonation();
       return;
     }
 
@@ -4094,6 +4152,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.cdr.markForCheck();
           return;
       }
+
+      if (event.key === 'Escape' && this.NotificationsPopoverOpen) {
+          this.NotificationsPopoverOpen = false;
+          this.cdr.detectChanges();
+          return;
+      }
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
       if (!isCtrlOrCmd) {
@@ -4236,12 +4300,47 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   ToggleActivity(event: MouseEvent): void {
     event.stopPropagation();
     this.ActivityOpen = !this.ActivityOpen;
+    if (this.ActivityOpen) {
+      this.NotificationsPopoverOpen = false;
+      this.UserMenuVisible = false;
+    }
     this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link ToggleActivity}. */
   toggleActivity(event: MouseEvent): void {
     return this.ToggleActivity(event);
+  }
+
+  /** Toggle the anchored header Notifications popover. */
+  ToggleNotificationsPopover(event: Event): void {
+    event.stopPropagation();
+    this.NotificationsPopoverOpen = !this.NotificationsPopoverOpen;
+    if (this.NotificationsPopoverOpen) {
+      this.ActivityOpen = false;
+      this.UserMenuVisible = false;
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** Close the anchored header Notifications popover. */
+  CloseNotificationsPopover(): void {
+    if (this.NotificationsPopoverOpen) {
+      this.NotificationsPopoverOpen = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  /** Open the full Notifications tab from the popover footer. */
+  OnNotificationPopoverViewAll(): void {
+    this.CloseNotificationsPopover();
+    this.showNotifications();
+  }
+
+  /** Open the Profile/Preferences dialog from the popover gear shortcut. */
+  OnNotificationPopoverPreferences(): void {
+    this.CloseNotificationsPopover();
+    this.OnPaletteSettingsRequested();
   }
 
   /** Clear finished activities from the tracker. */
@@ -4254,13 +4353,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ClearFinishedActivity();
   }
 
-  /** Close the Activity drawer or Tours & Help popover when clicking anywhere outside them. */
+  /** Close header drawers/popovers (Activity, Notifications, Tours) when clicking anywhere outside them. */
   @HostListener('document:click', ['$event'])
   onDocumentClickCloseActivity(event?: Event): void {
     const target = event?.target as HTMLElement | null;
     let changed = false;
     if (this.ActivityOpen && !target?.closest?.('.activity-indicator')) {
       this.ActivityOpen = false;
+      changed = true;
+    }
+    if (this.NotificationsPopoverOpen && !target?.closest?.('.notification-wrap')) {
+      this.NotificationsPopoverOpen = false;
       changed = true;
     }
     if (

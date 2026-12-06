@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity",
+    "Description": "Live-model weekly tier (D35/D49/D50/D57/D59) checks for Canon Wave 1b: runs all 10 REAL_DOCS_GOLD_CORPUS guides at configured STRONG tier asserting config-driven concept and edge recall targets (STRONG_GOLD_SET_LIVE), runs live DRAFT extraction on a real gold guide with gold edges for non-gating telemetry (DRAFT_REPORTING_LIVE), and executes D49 cross-vendor judged precision on real gold-doc STRONG predictions asserting the configured judged precision target (JUDGE_LIVE).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Live-model STRONG gold-set evaluation meets configured concept/edge recall targets, Draft-tier non-gating reporting completes cleanly, and D49 cross-vendor judged precision meets the configured precision target."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1b-extraction-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9D181A60-134A-4ADD-913F-EE05FA84782C"
+  }
+}

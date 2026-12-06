@@ -265,6 +265,22 @@ package.
 
 ```bash
 npm test              # run the package unit tests
+npm run typecheck     # tsc --noEmit
+```
+
+### Headless Preview & Primitives Verification
+
+`scripts/verify-mobile-preview.mjs` validates the Expo/Metro configuration and `@memberjunction/ui-primitives-core/react-native` wiring cleanly in headless Linux CI (no Xcode or `react-native-web` required), and reports local iOS Simulator (`xcrun simctl`) and Metro (`:8081`) readiness on macOS:
+
+```bash
+# Human-readable checklist
+node packages/MobileApp/scripts/verify-mobile-preview.mjs
+
+# Deterministic JSON summary (exit 0 when Expo config, Metro config, and RN primitive imports pass)
+node packages/MobileApp/scripts/verify-mobile-preview.mjs --json
+
+# Audit @memberjunction/ui-primitives-core adoption across packages/
+node scripts/audit-ui-primitives-adoption.mjs --json
 ```
 
 Test files are owned separately from documentation work — do not edit them here.
@@ -344,6 +360,17 @@ than opening a session that would be silent in both directions.
 | **Phase 4** | App hosting, `conversations-runtime` adoption, realtime voice over WebRTC | **Shipped** — see below |
 
 Live tracking: [`PLAN_CHECKLIST.md`](PLAN_CHECKLIST.md).
+
+## One Contract S2-Mobile Wave 1
+
+MobileApp integrates the shared MemberJunction One Contract surfaces:
+
+- **Component Dashboard Parts & Card Grid (`src/dashboards/dashboard-config.ts`, `src/data/services/explorer.ts`, `src/components/dashboard/DashboardView.tsx`):** First-class `COMPONENT_PART_TYPE_ID` resolution alongside Golden Layout and role-layered Card Grid configurations (`WidgetHostProps`: `sizeClass`, `placementId`, `surfaceKind`, `settings`, record/action intents).
+- **Interactive Widget & DOM Host Parity (`src/interactive/`):** P11 `RunView` `Date` vs `RunQuery` string normalization over `postMessage`, closed `ops.Execute` allowlist enforcement against `spec.dataRequirements.remoteOperations`, P7 host-configured local React 19 + `tokens.css` + `primitives.css` + Gate G10 SRI asset resolution, and all 10 native RN MJ UI Primitives (`props.primitives`) with primitive-only native swap-in detection.
+- **Design Tokens (`src/theme/tokens.ts`):** Derived from `@memberjunction/ui-primitives-core/core` (`MJ_RESOLVED_TOKENS_LIGHT` / `MJ_RESOLVED_TOKENS_DARK`).
+- **OTA & Store Upgrade UX (`src/updates/`):** P18 `MobileUpdateHostAdapter` conforming to `UpdateHostAdapter` over `expo-updates` with SemVer `minSupportedClientVersion` enforcement and the one-tap `UpdateBanner` pill/gate mounted in `app/_layout.tsx`.
+
+Architecture & verification details: [`.mj/specs/one-contract-s2-mobile/README.md`](../../.mj/specs/one-contract-s2-mobile/README.md).
 
 ## Documentation
 

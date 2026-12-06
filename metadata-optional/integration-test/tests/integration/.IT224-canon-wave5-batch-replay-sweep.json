@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT224 - Canon Wave 5: Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.4-5.6)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 5 Slices 5.4, 5.5, and 5.6 (W5P3) across SQL Server and PostgreSQL: Slice 5.4 individual-row batch settlement and D41 Fleet View visibility, Slice 5.5 D34 AB/BA cross-vendor replay verification and Policy-protected random holdout, and Slice 5.6 D37/D63 top-K vector contradiction sweep with A67 in-place rejected-edge re-open and Use-permission enforcement.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W5P3 passes against SQL Server and PostgreSQL with clean idempotent teardown including ActionExecutionLog cleanup."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave5-batch-replay-sweep"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "A3E91F47-8B2C-4D65-9E13-7F4B2C8A6D54"
+  }
+}

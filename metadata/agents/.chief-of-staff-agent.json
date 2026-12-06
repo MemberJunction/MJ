@@ -784,6 +784,24 @@
             "lastModified": "2026-11-21T15:59:22.003Z",
             "checksum": "884a3a4759d0257d5be6ce7572f1a179469b145a19a72f4aae05171544a1f7ed"
           }
+        },
+        {
+          "_comments": [
+            "Read-only multi-source research orchestrator sub-agent. Chief of Staff handles quick factual lookups directly via Web Search or Scoped Search, and delegates comprehensive market sizing, competitive intelligence, workforce/industry statistics, and multi-source synthesis questions to Research Agent (subject to the user's ProactiveDelegationPolicy bounds and active per-user policy ceiling)."
+          ],
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=Research Agent",
+            "Status": "Active",
+            "SubAgentContextPaths": [
+              "researchRequest",
+              "researchTopic",
+              "researchContext"
+            ]
+          },
+          "primaryKey": {
+            "ID": "51A22581-CACF-4A15-8815-5D7FFB67A11B"
+          }
         }
       ],
       "MJ: AI Agent Skills": [

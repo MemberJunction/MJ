@@ -55,8 +55,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Content Sources&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:31.883Z",
-            "checksum": "dc8371a22773f070a8bc853c8fd436ea6061cf4d304191a63bb85e3261c95aeb"
+            "lastModified": "2026-12-02T00:02:24.731Z",
+            "checksum": "92b5818caf2b48c65170763bdc398967df9d1952de22836f401ff220176a5c56"
           }
         },
         {

@@ -1,0 +1,57 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Contradiction Detection",
+      "Description": "Judges whether two Approved Canon concepts retrieved as vector neighbors state a substantive operational, policy, or definitional contradiction (D37/D63). Returns a strict JSON verdict (contradicts, consistent, or unrelated) with confidence, reason, and optional authority comparison note.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-contradiction-detection.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": false,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Strong",
+            "Priority": 20,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9E42C1B7-8F3A-4D6E-9A1C-3B7D5F20E814"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Draft",
+            "Priority": 10,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A73F8D29-4C1E-4B95-8E62-6D1A9C4B3F27"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3F85EE10-3503-4660-8E0F-58396610F433"
+    }
+  }
+]

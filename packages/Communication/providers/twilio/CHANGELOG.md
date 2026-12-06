@@ -1,5 +1,29 @@
 # @memberjunction/communication-twilio
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [0c36252]
+- Updated dependencies [a944b44]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/communication-types@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

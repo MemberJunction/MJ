@@ -11,14 +11,17 @@
  * facts is inspectable, testable, and extends by adding a row. It is also provider-LOCAL knowledge —
  * "what does this vendor's model accept" belongs in the vendor's package, not in `@memberjunction/ai`.
  *
- * **Metadata is the authority; this is the fallback.** `ModelConfiguration.Realtime` is where a
- * deployment states these facts, per the generalize-then-map rule. This table answers the case
- * metadata cannot: a model whose catalog rows have not been seeded yet, or were seeded stale, must
- * still mint a WORKING session rather than a hard error. Every resolved value prefers explicit
- * config and falls back here.
+ * **This table decides legality.** `ModelConfiguration.Realtime` carries a deployment's preferences (a thinking level,
+ * a turn coverage), which reach the driver through the session config bag; what the model ACCEPTS comes from here
+ * alone, and a preference the model refuses is dropped with a log line rather than sent.
+ *
+ * **An unknown model is never a sibling's model.** A row matches its own id and versions of it (`-preview…`, `-latest`,
+ * `-001`, a date); `gemini-4-live-translate` is a different model from `gemini-4-live`, so it gets
+ * {@link GEMINI_LIVE_FALLBACK_PROFILE}, which sends nothing a known model refuses, rather than the stem row's facts.
  *
  * Facts verified against Google's published model pages and the Live API capabilities guide
- * (2026-09-15). See `plans/realtime/gemini-3-8-live.md` §3.
+ * (2026-09-15, `plans/realtime/gemini-3-8-live.md` §3), and for `gemini-4-live` against the live Developer API
+ * (2026-12-02).
  *
  * @module @memberjunction/ai-gemini
  * @author MemberJunction.com
@@ -76,7 +79,10 @@ export interface GeminiLiveEndpointOverlay extends GeminiLiveAvatarFacts {
 
 /** What a given Gemini Live model accepts. Every field is a documented fact, not a preference. */
 export interface GeminiLiveModelProfile {
-    /** Model id prefix this profile matches (longest match wins). */
+    /**
+     * The model id this row describes. It matches that id and versions of it (`<id>-preview…`, `<id>-latest`,
+     * `<id>-001`, `<id>-2026…`), never another model whose id merely starts with it ({@link ResolveGeminiLiveProfile}).
+     */
     MatchPrefix: string;
 
     /**
@@ -161,7 +167,26 @@ export interface GeminiLiveModelProfile {
      * HERE and the arbiter passes sources through untouched; no consumer hardcodes the number.
      */
     MaxInboundVideoStreams?: number;
+
+    /**
+     * The facts that change when the session thinks above `minimal`, for a model whose tooling and idle signal depend
+     * on its thinking level. `gemini-4-live` at its default (minimal) thinking behaves as `gemini-3.8-live` did, and at
+     * LOW, MEDIUM or HIGH as `gemini-3.8-live-extended-thinking` did: BLOCKING tools close the setup with 1007, and its
+     * first `turnComplete` arrives with `interactionStatus: IN_PROGRESS`, so only IDLE means idle. Applied by
+     * {@link ResolveGeminiLiveProfile} when it is given the session's thinking level.
+     */
+    DeepThinking?: Pick<GeminiLiveModelProfile, 'Tooling' | 'IdleSignal'>;
 }
+
+/** Thinking levels that count as deep thinking for {@link GeminiLiveModelProfile.DeepThinking}. */
+const DEEP_THINKING_LEVELS: ReadonlySet<GeminiThinkingLevel> = new Set<GeminiThinkingLevel>(['low', 'medium', 'high']);
+
+/**
+ * What may follow a row's id in a model id that is a VERSION of that model rather than another model: `-preview`,
+ * `-latest` or `-exp` as a whole word (`-preview-12-2026`, `-exp`), or a number with anything after it (`-001`,
+ * `-0915`). A word only starting with one of them (`-express`, `-previewer`) names another model.
+ */
+const VERSION_SUFFIX = /^-(?:(?:preview|latest|exp)(?:[-.][a-z0-9.-]*)?|\d[a-z0-9.-]*)$/;
 
 /**
  * The inbound video stream count a profile ACTUALLY allows: `0` when the model accepts no video (whatever
@@ -173,10 +198,34 @@ export function ResolveGeminiMaxInboundVideoStreams(profile: GeminiLiveModelProf
 }
 
 /**
- * The known Live models. Order is irrelevant — resolution takes the LONGEST matching prefix, so
- * `gemini-3.8-live-extended-thinking` cannot be captured by `gemini-3.8-live`.
+ * The known Live models. Order is irrelevant: a model id takes the row whose id it is, or is a version of
+ * ({@link GeminiLiveModelProfile.MatchPrefix}), so `gemini-3.8-live-extended-thinking` is never `gemini-3.8-live`.
  */
 export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
+    {
+        // Probed against the live Developer API on 2026-12-02. thinkingLevel MINIMAL (Google's default), LOW, MEDIUM and
+        // HIGH all open; thinkingBudget is refused. enableAffectiveDialog and proactiveAudio:false each close the setup
+        // with 1007. Video input (JPEG at most 1 fps) is from Google's model page.
+        MatchPrefix: 'gemini-4-live',
+        SupportsThinkingLevel: true,
+        AllowedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+        // includeThoughts is accepted, but no thought parts came back at HIGH, so MJ does not ask for them.
+        SupportsThoughtSummaries: false,
+        Tooling: { SupportsBlockingExecution: true, SupportsScheduling: true },
+        IdleSignal: 'turnComplete',
+        DeepThinking: {
+            // "BLOCKING function calls are not supported for this model." (1007) at HIGH; Google's page says deeper
+            // thinking takes no function response scheduling either.
+            Tooling: { SupportsBlockingExecution: false, SupportsScheduling: false },
+            IdleSignal: 'interactionStatus',
+        },
+        AffectiveDialogRemoved: true,
+        ProactiveAudioAlwaysOn: true,
+        ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
+        SupportsInboundVideo: true,
+        MaxInboundVideoRate: 1,
+        MaxInboundVideoStreams: 1,
+    },
     {
         MatchPrefix: 'gemini-3.8-live-extended-thinking',
         SupportsThinkingLevel: true,
@@ -228,9 +277,13 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
 /**
  * The profile applied to a Live model this table does not know.
  *
- * Deliberately the most PERMISSIVE and least surprising option: an unknown model is most likely a
- * newer one, and refusing to mint a session for it would make every future model release a hard
- * outage until this table is updated. The one thing it does not do is invent a thinking level.
+ * It sends nothing a known model refuses: an unknown model is most likely a newer one, and a key the current models
+ * close the setup on (1007) would make every model release an outage until this table is updated. So it sends no
+ * thinking level and drops affective dialogue; leaving out an optional key costs a feature, sending a refused one
+ * costs the session. It still lets tools block: every known model that opens without a thinking level accepts
+ * BLOCKING there. The models that refuse BLOCKING refuse it only with a thinking level (gemini-4-live above minimal),
+ * or refuse any setup without one (gemini-3.8-live-extended-thinking: "Thinking level must be specified"), which this
+ * profile never sends either way, so making tools NON_BLOCKING here would not open such a model.
  */
 export const GEMINI_LIVE_FALLBACK_PROFILE: GeminiLiveModelProfile = {
     MatchPrefix: '',
@@ -239,7 +292,8 @@ export const GEMINI_LIVE_FALLBACK_PROFILE: GeminiLiveModelProfile = {
     SupportsThoughtSummaries: false,
     Tooling: { SupportsBlockingExecution: true, SupportsScheduling: false },
     IdleSignal: 'turnComplete',
-    AffectiveDialogRemoved: false,
+    // Every model since gemini-3.8-live closes the setup on enableAffectiveDialog.
+    AffectiveDialogRemoved: true,
     ProactiveAudioAlwaysOn: false,
     ProviderDefaultTurnCoverage: 'audioActivityOnly',
     SupportsInboundVideo: false,
@@ -298,13 +352,14 @@ let aliasCache: { Raw: string; Aliases: ReadonlyMap<string, GeminiLiveModelProfi
 /** Aliases already reported as used (`alias=row`), so each is logged once per process. */
 const reportedAliases = new Set<string>();
 
-/** Resolved profiles by endpoint and model row, so every resolution of one model on one endpoint is the same object. */
+/** Resolved profiles by endpoint, model row and thinking depth, so every resolution of one of them is the same object. */
 const resolvedProfiles = new Map<string, GeminiLiveResolvedProfile>();
 
 /**
  * Resolves the profile for a model id on an endpoint: the model's row (an alias from
- * {@link GEMINI_LIVE_MODEL_ALIASES_ENV}, else the longest prefix), plus what it renders on that endpoint
- * ({@link GEMINI_LIVE_ENDPOINT_OVERLAYS}) and what the endpoint accepts ({@link GEMINI_LIVE_ENDPOINT_PROFILES}).
+ * {@link GEMINI_LIVE_MODEL_ALIASES_ENV}, else the row whose id it is or is a version of), its
+ * {@link GeminiLiveModelProfile.DeepThinking} facts when the session thinks above `minimal`, what it renders on that
+ * endpoint ({@link GEMINI_LIVE_ENDPOINT_OVERLAYS}) and what the endpoint accepts ({@link GEMINI_LIVE_ENDPOINT_PROFILES}).
  *
  * Case- and whitespace-insensitive because model ids reach us from metadata that humans edit.
  * Never throws and never returns undefined — an unknown model gets
@@ -313,19 +368,27 @@ const resolvedProfiles = new Map<string, GeminiLiveResolvedProfile>();
  *
  * @param model The model id.
  * @param endpoint The endpoint serving the session. Default: the Developer API.
+ * @param thinkingLevel The thinking level the session sends, if any. Pass it wherever the session's config is known:
+ *   on a model with deep-thinking facts it decides tool legality and the idle signal.
  */
-export function ResolveGeminiLiveProfile(model: string | null | undefined, endpoint: GeminiLiveEndpoint = 'developer'): GeminiLiveResolvedProfile {
+export function ResolveGeminiLiveProfile(
+    model: string | null | undefined,
+    endpoint: GeminiLiveEndpoint = 'developer',
+    thinkingLevel?: GeminiThinkingLevel
+): GeminiLiveResolvedProfile {
     const row = resolveModelRow(model);
-    const key = `${endpoint}|${row.MatchPrefix}`;
+    const deep = row.DeepThinking !== undefined && thinkingLevel !== undefined && DEEP_THINKING_LEVELS.has(thinkingLevel);
+    const key = `${endpoint}|${row.MatchPrefix}|${deep ? 'deep' : 'base'}`;
     let resolved = resolvedProfiles.get(key);
     if (!resolved) {
-        resolved = { ...row, ...avatarFactsFor(row, endpoint), ...GEMINI_LIVE_ENDPOINT_PROFILES[endpoint], Endpoint: endpoint };
+        const facts = deep && row.DeepThinking ? { ...row, ...row.DeepThinking } : row;
+        resolved = { ...facts, ...avatarFactsFor(row, endpoint), ...GEMINI_LIVE_ENDPOINT_PROFILES[endpoint], Endpoint: endpoint };
         resolvedProfiles.set(key, resolved);
     }
     return resolved;
 }
 
-/** The model's row: its alias's row, else the longest matching prefix, else the fallback. */
+/** The model's row: its alias's row, else the row it is a version of, else the fallback. */
 function resolveModelRow(model: string | null | undefined): GeminiLiveModelProfile {
     const id = normalizeModelId(model);
     if (id.length === 0) {
@@ -336,7 +399,7 @@ function resolveModelRow(model: string | null | undefined): GeminiLiveModelProfi
         reportAliasUsed(id, aliased);
         return aliased;
     }
-    return longestPrefixRow(id) ?? GEMINI_LIVE_FALLBACK_PROFILE;
+    return rowOfModel(id) ?? GEMINI_LIVE_FALLBACK_PROFILE;
 }
 
 /** A model id as the table compares it: trimmed and lower case. */
@@ -344,15 +407,18 @@ function normalizeModelId(model: string | null | undefined): string {
     return String(model ?? '').trim().toLowerCase();
 }
 
-/** The row whose prefix is the longest one the id starts with, if any. */
-function longestPrefixRow(id: string): GeminiLiveModelProfile | undefined {
-    let best: GeminiLiveModelProfile | undefined;
-    for (const p of GEMINI_LIVE_MODEL_PROFILES) {
-        if (id.startsWith(p.MatchPrefix) && (!best || p.MatchPrefix.length > best.MatchPrefix.length)) {
-            best = p;
-        }
-    }
-    return best;
+/**
+ * Whether a model id is the row id itself or a version of it: the id followed by a {@link VERSION_SUFFIX}. Any other
+ * continuation (`-translate`, `-extended-thinking`) names a different model, which must not inherit the row's facts.
+ * Both ids must already be normalized (trimmed, lower case).
+ */
+export function IsGeminiLiveModelVersionOf(id: string, rowId: string): boolean {
+    return id === rowId || (id.startsWith(rowId) && VERSION_SUFFIX.test(id.slice(rowId.length)));
+}
+
+/** The row the id is, or is a version of. At most one row matches, since no row's id is a version of another's. */
+function rowOfModel(id: string): GeminiLiveModelProfile | undefined {
+    return GEMINI_LIVE_MODEL_PROFILES.find((p) => IsGeminiLiveModelVersionOf(id, p.MatchPrefix));
 }
 
 /** The deployment's aliases ({@link GEMINI_LIVE_MODEL_ALIASES_ENV}), parsed again only when the variable's text changes. */
@@ -392,7 +458,7 @@ function readAliasEntry(entry: string): { Id: string; Row: GeminiLiveModelProfil
     }
     const id = normalizeModelId(entry.slice(0, separator));
     const target = normalizeModelId(entry.slice(separator + 1));
-    const row = target.length > 0 ? longestPrefixRow(target) : undefined;
+    const row = target.length > 0 ? rowOfModel(target) : undefined;
     return id.length > 0 && row ? { Id: id, Row: row } : null;
 }
 
@@ -431,13 +497,21 @@ export function ResolveGeminiThinkingLevel(
     const want = String(requested ?? '').trim().toLowerCase();
 
     if (!profile.SupportsThinkingLevel) {
-        return want.length === 0
-            ? {}
-            : {
-                  Warning:
-                      `Ignored reasoning effort "${want}": ${profile.MatchPrefix || 'this model'} does not accept ` +
-                      `thinkingLevel and documents that thinkingConfig must be omitted entirely. It still reasons (interleaved).`,
-              };
+        if (want.length === 0) {
+            return {};
+        }
+        if (profile.MatchPrefix.length === 0) {
+            return {
+                Warning:
+                    `Ignored reasoning effort "${want}": this model has no row in the Gemini Live profile table, so MJ sends ` +
+                    `no thinkingLevel. Add its row to GEMINI_LIVE_MODEL_PROFILES, or map it to a known model with ${GEMINI_LIVE_MODEL_ALIASES_ENV}.`,
+            };
+        }
+        return {
+            Warning:
+                `Ignored reasoning effort "${want}": ${profile.MatchPrefix} does not accept ` +
+                `thinkingLevel and documents that thinkingConfig must be omitted entirely. It still reasons (interleaved).`,
+        };
     }
     if (want.length === 0) {
         return {};

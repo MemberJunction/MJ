@@ -86,4 +86,11 @@ describe('RoleDialogComponent (DOM)', () => {
     expect(alerts.length).toBeGreaterThan(0);
     expect(fixture.componentInstance.isSystemRole).toBe(true);
   });
+
+  it('scopes dialog styles with emulated encapsulation so .section-title does not leak globally', () => {
+    const fixture = render(CREATE);
+    const dialogTitle = query(fixture, '.section-title') as HTMLElement;
+    const hasNgContentAttr = dialogTitle.getAttributeNames().some(a => a.startsWith('_ngcontent-'));
+    expect(hasNgContentAttr).toBe(true);
+  });
 });

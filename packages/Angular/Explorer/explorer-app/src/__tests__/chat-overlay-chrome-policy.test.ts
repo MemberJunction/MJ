@@ -30,7 +30,7 @@ function appWith(shell: ShellFlags | undefined, instanceConfigOverlay: boolean):
 const resolved = (chatOverlay: boolean): ShellFlags => ({
   ChromeFlags: {
     searchBar: true, searchPreview: true, notifications: true, appSwitcher: true,
-    appSwitcherStyle: 'auto', appNav: true, chatOverlay, recordOpenStyle: 'records',
+    appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay, recordOpenStyle: 'records',
   },
 });
 

@@ -136,6 +136,7 @@
     "fields": {
       "Name": "Server Installed Version History",
       "CategoryID": "@lookup:MJ: Query Categories.Name=Admin",
+      "Description": "Owner-only diagnostic query (refused for non-Owner callers under MJ's saved-query security gate A39 because it reads __mj.flyway_schema_history without per-row entity IDs). Lists database migrations installed on the server, most recent first.",
       "UserQuestion": "Show me a list of versions installed on the server in order of most recent version first",
       "SQL": "@file:SQL/server-installed-version-history.sql",
       "Status": "Approved",

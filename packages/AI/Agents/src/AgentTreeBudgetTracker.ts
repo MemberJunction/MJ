@@ -13,6 +13,7 @@ import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import type { MJLimitsBudgetsConfig } from '@memberjunction/core';
 import {
     CreateWorkflowBudget,
+    DoesAgentAllowWidenFromBase,
     EvaluateWorkflowBudgetCaps,
     RecordWorkflowBudgetUsage,
     SynchronizeWorkflowBudget,
@@ -20,6 +21,7 @@ import {
     type AgentTreeBudget,
     type BudgetPausedInterval,
     type ExecuteAgentParams,
+    type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
     type WorkflowBudgetAttributionContext,
     type WorkflowBudgetBreachDiagnostic,
@@ -90,6 +92,8 @@ export interface AgentGuardrailEvaluationInput {
     ValidationRetryCount: number;
     MaxValidationRetries: number;
     EffectiveBudgets?: MJLimitsBudgetsConfig | null;
+    /** Optional ancestor-clamped `MaxIterationsPerRun` (minimum finite positive value across the `BaseAgentID` chain). */
+    EffectiveMaxIterationsPerRun?: number | null;
     PausedIntervals?: readonly BudgetPausedInterval[];
     NowMs?: number;
     /**
@@ -354,6 +358,7 @@ export class AgentTreeBudgetTracker {
             nowMs,
             input.EffectiveBudgets ?? null,
             input.PausedIntervals,
+            input.EffectiveMaxIterationsPerRun ?? null,
         );
         const budget = input.EnsureTreeBudgetFn
             ? input.EnsureTreeBudgetFn(params)
@@ -536,6 +541,56 @@ export class AgentTreeBudgetTracker {
         return 0;
     }
 
+    /**
+     * Walks the `BaseAgentID` ancestor chain root -> leaf via `lookupAgent` and returns the
+     * effective finite positive `MaxIterationsPerRun` ceiling across the chain (clamping via
+     * `Math.min` at every derived hop unless `Configuration.allowWidenFromBase === true`, which
+     * rebases the ceiling when a finite positive limit is set on that node).
+     */
+    public static ResolveEffectiveMaxIterationsPerRun(
+        agent: MJAIAgentEntityExtended | null | undefined,
+        lookupAgent?: (id: string) => MJAIAgentEntityExtended | undefined
+    ): number | null {
+        if (!agent) {
+            return null;
+        }
+        const finitePos = (val: number | null | undefined): number | null =>
+            typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
+
+        if (!lookupAgent || !agent.BaseAgentID) {
+            return finitePos(agent.MaxIterationsPerRun);
+        }
+
+        const chainLeafToRoot: MJAIAgentEntityExtended[] = [agent];
+        const seen = new Set<string>([agent.ID?.toLowerCase() ?? '']);
+        let curId: string | null | undefined = agent.BaseAgentID;
+        while (curId) {
+            const key = curId.toLowerCase();
+            if (seen.has(key)) break;
+            seen.add(key);
+            const anc = lookupAgent(curId);
+            if (!anc) break;
+            chainLeafToRoot.push(anc);
+            curId = anc.BaseAgentID;
+        }
+
+        const chainRootToLeaf = chainLeafToRoot.reverse();
+        let best: number | null = finitePos(chainRootToLeaf[0].MaxIterationsPerRun);
+        for (let i = 1; i < chainRootToLeaf.length; i++) {
+            const node = chainRootToLeaf[i];
+            const candidate = finitePos(node.MaxIterationsPerRun);
+            if (candidate === null) {
+                continue;
+            }
+            if (DoesAgentAllowWidenFromBase(node.Configuration)) {
+                best = candidate;
+            } else {
+                best = best === null ? candidate : Math.min(best, candidate);
+            }
+        }
+        return best;
+    }
+
     private evaluatePerRunLimits(
         params: ExecuteAgentParams,
         agentRun: MJAIAgentRunEntityExtended,
@@ -545,6 +600,7 @@ export class AgentTreeBudgetTracker {
         nowMs: number,
         effectiveBudgets: MJLimitsBudgetsConfig | null = null,
         pausedIntervals?: readonly BudgetPausedInterval[],
+        effectiveMaxIterationsOverride: number | null = null,
     ): AgentGuardrailCheckResult {
         const agent = params.agent;
 
@@ -584,17 +640,25 @@ export class AgentTreeBudgetTracker {
             };
         }
 
+        const leafMaxIter =
+            typeof agent.MaxIterationsPerRun === 'number' && Number.isFinite(agent.MaxIterationsPerRun)
+                ? agent.MaxIterationsPerRun
+                : null;
+        const effectiveMaxIterations =
+            leafMaxIter !== null && effectiveMaxIterationsOverride !== null
+                ? Math.min(leafMaxIter, effectiveMaxIterationsOverride)
+                : (effectiveMaxIterationsOverride ?? leafMaxIter);
         if (
-            agent.MaxIterationsPerRun != null &&
+            effectiveMaxIterations != null &&
             agentRun.TotalPromptIterations != null &&
-            agentRun.TotalPromptIterations >= agent.MaxIterationsPerRun
+            agentRun.TotalPromptIterations >= effectiveMaxIterations
         ) {
             return {
                 Exceeded: true,
                 Type: 'iterations',
-                Limit: agent.MaxIterationsPerRun,
+                Limit: effectiveMaxIterations,
                 Current: agentRun.TotalPromptIterations,
-                Reason: `Maximum iteration limit of ${agent.MaxIterationsPerRun} exceeded. Current iterations: ${agentRun.TotalPromptIterations}`,
+                Reason: `Maximum iteration limit of ${effectiveMaxIterations} exceeded. Current iterations: ${agentRun.TotalPromptIterations}`,
             };
         }
 

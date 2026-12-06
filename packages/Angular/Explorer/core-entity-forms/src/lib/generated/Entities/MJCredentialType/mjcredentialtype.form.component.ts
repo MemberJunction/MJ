@@ -23,6 +23,8 @@ export class MJCredentialTypeFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMCPServers', sectionName: 'MCP Servers', isExpanded: false },
             { sectionKey: 'mJIntegrations', sectionName: 'Integrations', isExpanded: false },
             { sectionKey: 'mJExternalDataSourceTypes', sectionName: 'External Data Source Types', isExpanded: false },
+            { sectionKey: 'mJMeetingProvidersUserCredentialTypeID', sectionName: 'Meeting Providers (User Credential Type ID)', isExpanded: false },
+            { sectionKey: 'mJMeetingProvidersOrgCredentialTypeID', sectionName: 'Meeting Providers (Org Credential Type ID)', isExpanded: false },
             { sectionKey: 'mJAIVendors', sectionName: 'AI Vendors', isExpanded: false }
         ]);
     }

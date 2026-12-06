@@ -25,10 +25,14 @@ export interface GraphFindPathEdge {
     Status: 'Proposed' | 'Approved' | 'Rejected';
 }
 
-/** A concept an ambiguous endpoint fits, for the caller to choose from. */
+/** A concept an ambiguous endpoint fits, for the caller to choose from (includes owning graph and status per D52). */
 export interface GraphFindPathCandidate {
     Name: string;
     RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    /** The concept's status (an `MJ: Graph Concepts` Status value); a wire contract, so it is not narrowed here. */
+    Status?: string;
     Description: string | null;
     Score: number;
 }
@@ -54,4 +58,8 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
 }

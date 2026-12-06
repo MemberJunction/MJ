@@ -98,6 +98,13 @@ mj-record-form-container {
   align-items: flex-start;
 }
 
+/* Persistent header slot rendered above .mj-forms-layout-row inside .mj-forms-panels-container */
+.mj-forms-panels-container > mj-form-panel-slot[data-form-slot="header"] > * > * {
+  flex-shrink: 0;
+  margin-bottom: var(--mj-space-3);
+  border-color: var(--mj-border-default);
+}
+
 .mj-forms-panels-container:has(.mj-forms-layout--left-nav) {
   padding: 16px 20px 24px;
   display: flex;

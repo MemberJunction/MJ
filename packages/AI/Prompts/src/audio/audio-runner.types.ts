@@ -4,7 +4,13 @@
  * @module @memberjunction/ai-prompts
  */
 
-import type { SpeechResult, SpeechToTextParams, TextToSpeechParams } from '@memberjunction/ai';
+import type {
+  SpeechDiarizationMethod,
+  SpeechResult,
+  SpeechToTextParams,
+  SpeechTranscriptSegment,
+  TextToSpeechParams,
+} from '@memberjunction/ai';
 import type { AIMediaRunOptions, AIMediaRunResult } from '../media/media-runner.types';
 
 /**
@@ -33,7 +39,7 @@ export interface AITextToSpeechRunResult extends AIMediaRunResult {
  * The driver's `model` is set by the runner, per candidate, to the candidate's API name.
  */
 export interface AISpeechToTextRunParams
-  extends Pick<SpeechToTextParams, 'audioData' | 'fileName' | 'language' | 'prompt' | 'temperature'>,
+  extends Pick<SpeechToTextParams, 'audioData' | 'fileName' | 'language' | 'prompt' | 'temperature' | 'Diarize' | 'SpeakerCountHint'>,
     Partial<Pick<SpeechToTextParams, 'audioFile'>>,
     AIMediaRunOptions {}
 
@@ -47,6 +53,12 @@ export interface AISpeechToTextRunResult extends AIMediaRunResult {
    * never estimates it.
    */
   DurationSeconds?: number;
+
+  /** Structured speaker-attributed, timestamped transcript segments when reported by the driver. */
+  Segments?: SpeechTranscriptSegment[];
+
+  /** Speaker attribution strategy applied by the driver when reported. */
+  DiarizationMethod?: SpeechDiarizationMethod;
 
   /** The driver's result. Absent when the call never reached a model. */
   SpeechResult?: SpeechResult;

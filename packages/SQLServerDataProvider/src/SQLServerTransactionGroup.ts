@@ -1,7 +1,23 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError } from "@memberjunction/core";
+import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from "@memberjunction/core";
 import sql from 'mssql';
 import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { GenericDatabaseProvider } from "@memberjunction/generic-database-provider";
+import { ApplySQLServerSessionStamp } from "./rlsSessionStamping";
+
+const SQLSERVER_RLS_STAMP_PARAM_COUNT = 8; // 8 canonical mj.* session keys bound when EnableRLSSessionStamping is true
+
+function rlsStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+    ]);
+}
 
 type SqlGroupRowValue = string | number | boolean | Date | Uint8Array | object | null | undefined;
 type SqlGroupRow = Record<string, SqlGroupRowValue>;
@@ -184,7 +200,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    return request.query<SqlGroupRow>(item.Instruction);
+                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
+                                        ? ApplySQLServerSessionStamp(
+                                            request,
+                                            item.Instruction,
+                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
+                                        )
+                                        : item.Instruction;
+                                    return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
                             const rawResult = queryResult.recordset;
@@ -252,7 +275,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    return request.query<SqlGroupRow>(instructionToRun);
+                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
+                                        ? ApplySQLServerSessionStamp(
+                                            request,
+                                            instructionToRun,
+                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
+                                        )
+                                        : instructionToRun;
+                                    return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
                             const rawResult = queryResult.recordset;
@@ -513,28 +543,52 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         returnResults: TransactionResult[]
     ): Promise<void> {
         // Chunk items when cumulative parameters would exceed MaxBatchParameterCount (1800)
-        // to avoid SQL Server's 2100-parameter limit per request.
-        const chunks: TransactionItem[][] = [];
+        // to avoid SQL Server's 2100-parameter limit per request. When RLS session stamping is
+        // enabled, reserve 8 parameters for the mj.* stamp and split whenever consecutive items
+        // resolve different RLS identities so each chunk runs under one exact identity.
+        const stampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
+        const paramBudget = stampEnabled
+            ? Math.max(1, SQLServerTransactionGroup.MaxBatchParameterCount - SQLSERVER_RLS_STAMP_PARAM_COUNT)
+            : SQLServerTransactionGroup.MaxBatchParameterCount;
+
+        const chunks: Array<{ Items: TransactionItem[]; Stamp?: RLSSessionStamp }> = [];
         let currentChunk: TransactionItem[] = [];
         let currentParamCount = 0;
+        let currentStamp: RLSSessionStamp | undefined;
+        let currentStampKey: string | null = null;
 
         for (const item of items) {
             const itemParamCount = item.Vars && Array.isArray(item.Vars) ? item.Vars.length : 0;
-            if (currentChunk.length > 0 && currentParamCount + itemParamCount > SQLServerTransactionGroup.MaxBatchParameterCount) {
-                chunks.push(currentChunk);
+            const itemStamp = stampEnabled
+                ? sqlProvider.ResolveRLSSessionStamp(
+                    item.BaseEntity?.ContextCurrentUser,
+                    `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity?.EntityInfo?.Name ?? 'entity'} (Transaction Group, batched)`
+                )
+                : undefined;
+            const itemKey = itemStamp ? rlsStampKey(itemStamp) : null;
+            const stampChanged = stampEnabled && currentChunk.length > 0 && itemKey !== currentStampKey;
+
+            if (currentChunk.length > 0 && (stampChanged || currentParamCount + itemParamCount > paramBudget)) {
+                chunks.push({ Items: currentChunk, Stamp: currentStamp });
                 currentChunk = [];
                 currentParamCount = 0;
+                currentStamp = undefined;
+                currentStampKey = null;
             }
             currentChunk.push(item);
             currentParamCount += itemParamCount;
+            if (stampEnabled && currentStamp === undefined) {
+                currentStamp = itemStamp;
+                currentStampKey = itemKey;
+            }
         }
         if (currentChunk.length > 0) {
-            chunks.push(currentChunk);
+            chunks.push({ Items: currentChunk, Stamp: currentStamp });
         }
 
         try {
             for (const chunk of chunks) {
-                await this.executeBatchChunk(chunk, transaction, sqlProvider, returnResults);
+                await this.executeBatchChunk(chunk.Items, transaction, sqlProvider, returnResults, chunk.Stamp);
             }
         }
         catch (e) {
@@ -563,7 +617,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         items: TransactionItem[],
         transaction: sql.Transaction,
         sqlProvider: SQLServerDataProvider,
-        returnResults: TransactionResult[]
+        returnResults: TransactionResult[],
+        chunkStamp?: RLSSessionStamp
     ): Promise<void> {
         const SENTINEL = '__mj_batch_item';
         const parts: string[] = [];
@@ -618,7 +673,10 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
             async (tx) => {
                 const request = new sql.Request(tx);
                 globalParams.forEach((value, index) => request.input(`p${index}`, value));
-                return request.query<SqlGroupRow>(batchSQL);
+                const sqlToRun = sqlProvider.EnableRLSSessionStamping && chunkStamp
+                    ? ApplySQLServerSessionStamp(request, batchSQL, chunkStamp)
+                    : batchSQL;
+                return request.query<SqlGroupRow>(sqlToRun);
             },
         );
         const multiSetResult = queryResult as { recordsets?: SqlGroupRow[][] };

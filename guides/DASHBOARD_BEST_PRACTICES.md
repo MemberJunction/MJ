@@ -7,7 +7,8 @@ This guide covers patterns and best practices for building dashboards in MemberJ
 ## Table of Contents
 
 1. [Architecture Overview](#architecture-overview)
-2. [Naming Conventions](#naming-conventions)
+2. [Unified Dashboard Platform (1 Platform / 2 Canvas Renderers)](#unified-dashboard-platform-1-platform--2-canvas-renderers)
+3. [Naming Conventions](#naming-conventions)
 3. [Navigation Patterns](#navigation-patterns)
 4. [Component Structure](#component-structure)
 5. [State Management with Getter/Setters](#state-management-with-gettersetters)
@@ -39,10 +40,67 @@ MemberJunction dashboards follow a layered architecture:
 **Key Principles:**
 - **No shared Angular data services** - Use MJ Engine classes instead (UI-independent, reusable)
 - **Getter/setter pattern** for all component state (deterministic, debuggable)
-- **BaseResourceComponent** for dashboard tabs that integrate with the resource system
-- **Debounced user preferences** via UserInfoEngine with hierarchical keys
+- **BaseResourceComponent** for full-page app surfaces, and **BaseDashboardPart** for composable dashboard parts
+- **Debounced user preferences** via UserInfoEngine (and Card Grid layout/config overlays via `MJ: Dashboard User States`, never `localStorage`)
 - **CSS-based layouts** using Flexbox and Grid (no external layout libraries)
 - **Left panel navigation** within dashboards (top nav is reserved for shell)
+
+---
+
+## Unified Dashboard Platform (1 Platform / 2 Canvas Renderers)
+
+Configurable dashboards in MemberJunction run on **one unified platform** inside `<mj-dashboard-viewer>` (`@memberjunction/ng-dashboard-viewer`) with **two canvas renderers**:
+
+| Canvas Renderer | `layoutMode` | Best For | Key Capabilities |
+|---|---|---|---|
+| **Card Grid** | `'card-grid'` | Home, executive, Bento-style overview dashboards | Fluid 12-column responsive micro-grid (`3..12` cols, `48px` vertical row steps, Auto or explicit `heightPx`, 2D drag-reorder & resize, adaptive row rebalancing), 3-tier layering (**Org Default → Highest-Priority Role → Personal Overlay** in `MJ: Dashboard User States`), named versions & automatic pre-reset snapshots |
+| **Golden Layout** | `'golden-layout'` | Tabbed, split-pane power-user analytical workspaces | Dockable tab stacks, resizable splitters, multi-tab comparison |
+
+Both canvases share **zero duplicate silos**:
+
+1. **One Unified Part Gallery (`+ Add part`)**:
+   - Powered by `DiscoverPluggableWidgets` (reading the Central `MJ: Components` Part Registry) alongside built-in **`Data & Views`** parts (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`).
+   - Dynamic category pills display **`All` · `Data & Views` · App pills (`Home`, `Orders`, `Accounting`, ...) · `Custom`**, while keeping the `Compiled | Runtime` filter collapsed behind the `fa-sliders` Advanced toggle.
+   - Picking a **`Data & Views`** item opens `<mj-dashboard-part-dialog Mode="add" [InitialPartTypeName]>` pre-selected to that part type and adds it to whichever canvas is active. Picking an **App / Custom** part adds it directly to the active canvas (opening `<mj-dashboard-part-dialog>` automatically if required properties lack defaults).
+2. **All 5 Part Types Render on Both Canvases (`DriverClass` + `ClassFactory.GetRegistrationAsync`)**:
+   - Both Card Grid (`mountCardGridSlots`) and Golden Layout resolve each part's `MJ: Dashboard Part Types.DriverClass` via `ClassFactory.GetRegistrationAsync`, rendering `View`, `Query`, `Artifact`, `WebURL`, and `Component` (both Compiled Angular `BaseDashboardPart` subclasses and Runtime JSX/TSX `ComponentSpec` widgets).
+3. **One Unified Part Configuration (`<mj-dashboard-part-dialog>` + `PartInputsEditor`)**:
+   - Both canvases open `<mj-dashboard-part-dialog Mode="edit">` (via the Card Grid customize bar's `fa-sliders` button or Golden Layout's tab-stack Edit button).
+   - `ComponentConfigPanelComponent` supports both Compiled Angular parts (`compiledWidgetClassName` / `driverClass`, backed by `MJ: Components.Specification` properties) and Runtime ComponentSpec parts (`componentName` / `componentNamespace` / `componentVersion`).
+   - Personal config overrides on Card Grid persist to `MJ: Dashboard User States` (`overlay.placements[id].config` or `addedPlacements`) and Org/Role edits persist to `MJ: Dashboards.UIConfigDetails`, updating live without page reload.
+4. **One Unified Properties & Event Wires Engine (`<mj-dashboard-properties-dialog>` + `DashboardPropertyResolver`)**:
+   - Both canvases expose **Properties** in edit/customize mode, loading declared inputs & events via `LoadPartInterface` across all 5 part types and applying updates live through `viewer.SetPropertiesAndWires(...)`.
+
+### Publishing an App Dashboard Part via `metadata/applications/`
+
+To make a compiled Angular `BaseDashboardPart` (or runtime `ComponentSpec` part) discoverable in the Unified Part Gallery under your application's pill — and lazy-loadable on demand without importing its bundle at startup — register it in `MJ: Components` under your application's metadata file (`metadata/applications/.<app>-application.json`) using `relatedEntities["MJ: Components"]`:
+
+```json
+{
+  "fields": { "Name": "MyApp" },
+  "relatedEntities": {
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "MyAppSummaryWidget",
+          "Title": "MyApp Summary",
+          "Namespace": "MyApp",
+          "Version": "1.0.0",
+          "Type": "Widget",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "MyAppSummaryWidget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "Specification": "@file:../components/spec/myapp-summary-widget.spec.json"
+        }
+      }
+    ]
+  }
+}
+```
+
+Pair that metadata row with `@RegisterClass(BaseDashboardPart, 'MyAppSummaryWidget')` in a lazy-loadable Angular subpath module (see [Lazy Loading Guide](LAZY_LOADING_GUIDE.md)). When a user picks the part in the Unified Part Gallery on Home, an executive Card Grid dashboard, or a Golden Layout workspace, `ClassFactory.GetRegistrationAsync(BaseDashboardPart, 'MyAppSummaryWidget')` loads the chunk on demand and binds `Specification.properties` into `PartInputsEditor`.
 
 ---
 

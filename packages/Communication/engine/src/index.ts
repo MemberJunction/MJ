@@ -6,5 +6,7 @@ export * from './CalendarEventLinks';
 export * from './DefaultCommunicationPrincipal';
 export * from './V2SendService';
 export * from './CommsActivityWorker';
+export * from './InboundCommsTypes';
+export * from './InboundCommsProcessor';
 export * from './compliance';
 export * from './LocalJsonCommunicationProvider';

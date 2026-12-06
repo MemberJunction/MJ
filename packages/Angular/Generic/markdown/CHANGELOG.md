@@ -1,5 +1,12 @@
 # @memberjunction/ng-markdown
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.3.0-edge.3
+- @memberjunction/markdown-core@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

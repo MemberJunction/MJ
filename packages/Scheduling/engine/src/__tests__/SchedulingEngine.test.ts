@@ -8,6 +8,11 @@ vi.mock('os', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1' },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn().mockResolvedValue({
             ScheduledJobID: '',

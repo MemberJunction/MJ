@@ -99,4 +99,21 @@ describe('QdrantDatabase — UpdateRecords and DeleteRecords', () => {
             points: ['v1', 'v2'],
         });
     });
+
+    it('translates EntityDocumentIDs and ExtraConditions into Qdrant must clauses', () => {
+        const filter = db.BuildMetadataFilter({
+            EntityDocumentIDs: ['doc-1'],
+            ExtraConditions: [
+                { Field: 'GraphID', Operator: 'eq', Value: 'graph-1' },
+                { Field: 'GraphID', Operator: 'in', Value: ['graph-1', 'graph-2'] },
+            ],
+        });
+        expect(filter).toEqual({
+            must: [
+                { key: 'EntityDocumentID', match: { any: ['doc-1'] } },
+                { key: 'GraphID', match: { value: 'graph-1' } },
+                { key: 'GraphID', match: { any: ['graph-1', 'graph-2'] } },
+            ],
+        });
+    });
 });

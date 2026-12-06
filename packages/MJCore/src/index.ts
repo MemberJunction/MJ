@@ -87,6 +87,8 @@ export * from "./generic/column-descriptors";
 export * from "./generic/data-table";
 export * from "./generic/data-snapshot";
 export * from "./generic/permissionInterfaces";
+export * from "./generic/visibility";
+export * from "./generic/visibilityAudit";
 export * from "./generic/entitySubtypeResolver";
 export * from "./generic/entitySubtypeDriver";
 export * from "./generic/contextTokens";
@@ -95,6 +97,7 @@ export * from "./generic/JSONType-interfaces/IFileStorageProviderConfiguration";
 export * from "./generic/JSONType-interfaces/IEntitySubtypeSelectorConfig";
 export * from "./generic/JSONType-interfaces/IQueryConfiguration";
 export * from "./generic/limitsConfig";
+export * from "./generic/rlsSessionIdentity";
 
 export function SetProvider(provider) {
     Metadata.Provider = provider; // global-provider-ok: this IS the global provider setter

@@ -58,5 +58,21 @@
       "lastModified": "2026-11-24T20:27:51.257Z",
       "checksum": "5b33efe3e09056ff2390a78807fd35fd56ea0b872a5596485976743557556a79"
     }
+  },
+  {
+    "fields": {
+      "Name": "comms.inbound",
+      "Description": "Verified inbound communication notifications (SMS, Email, Graph, Gmail) enqueued by /comms/inbound/:providerKey/:credentialId.",
+      "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
+      "IsFifo": false,
+      "AllowExternalPublish": false,
+      "MaxPayloadBytes": 262144,
+      "DefaultDeduplicationTTLSeconds": 3600,
+      "RetentionDays": 14,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "8C5D05B3-2797-47F9-917A-9883A93CF03A"
+    }
   }
 ]

@@ -45,7 +45,7 @@ export class PredictiveStudioScoringBindingGuard {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity, contextUser) => PredictiveStudioScoringBindingGuard.Check(entity, contextUser);
-    PreSaveHookRegistration.RegisterOnce(PredictiveStudioScoringBindingGuard.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(PredictiveStudioScoringBindingGuard.HookMark, hook, [PredictiveStudioScoringBindingGuard.EntityName]);
   }
 
   /** The hook's body: `true` for an allowed save (and for every other entity), else the refusal message. */

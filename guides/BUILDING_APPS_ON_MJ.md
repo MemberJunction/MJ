@@ -458,7 +458,7 @@ So the UI story is: a great default app (Explorer) + reusable Angular components
 - **[Angular CLAUDE.md](../packages/Angular/CLAUDE.md)** — Conventions: standalone vs NgModule, change detection, custom forms, naming, the MJ UI components.
 - **[Explorer README](../packages/Angular/Explorer/README.md)** — The Explorer application: shell, routing, generated entity forms, custom forms, lists, dashboards.
 - **[MJExplorer README](../packages/MJExplorer/README.md)** — The runnable Explorer app itself.
-- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards the MJ way: page chrome, state management, engine classes, permissions.
+- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards and composable dashboard parts the MJ way: the unified 1-Platform / 2-Canvas dashboard platform (`Card Grid` + `Golden Layout`), publishing app parts into the Central `MJ: Components` Part Registry (`metadata/applications/` `relatedEntities["MJ: Components"]`) so they appear in the Unified Part Gallery, `MJ: Dashboard User States` layering, page chrome, state management, engine classes, and permissions.
 - **[Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md)** — URL state, deep links, sub-navigation.
 - **[Lazy Loading Guide](LAZY_LOADING_GUIDE.md)** — Code-split your dashboards/features for fast startup.
 - **[Theming](THEMING.md)** & **[App Color Architecture](APP_COLOR_ARCHITECTURE.md)** — Design tokens, dark mode, white-labeling. No hardcoded colors.

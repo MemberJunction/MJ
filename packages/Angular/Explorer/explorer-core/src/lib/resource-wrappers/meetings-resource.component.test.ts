@@ -3,11 +3,13 @@ import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import { ResourceData } from '@memberjunction/core-entities';
 
 const mockGetMeeting = vi.fn();
+const mockStartMeeting = vi.fn();
+const mockMarkForCheck = vi.fn();
 
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
   OnInit: class {},
-  inject: vi.fn(),
+  inject: vi.fn(() => ({ markForCheck: mockMarkForCheck })),
   ChangeDetectorRef: class {},
 }));
 
@@ -22,7 +24,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 vi.mock('@memberjunction/ng-shared', () => ({
   BaseResourceComponent: class {
     public Data: ResourceData | null = null;
-    public ProviderToUse = {};
+    public ProviderToUse = { CurrentUser: { ID: 'USER-HOST' } };
     protected NotifyLoadComplete(): void {}
     public ngOnInit(): void {}
   },
@@ -35,6 +37,7 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
     },
     GraphQLMeetingClient: class {
       GetMeeting = mockGetMeeting;
+      StartMeeting = mockStartMeeting;
     },
   };
 });
@@ -137,16 +140,95 @@ describe('MeetingsResource', () => {
     expect(resource.ActiveMeeting).toEqual(sampleMeeting);
   });
 
-  it('transitions from lobby into live call when join is confirmed', () => {
+  it('transitions from lobby into live call when join is confirmed', async () => {
+    mockStartMeeting.mockResolvedValueOnce({ Success: true, Meeting: { ...sampleMeeting, Status: 'Live' } });
     resource.ActiveMeeting = sampleMeeting;
     resource.Phase = 'lobby';
 
-    resource.OnJoinConfirmed({ startWithAudio: false, startWithVideo: true });
+    await resource.OnJoinConfirmed({ startWithAudio: false, startWithVideo: true });
 
     expect(resource.Phase).toBe('live');
     expect(resource.StartWithMic).toBe(false);
     expect(resource.StartWithCam).toBe(true);
     expect(resource.LiveRoomName).toBe('mj-mtg-sample-123');
+  });
+
+  describe('starting the meeting on join (#7091)', () => {
+    const attendeeMeeting: MeetingInfo = { ...sampleMeeting, HostUserID: 'someone-else' };
+
+    it("starts a scheduled meeting when its host joins, so its agents join and it goes Live", async () => {
+      const live = { ...sampleMeeting, Status: 'Live' as const };
+      mockStartMeeting.mockResolvedValueOnce({ Success: true, Meeting: live });
+      resource.ActiveMeeting = sampleMeeting;
+      resource.Phase = 'lobby';
+
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+
+      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100');
+      expect(resource.ActiveMeeting).toEqual(live);
+      expect(resource.Phase).toBe('live');
+      expect(resource.IsHostOrCoHost).toBe(true);
+    });
+
+    it('starts it when a co-host joins', async () => {
+      mockStartMeeting.mockResolvedValueOnce({ Success: true });
+      resource.ActiveMeeting = {
+        ...attendeeMeeting,
+        Participants: [{ ID: 'p1', MeetingID: 'mtg-100', UserID: 'user-host', Role: 'CoHost', InviteStatus: 'Accepted' }],
+      };
+
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+
+      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100');
+      expect(resource.Phase).toBe('live');
+    });
+
+    it('re-renders once the start settles, since the GraphQL reply does not trigger change detection', async () => {
+      let settle: (r: { Success: boolean }) => void = () => undefined;
+      mockStartMeeting.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+      resource.ActiveMeeting = sampleMeeting;
+      resource.Phase = 'lobby';
+
+      const joining = resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+      expect(resource.Starting).toBe(true);
+      mockMarkForCheck.mockClear();
+      settle({ Success: true });
+      await joining;
+
+      expect(resource.Phase).toBe('live');
+      expect(mockMarkForCheck).toHaveBeenCalled();
+    });
+
+    it('stays in the lobby with the reason when the start fails', async () => {
+      mockStartMeeting.mockResolvedValueOnce({ Success: false, ErrorMessage: 'LiveKitTokenService is not configured.' });
+      resource.ActiveMeeting = sampleMeeting;
+      resource.Phase = 'lobby';
+
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+
+      expect(resource.Phase).toBe('lobby');
+      expect(resource.LiveRoomName).toBe('');
+      expect(resource.StartError).toBe('LiveKitTokenService is not configured.');
+    });
+
+    it('does not start the meeting for an attendee, who just joins', async () => {
+      resource.ActiveMeeting = attendeeMeeting;
+
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+
+      expect(mockStartMeeting).not.toHaveBeenCalled();
+      expect(resource.IsHostOrCoHost).toBe(false);
+      expect(resource.Phase).toBe('live');
+    });
+
+    it('does not start a meeting that is already Live', async () => {
+      resource.ActiveMeeting = { ...sampleMeeting, Status: 'Live' };
+
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+
+      expect(mockStartMeeting).not.toHaveBeenCalled();
+      expect(resource.Phase).toBe('live');
+    });
   });
 
   it('returns to list when lobby is cancelled', () => {
@@ -169,6 +251,22 @@ describe('MeetingsResource', () => {
     expect(resource.Phase).toBe('list');
     expect(resource.ActiveMeeting).toBeNull();
     expect(resource.LiveRoomName).toBe('');
+  });
+
+  it("shows why 'End meeting for everyone' failed once the user is back on the list (#7091)", () => {
+    resource.ActiveMeeting = sampleMeeting;
+    resource.Phase = 'live';
+
+    resource.OnLiveRoomError({ Kind: 'end-meeting', Message: "Couldn't end the meeting: Unauthorized." });
+    resource.OnLiveRoomLeft();
+
+    expect(resource.Phase).toBe('list');
+    expect(resource.EndError).toBe("Couldn't end the meeting: Unauthorized.");
+  });
+
+  it('ignores room errors that are not about ending the meeting', () => {
+    resource.OnLiveRoomError({ Kind: 'device', Message: 'No camera.' });
+    expect(resource.EndError).toBeNull();
   });
 
   it('computes display name and icon based on active meeting state', async () => {

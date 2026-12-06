@@ -4,7 +4,7 @@
  * minting a new Test record — the checks share the bundle's transport, fixture, and threat
  * model: one principal's rows must never reach another).
  *
- * The mechanism under test (plans/api-key-row-filters.md, WS3): API-key row-filter bindings
+ * The mechanism under test (plans/complete/api-key-row-filters.md, WS3): API-key row-filter bindings
  * are stamped on the per-request UserInfo (`APIKeyRowFilters`, plain data — no APIKeys
  * package dependency), and EntityInfo.GetEffectiveRowFilterWhereClause AND-composes them
  * with role RLS, OUTSIDE the role-RLS exemption. These checks stamp bindings directly onto

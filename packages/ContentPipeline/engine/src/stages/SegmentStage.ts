@@ -46,11 +46,14 @@ import { FileTypeKey } from '../DetectionCatalog.js';
 /** The registered name. */
 export const SEGMENT_STAGE = 'Segment';
 
+/** Segmenter key stamped on single-chunk passthrough records emitted for textless binary media items. */
+export const MEDIA_PASSTHROUGH_SEGMENTER_KEY = 'MediaPassthrough';
+
 /** The extractor that stores an item's markup as it was served. Its items are cleaned as HTML by default. */
 const HTML_EXTRACTOR_KEY = 'Html';
 
 /** Maximum length of `MJContentItemChunkEntity.SegmentTitle` (`nvarchar(500)`). */
-const MAX_SEGMENT_TITLE_LENGTH = 500;
+const MAX_SEGMENT_TITLE_LENGTH = 500; // Matches nvarchar(500) column limit on MJContentItemChunkEntity.SegmentTitle
 
 /** What Segment resolved for one record. */
 interface ResolvedSegmentation {
@@ -71,7 +74,7 @@ export class SegmentStage extends BasePipelineStage {
 
     public override get Declaration(): StageDeclaration {
         return {
-            Reads: ['Text', 'Modality', 'Decorator', 'FileType'],
+            Reads: ['Text', 'Title', 'Modality', 'Decorator', 'FileType'],
             Writes: [],
             ReadsExtensions: [
                 'Pipeline.contentSourceID',
@@ -80,6 +83,9 @@ export class SegmentStage extends BasePipelineStage {
                 'Pipeline.cues',
                 'Pipeline.pages',
                 'Pipeline.media',
+                'Pipeline.mediaBlocks',
+                'Pipeline.embedContent',
+                'Pipeline.fileID',
                 'Pipeline.mimeType',
             ],
             WritesExtensions: [`${SEGMENT_STAGE}.cleanerKey`, `${SEGMENT_STAGE}.segmenterKey`, `${SEGMENT_STAGE}.segmentCount`],
@@ -99,6 +105,10 @@ export class SegmentStage extends BasePipelineStage {
         const hasPages = Array.isArray(pages) && pages.length > 0;
 
         if (!storedText && !hasCues && !hasPages) {
+            const passthrough = await this.tryMediaPassthrough(record, media, context);
+            if (passthrough) {
+                return passthrough;
+            }
             return Outcome.Skipped('no text to segment');
         }
 
@@ -162,6 +172,75 @@ export class SegmentStage extends BasePipelineStage {
         }
         context.ReportProgress(`segmented into ${result.Segments.length} chunk(s) with ${result.SegmenterKey}`);
         return Outcome.Complete(`${result.Segments.length} chunk(s) via ${result.SegmenterKey}`);
+    }
+
+    /**
+     * Emits a single persisted passthrough chunk (`Sequence: 0`, `SegmenterKey: 'MediaPassthrough'`)
+     * for textless non-text items (`'image' | 'audio' | 'video'`) that carry a persisted `FileID`
+     * or in-memory media blocks so `EmbedStage` and `GraphStage` have a real `MJ: Content Item Chunks`
+     * row to embed and cite via `SourcedFrom` (Canon Slice 1b.4 / D66). Textless `'text'` items stay skipped.
+     */
+    private async tryMediaPassthrough(
+        record: WorkingRecord,
+        media: MediaReference | undefined,
+        context: StageContext,
+    ): Promise<StageOutcome | null> {
+        const rawModality = record.Get('Modality');
+        const modality =
+            rawModality === 'image' || rawModality === 'audio' || rawModality === 'video'
+                ? rawModality
+                : null;
+        if (!modality) {
+            return null;
+        }
+        const itemColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        const fileID =
+            nonEmpty(record.GetExtension<string>('Pipeline', 'fileID')) ??
+            nonEmpty(itemColumns?.FileID);
+        const mediaBlocks = record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
+        const embedContent = record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
+        const hasInMemoryMedia =
+            (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) ||
+            (Array.isArray(embedContent) && embedContent.length > 0) ||
+            media != null;
+
+        if (!fileID && !hasInMemoryMedia) {
+            return null;
+        }
+
+        const resolved = await this.resolveSegmentation(record, context);
+        const title = nonEmpty(record.Get('Title')) ?? undefined;
+        const segment: ContentSegment = {
+            Sequence: 0,
+            Text: '',
+            Modality: modality,
+            SegmenterKey: MEDIA_PASSTHROUGH_SEGMENTER_KEY,
+            Depth: 0,
+            TokenEstimate: 0,
+            ...(title ? { Title: title } : {}),
+        };
+        const chunk = this.toChunk(record, segment, record.Get('Decorator'), resolved.Confidence);
+        const chunkColumns = chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+        chunk.SetExtension('Pipeline', 'columns', {
+            ...chunkColumns,
+            EmbeddingStatus: 'Pending',
+        });
+        chunk.SetExtension('Pipeline', 'embeddingStatus', 'Pending');
+        if (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) {
+            chunk.SetExtension('Pipeline', 'mediaBlocks', mediaBlocks);
+        }
+        if (Array.isArray(embedContent) && embedContent.length > 0) {
+            chunk.SetExtension('Pipeline', 'embedContent', embedContent);
+        }
+        if (fileID) {
+            chunk.SetExtension('Pipeline', 'fileID', fileID);
+        }
+
+        record.AddChild(chunk);
+        record.SetExtension(SEGMENT_STAGE, 'segmenterKey', MEDIA_PASSTHROUGH_SEGMENTER_KEY);
+        record.SetExtension(SEGMENT_STAGE, 'segmentCount', 1);
+        context.ReportProgress(`segmented into 1 chunk(s) with ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
+        return Outcome.Complete(`1 chunk(s) via ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
     }
 
     /**

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT206 - Canon Wave 2 Slice 2.1: U2 Derived Edge Providers and D22 Tags",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 2 Slice 2.1 (U2 + D22; W2U1-W2U2) against SQL Server and PostgreSQL. W2U1 verifies MJ Canon registers all five U2+D22 derived edge providers, Tagged is seeded with AllowStored=false and rejected on save, and MJ: Tags has no Canon member adapter. W2U2 proves an approved concept in MJ Canon reaches an approved Component, approved code-bearing Action, active AI Skill, active Flow Agent, and active Tag with zero stored graph edges pointing to any of them, while excluding unapproved actions (D53), Deprecated skills, non-Flow Loop agents, and Deprecated tags.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Both Wave 2 Slice 2.1 checks (W2U1-W2U2) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave2-u2"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D2100006-0000-4000-B000-000000000206"
+  }
+}

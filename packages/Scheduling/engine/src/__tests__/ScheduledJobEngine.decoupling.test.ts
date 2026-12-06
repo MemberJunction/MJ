@@ -50,6 +50,11 @@ vi.mock('@memberjunction/core', () => {
     // via `mockRunViewQueue.push(...)`. Calls consume from the queue head.
     return {
         UserInfo: class UserInfo { ID = 'user-1' },
+        RLSSessionContext: {
+            Instance: {
+                RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+            },
+        },
         // Class mock so it survives vi.clearAllMocks(). GetEntityObject returns
         // a fresh entity-like object each call.
         Metadata: class MockMetadata {

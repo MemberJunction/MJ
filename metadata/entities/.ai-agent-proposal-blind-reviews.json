@@ -1,0 +1,83 @@
+[
+  {
+    "_comments": [
+      "Server-only D41 blind-sample AI reviewer holdout store (Decision A50 / A52 / Finding 752): IncludeInAPI=true so CodeGen emits the entity subclass for codegen-tail & FK-delete coverage gates, while all 5 Allow*API flags are false, AllowCaching=false, TrackRecordChanges=false, zero client role permissions, and unconditional code-level refusals block every non-system caller (including Owner)."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Proposal Blind Reviews",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=UI"
+          }
+        },
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Developer"
+          }
+        },
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Integration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews"
+    }
+  },
+  {
+    "_comments": [
+      "Hide incoming AI Agent Proposal Blind Reviews relationship from Proposal forms and API bundles (Decision A50 / A52)."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposals"
+    },
+    "relatedEntities": {
+      "MJ: Entity Relationships": [
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RelatedEntityJoinField=ProposalID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
+    }
+  }
+]

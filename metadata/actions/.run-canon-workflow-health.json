@@ -1,0 +1,77 @@
+[
+  {
+    "fields": {
+      "Name": "Run Canon Workflow Health",
+      "Description": "Evaluates Canon operational workflow health (Wave 7 Slice 7.1): Knowledge Hub configuration resolution, Canon scheduled job status and recent failures, stuck AI proposal reviews, overdue Provisional items, and caller-readable graph access.",
+      "DriverClass": "Run Canon Workflow Health",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-heart-pulse",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of a specific graph to scope proposal and provisional health checks.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E27B5C91-8D22-4E3B-9C64-2E7F0A1B3D21"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Lookback window in days for scheduled job failures (default 7).",
+            "IsRequired": false,
+            "DefaultValue": "7"
+          },
+          "primaryKey": {
+            "ID": "E27B5C91-8D22-4E3B-9C64-2E7F0A1B3D22"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OverallHealth",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Computed workflow health status: Green, Yellow, or Red.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E27B5C91-8D22-4E3B-9C64-2E7F0A1B3D23"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HealthReportJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON CanonWorkflowHealthReport with individual check statuses.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E27B5C91-8D22-4E3B-9C64-2E7F0A1B3D24"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E27B5C91-8D22-4E3B-9C64-2E7F0A1B3D20"
+    }
+  }
+]

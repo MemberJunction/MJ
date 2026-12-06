@@ -18,7 +18,11 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { BaseAgent } from '../base-agent';
-import type { ExecuteAgentParams, AgentSubAgentRequest } from '@memberjunction/ai-core-plus';
+import {
+    SyncAgentLegacyColumnsAndConfiguration,
+    type ExecuteAgentParams,
+    type AgentSubAgentRequest,
+} from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntityExtended } from '@memberjunction/core-entities';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -48,7 +52,7 @@ interface PathComputerBridge {
     ): { downstreamPaths: string[]; upstreamPaths: string[] };
 }
 
-function computePaths(downstream: string | null, upstream: string | null) {
+function computePaths(downstream: string | null, upstream: string | null, configuration?: string | null) {
     const agent = new TestPathAgent();
     const bridge = agent as unknown as PathComputerBridge;
     const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
@@ -57,6 +61,7 @@ function computePaths(downstream: string | null, upstream: string | null) {
         Name: 'ChildAgent',
         PayloadDownstreamPaths: downstream,
         PayloadUpstreamPaths: upstream,
+        ...(configuration !== undefined ? { Configuration: configuration } : {}),
     } as unknown as MJAIAgentEntityExtended;
     const request = { name: 'ChildAgent' } as unknown as AgentSubAgentRequest;
     return bridge.computeUpstreamDownstreamPaths(params, subAgentEntity, request);
@@ -92,6 +97,20 @@ describe('computeUpstreamDownstreamPaths — malformed JSON fails OPEN', () => {
         // upstream keeps its ['*'] default. Pinning this ordering effect explicitly: a reader
         // could reasonably expect the valid upstream value to survive, and it does not.
         const { downstreamPaths, upstreamPaths } = computePaths('{{bad', '["analysis.*"]');
+        expect(downstreamPaths).toEqual(['*']);
+        expect(upstreamPaths).toEqual(['*']);
+    });
+
+    it('still fails open to ["*"] after SyncAgentLegacyColumnsAndConfiguration runs on malformed PayloadDownstreamPaths (IT56/PG9)', () => {
+        const rawMalformed = 'not-valid-json {[';
+        const synced = SyncAgentLegacyColumnsAndConfiguration({
+            IsNewRecord: true,
+            ConfigurationJson: null,
+            ConfigurationDirty: false,
+            LegacyValues: { PayloadDownstreamPaths: rawMalformed },
+            DirtyLegacyFields: new Set(['PayloadDownstreamPaths']),
+        });
+        const { downstreamPaths, upstreamPaths } = computePaths(rawMalformed, null, synced.ConfigurationJson);
         expect(downstreamPaths).toEqual(['*']);
         expect(upstreamPaths).toEqual(['*']);
     });

@@ -21,6 +21,7 @@ function findPackagesWithTests() {
     'packages/Communication',
     'packages/Communication/providers',
     'packages/React',
+    'packages/UI',
     'packages/TestingFramework'
   ];
 

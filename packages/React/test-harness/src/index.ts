@@ -24,6 +24,25 @@ export {
   NETWORK_REQUEST_BLOCKED_RULE,
 } from './lib/component-runner';
 export { AssertionHelpers } from './lib/assertion-helpers';
+export {
+  RunAccessibilityAudit,
+  runAccessibilityAudit,
+  ResolveAxeCoreScriptPath,
+  ToHarnessAccessibilityViolations,
+  AccessibilityAuditError,
+  DEFAULT_FAIL_ON_IMPACTS,
+  DEFAULT_ACCESSIBILITY_TAGS,
+  type AccessibilityImpact,
+  type AccessibilityAuditNode,
+  type AccessibilityAuditViolation,
+  type AccessibilityAuditCounts,
+  type AccessibilityAuditRawResults,
+  type AccessibilityPageDriver,
+  type AccessibilityAuditRunnerInput,
+  type AccessibilityAuditRunner,
+  type AccessibilityAuditOptions,
+  type AccessibilityAuditResult,
+} from './lib/accessibility-audit';
 
 // NOTE: The lint engine API (ComponentLinter, LintResult, Violation, BaseLintRule,
 // LibraryLintCache, CompiledLibraryRules, CompiledValidator, LinterOptions) was

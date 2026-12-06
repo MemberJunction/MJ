@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
@@ -20,6 +21,7 @@ import {
     MJCommentEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 /**
  * Server-side `MJ: Comments` entity subclass.
@@ -32,6 +34,17 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
  */
 @RegisterClass(BaseEntity, 'MJ: Comments')
 export class MJCommentEntityServer extends MJCommentEntity {
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
+            return false;
+        }
+        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Comments');
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateCommentTypeConstraints(result);

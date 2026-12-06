@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Hoist mock function so vi.mock factory can reference it
-const { mockParseExpression } = vi.hoisted(() => ({
+const { mockParseExpression, mockRunView } = vi.hoisted(() => ({
   mockParseExpression: vi.fn(),
+  mockRunView: vi.fn(),
 }));
 
 vi.mock('cron-parser', () => ({
@@ -10,7 +10,8 @@ vi.mock('cron-parser', () => ({
   parseExpression: mockParseExpression,
 }));
 
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@memberjunction/global')>()),
   RegisterClass: () => (_target: Function) => {},
 }));
 
@@ -25,11 +26,17 @@ vi.mock('@memberjunction/actions-base', () => ({
 vi.mock('@memberjunction/core', () => ({
   Metadata: class {},
   UserInfo: class {},
-  RunView: class {},
+  RunView: class {
+    RunView = mockRunView;
+    static FromMetadataProvider() {
+      return { RunView: mockRunView };
+    }
+  },
 }));
 
 vi.mock('@memberjunction/core-entities', () => ({
   MJScheduledJobEntity: class {},
+  MJScheduledJobTypeEntity: class {},
 }));
 
 import { BaseJobAction } from '../BaseJobAction';

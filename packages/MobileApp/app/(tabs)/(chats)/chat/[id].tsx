@@ -75,8 +75,8 @@ function delay(ms: number): Promise<void> {
  */
 export default function ChatThreadScreen() {
     const { id, autosend, autosendAttachment } = useLocalSearchParams<{ id: string; autosend?: string; autosendAttachment?: string }>();
-    const { data, loading, error, refresh } = useConversation(id);
-    const { conversations: allConversations, refresh: refreshList } = useConversations();
+    const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
+    const { Conversations: allConversations, Refresh: refreshList } = useConversations();
 
     const [sending, setSending] = useState(false);
     const [stalled, setStalled] = useState(false);
@@ -204,7 +204,7 @@ export default function ChatThreadScreen() {
         if (!allConversations) return [];
         const summaries = allConversations.map(AdaptConversationToSummary);
         return summaries
-            .filter((s) => s.id !== id)
+            .filter((s) => s.Id !== id)
             .slice(0, 5);
     }, [allConversations, id]);
 
@@ -405,21 +405,21 @@ function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip
             contentContainerStyle={styles.recentsContent}
         >
             {chips.map((chip) => {
-                const active = chip.id === activeId;
+                const active = chip.Id === activeId;
                 return (
                     <Pressable
-                        key={chip.id}
+                        key={chip.Id}
                         style={[styles.chip, active && styles.chipActive]}
-                        onPress={() => !active && router.replace({ pathname: '/chat/[id]', params: { id: chip.id } })}
+                        onPress={() => !active && router.replace({ pathname: '/chat/[id]', params: { id: chip.Id } })}
                     >
-                        {active && chip.live ? <View style={styles.chipPulse} /> : null}
+                        {active && chip.Live ? <View style={styles.chipPulse} /> : null}
                         <AgentAvatarStack
-                            agents={chip.agents}
+                            agents={chip.Agents}
                             size={13}
                             borderColor={active ? Colors.ink : Colors.surface}
                         />
                         <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
-                            {chip.title}
+                            {chip.Title}
                         </Text>
                     </Pressable>
                 );

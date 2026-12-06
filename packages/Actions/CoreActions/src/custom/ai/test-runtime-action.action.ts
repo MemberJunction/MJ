@@ -147,6 +147,9 @@ export class TestRuntimeActionAction extends BaseAction {
      * supplied inline code + config, flagged as Approved so the executor's
      * approval gate lets it through. This record is NOT saved — it only
      * exists for the duration of this action.
+     *
+     * Unapproved inline test code is NEVER permitted outbound network access:
+     * `limits.networkAccess` is forced to `false` and `allowedNetworkHosts` is cleared.
      */
     private async buildEphemeralAction(
         params: RunActionParams,
@@ -166,8 +169,18 @@ export class TestRuntimeActionAction extends BaseAction {
         entity.Code = code;
         entity.Status = 'Active';
         entity.CodeApprovalStatus = 'Approved';
+        const rawLimits =
+            config.limits && typeof config.limits === 'object' && !Array.isArray(config.limits)
+                ? { ...(config.limits as Record<string, unknown>) }
+                : {};
+        delete rawLimits.allowedNetworkHosts;
+        rawLimits.networkAccess = false;
+        const sanitizedConfig: Record<string, unknown> = {
+            ...config,
+            limits: rawLimits,
+        };
         // Typed accessor handles JSON serialization.
-        entity.RuntimeActionConfigurationObject = config as never;
+        entity.RuntimeActionConfigurationObject = sanitizedConfig as never;
         return entity;
     }
 

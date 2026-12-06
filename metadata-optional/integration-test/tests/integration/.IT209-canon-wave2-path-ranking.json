@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT209 - Canon Wave 2 Slice 2.4: Entity Indexes, Weighted Path Ranking and D45 Active-Only Guard",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 2 Slice 2.4 (MJ #6932 + MJ #6956 + D45; W2P1-W2P4) against SQL Server and PostgreSQL. Verifies live EntityIndex hydration, enriched References index/cardinality attributes on non-Canon MJ Schema graph with zero new edge types, lexicographic Canon-first weighted top-k path ranking via Find Graph Path, and D45 active-only entity enforcement in both HopFirst and Weighted modes.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All four Wave 2 Slice 2.4 path ranking checks (W2P1-W2P4) pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave2-path-ranking"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D2400009-0000-4000-B000-000000000209"
+  }
+}

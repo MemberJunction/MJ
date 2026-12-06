@@ -56,23 +56,143 @@ const TAIL_QUERY = gql`
     }
 `;
 
+/** Result of a Home Conversation GraphQL query or mutation. */
+export interface HomeConversationResult {
+    Success: boolean;
+    Message: string;
+    ConversationID?: string | null;
+    AgentID: string;
+    Created?: boolean;
+}
+
+const GET_HOME_CONVERSATION_QUERY = gql`
+    query GetHomeConversation($agentID: String!) {
+        GetHomeConversation(agentID: $agentID) {
+            Success
+            Message
+            ConversationID
+            AgentID
+        }
+    }
+`;
+
+const RESOLVE_OR_CREATE_HOME_CONVERSATION_MUTATION = gql`
+    mutation ResolveOrCreateHomeConversation($agentID: String!, $environmentID: String, $conversationName: String) {
+        ResolveOrCreateHomeConversation(
+            agentID: $agentID
+            environmentID: $environmentID
+            conversationName: $conversationName
+        ) {
+            Success
+            Message
+            ConversationID
+            AgentID
+            Created
+        }
+    }
+`;
+
+const SET_HOME_CONVERSATION_MUTATION = gql`
+    mutation SetHomeConversation($agentID: String!, $conversationID: String) {
+        SetHomeConversation(agentID: $agentID, conversationID: $conversationID) {
+            Success
+            Message
+            ConversationID
+            AgentID
+        }
+    }
+`;
+
 /**
- * Client for the durable, resumable read of a conversation's agent-run progress (MJ #4222).
- *
- * The `statusUpdates` subscription is the only live path a conversation has and it has no replay:
- * the server topic is an in-memory PubSub and the client subject is unbuffered. Anything published
- * while the socket was half-open is gone, and the client cannot tell "nothing happened" from
- * "I missed everything". This query is the durable counterpart — a client keeps the `LatestSeq`
- * it has seen and re-reads from there after any interruption.
- *
- * Runs over plain HTTP, so it works while the WebSocket is still dead. That is the property the
- * whole recovery path depends on.
+ * Client for durable conversation server operations:
+ * - Resumable agent-run progress tailing (`TailConversationEvents`, MJ #4222)
+ * - Per-(user, agent) home conversation resolution and reassignment
  */
 export class GraphQLConversationClient {
     private _dataProvider: GraphQLDataProvider;
 
     constructor(dataProvider: GraphQLDataProvider) {
         this._dataProvider = dataProvider;
+    }
+
+    /**
+     * Reads the authenticated user's configured home conversation ID for `agentID` without creating one.
+     */
+    public async GetHomeConversation(agentID: string): Promise<HomeConversationResult> {
+        try {
+            const result = await this._dataProvider.ExecuteGQL(GET_HOME_CONVERSATION_QUERY, { agentID });
+            const response = (result as { GetHomeConversation?: HomeConversationResult })?.GetHomeConversation;
+            if (!response) {
+                return { Success: false, Message: 'Invalid response from server', ConversationID: null, AgentID: agentID };
+            }
+            return response;
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            return { Success: false, Message: `GetHomeConversation failed: ${message}`, ConversationID: null, AgentID: agentID };
+        }
+    }
+
+    /**
+     * Resolves (or lazily creates on the server) the authenticated user's durable home conversation
+     * for `agentID`. Serialized server-side per `(user, agent)` so concurrent callers never race.
+     */
+    public async ResolveOrCreateHomeConversation(
+        agentID: string,
+        environmentID?: string | null,
+        conversationName?: string | null
+    ): Promise<HomeConversationResult> {
+        try {
+            const result = await this._dataProvider.ExecuteGQL(RESOLVE_OR_CREATE_HOME_CONVERSATION_MUTATION, {
+                agentID,
+                environmentID: environmentID ?? null,
+                conversationName: conversationName ?? null,
+            });
+            const response = (
+                result as { ResolveOrCreateHomeConversation?: HomeConversationResult }
+            )?.ResolveOrCreateHomeConversation;
+            if (!response) {
+                return { Success: false, Message: 'Invalid response from server', ConversationID: null, AgentID: agentID, Created: false };
+            }
+            return response;
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            return {
+                Success: false,
+                Message: `ResolveOrCreateHomeConversation failed: ${message}`,
+                ConversationID: null,
+                AgentID: agentID,
+                Created: false,
+            };
+        }
+    }
+
+    /**
+     * Sets (or clears when `conversationID` is null) the authenticated user's home conversation
+     * pointer for `agentID`. Redirects future activity only.
+     */
+    public async SetHomeConversation(
+        agentID: string,
+        conversationID: string | null
+    ): Promise<HomeConversationResult> {
+        try {
+            const result = await this._dataProvider.ExecuteGQL(SET_HOME_CONVERSATION_MUTATION, {
+                agentID,
+                conversationID: conversationID ?? null,
+            });
+            const response = (result as { SetHomeConversation?: HomeConversationResult })?.SetHomeConversation;
+            if (!response) {
+                return { Success: false, Message: 'Invalid response from server', ConversationID: null, AgentID: agentID };
+            }
+            return response;
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            return {
+                Success: false,
+                Message: `SetHomeConversation failed: ${message}`,
+                ConversationID: null,
+                AgentID: agentID,
+            };
+        }
     }
 
     /**

@@ -396,6 +396,9 @@ export class MemoryWriteManager {
     if (context.isRunTainted) {
       note.Status = 'Pending';
       note.Comments = this.formatTaintProvenanceComment(context);
+      if (!note.ExpiresAt) {
+        note.ExpiresAt = new Date(Date.now() + this.defaultTTLDays * 24 * 60 * 60 * 1000);
+      }
     }
     const saved = await note.Save();
     if (!saved) {

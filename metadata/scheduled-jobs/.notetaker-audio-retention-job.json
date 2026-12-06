@@ -1,0 +1,18 @@
+[
+  {
+    "fields": {
+      "Name": "Notetaker Audio Retention Janitor",
+      "Description": "Hourly janitor purging expired ephemeral Notetaker recording shards (post-transcription or after FailedShardRetentionUntil) and temporarily retained audio files past AudioDeleteAfterAt. Shipped Disabled until an administrator enables it.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=NotetakerAudioRetentionJanitorDriver",
+      "CronExpression": "0 20 * * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "MaxSessionsPerRun": 200
+      }
+    },
+    "primaryKey": {
+      "ID": "9E400002-7A11-4D8E-9C10-000000000001"
+    }
+  }
+]

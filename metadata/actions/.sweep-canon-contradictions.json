@@ -1,0 +1,119 @@
+[
+  {
+    "fields": {
+      "Name": "Sweep Canon Contradictions",
+      "Description": "Runs the vector-neighbor Canon contradiction sweep (Wave 5 Slice 5.6 / D37 / D63 / Findings 586, 602-605, 612-613, 1212, 1217) across one named active Canon graph or all active Canon graphs the caller has Use permission on. Enforces per-graph (canon.contradictionSweep.maxCostUSD) and run-level (canon.contradictionSweep.maxTotalCostUSD / MaxTotalCostUSD) spend caps, effective date overlap, content-fingerprint rejected-edge freshness, and persists an MJ: Audit Logs run record per graph.",
+      "DriverClass": "Sweep Canon Contradictions",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-code-compare",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to sweep. When omitted, sweeps all active Canon graphs the caller has Use permission on.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A78DFCDE-E422-4306-8632-F7AB2F69DE42"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name for the contradiction judge prompt (defaults to 'Canon Extraction Strong' per D57/Finding 613).",
+            "IsRequired": false,
+            "DefaultValue": "Canon Extraction Strong"
+          },
+          "primaryKey": {
+            "ID": "B9B1311E-A681-4A7F-B54C-AFB33286AA41"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxTotalCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional run-level maximum USD spend ceiling across all graphs swept in this invocation (defaults to Knowledge Hub setting canon.contradictionSweep.maxTotalCostUSD, 10.00).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5F8C2A19-3D4E-4B71-9E62-8A1C4D7F2B05"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsSweptCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active graphs swept during this invocation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9D1BD9F0-DD71-49C6-91DB-754F5905E51E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CandidatePairsJudged",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total candidate concept pairs judged across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6B62D094-F11F-4A57-9D39-AA81718CE500"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContradictionsFound",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total proposed Contradicts edges and human review requests raised across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C82DC41-7414-44E8-BCA5-EE953974A7E3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD judge spend across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CEA15A74-6D21-4525-BAC6-B89453B92AF7"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E0B009B7-42D4-4C1D-8D1A-CC293F0FEFF6"
+    }
+  }
+]

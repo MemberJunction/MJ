@@ -1,0 +1,202 @@
+[
+  {
+    "_comments": [
+      "Binds JSONType metadata for MetadataJSON on MJ: Transcripts."
+    ],
+    "fields": {
+      "Name": "MJ: Transcripts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptMetadata",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptMetadata.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcripts&Name=MetadataJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcripts"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for ConfigurationJSON on MJ: Transcription Runs."
+    ],
+    "fields": {
+      "Name": "MJ: Transcription Runs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptionRunConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptionRunConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcription Runs&Name=ConfigurationJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcription Runs"
+    }
+  },
+  {
+    "_comments": [
+      "High-write table: disables TrackRecordChanges and AllowCaching on MJ: Transcript Segments, and binds WordsJSON JSONType."
+    ],
+    "fields": {
+      "Name": "MJ: Transcript Segments",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptSegmentWord",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptSegmentWord.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcript Segments&Name=WordsJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcript Segments"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for DefaultConfiguration on MJ: Notetaker Types."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Types"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Types&Name=DefaultConfiguration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Types"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for SectionsJSON on MJ: Notetaker Templates."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Templates"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerTemplateSection",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerTemplateSection.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Templates&Name=SectionsJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Templates"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for ScratchpadAnchorsJSON and ConfigurationJSON on MJ: Notetaker Sessions."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerScratchpadAnchor",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerScratchpadAnchor.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ScratchpadAnchorsJSON"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "INotetakerConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ConfigurationJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
+    }
+  },
+  {
+    "_comments": [
+      "High-write ephemeral binary audio shard staging table: disables TrackRecordChanges and AllowCaching."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Recording Shards",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Recording Shards"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for CitationsJSON on MJ: Notetaker Notes."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Notes"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerNoteCitation",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerNoteCitation.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Notes&Name=CitationsJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Notes"
+    }
+  }
+]

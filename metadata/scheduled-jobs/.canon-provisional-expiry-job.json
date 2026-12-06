@@ -1,0 +1,30 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Provisional Expiry Ratification",
+      "Description": "Runs the Review Canon Proposals action in provisional-expiry-only mode (RunAIReview=false, RunProvisionalExpiry=true) to scan expired D28 Provisional concepts and edges and raise ratification review requests without enabling AI review (Finding 749). Shipped Disabled until an administrator enables it. When OwnerUserID is unset, ActionScheduledJobDriver executes under the scheduling daemon's system user; administrators may set OwnerUserID to scope execution to a specific steward account.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 0 */6 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Review Canon Proposals",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunAIReview&Action=Review Canon Proposals",
+            "ValueType": "Static",
+            "Value": "false"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunProvisionalExpiry&Action=Review Canon Proposals",
+            "ValueType": "Static",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "62412BB6-BA5A-4C88-B55A-E8F1A57B495B"
+    }
+  }
+]

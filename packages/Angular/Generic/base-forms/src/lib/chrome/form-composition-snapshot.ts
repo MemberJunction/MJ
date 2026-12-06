@@ -1,5 +1,6 @@
 // packages/Angular/Generic/base-forms/src/lib/chrome/form-composition-snapshot.ts
 import type { FormInclusion, FormRole } from '@memberjunction/core';
+import type { FormContributionSlot } from '@memberjunction/interactive-component-types/forms';
 import type { FormPanelSlot } from '../panel-slot/base-form-panel';
 import {
     CreateRelatedEntitySectionKeyResolver,
@@ -140,7 +141,7 @@ export interface FormCompositionSnapshot {
     Contributions: FormCompositionContribution[];
     /** The side rail this form shows, in order, with the panels filed under each item. */
     Rail: FormCompositionRailItem[];
-    SlotsPresent: FormPanelSlot[];
+    SlotsPresent: FormContributionSlot[];
     ChromeRuleCount: number;
     /** Optional active record field/dirty state for AI context. */
     RecordState?: FormAgentRecordState;
@@ -290,7 +291,7 @@ export function BuildFormCompositionSnapshot(input: BuildFormCompositionSnapshot
             SectionKeys: [...group.SectionKeys],
             IsMore: group.IsMore === true,
         })),
-        SlotsPresent: [...input.SlotsPresent],
+        SlotsPresent: input.SlotsPresent.filter((s): s is FormContributionSlot => s !== 'header'),
         ChromeRuleCount: input.ChromeRuleCount,
         ...(input.RecordState ? { RecordState: input.RecordState } : {}),
         ...(input.Links ? { Links: input.Links } : {}),

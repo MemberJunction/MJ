@@ -1,5 +1,159 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- a944b44: Add built-in, dual-key, read-only-by-default Generic User Impersonation ("View As User...") across MJServer, MJCore, APIKeys, and MJ Explorer.
+  - **Server control plane & 6-layer fail-closed isolation (`@memberjunction/server`)**: Added `UserImpersonationResolver` (`MJCanImpersonateUsers`, `MJListImpersonatableUsers`, `MJStartUserImpersonation`, `MJEndUserImpersonation`), `impersonationGuard` (Apollo plugin, `graphql-ws` `onSubscribe`/`execute`/`subscribe` guards, default-deny Express HTTP guard, `PreRunView`/`PostRunView`/`PreSave`/`PreDelete` DataHooks, request-scoped `AsyncLocalStorage`, reserved `MJ-Impersonation:` API key field protection), `@RefuseImpersonationSessions()` decorator guards on side-effecting resolvers, saved-query composition inspection, and `userImpersonation` configuration units (strictly off by default everywhere).
+  - **Single-lookup API key validation & audit attribution (`@memberjunction/api-keys`, `@memberjunction/core`)**: Extended `APIKeyValidationResult` to return the validated `MJAPIKeyEntity` so `MJServer` avoids a redundant DB lookup, added actor attribution on `MJ: Record Changes` and `MJ: Audit Logs` during `ActAs` writes, and added `UserInfo.CloneForSession()` to prevent mutating shared cached user objects.
+  - **Explorer UI & adapter extension point (`@memberjunction/ng-explorer-core`)**: Added `MJUserImpersonationService`, `"View As User..."` avatar menu action, pinned impersonation banner, target picker dialog, `MJImpersonationAppAdapter` extensibility, `LocalCacheManager.ClearAll()` cache clearing on session transitions, and read-only `UserInfoEngine` write suppression.
+
+- bd20bab: List screens change list members with the server bulk operations, one request per action, instead of one save or delete per record in the browser.
+  - `ListManagementService.AddRecordsToLists` / `RemoveRecordsFromLists` make one `GraphQLListsClient` call per list.
+  - The List form (remove selected, add records, add from views) and the list detail screen (bulk status, move/copy, remove, add records, add from views) call `AddRecordsToList`, `RemoveRecordsFromList`, `SetRecordStatus`, `CopyRecordsToList` and `AddViewResultsToList`.
+  - New helpers `CreateListsClient`, `RunListChange`, `AddViewResultsToList`, `ListChangeApplied`, `ListChangeFailureMessage` and `RecordCountText` in `@memberjunction/ng-list-management`.
+  - After a partial move the list detail screen shows the server message, which says what was added and what stayed in the source list.
+  - The add, remove and move/copy dialogs show a busy indicator in place of a per-record progress bar.
+
+- 5e2a660: Upgrade MJ Explorer's notification center to a header bell popover, add Favorites and Recent items to the Omnibar, and retire the Home Quick Access bolt FAB.
+  - **@memberjunction/ng-explorer-core**:
+    - Add `NotificationPopoverComponent` (`mj-notification-popover`) anchored under the Shell header bell with `Unread` / `All` tabs, sanitized HTML/Markdown previews, hover quick-read toggles, batched `Mark all read`, a Notification Preferences gear shortcut, and a `View all notifications` link to the full `NotificationsResource` tab.
+    - Extract shared notification clickability, navigation, and type display helpers into `notification-action.helpers.ts`, fixing clickability detection for `handoff-offer` and `meeting` / `meeting-invitation` notifications.
+    - Fix single-notification Read/Unread toggles (especially after `Mark All Read`/`Unread`) by detaching stale `TransactionGroup` references before single-record saves, reverting optimistic state if `Save()` fails, subscribing `UserNotificationsComponent` to `MJNotificationService.Notifications$`, and keeping `All` / `Unread` / `Read` filter pills stable when counts hit zero.
+    - Add a `Preferences` button to `UserNotificationsComponent` header.
+    - Surface starred user **Favorites** (dashboards, views, artifacts, records) and recently accessed items alongside recent searches/apps in `OmnibarPaletteComponent`'s empty-query state.
+  - **@memberjunction/ng-dashboards**:
+    - Retire the Home dashboard's top-right Quick Access bolt FAB and right sidebar drawer (and its `ToggleSidebar` agent tool / `SidebarOpen` context field), keeping Quiet Home focused on Pinned items and Applications. Fix `HomeDashboardComponent.UnreadNotifications` to preserve the full unread list for agent context instead of slicing to 5.
+  - **@memberjunction/ng-notifications**:
+    - Offset `#mj-toast-container` (`top: 72px`) so toast notifications sit cleanly below the 60px Explorer shell header without covering the bell or user avatar.
+    - Fix `MJNotificationService.RefreshUserNotifications()` to pass `'_userNotifications'` (matching `UserInfoEngine`'s property name instead of `'_UserNotifications'`), and wire `MJNotificationService.UpdateNotificationObservables()` to emit immediately on `Notifications$` / `UnreadCount$`.
+
+### Patch Changes
+
+- ca9418e: A record tab no longer stays blank until Reset Layout. When Golden Layout re-rendered a pane while its content was loading, a second load request was dropped and the first attached to the discarded element, and re-opening the record only re-focused the empty tab. Loads now attach to the live pane, a load requested during another is queued instead of dropped, re-opening a record whose pane is empty loads it again, and a tab whose resource data cannot be built shows an error instead of nothing.
+- 5f12dcd: Expose canonical `ConversationUtility.ResolveRecordLinkLabel`, `ConversationUtility.CleanMentions`, and `ConversationUtility.CleanHtmlMentions` helpers in `@memberjunction/ai-core-plus`; refactor `UserRoutineDispatcherDriver` and Explorer's `UserNotificationsComponent` to use them directly (removing duplicate mention-cleaning helpers) and clean mention tokens inside HTML-only notification bodies as well. Also remove obsolete `.mj/specs/` planning folders and update `rhythm-model-tiers.spec.ts` to assert against `migrations-pg/v6/V202611220625__v6.3.x__Rhythm_Model_Tiers.pg.sql`.
+- 44fb6a6: Wire real-time server-to-client UI notification push for all newly created `MJ: User Notifications` records and fix `BaseEngine.GetProviderInstance` wiping existing singleton observable registries.
+  - Fix `BaseEngine.GetProviderInstance` (`@memberjunction/core`) to reuse the existing `BaseSingleton` instance instead of calling `new subclassConstructor()`, which previously re-ran `BaseEngine` field initializers on the existing singleton and wiped `_propertySubjects` / `_dataChange$` (orphaning `MJNotificationService.Notifications$` and `UserInfoEngine.UserApplications$` so the shell notification bell badge never updated). Add optional `bypassCache` parameter to `BaseEngine.RefreshItem` so push-triggered notification refreshes never race `CACHE_INVALIDATION`.
+  - Add `UserNotificationPushBridge` in `@memberjunction/server` (registered during `serve()`) so every server-side `MJ: User Notifications` creation — including `NotificationEngine`, `UserRoutineDispatcherDriver` (including raw fallback), `NotificationManager`, share notifications, and `RunAIAgentResolver` — publishes a `type: 'notification', action: 'create'` event onto `PUSH_STATUS_UPDATES` with `sessionId: '*'` and `ownerUserId: notification.UserID`, reaching all open browser tabs of the recipient user across replicas while `StatusUpdatesFilter` strictly enforces per-user isolation. Remove duplicate single-tab manual publishes in `RunAIAgentResolver`.
+  - Update `MJNotificationService` (`@memberjunction/ng-notifications`) to deduplicate pushed notifications by `notificationId` (and suppress echo duplicates when the current tab creates a notification), render immediate rich toasts for background `UserRoutine` and other server notifications while preserving interactive `agent-completion` deferral/deduplication, and expose `OnPushNotificationClick`.
+  - Add `HandlePushNotificationToastClick` in `@memberjunction/ng-explorer-core` and wire `OnPushNotificationClick` in `MJExplorerAppComponent` (`@memberjunction/ng-explorer-app`) so clicking any live notification toast marks it read and navigates directly to its target (routine conversation, agent conversation, agent request, meeting, or resource).
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [acb958e]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [89a6921]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [830ddbf]
+- Updated dependencies [a982798]
+- Updated dependencies [f65b93e]
+- Updated dependencies [c47b85b]
+- Updated dependencies [c018b28]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [47eb980]
+- Updated dependencies [a944b44]
+- Updated dependencies [13016b4]
+- Updated dependencies [8078ce4]
+- Updated dependencies [bd20bab]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [2e5ff2f]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [ac297da]
+- Updated dependencies [fb1cc5c]
+- Updated dependencies [f386d68]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [149dc9c]
+- Updated dependencies [35d99bb]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [c9251cb]
+- Updated dependencies [3044271]
+- Updated dependencies [8033099]
+- Updated dependencies [78d5b71]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [134a790]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/ng-shared@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.3
+  - @memberjunction/ng-dashboards@6.3.0-edge.3
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.3
+  - @memberjunction/ng-conversations@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-list-management@6.3.0-edge.3
+  - @memberjunction/lists-base@6.3.0-edge.3
+  - @memberjunction/ng-artifacts@6.3.0-edge.3
+  - @memberjunction/ng-notifications@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/ng-search@6.3.0-edge.3
+  - @memberjunction/ng-base-application@6.3.0-edge.3
+  - @memberjunction/ng-entity-form-dialog@6.3.0-edge.3
+  - @memberjunction/ng-entity-permissions@6.3.0-edge.3
+  - @memberjunction/ng-list-detail-grid@6.3.0-edge.3
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-diagnostics@6.3.0-edge.3
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.3
+  - @memberjunction/ng-file-storage@6.3.0-edge.3
+  - @memberjunction/ng-mj-livekit-room@6.3.0-edge.3
+  - @memberjunction/ng-query-viewer@6.3.0-edge.3
+  - @memberjunction/ng-record-changes@6.3.0-edge.3
+  - @memberjunction/ng-record-selector@6.3.0-edge.3
+  - @memberjunction/ng-record-tags@6.3.0-edge.3
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-user-avatar@6.3.0-edge.3
+  - @memberjunction/communication-types@6.3.0-edge.3
+  - @memberjunction/entity-communications-client@6.3.0-edge.3
+  - @memberjunction/conversations-runtime@6.3.0-edge.3
+  - @memberjunction/templates-base-types@6.3.0-edge.3
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.3
+  - @memberjunction/ng-auth-services@6.3.0-edge.3
+  - @memberjunction/ng-composer@6.3.0-edge.3
+  - @memberjunction/ng-container-directives@6.3.0-edge.3
+  - @memberjunction/ng-conversation-offers@6.3.0-edge.3
+  - @memberjunction/ng-export-service@6.3.0-edge.3
+  - @memberjunction/ng-feedback@6.3.0-edge.3
+  - @memberjunction/excel-addin@6.3.0-edge.3
+  - @memberjunction/ng-realtime-media@6.3.0-edge.3
+  - @memberjunction/ng-generic-dialog@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+  - @memberjunction/ng-word-cloud@6.3.0-edge.3
+  - @memberjunction/ng-pagination@6.3.0-edge.3
+  - @memberjunction/export-engine@6.3.0-edge.3
+  - @memberjunction/theme-engine@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

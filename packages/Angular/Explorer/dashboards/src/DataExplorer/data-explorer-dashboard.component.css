@@ -746,6 +746,7 @@
 
 .entity-item {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
   gap: 12px;
   padding: 10px 14px;

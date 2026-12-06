@@ -457,7 +457,7 @@ export class MjFormPlacementDialogComponent extends BaseAngularComponent {
             const reseed = this.unchangedSinceSeed;
             this._context = {
                 ...this._context,
-                SlotsPresent: shape.Slots,
+                SlotsPresent: shape.Slots.filter((s): s is FormContributionSlot => s !== 'header'),
                 SlotsVerified: true,
                 // Sections read off the form replace ones derived from field metadata, which
                 // a template generated earlier may not draw.

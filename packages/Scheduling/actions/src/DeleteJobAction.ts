@@ -44,7 +44,7 @@ export class DeleteScheduledJobAction extends BaseJobAction {
             }
 
             // Load the job
-            const loadResult = await this.loadJob(jobId, params.ContextUser);
+            const loadResult = await this.loadJob(jobId, params.ContextUser, params.Provider);
             if (loadResult.error) {
                 return loadResult.error;
             }

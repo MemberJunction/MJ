@@ -50,33 +50,62 @@ interface NavigationCard {
       </div>
 
       <!-- Quick Stats Strip -->
-      <div class="stats-strip">
-        <div class="stat-pill">
-          <i class="fa-solid fa-robot"></i>
-          <span class="stat-value">{{ ActiveAgentCount }}</span>
-          <span class="stat-label">Active Agents</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-microchip"></i>
-          <span class="stat-value">{{ ModelCount }}</span>
-          <span class="stat-label">Models</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-comment-dots"></i>
-          <span class="stat-value">{{ PromptCount }}</span>
-          <span class="stat-label">Prompts</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-building"></i>
-          <span class="stat-value">{{ VendorCount }}</span>
-          <span class="stat-label">Vendors</span>
-        </div>
-      </div>
+      <mj-surface class="stats-strip" Level="bare" [Frameless]="true" Padding="none" aria-label="AI platform summary metrics">
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Active Agents"
+          [Value]="ActiveAgentCount"
+          IconName="activity"
+          IconTone="success"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Active Agents: ' + ActiveAgentCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Models"
+          [Value]="ModelCount"
+          IconName="chart-line"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Models: ' + ModelCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Prompts"
+          [Value]="PromptCount"
+          IconName="info"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Prompts: ' + PromptCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Vendors"
+          [Value]="VendorCount"
+          IconName="check"
+          IconTone="neutral"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Vendors: ' + VendorCount" />
+      </mj-surface>
 
       <!-- Navigation Cards Grid -->
       <div class="cards-grid">
         @for (card of Cards; track card.Key) {
-          <div class="nav-card" [class]="card.ColorClass" [mjClickable]="'Open ' + card.Title" (click)="NavigateToTab(card.NavItemLabel)">
+          <mj-card
+            class="nav-card"
+            [class]="card.ColorClass"
+            Level="elevated"
+            Elevation="sm"
+            Padding="lg"
+            Gap="sm"
+            [Interactive]="true"
+            [AriaLabel]="'Open ' + card.Title"
+            (AfterActivate)="NavigateToTab(card.NavItemLabel)">
             <div class="card-header">
               <div class="card-icon-circle" [class]="card.ColorClass + '-icon'">
                 <i [class]="card.Icon"></i>
@@ -87,13 +116,13 @@ interface NavigationCard {
             <p class="card-description">{{ card.Description }}</p>
             <div class="card-stats">
               @for (stat of card.Stats; track stat.Label) {
-                <span class="card-stat-badge">
+                <mj-badge class="card-stat-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
                   <span class="card-stat-value">{{ stat.Value }}</span>
                   {{ stat.Label }}
-                </span>
+                </mj-badge>
               }
             </div>
-          </div>
+          </mj-card>
         }
       </div>
     </div>
@@ -145,10 +174,14 @@ interface NavigationCard {
 
     /* Stats Strip */
     .stats-strip {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 32px;
+    }
+
+    .overview-stat-tile {
+      min-width: 0;
     }
 
     .stat-pill {

@@ -10,6 +10,7 @@ import {
 import { UUIDsEqual, ordinalCompare } from '@memberjunction/global';
 import { GetQueryDialect } from '@memberjunction/sql-dialect';
 import { QueryTemplate } from '@memberjunction/sql-parser';
+import type { TemplateParameter } from '@memberjunction/sql-parser';
 import { WriteFileIfChanged } from './file-write';
 import { SanitizeSchemaFileName, SchemaKey } from './schema-emit';
 import { LogWarning, logError, logStatus } from './status_logging';
@@ -507,6 +508,7 @@ function resolveParametersForQuery(
         Name: string;
         InferredType: string;
         IsRequired: boolean;
+        ForwardedTo: TemplateParameter['ForwardedTo'];
         DefaultValue: string | number | boolean | null;
     }>,
     docParams: ReadonlyArray<{
@@ -603,7 +605,7 @@ function resolveParametersForQuery(
             isManualRow && stored?.IsRequired !== undefined
                 ? Boolean(stored.IsRequired)
                 : tpl !== undefined
-                  ? Boolean(tpl.IsRequired)
+                  ? templateRequired(tpl, stored)
                   : Boolean(stored?.IsRequired);
 
         const isRequired = rawRequired && defaultValue === null;
@@ -629,6 +631,16 @@ function resolveParametersForQuery(
 
     results.sort((a, b) => ordinalCompare(a.Name, b.Name));
     return results;
+}
+
+/**
+ * Whether a parameter the SQL reads is required. The SQL decides, except for a parameter it passes
+ * straight to a composed query: only extraction, which reads that query, knows whether it needs the
+ * value, so its stored row decides (optional when there is none).
+ */
+function templateRequired(tpl: Pick<TemplateParameter, 'IsRequired' | 'ForwardedTo'>, stored: TypedQueryCodeGenParameter | undefined): boolean {
+    if (tpl.IsRequired) return true;
+    return tpl.ForwardedTo.length > 0 && Boolean(stored?.IsRequired);
 }
 
 function mapParamTypeToTSType(paramType: string): string {

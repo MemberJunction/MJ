@@ -461,6 +461,29 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         }
     }
 
+    /**
+     * True when saving this view (without `CustomWhereClause`) will invoke `UpdateWhereClause()`,
+     * regenerating `WhereClause` or `SmartFilterWhereClause` from `FilterState`, a changed
+     * `AlternateBaseView`, or a pending Smart Filter.
+     */
+    public WillRegenerateWhereClauseOnSave(ignoreDirtyState?: boolean): boolean {
+        if (this.CustomWhereClause && (this.CustomWhereClause === true || this.CustomWhereClause === 1)) {
+            return false;
+        }
+        const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
+        const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
+        const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
+        return (
+            !this.IsSaved ||
+            Boolean(ignoreDirtyState) ||
+            this.smartFilterPending ||
+            (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
+            filterStateField?.Dirty === true ||
+            smartFilterEnabledField?.Dirty === true ||
+            smartFilterPromptField?.Dirty === true
+        );
+    }
+
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (this.UserCanEdit) {
             // we want to preprocess the Save() call because we need to regenerate the WhereClause in some situations.
@@ -468,16 +491,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             // and the first value written to a fresh field also seeds its OldValue, so on a new record the ID is
             // populated AND SmartFilterEnabled / SmartFilterPrompt do not read as Dirty (FilterState does — NewRecord()
             // seeds it, so the caller's write is a second write). Checking the ID skipped the Smart Filter pass on create.
-            const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
-            const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
-            const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
-            if (!this.IsSaved ||
-                options?.IgnoreDirtyState || 
-                this.smartFilterPending ||
-                (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
-                filterStateField?.Dirty ||
-                smartFilterEnabledField?.Dirty ||
-                smartFilterPromptField?.Dirty) {
+            if (this.WillRegenerateWhereClauseOnSave(options?.IgnoreDirtyState)) {
                 // either we're ignoring dirty state or the filter state is dirty, so we need to update the where clause
                 await this.UpdateWhereClause(options?.IgnoreDirtyState);
             }

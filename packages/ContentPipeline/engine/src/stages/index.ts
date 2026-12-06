@@ -14,7 +14,16 @@ export * from './TagStage.js';
 export * from './SegmentStage.js';
 export * from './EmbedStage.js';
 export * from './EntityGraphOverlayStore.js';
+export * from './EntityGroundingTargetReader.js';
 export * from './GraphStage.js';
+export * from './GraphStageItemState.js';
+export * from './GraphStagePromptFingerprint.js';
+export * from './GraphStageMultiTarget.js';
+export * from './GraphStageSectionPersister.js';
+export * from './GraphExtractionCostTracker.js';
+export * from './GraphPromptCandidates.js';
+export * from './GraphStageConceptWriter.js';
+export * from './EntityConceptReadabilityReader.js';
 export * from './DeleteStage.js';
 export * from './SettleItemEmbeddingStage.js';
 

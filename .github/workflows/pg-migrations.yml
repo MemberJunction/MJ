@@ -430,6 +430,45 @@ jobs:
 
           echo "::notice::Schema verification passed: $TABLES tables, $VIEWS views, $FUNCTIONS functions"
 
+      # ─── Step 6b: Verify PG base-view column parity ─────────────────
+      # PostgreSQL freezes a view's column list at CREATE time, unlike SQL Server's
+      # `SELECT base.*` + `sp_refreshview`. When a migration adds a column to a base
+      # table whose view is app-owned (BaseViewGenerated = 0, e.g. vwEntities /
+      # vwEntityFields) without updating the PG view, the column silently vanishes
+      # from metadata (e.g. Entity.EnableFieldLevelSecurity disabled FLS on PG) and
+      # R__RefreshMetadata's spDeleteUnneededEntityFields deletes its EntityField row.
+      # Gate on zero missing base-table columns across every __mj entity base view.
+      - name: Verify PG base-view column parity
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+        run: |
+          echo "=== PG Base-View Column Parity Check ==="
+          MISSING=$(psql -tA -c "
+            SELECT e.\"BaseTable\" || '.' || tc.column_name || ' (missing from ' || e.\"BaseView\" || ')'
+            FROM __mj.\"Entity\" e
+            JOIN information_schema.columns tc
+              ON tc.table_schema = e.\"SchemaName\" AND tc.table_name = e.\"BaseTable\"
+            JOIN information_schema.views v
+              ON v.table_schema = e.\"SchemaName\" AND v.table_name = e.\"BaseView\"
+            LEFT JOIN information_schema.columns vc
+              ON vc.table_schema = e.\"SchemaName\" AND vc.table_name = e.\"BaseView\" AND vc.column_name = tc.column_name
+            WHERE e.\"SchemaName\" = '__mj'
+              AND vc.column_name IS NULL
+            ORDER BY e.\"BaseTable\", tc.ordinal_position;
+          ")
+          if [ -n "$MISSING" ]; then
+            echo "::error::PostgreSQL base view(s) are missing column(s) present on their base table:"
+            echo "$MISSING" | sed 's/^/  - /'
+            echo "Update the PG migration to recreate the affected view(s) with CREATE OR REPLACE VIEW appending the new column(s)."
+            exit 1
+          fi
+          echo "::notice::PG base-view column parity passed: 0 missing base-table columns across all __mj views"
+
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report
         if: always()

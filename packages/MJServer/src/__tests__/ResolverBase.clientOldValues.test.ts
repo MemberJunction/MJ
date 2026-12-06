@@ -111,6 +111,11 @@ describe('ResolverBase.MustLoadTruthFromDatabase & hasCompleteOldValues', () => 
         expect(probe.MustLoad({ Name: 'MJ: Projects', TrackRecordChanges: false }, true)).toBe(true);
     });
 
+    it('always loads an AI Agent Note, so client OldValues cannot forge stored IsCanonical or approval stamps (Finding 60)', () => {
+        expect(probe.MustLoad({ Name: 'MJ: AI Agent Notes', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: ai agent notes ', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
     it('still trusts OldValues on other untracked entities without field security when OldValues___ covers all writable fields', () => {
         const fields = buildTagEntityFields();
         const completeOldValues = [

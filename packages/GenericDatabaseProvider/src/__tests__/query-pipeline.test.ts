@@ -21,7 +21,18 @@ import {
     ExternalDataSourceReadRouter,
     LocalCacheManager,
 } from '@memberjunction/core';
-import { ComputeQueryFingerprintAsync, MJQueryEntityExtended, MJQueryParameterEntity, MJUserViewEntityExtended, QueryEngine } from '@memberjunction/core-entities';
+import {
+    BaseCanonFingerprintRecorder,
+    CanonFingerprintRecording,
+    ComputeQueryFingerprintAsync,
+    MarkFingerprintRecordedAfterApproval,
+    MJQueryEntityExtended,
+    MJQueryParameterEntity,
+    MJUserViewEntityExtended,
+    QueryEngine,
+    type CanonFingerprintRecordRequest,
+} from '@memberjunction/core-entities';
+import { MJGlobal } from '@memberjunction/global';
 import { DescribeStatementFailure, DescribeStatementSuccess, type DescribeStatementResult } from '../describeStatement';
 import { TypedQueryParameter } from '../typedQueryParameter';
 
@@ -1463,11 +1474,31 @@ describe('GenericDatabaseProvider — RequireApproved (#4789 A17)', () => {
         expect((await run(true)).Success).toBe(true);
     });
 
+    /** The stored approval the run gate re-reads after recording a missing fingerprint. */
+    const storedApprovalRead = (row: { Status: string; ApprovedFingerprint: string | null } | null) =>
+        vi.spyOn(provider, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Queries' && row) {
+                return { Success: true, Results: [row], ErrorMessage: '', UserNotification: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 0 };
+            }
+            return { Success: false, Results: [], ErrorMessage: 'connection lost', UserNotification: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0 };
+        });
+
     it('refuses an approval that predates fingerprints, and a status that is not Approved', async () => {
         query.ApprovedFingerprint = null;
+        storedApprovalRead({ Status: 'Approved', ApprovedFingerprint: null }); // nothing recorded it
         expect((await run(true)).ErrorMessage).toContain('approved before approvals were fingerprinted');
         (query as unknown as { Status: string }).Status = 'Pending';
         expect((await run(true)).ErrorMessage).toContain("its status is 'Pending'");
+    });
+
+    it('refuses with its own reason when the stored approval cannot be re-read after recording (Finding 70, non-blocking)', async () => {
+        query.ApprovedFingerprint = null;
+        storedApprovalRead(null);
+        const refused = await run(true);
+        expect(refused.Success).toBe(false);
+        expect(refused.ErrorMessage).toContain("The approval of query 'Chapter Members' (ID: q-approved) cannot be verified");
+        expect(refused.ErrorMessage).toContain('connection lost');
+        expect(refused.ErrorMessage).not.toContain('definition changed');
     });
 
     it('refuses when a query it composes is no longer approved in its current form, even when the parent SQL is unchanged', async () => {
@@ -1508,6 +1539,67 @@ describe('GenericDatabaseProvider — RequireApproved (#4789 A17)', () => {
         const res = await provider.testInternalRunQuery({ SQL: 'SELECT 1 AS N', RequireApproved: true }, mockUser);
         expect(res.Success).toBe(false);
         expect(res.ErrorMessage).toContain('Ad-hoc SQL has no approved query definition');
+    });
+
+    it('Finding 63 (D55): awaits server fingerprint recording for an unedited seeded Approved query, executes it, and refuses after a definition edit', async () => {
+        const seededSQL = 'SELECT * FROM Members WHERE ChapterID = {{ ChapterID | sqlNumber }}';
+        const seededQuery = templatedQuery({ ID: 'q-seeded', Name: 'Seeded Approved', SQL: seededSQL }, [CHAPTER_ID]) as typeof query;
+        seededQuery.ApprovedFingerprint = null;
+        provider.setMockQueries([seededQuery]);
+        mockEngine([seededQuery]);
+
+        const storedRows = new Map<string, { Status: string; ApprovedFingerprint: string | null }>([
+            ['q-seeded', { Status: 'Approved', ApprovedFingerprint: null }],
+        ]);
+        let recordingFinished = false;
+        const expectedFp = await ComputeQueryFingerprintAsync(
+            { SQL: seededSQL, UsesTemplate: true, ExternalDataSourceID: null },
+            { SQLs: [], Parameters: [CHAPTER_ID] },
+        );
+
+        class AsyncSeededRecorder extends BaseCanonFingerprintRecorder {
+            public override async RecordMissingFingerprint(req: CanonFingerprintRecordRequest): Promise<boolean> {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                storedRows.set(req.RecordID, {
+                    Status: 'Approved',
+                    ApprovedFingerprint: MarkFingerprintRecordedAfterApproval(expectedFp),
+                });
+                recordingFinished = true;
+                return true;
+            }
+        }
+
+        CanonFingerprintRecording.Instance.Reset();
+        MJGlobal.Instance.ClassFactory.Register(BaseCanonFingerprintRecorder, AsyncSeededRecorder);
+        const runViewSpy = vi.spyOn(provider, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Queries') {
+                const row = storedRows.get('q-seeded');
+                return { Success: true, Results: row ? [row] : [], ErrorMessage: '', UserNotification: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 0 };
+            }
+            return { Success: true, Results: [], ErrorMessage: '', UserNotification: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0 };
+        });
+
+        try {
+            const firstRun = await provider.testInternalRunQuery(
+                { QueryID: 'q-seeded', ServerParameters: { ChapterID: 3 }, RequireApproved: true },
+                mockUser,
+            );
+            expect(recordingFinished).toBe(true);
+            expect(firstRun.Success).toBe(true);
+            expect(runViewSpy).toHaveBeenCalled();
+
+            // After a definition edit, the recorded fingerprint mismatches -> Stale -> refused.
+            seededQuery.SQL = D2;
+            const postEditRun = await provider.testInternalRunQuery(
+                { QueryID: 'q-seeded', ServerParameters: { ChapterID: 3 }, RequireApproved: true },
+                mockUser,
+            );
+            expect(postEditRun.Success).toBe(false);
+            expect(postEditRun.ErrorMessage).toContain('not approved in its current form');
+        } finally {
+            CanonFingerprintRecording.Instance.Reset();
+            runViewSpy.mockRestore();
+        }
     });
 });
 

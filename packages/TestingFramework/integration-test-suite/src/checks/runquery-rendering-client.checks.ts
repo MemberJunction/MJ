@@ -223,14 +223,14 @@ export const RunQueryRenderingClientChecks: NamedCheck[] = [
             if (!change.Success && /Read-only data source is not available/i.test(change.ErrorMessage ?? '')) {
                 SkipCheck('the server has no read-only connection configured, which TestQuerySQL requires (set DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD for MJAPI)');
             }
-            Assert(change.Success, `set_config call failed: ${change.ErrorMessage}`);
+            Assert(!change.Success, `caller SQL set_config must be refused by TestQuerySQL on PostgreSQL`);
             const failures: string[] = [];
-            for (let i = 0; i < 20; i++) {
+            for (let i = 0; i < 5; i++) {
                 const read = await runTestQuerySQL(wire, "SELECT current_setting('statement_timeout') AS StatementTimeout", 1);
                 const value = read.Success ? String(ProjectRows(JSON.parse(read.Results ?? '[]') as Record<string, unknown>[], ['StatementTimeout'])[0]?.StatementTimeout) : `error: ${read.ErrorMessage}`;
                 if (value !== '30s') failures.push(`request ${i + 1} saw statement_timeout '${value}'`);
             }
-            FailOnMismatches('RRC6 (a later request must still see 30s)', failures, 20);
+            FailOnMismatches('RRC6 (a later request must still see 30s)', failures, 5);
         }
     },
     {

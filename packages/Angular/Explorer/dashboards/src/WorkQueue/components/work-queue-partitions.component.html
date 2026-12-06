@@ -45,7 +45,7 @@
         @for (row of Rows; track row.PartitionKey) {
           <tr [class.wq-row-blocked]="row.Condition === 'Blocked'">
             <td class="wq-key">{{ row.PartitionKey }}</td>
-            <td><span class="wq-chip" [ngClass]="ConditionClass(row.Condition)">{{ row.Condition }}</span></td>
+            <td><mj-badge class="wq-chip" [ngClass]="ConditionClass(row.Condition)" [Tone]="row.Condition === 'Blocked' ? 'error' : row.Condition === 'InFlight' ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>{{ row.Condition }}</mj-badge></td>
             <td>@if (row.HeadDeliveryID) { <code class="wq-id">{{ row.HeadDeliveryID }}</code> } @else { <span class="wq-muted">—</span> }</td>
             <td class="wq-num">{{ row.WaitingItems }}</td>
             <td class="wq-num wq-actions">

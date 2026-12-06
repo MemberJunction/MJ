@@ -4,6 +4,8 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RunView, type BaseEntity, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import { query, queryAll } from '@memberjunction/ng-test-utils';
 import type { BaseFormPanel } from '@memberjunction/ng-base-forms';
+import { BaseFormPanel as BaseFormPanelClass } from '@memberjunction/ng-base-forms';
+import { MJGlobal } from '@memberjunction/global';
 import { CompanyOverviewPanel } from './Companies/company-overview.panel';
 import { EmployeeOverviewPanel } from './Employees/employee-overview.panel';
 import { AIAgentCategoryOverviewPanel } from './AIAgentCategories/ai-agent-category-overview.panel';
@@ -170,5 +172,45 @@ describe.each(CASES)('$Name (DOM)', (c) => {
         expect(errorLines(fixture)).toEqual(Array(c.ErrorLines).fill(`Could not load ${c.Noun}: Entity Example not found in metadata`));
         expect(pageText(fixture)).not.toContain(c.EmptyText);
         expect(badgeTexts(fixture).filter((t) => /^\d/.test(t))).toEqual([]);
+    });
+
+    it('registers as a Primary before-fields overview contribution with sortKey 250', () => {
+        const reg = MJGlobal.Instance.ClassFactory
+            .GetAllRegistrations(BaseFormPanelClass)
+            .find((r) => r.SubClass === c.Component);
+        expect(reg).toBeDefined();
+        expect(reg?.Metadata).toMatchObject({
+            slot: 'before-fields',
+            sortKey: 250,
+            contributionKey: 'overview',
+            sectionKey: 'overview',
+            inclusion: 'Primary',
+        });
+    });
+
+    it('renders inside <mj-collapsible-panel SectionKey="overview"> with MJ UI Primitives and FA6 Free Solid icons even when FormComponent is null', async () => {
+        stubRunView(viewResult(c.Rows));
+        TestBed.configureTestingModule({ imports: [c.Component] });
+        const fixture = TestBed.createComponent(c.Component);
+        fixture.componentRef.setInput('Record', c.RecordStub);
+        fixture.componentRef.setInput('FormComponent', null);
+        fixture.componentRef.setInput('FormContext', null);
+        fixture.detectChanges(false);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges(false);
+
+        const host = fixture.nativeElement as HTMLElement;
+        const panel = query(fixture, 'mj-collapsible-panel');
+        expect(panel).not.toBeNull();
+        expect(host.querySelector('mj-surface')).not.toBeNull();
+        expect(host.querySelector('mj-card')).not.toBeNull();
+        expect(host.querySelector('mj-stat-tile')).not.toBeNull();
+        expect(host.querySelector('mj-badge')).not.toBeNull();
+        expect(host.querySelector('mj-row')).not.toBeNull();
+
+        const headerIcon = host.querySelector('.panel-icon, mj-collapsible-panel i.fa-gauge-high');
+        expect(headerIcon).not.toBeNull();
+        expect(headerIcon?.classList.contains('fa-solid')).toBe(true);
+        expect(host.innerHTML).not.toMatch(/\bfa-(?:light|duotone|thin|sharp)\b|\bfal\s|\bfad\s|\bfat\s/);
     });
 });

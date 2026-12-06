@@ -104,6 +104,36 @@ describe('LoadPartInterface', () => {
         const result = await LoadPartInterface({ type: 'WebURL', url: 'https://e.com/{A}' }, provider);
         expect(result.Inputs.map(i => i.Name)).toEqual(['A']);
     });
+
+    it('resolves Inputs and Events for a compiled Angular part from MJ: Components Specification via compiledWidgetClassName / driverClass', async () => {
+        const runView = vi.fn().mockResolvedValue({
+            Success: true,
+            Results: [{
+                Specification: JSON.stringify({
+                    name: 'SalesPipelinePart',
+                    driverClass: 'SalesPipelinePart',
+                    properties: [
+                        { name: 'region', type: 'string', description: 'Region filter', required: true },
+                    ],
+                    events: [
+                        {
+                            name: 'DealSelected',
+                            description: 'Fired when a deal row is clicked',
+                            parameters: [{ name: 'dealId', type: 'string', description: 'Deal UUID' }],
+                        },
+                    ],
+                }),
+            }],
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
+
+        const result = await LoadPartInterface({ type: 'Component', compiledWidgetClassName: 'SalesPipelinePart' }, provider);
+        expect(result.Inputs.map(i => [i.Name, i.Type, i.IsRequired])).toEqual([['region', 'string', true]]);
+        expect(result.Events).toEqual([{ Name: 'DealSelected', Values: [{ Name: 'dealId', Type: 'string' }] }]);
+
+        const viaDriver = await LoadPartInterface({ type: 'Component', driverClass: 'SalesPipelinePart' }, provider);
+        expect(viaDriver.Events).toEqual([{ Name: 'DealSelected', Values: [{ Name: 'dealId', Type: 'string' }] }]);
+    });
 });
 
 describe('LoadComponentSpec', () => {

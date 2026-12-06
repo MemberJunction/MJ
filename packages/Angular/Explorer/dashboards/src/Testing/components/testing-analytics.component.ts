@@ -105,7 +105,7 @@ interface VersionRow {
       <div class="trend-grid">
 
         <!-- Pass Rate Trend -->
-        <div class="card trend-card">
+        <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
           <h4><i class="fa-solid fa-check-double"></i> Pass Rate Trend</h4>
           @if (DisplayTrends$ | async; as trends) {
             @if (trends.length === 0) {
@@ -125,20 +125,20 @@ interface VersionRow {
               <div class="trend-direction">
                 @if (PassRateTrendDirection$ | async; as dir) {
                   @if (dir === 'up') {
-                    <i class="fa-solid fa-arrow-trend-up trend-up"></i> <span class="trend-up">Improving</span>
+                    <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>Improving</mj-badge>
                   } @else if (dir === 'down') {
-                    <i class="fa-solid fa-arrow-trend-down trend-down"></i> <span class="trend-down">Declining</span>
+                    <mj-badge Tone="error" Variant="subtle" Size="xs" Pill>Declining</mj-badge>
                   } @else {
-                    <i class="fa-solid fa-minus trend-neutral"></i> <span class="trend-neutral">Stable</span>
+                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>Stable</mj-badge>
                   }
                 }
               </div>
             }
           }
-        </div>
+        </mj-card>
 
         <!-- Run Volume -->
-        <div class="card trend-card">
+        <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
           <h4><i class="fa-solid fa-layer-group"></i> Run Volume</h4>
           @if (DisplayTrends$ | async; as trends) {
             @if (trends.length === 0) {
@@ -164,10 +164,10 @@ interface VersionRow {
               </div>
             }
           }
-        </div>
+        </mj-card>
 
         <!-- Score Trend -->
-        <div class="card trend-card">
+        <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
           <h4><i class="fa-solid fa-star-half-stroke"></i> Score Trend</h4>
           @if (DisplayTrends$ | async; as trends) {
             @if (trends.length === 0) {
@@ -186,10 +186,10 @@ interface VersionRow {
               </div>
             }
           }
-        </div>
+        </mj-card>
 
         <!-- Cost Trend -->
-        <div class="card trend-card">
+        <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
           <h4><i class="fa-solid fa-dollar-sign"></i> Cost Trend</h4>
           @if (DisplayTrends$ | async; as trends) {
             @if (trends.length === 0) {
@@ -208,7 +208,7 @@ interface VersionRow {
               </div>
             }
           }
-        </div>
+        </mj-card>
       </div>
 
       <!-- ===== 3. Insights Section ===== -->

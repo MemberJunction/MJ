@@ -31,7 +31,8 @@ export class MJAIConfigurationFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIConfigurations', sectionName: 'AI Configurations', isExpanded: false },
             { sectionKey: 'mJScopedPromptConfigs', sectionName: 'Scoped Prompt Configs', isExpanded: false },
             { sectionKey: 'mJAIAgentRhythmTemplates', sectionName: 'AI Agent Rhythm Templates', isExpanded: false },
-            { sectionKey: 'mJUserRoutines', sectionName: 'User Routines', isExpanded: false }
+            { sectionKey: 'mJUserRoutines', sectionName: 'User Routines', isExpanded: false },
+            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false }
         ]);
     }
 }

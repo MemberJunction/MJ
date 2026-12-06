@@ -1,6 +1,8 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding} from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, HtmlEditorPasteImageEvent } from '@memberjunction/ng-html-editor';
+import { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
 import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual } from '@memberjunction/global';
@@ -61,6 +63,19 @@ type FKLookupOutcome = { Groups: FKLookupGroup[]; Recent: FKLookupRow[] } | { Fa
  * - `plain`: standard text rendering (default)
  */
 export type FieldRichTextMode = 'markdown' | 'html' | 'code' | 'plain';
+
+/** How an HTML field is edited: a WYSIWYG surface, or the raw markup in a code editor. */
+export type HtmlEditorMode = 'visual' | 'source';
+
+/**
+ * Markup a WYSIWYG editor should not silently normalize by default: whole documents
+ * (`<!DOCTYPE>`, `<html>`, `<head>`, `<body>`), fragments carrying embedded `<style>`
+ * blocks, and template expressions (`{{`, `{%`, `{#`) whose operators (e.g. `<`) would
+ * be HTML-escaped on first edit. Opening these in Source mode by default keeps author
+ * markup intact.
+ */
+const SOURCE_DEFAULT_HTML_PATTERN =
+  /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]|\{\{|\{%|\{#/i;
 
 /**
  * One extra (non-name, non-PK) column rendered in an FK suggestion row.
@@ -3368,6 +3383,118 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.Value = value;
   }
 
+  /** Backing snapshot for {@link HtmlEditorMode}; null until first computed for the session. */
+  private _htmlEditorMode: HtmlEditorMode | null = null;
+
+  /** Stable engine config for `<mj-html-editor>`: uses the `'email'` load profile so stored
+   *  Outlook/template markup (`<!--[if mso]>`, `<o:p>`, `<style>`, `target="_blank"`) survives. */
+  readonly HtmlEditorConfig: HtmlEditorConfig = { SanitizeProfile: 'email' };
+
+  /** The Visual / Source options for `<mj-view-toggle>`. */
+  readonly HtmlEditorModeOptions: ViewToggleOption[] = [
+    { key: 'visual', icon: 'fa-solid fa-eye', label: 'Visual', title: 'Edit visually' },
+    { key: 'source', icon: 'fa-solid fa-code', label: 'Source', title: 'Edit the HTML source' },
+  ];
+
+  /**
+   * Visual or Source for an HTML field, snapshotted when edit mode is entered like
+   * {@link EditRichTextMode}. Opens in Visual by default only for fields explicitly declared
+   * `ExtendedType = 'HTML'` whose value is a body fragment without embedded `<style>` blocks
+   * or template delimiters (`{{`, `{%`, `{#`). Whole documents, `<style>`-bearing or
+   * template-bearing fragments, and auto-detected long-text fields open in Source by default
+   * so opening or editing never silently rewrites markup. Users can still toggle either way.
+   */
+  get HtmlEditorMode(): HtmlEditorMode {
+    if (this._htmlEditorMode === null) {
+      const isExplicitHtml = this.FieldInfo?.ExtendedType === 'HTML';
+      this._htmlEditorMode =
+        !isExplicitHtml || SOURCE_DEFAULT_HTML_PATTERN.test(this.FormatValue())
+          ? 'source'
+          : 'visual';
+    }
+    return this._htmlEditorMode;
+  }
+
+  SetHtmlEditorMode(mode: string): void {
+    if (mode !== 'visual' && mode !== 'source') return;
+    if (this._htmlEditorMode === mode) return;
+    this.imageUploadError = null;
+    this._htmlEditorMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Handle content changes from the WYSIWYG editor. Programmatic writes are not edits. */
+  OnHtmlEditorChange(event: HtmlEditorContentChangeEvent): void {
+    if (!event.IsUserChange) return;
+    this.imageUploadError = null;
+    this.Value = event.Html;
+  }
+
+  /**
+   * Handle an image pasted into `<mj-html-editor>`: validate MIME type, cap against the field's
+   * remaining character budget via `MaxStoredImageChars`, compress to fit when needed, and
+   * insert into the editor engine — reusing the same guardrails as the Image field branch.
+   */
+  async OnHtmlEditorPasteImage(
+    event: HtmlEditorPasteImageEvent,
+    editor: HtmlEditorComponent,
+  ): Promise<void> {
+    const file = event.File;
+    this.imageUploadError = null;
+    if (!file) return;
+
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/svg+xml']);
+    if (file.type && !allowed.has(file.type)) {
+      this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const absoluteReadCap = 8 * 1024 * 1024;
+    if (file.size > absoluteReadCap) {
+      this.imageUploadError = `File is too large to read (max ${FormatByteSize(absoluteReadCap)}).`;
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    try {
+      const fieldCap = MaxStoredImageChars(this.FieldInfo?.MaxLength ?? 0);
+      const remainingBudget = fieldCap - this.FormatValue().length;
+      if (remainingBudget <= 0) {
+        this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      const dataUri = await this.readFileAsDataUri(file);
+      if (!IsInlineImageDataUri(dataUri)) {
+        this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      if (dataUri.length <= remainingBudget) {
+        editor.Engine?.InsertImage(dataUri, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      const compressed = await this.compressImageDataUriToFit(dataUri, remainingBudget);
+      if (compressed) {
+        editor.Engine?.InsertImage(compressed, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+      this.markTouched();
+    } catch {
+      this.imageUploadError = 'Could not read that image.';
+      this.markTouched();
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Format a value for display */
   /**
    * Whether this field holds a DATE with no time, as opposed to a timestamp.
@@ -3479,6 +3606,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheValue = null;
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
       }
       // Reset validation state when exiting edit mode
       if (changes['EditMode'] && !this.EditMode) {
@@ -3491,6 +3619,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       // Re-snapshot the edit-mode rendering decision whenever edit mode toggles
       if (changes['EditMode']) {
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
       }
       this.cdr.markForCheck();
     }

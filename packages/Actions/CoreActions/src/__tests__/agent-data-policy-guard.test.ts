@@ -1233,4 +1233,40 @@ describe('AgentDataPolicyGuard.EvaluateStoredQuery — stored query resolution t
         expect('Blocked' in missing && missing.Blocked.Message).toContain('could not be rendered safely');
         expect(supplied).toEqual({ Allowed: { Active: true, DeniedFieldPatterns: [] } });
     });
+
+    it('B2.1: enforces the RLS allow-list with GetProtectedRLSBaseTables on stored queries and ad-hoc SQL when enforcement is active', async () => {
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(makePolicy(NARROWED_POLICY));
+        const baseTableQuery: StoredQueryStub = {
+            ...employeeDirectory,
+            SQL: 'SELECT ID, Name FROM __mj.Employee',
+        };
+        setEngineQueries(baseTableQuery);
+        const { provider } = makeProvider();
+        Object.defineProperty(provider, 'GetProtectedRLSBaseTables', {
+            value: () => new Set(['employee', '__mj.employee']),
+            configurable: true,
+        });
+
+        const storedBlocked = await AgentDataPolicyGuard.EvaluateStoredQuery(
+            storedQueryParams(provider),
+            baseTableQuery.ID,
+            undefined
+        );
+        expect('Blocked' in storedBlocked && storedBlocked.Blocked.ResultCode).toBe('PERMISSION_DENIED');
+
+        const adhocBlocked = await AgentDataPolicyGuard.EvaluateAdhocQuery(
+            storedQueryParams(provider),
+            'SELECT ID, Name FROM __mj.Employee',
+            provider as import('@memberjunction/core').DatabaseProviderBase
+        );
+        expect('Blocked' in adhocBlocked && adhocBlocked.Blocked.ResultCode).toBe('PERMISSION_DENIED');
+
+        setEngineQueries(employeeDirectory);
+        const storedAllowed = await AgentDataPolicyGuard.EvaluateStoredQuery(
+            storedQueryParams(provider),
+            employeeDirectory.ID,
+            undefined
+        );
+        expect(storedAllowed).toEqual({ Allowed: { Active: true, DeniedFieldPatterns: [] } });
+    });
 });

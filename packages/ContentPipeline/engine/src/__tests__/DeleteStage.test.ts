@@ -54,7 +54,7 @@ describe('nothing to remove', () => {
 
 describe('graph evidence', () => {
     it('retracts what the Graph stage inferred from the chunk and reports it', async () => {
-        const retract = vi.spyOn(GraphEvidenceRetractor.prototype, 'RetractChunks').mockResolvedValue({ EdgesRemoved: 3, ConceptsRemoved: 1 });
+        const retract = vi.spyOn(GraphEvidenceRetractor.prototype, 'RetractChunks').mockResolvedValue({ EdgesRemoved: 3, ConceptsRemoved: 1, ReviewRequestsRaised: 0 });
         const outcome = await new DeleteStage().Run(chunk(), contextWith());
         expect(retract).toHaveBeenCalledWith(['C1']);
         expect(outcome.Status).toBe('Complete');
@@ -68,7 +68,7 @@ describe('graph evidence', () => {
 
     it("retracts a Content Item's own edges (its Mentions), and nothing in a dry run", async () => {
         const chunks = vi.spyOn(GraphEvidenceRetractor.prototype, 'RetractChunks');
-        const items = vi.spyOn(GraphEvidenceRetractor.prototype, 'RetractContentItems').mockResolvedValue({ EdgesRemoved: 1, ConceptsRemoved: 0 });
+        const items = vi.spyOn(GraphEvidenceRetractor.prototype, 'RetractContentItems').mockResolvedValue({ EdgesRemoved: 1, ConceptsRemoved: 0, ReviewRequestsRaised: 0 });
         const item = () => new WorkingRecord(new WorkingRecordIdentity('Content Item', 'u/I1', 'I1'));
         await new DeleteContentItemStage().Run(item(), { ...contextWith(), IsTest: true });
         await new DeleteStage().Run(chunk(), { ...contextWith(), IsTest: true });

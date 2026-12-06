@@ -277,7 +277,7 @@
     "fields": {
       "Name": "Claude 4.5 Sonnet",
       "PowerRank": 19,
-      "Description": "Anthropic's most capable coding model with advanced reasoning and analysis capabilities. Features a 200K token context window with extended thinking support, state-of-the-art performance on coding benchmarks, and excellent instruction following. DEPRECATED 2026-09-30 by Anthropic; retires on the Claude API 2026-11-30, replaced by Claude Sonnet 5.5. Context 200K, max output 64K (the 8,192 previously recorded here was wrong). Source: https://platform.claude.com/docs/en/models/sonnet-4-5/overview",
+      "Description": "Anthropic's most capable coding model with advanced reasoning and analysis capabilities. Features a 200K token context window with extended thinking support, state-of-the-art performance on coding benchmarks, and excellent instruction following. DEPRECATED 2026-09-30 by Anthropic; RETIRED on the Claude API 2026-11-30 (still served on Amazon Bedrock and OpenRouter), replaced by Claude Sonnet 5.5. Context 200K, max output 64K (the 8,192 previously recorded here was wrong). Source: https://platform.claude.com/docs/en/models/sonnet-4-5/overview",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 9,
@@ -318,7 +318,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "AnthropicLLM",
             "APIName": "claude-sonnet-4-5-20250929",
             "MaxInputTokens": 200000,
@@ -332,8 +332,8 @@
             "ID": "1D5E5FAF-7BB8-4B3F-B11E-F972D6D39C64"
           },
           "sync": {
-            "lastModified": "2026-10-06T20:21:36.918Z",
-            "checksum": "287cd8d08c0ace7ca6693fb45ba8a660d02660bb4979c569e51751217aed5edd"
+            "lastModified": "2026-12-02T00:02:40.069Z",
+            "checksum": "20e845c67b5dcffef01277df33aa469e0f148c6dec7e253ff82c9db5f88a80cf"
           }
         },
         {
@@ -395,14 +395,14 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
             "StartedAt": "2025-09-29T00:00:00.000Z",
             "EndedAt": "2026-11-30T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 3,
             "OutputPricePerUnit": 15,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Claude 4.5 Sonnet standard tier pricing on Anthropic as of September 2025. Prompt caching available: write $3.75/M, read $0.30/M. Batch processing: 50% discount. Extended context (>200K tokens): $6/M input, $22.50/M output. WINDOW-CLOSED 2026-11-16: Anthropic retires `claude-sonnet-4-5-20250929` on the Claude API on November 30, 2026 (deprecated September 30, 2026; recommended replacement `claude-sonnet-5-5`). EndedAt is set to the retirement date so this price stops being selected automatically on 2026-12-01; Status stays Active until the date passes because the model is still served and billed at $3/$15 until then. The Anthropic Inference Provider route is already Deprecated. Follow-up for the run after the retirement date: flip that route to Inactive and this row to Expired per the routine's deprecation recipe. Amazon Bedrock and OpenRouter set their own retirement schedules and are deliberately untouched. Source: https://platform.claude.com/docs/en/about-claude/model-deprecations",
+            "Comments": "Claude 4.5 Sonnet standard tier pricing on Anthropic as of September 2025. Prompt caching available: write $3.75/M, read $0.30/M. Batch processing: 50% discount. Extended context (>200K tokens): $6/M input, $22.50/M output. WINDOW-CLOSED 2026-11-16: Anthropic retires `claude-sonnet-4-5-20250929` on the Claude API on November 30, 2026 (deprecated September 30, 2026; recommended replacement `claude-sonnet-5-5`). EndedAt is set to the retirement date so this price stops being selected automatically on 2026-12-01; Status stays Active until the date passes because the model is still served and billed at $3/$15 until then. The Anthropic Inference Provider route is already Deprecated. Follow-up for the run after the retirement date: flip that route to Inactive and this row to Expired per the routine's deprecation recipe. Amazon Bedrock and OpenRouter set their own retirement schedules and are deliberately untouched. Source: https://platform.claude.com/docs/en/about-claude/model-deprecations EXPIRED 2026-12-01: retirement confirmed on Anthropic's own deprecations page (state Retired, retirement date November 30, 2026; still available as a deprecated model on Amazon Bedrock bedrock-runtime). Anthropic Inference Provider route set Inactive; this row set Expired with its existing EndedAt. Bedrock and OpenRouter rows untouched. Source: https://platform.claude.com/docs/en/about-claude/model-deprecations",
             "CacheReadPricePerUnit": 0.3,
             "CacheWritePricePerUnit": 3.75
           },
@@ -410,8 +410,8 @@
             "ID": "F375172B-5BC4-4B63-B7DA-B3B6D5310F1A"
           },
           "sync": {
-            "lastModified": "2026-11-18T00:23:26.661Z",
-            "checksum": "abd888f85973b5ec5a2b4a015b6b63c03f7bbb2b0769f3c800bf4af94453d1a2"
+            "lastModified": "2026-12-02T00:02:40.098Z",
+            "checksum": "0938fdf13cc240d0c3264332cf3e0bd04c4e731718ec00adb1ca0909bcdc0f00"
           }
         },
         {
@@ -444,17 +444,17 @@
       "ID": "7D7C3623-34BC-4DE5-B940-EC09367CFB3E"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:36.773Z",
-      "checksum": "65f041a3eba5206ad37f36002809ddcba7bcc7d0cffbcbc3a1376274c97c7efa"
+      "lastModified": "2026-12-02T00:02:39.930Z",
+      "checksum": "c008ca6c706a48789c796a5e55845d1e3109b510db29428019014d4ac7344399"
     }
   },
   {
     "fields": {
       "Name": "GPT 4.o Image 1.5",
       "PowerRank": 18,
-      "Description": "OpenAI's latest native multimodal image generation model (December 2025). Built on GPT-4o architecture for exceptional image quality. Supports up to 2K resolution, HD quality, and advanced prompt understanding. Includes editing and variation capabilities.",
+      "Description": "OpenAI's latest native multimodal image generation model (December 2025). Built on GPT-4o architecture for exceptional image quality. Supports up to 2K resolution, HD quality, and advanced prompt understanding. Includes editing and variation capabilities. RETIRED 2026-12-01: OpenAI shut down gpt-image-1.5 on the API; use GPT Image 2.6 Sunburst / Flare. OpenAI was the only inference provider, so the model is inactive.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Image Generator",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 7,
       "InheritTypeModalities": true
@@ -485,7 +485,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "OpenAIImageGenerator",
             "APIName": "gpt-image-1.5",
             "MaxInputTokens": 8000,
@@ -498,8 +498,8 @@
             "ID": "9C8B7A6D-5E4F-3C2B-1A9D-8E7F6C5B4A3D"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:13.571Z",
-            "checksum": "41becd828c5d4023c02a9451f817f50c39a4eaffc84b653cf51c8ca1b743a79b"
+            "lastModified": "2026-12-02T00:02:40.106Z",
+            "checksum": "ea8e49a12636b784d7438c78ac73f4210bda4a88c02131b21e2005920a7990f8"
           }
         }
       ],
@@ -509,23 +509,24 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "StartedAt": "2025-12-01T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Image Generation",
             "InputPricePerUnit": 0,
             "OutputPricePerUnit": 0.08,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Image",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-4o Image 1.5 pricing as of January 2026. Standard quality 1024x1024: $0.080/image. HD quality: $0.120/image. 2048x2048: $0.160/image.",
+            "Comments": "GPT-4o Image 1.5 pricing as of January 2026. Standard quality 1024x1024: $0.080/image. HD quality: $0.120/image. 2048x2048: $0.160/image. EXPIRED 2026-12-01: OpenAI shut down `gpt-image-1.5` (and snapshot gpt-image-1.5-2025-12-16) on the API on December 1, 2026 (notice June 2, 2026; replacements gpt-image-2.6-sunburst / gpt-image-2.6-flare). Row preserved for historical pricing lookups. Source: https://developers.openai.com/api/docs/deprecations (read via search; host not directly reachable from the research environment)",
             "CacheReadPricePerUnit": null,
-            "CacheWritePricePerUnit": null
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-12-01T00:00:00.000Z"
           },
           "primaryKey": {
             "ID": "E1D2C3B4-A5F6-4E7D-8C9B-0A1F2E3D4C5B"
           },
           "sync": {
-            "lastModified": "2026-06-03T16:00:03.459Z",
-            "checksum": "4d1a889752bc728b6af6abccb5614d3edb01a37bed716f65b32b764e3980b77d"
+            "lastModified": "2026-12-02T00:02:40.125Z",
+            "checksum": "2a41476b680bce813ca1eddb39ab78ae55999f619b1bdf72204434bd4f5cc8f2"
           }
         }
       ]
@@ -534,8 +535,8 @@
       "ID": "4B9F8E72-1C5D-4A3E-B6F8-9D2E4A7C3B1A"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:24.194Z",
-      "checksum": "7777ca4b97862393d6a47e8c949d4742824f851790bdd5dfc3d4384bcdfdd316"
+      "lastModified": "2026-12-02T00:02:39.946Z",
+      "checksum": "d0cf62f7c9567d1ccd579e457cb6e0dfd33c9618518badbb9eb7ccdeedf558a2"
     }
   },
   {
@@ -11684,7 +11685,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "GeminiLLM",
             "APIName": "gemini-2.5-flash",
             "MaxInputTokens": 30000,
@@ -11698,8 +11699,8 @@
             "ID": "13DF9C4B-0F88-49CA-8504-F2EDAE35D610"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.601Z",
-            "checksum": "c5ec42605d3a424e43e7eb21723eb94af2e5e1cc6baeff6536ad9db6c70e1a31"
+            "lastModified": "2026-12-02T00:02:40.260Z",
+            "checksum": "8db5a98e29167751051b064afd900b8aeae4690f4349786315ea0ee3bed8398a"
           }
         },
         {
@@ -11772,23 +11773,24 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
             "StartedAt": "2026-01-08T14:56:42.140Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 2.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Gemini 2.5 Flash pricing on Google as of January 2025",
+            "Comments": "Gemini 2.5 Flash pricing on Google as of January 2025 EXPIRED 2026-12-01: Google shut down `gemini-2.5-flash` on the Gemini API on December 1, 2026; requests to the old id are rerouted to `gemini-3.5-flash-lite` and billed at that model's rates, so this price no longer applies. Gemini API route set Inactive. Vertex AI and OpenRouter set their own schedules and are untouched. Sources (Google's page as quoted by search; ai.google.dev not directly reachable from the research environment): https://ai.google.dev/gemini-api/docs/deprecations ; https://www.datastudios.org/post/gemini-api-reroutes-gemini-2-5-pro-2-5-flash-december-1-3-8-flash-3-5-flash-lite ; https://aipolix.com/en-us/news/google-deprecates-gemini-2-5-pro-flash-api-auto-route-3-8-flash-3-5-flash-lite-december-1",
             "CacheReadPricePerUnit": 0.03,
-            "CacheWritePricePerUnit": null
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-12-01T00:00:00.000Z"
           },
           "primaryKey": {
             "ID": "8548F400-4BE2-4D13-A67D-6C73ABE47D9E"
           },
           "sync": {
-            "lastModified": "2026-06-05T02:25:06.661Z",
-            "checksum": "5022e378fa21ee1447898ea892161159656f5b65077be7ff66267522e6457bb4"
+            "lastModified": "2026-12-02T00:02:40.269Z",
+            "checksum": "0c48115afce445c4340fbb92e09591529f9a1e3e16c4200af26c1574d855e7ac"
           }
         },
         {
@@ -11870,7 +11872,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "GeminiLLM",
             "APIName": "gemini-2.5-pro",
             "MaxInputTokens": 200000,
@@ -11884,8 +11886,8 @@
             "ID": "1E1A47BA-72B5-4DD0-A603-FF6F2108545C"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.602Z",
-            "checksum": "f96df68d485d87319fd97c7c6200eda0fa7af3bc4c2571da2087058e8c11e41b"
+            "lastModified": "2026-12-02T00:02:40.278Z",
+            "checksum": "b90f740f6fdd7a94e55a529891bac8b1aa0b9155b4ecaf05ece9261ebd0d5a88"
           }
         },
         {
@@ -11982,23 +11984,24 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
             "StartedAt": "2026-01-08T14:56:42.140Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 1.25,
             "OutputPricePerUnit": 10,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Gemini 2.5 Pro pricing on Google as of January 2025",
+            "Comments": "Gemini 2.5 Pro pricing on Google as of January 2025 EXPIRED 2026-12-01: Google shut down `gemini-2.5-pro` on the Gemini API on December 1, 2026; requests to the old id are rerouted to `gemini-3.8-flash` and billed at that model's rates, so this price no longer applies. Gemini API route set Inactive. Vertex AI and OpenRouter set their own schedules and are untouched. Sources (Google's page as quoted by search; ai.google.dev not directly reachable from the research environment): https://ai.google.dev/gemini-api/docs/deprecations ; https://www.datastudios.org/post/gemini-api-reroutes-gemini-2-5-pro-2-5-flash-december-1-3-8-flash-3-5-flash-lite ; https://aipolix.com/en-us/news/google-deprecates-gemini-2-5-pro-flash-api-auto-route-3-8-flash-3-5-flash-lite-december-1",
             "CacheReadPricePerUnit": 0.125,
-            "CacheWritePricePerUnit": null
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-12-01T00:00:00.000Z"
           },
           "primaryKey": {
             "ID": "A50024D8-76BF-46B3-9209-8F53993F4550"
           },
           "sync": {
-            "lastModified": "2026-06-05T02:25:06.731Z",
-            "checksum": "88767922e870bfd22f8e4f43adc31cd417cfb0f48ff45f9c075dfbe5b634da84"
+            "lastModified": "2026-12-02T00:02:40.287Z",
+            "checksum": "f6db4934f5ebdf2c38826f3a26370eab73000c9f4c435e2d6dcdfb90309f3386"
           }
         }
       ]
@@ -32800,6 +32803,34 @@
             "lastModified": "2026-11-24T20:26:50.862Z",
             "checksum": "5fd82806015703dd354c6cee2872c8bf8954afe9979c6027da18c058e7e08365"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "openai.gpt-6.2-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "DB393F03-7C8A-400C-8ABF-D1D18B8F5C17"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:40.770Z",
+            "checksum": "8456425cf296891e041094dea63979ff16315eff10e9eb77a76242d872c2f644"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32825,6 +32856,30 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:50.882Z",
             "checksum": "041cfc5ca605e5dbe3c34d05e49d5d197c7e9605257215dc3f963aa5152652ee"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-11-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 8,
+            "OutputPricePerUnit": 40,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.4,
+            "CacheWritePricePerUnit": 10,
+            "Comments": "GPT-6.2 Astra on Amazon Bedrock, GA 2026-11-17. APIName openai.gpt-6.2-astra is the bedrock-mantle id (same convention as the GPT-6 Astra / GPT-6.1 Sol Bedrock routes); bedrock-runtime uses the cross-Region profiles us.openai.gpt-6.2-astra and global.openai.gpt-6.2-astra. This row records GLOBAL cross-Region Standard pricing at the short-context tier (<=272K input): $8/$40 per 1M, cache read $0.4, 30-minute cache write $10. Above 272K input the whole request is billed at $16/$60 (cache read $0.80, cache write $20) global; in-Region and US geo cross-Region are 10% higher ($8.80/$44 short). Ultrafast tier (bedrock-mantle us-east-1 only) is 3x Standard through 2027-02-28 and 6x from 2027-03-01, not modelled. Source: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-astra.html (read via search; host not directly reachable from the research environment)."
+          },
+          "primaryKey": {
+            "ID": "5D9773A2-E903-4D6A-82E1-D95B2D37609F"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:40.787Z",
+            "checksum": "98b0c65c80b6c7be0a0585cd1bf297b544c2ed5e9d78c215dd6a9a1ef41bf2b2"
           }
         }
       ]
@@ -32928,6 +32983,34 @@
             "lastModified": "2026-11-24T20:26:50.698Z",
             "checksum": "22efb7edda278cb38f7ab54b9fd8f64d9db6e7b5dddcc1ffad46998d110a5684"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "openai.gpt-6.2-sol",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "3E2B1204-4669-4F55-8950-FC9B2323DB4F"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:40.631Z",
+            "checksum": "d3eea298a8b1a1b31dfc66c3ed77b5dc585248c1144b81f6d530352c526be6d1"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32953,6 +33036,30 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:50.728Z",
             "checksum": "0feefaeabe9ec8d13330818f394c5895b7c3d7e0fdbed3b437f6f7b8471f9c5c"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-11-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 2,
+            "OutputPricePerUnit": 10,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.1,
+            "CacheWritePricePerUnit": 2.5,
+            "Comments": "GPT-6.2 Sol on Amazon Bedrock, GA 2026-11-17. APIName openai.gpt-6.2-sol is the bedrock-mantle id (same convention as the GPT-6 Astra / GPT-6.1 Sol Bedrock routes); bedrock-runtime uses the cross-Region profiles us.openai.gpt-6.2-sol and global.openai.gpt-6.2-sol. This row records GLOBAL cross-Region Standard pricing at the short-context tier (<=272K input): $2/$10 per 1M, cache read $0.1, 30-minute cache write $2.5. Above 272K input the whole request is billed at $4/$15 (cache read $0.20, cache write $5) global; in-Region and US geo cross-Region are 10% higher ($2.20/$11 short). Source: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html (read via search; host not directly reachable from the research environment)."
+          },
+          "primaryKey": {
+            "ID": "3FEE2FF5-7821-4EA1-A2A1-EE3F8B8E8085"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:40.692Z",
+            "checksum": "f509e841f5bce0463e3ce0c40bdae76377fbf32dbb70ed0cf22fc58f4e738c49"
           }
         }
       ]
@@ -33163,6 +33270,203 @@
     "sync": {
       "lastModified": "2026-11-24T20:26:48.681Z",
       "checksum": "358a62a37c62f98f14aea5caac0ec89800ededdb8f7b0c450ee67d3868be88a2"
+    }
+  },
+  {
+    "_comments": [
+      "Realtime facts are for Google's default (minimal) thinking, where gemini-4-live behaves as gemini-3.8-live did. Set Realtime.Reasoning.Level to low, medium or high for deeper thinking; the GeminiRealtime driver then forces NON_BLOCKING tools and uses interactionStatus as the idle signal (geminiLiveProfiles.ts DeepThinking, probed live 2026-12-02).",
+      "No Vertex AI (Gemini Enterprise) row: Google's announcement and model page name only the Gemini API and Google AI Studio.",
+      "Realtime.Pricing.AudioInput / AudioOutput on the Google row are Google's paid-tier audio token prices ($3.00 / $12.00 per 1M), so audio tokens get their own cost lines instead of the text rate."
+    ],
+    "fields": {
+      "Name": "Gemini 4 Live",
+      "PowerRank": 19,
+      "Description": "Google's Gemini 4 Live multimodal realtime model for low-latency streaming voice, audio, and visual interaction over the Gemini Live API. Replaces Gemini 3.8 Live and 3.8 Live Extended Thinking in one model: thinking level minimal (default), low, medium or high. Features 131,072 input / 65,536 output tokens, native full-duplex audio, visual frame input up to 1 fps, and tool calling (blocking at minimal thinking, non-blocking above it). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 4,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "turnComplete",
+          "Tooling": {
+            "SupportsBlockingExecution": true,
+            "SupportsScheduling": true
+          },
+          "TurnDetection": {
+            "Coverage": "audioActivityAndAllVideo"
+          },
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 600,
+          "SessionMaxSeconds": 1800,
+          "ReconnectBufferSeconds": 10
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-4-live",
+            "MaxInputTokens": 131072,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "turnComplete",
+                "Tooling": {
+                  "SupportsBlockingExecution": true,
+                  "SupportsScheduling": true
+                },
+                "TurnDetection": {
+                  "Coverage": "audioActivityAndAllVideo"
+                },
+                "FullDuplex": true,
+                "Pricing": {
+                  "AudioInput": {
+                    "Price": 3,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  },
+                  "AudioOutput": {
+                    "Price": 12,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  }
+                },
+                "ConnectionMaxSeconds": 600,
+                "SessionMaxSeconds": 1800,
+                "ReconnectBufferSeconds": 10
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "981A7025-9A47-4330-9B19-A7EA0E438135"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 4.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live text token pricing (paid tier, Gemini Developer API, Dec 2026): $0.75 / 1M input tokens, $4.50 / 1M output tokens including thinking tokens. Audio is $3.00 / 1M in and $12.00 / 1M out; image/video $1.00 / 1M in. No published cache pricing, so cache fields are null (falls back to the input rate).",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EE6C03FA-7C06-4807-81C4-74A65706EEBD"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.005,
+            "OutputPricePerUnit": 0.018,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live audio time pricing (paid tier, Dec 2026): $0.005 / min audio input, $0.018 / min audio output (including thinking tokens). Image/video input: $0.002 / min ($1.00 / 1M). Search grounding: 5K/mo free shared across Gemini 3+, then $14 / 1K.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EB25EC60-C5C9-4916-A3D3-7E24B4ACDD19"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "55E0DF44-969B-49F3-8C69-950DA9E9B298"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "A7BE1B35-702D-45C5-A537-69A97278EA61"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "DFC24082-BAAC-46E9-9C5E-3B022AC42EE2"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "F307EF64-3FCF-494A-B36B-DFEECC1D02AB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "4E8BD8EA-4BAB-4633-859A-AFE97EAC7C81"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "86670869-484B-402C-A4E1-9E624E100CFB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5367D1DA-4F2C-447A-99B0-958A9E420ACB"
     }
   }
 ]

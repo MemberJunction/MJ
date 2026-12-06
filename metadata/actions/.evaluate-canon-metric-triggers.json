@@ -1,0 +1,132 @@
+[
+  {
+    "fields": {
+      "Name": "Evaluate Canon Metric Triggers",
+      "Description": "Evaluates active MJ: Graph Metric Triggers across one named graph or all active Canon graphs the caller can manage (Wave 8 Slice 8.2 / Decisions A55, A56, A60, A61, S10, S13/S19). Runs each measuring query as RunAsUserID and persists Breached, Recovered, or Error events.",
+      "DriverClass": "Evaluate Canon Metric Triggers",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-bell",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of a specific Canon graph to evaluate.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional specific MJ: Graph Metric Triggers UUID to evaluate.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000012"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScheduledJobRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Scheduled Job Runs UUID linked onto raised trigger events.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000013"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsEvaluatedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of graphs evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000014"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BreachedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of threshold breach events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000015"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecoveredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recovery events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000016"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of error events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000017"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of EvaluateCanonMetricTriggersResult entries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000018"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F8200001-8B21-4F2B-9C01-000000000010"
+    }
+  }
+]

@@ -1,13 +1,17 @@
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { IsJsonObject, type JsonObject, type RuntimeValue } from '@memberjunction/interactive-component-types';
+import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { Icons } from '@/components/Icon';
 import { Chart } from '@/components/charts/Chart';
 import type { ChartDatum, ChartSpec } from '@/components/charts/chart-spec';
 import { useDashboard, useQueryRun } from '@/hooks/useExplorer';
 import { useArtifact } from '@/hooks/useConversations';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
-import type { DashboardPart, QueryRunResult } from '@/data/services/explorer';
+import { DeriveWidgetSizeClass } from '@/dashboards/dashboard-config';
+import { LoadDashboardComponentSpec, type DashboardPart, type QueryRunResult } from '@/data/services/explorer';
+import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
 
 /**
@@ -92,7 +96,7 @@ export function DashboardView({
             ) : (
                 <ScrollView contentContainerStyle={styles.body}>
                     {dashboard.Parts.map((part) => (
-                        <PartCard key={part.id} part={part} />
+                        <PartCard key={part.id} part={part} dashboardId={id} />
                     ))}
                 </ScrollView>
             )}
@@ -101,18 +105,109 @@ export function DashboardView({
 }
 
 /** Dispatch a dashboard part to its renderer by kind. */
-function PartCard({ part }: { part: DashboardPart }) {
+function PartCard({ part, dashboardId }: { part: DashboardPart; dashboardId: string }) {
     switch (part.kind) {
         case 'query':
             return <QueryPart part={part} />;
         case 'artifact':
             return <ArtifactPart part={part} />;
+        case 'component':
+            return <ComponentPart part={part} dashboardId={dashboardId} />;
         case 'view':
         case 'weburl':
         case 'unknown':
         default:
             return <DesktopOnlyPart part={part} />;
     }
+}
+
+/** A registered interactive component / widget dashboard part (`COMPONENT_PART_TYPE_ID`). */
+function ComponentPart({ part, dashboardId }: { part: DashboardPart; dashboardId: string }) {
+    const componentName = typeof part.config['componentName'] === 'string' ? part.config['componentName'].trim() : '';
+    const componentNamespace = typeof part.config['componentNamespace'] === 'string' ? part.config['componentNamespace'].trim() : undefined;
+    const componentVersion = typeof part.config['componentVersion'] === 'string' ? part.config['componentVersion'].trim() : undefined;
+    const compiledWidgetClassName = typeof part.config['compiledWidgetClassName'] === 'string' ? part.config['compiledWidgetClassName'].trim() : '';
+    const rawProps = part.config['props'] as RuntimeValue;
+    const staticProps = IsJsonObject(rawProps) ? rawProps : undefined;
+
+    const [spec, setSpec] = useState<ComponentSpec | null>(null);
+    const [loading, setLoading] = useState(Boolean(componentName));
+    const [loadError, setLoadError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!componentName) {
+            setLoading(false);
+            setSpec(null);
+            return;
+        }
+        let active = true;
+        setLoading(true);
+        setLoadError(null);
+        void LoadDashboardComponentSpec(componentName, {
+            Namespace: componentNamespace,
+            Version: componentVersion,
+        })
+            .then((loaded) => {
+                if (!active) return;
+                if (!loaded) {
+                    setLoadError(`Component "${componentName}" could not be loaded.`);
+                }
+                setSpec(loaded);
+            })
+            .catch((err: Error | string) => {
+                if (!active) return;
+                setLoadError(err instanceof Error ? err.message : String(err));
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, [componentName, componentNamespace, componentVersion]);
+
+    if (!componentName && !compiledWidgetClassName) {
+        return <DesktopOnlyPart part={part} />;
+    }
+
+    const placementId = part.PlacementId ?? part.id;
+    const sizeClass = DeriveWidgetSizeClass(part.ColSpan, part.RowSpan);
+    const surfaceKind = part.Surface ?? 'dashboard';
+
+    return (
+        <Panel title={part.title}>
+            {loading ? (
+                <View style={styles.partLoading}><ActivityIndicator color={Colors.brand} /></View>
+            ) : loadError ? (
+                <Text style={styles.partError}>{loadError}</Text>
+            ) : !spec ? (
+                <DesktopOnlyPart part={part} />
+            ) : (
+                <ComponentRenderer
+                    spec={spec}
+                    placementId={placementId}
+                    sizeClass={sizeClass}
+                    surfaceKind={surfaceKind}
+                    settings={staticProps}
+                    componentProps={staticProps}
+                    WidgetHost={{
+                        componentRole: 'widget',
+                        placementId,
+                        sizeClass,
+                        surfaceKind,
+                        surface: surfaceKind,
+                        settings: staticProps,
+                        hostContext: {
+                            applicationName: 'MJMobile',
+                            dashboardId,
+                            themeMode: 'light',
+                            isCompact: true,
+                        },
+                    }}
+                />
+            )}
+        </Panel>
+    );
 }
 
 /** A query part: runs the query and renders KPI / chart / table. */

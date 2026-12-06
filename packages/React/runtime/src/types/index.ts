@@ -6,7 +6,24 @@
 
 import { UserInfo } from '@memberjunction/core';
 import { MJComponentLibraryEntity } from '@memberjunction/core-entities';
-import { ComponentLibraryDependency, ComponentStyles, ComponentObject } from '@memberjunction/interactive-component-types';
+import {
+  ComponentLanguage,
+  ComponentLibraryDependency,
+  ComponentStyles,
+  ComponentObject,
+  JsonPrimitive,
+} from '@memberjunction/interactive-component-types';
+
+/**
+ * Babel preset descriptor: either a preset name string (`'react'`) or a
+ * `[presetName, options]` tuple (`['typescript', { isTSX: true, allExtensions: true }]`).
+ */
+export type BabelPresetConfig = string | [string, Record<string, JsonPrimitive>];
+
+/**
+ * Babel plugin descriptor: either a plugin name string or a `[pluginName, options]` tuple.
+ */
+export type BabelPluginConfig = string | [string, Record<string, JsonPrimitive>];
 
 /**
  * Represents a compiled React component with its metadata
@@ -36,12 +53,14 @@ export interface CompileOptions {
   componentCode: string;
   /** Optional styles to inject */
   styles?: ComponentStyles;
+  /** Source language (`'jsx'` or `'tsx'`); omitted defaults to `'jsx'` (Gate G9). */
+  codeLanguage?: ComponentLanguage;
   /** Whether to use production mode optimizations */
   production?: boolean;
   /** Custom Babel plugins to use */
-  babelPlugins?: string[];
+  babelPlugins?: BabelPluginConfig[];
   /** Custom Babel presets to use */
-  babelPresets?: string[];
+  babelPresets?: BabelPresetConfig[];
 
   /** Library dependencies that the component requires */
   libraries?: ComponentLibraryDependency[];
@@ -131,9 +150,9 @@ export interface CompilerConfig {
   /** Babel configuration */
   babel: {
     /** Presets to use */
-    presets: string[];
+    presets: BabelPresetConfig[];
     /** Plugins to use */
-    plugins: string[];
+    plugins: BabelPluginConfig[];
   };
   /** Whether to minify output */
   minify: boolean;

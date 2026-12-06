@@ -1,5 +1,50 @@
 # @memberjunction/api-keys
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- a944b44: Add built-in, dual-key, read-only-by-default Generic User Impersonation ("View As User...") across MJServer, MJCore, APIKeys, and MJ Explorer.
+  - **Server control plane & 6-layer fail-closed isolation (`@memberjunction/server`)**: Added `UserImpersonationResolver` (`MJCanImpersonateUsers`, `MJListImpersonatableUsers`, `MJStartUserImpersonation`, `MJEndUserImpersonation`), `impersonationGuard` (Apollo plugin, `graphql-ws` `onSubscribe`/`execute`/`subscribe` guards, default-deny Express HTTP guard, `PreRunView`/`PostRunView`/`PreSave`/`PreDelete` DataHooks, request-scoped `AsyncLocalStorage`, reserved `MJ-Impersonation:` API key field protection), `@RefuseImpersonationSessions()` decorator guards on side-effecting resolvers, saved-query composition inspection, and `userImpersonation` configuration units (strictly off by default everywhere).
+  - **Single-lookup API key validation & audit attribution (`@memberjunction/api-keys`, `@memberjunction/core`)**: Extended `APIKeyValidationResult` to return the validated `MJAPIKeyEntity` so `MJServer` avoids a redundant DB lookup, added actor attribution on `MJ: Record Changes` and `MJ: Audit Logs` during `ActAs` writes, and added `UserInfo.CloneForSession()` to prevent mutating shared cached user objects.
+  - **Explorer UI & adapter extension point (`@memberjunction/ng-explorer-core`)**: Added `MJUserImpersonationService`, `"View As User..."` avatar menu action, pinned impersonation banner, target picker dialog, `MJImpersonationAppAdapter` extensibility, `LocalCacheManager.ClearAll()` cache clearing on session transitions, and read-only `UserInfoEngine` write suppression.
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/api-keys-base@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

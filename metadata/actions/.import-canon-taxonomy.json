@@ -1,0 +1,147 @@
+[
+  {
+    "fields": {
+      "Name": "Import Canon Taxonomy",
+      "Description": "Imports a W3C SKOS taxonomy, MJ-Canon-Bundle portable bundle, or Apache Ossie 0.1.1 semantic model (Wave 8 Slices 8.1 & 8.4 / D48 / MJ#6811) strictly as Proposed rows through the one proposal ledger. Runs in DryRun mode by default and validates all edges against MJ: Graph Edge Type Endpoints.",
+      "DriverClass": "Import Canon Taxonomy",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-import",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Format",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Import format: SKOS, MJ-Canon-Bundle, or Apache-Ossie (pinned to spec 0.1.1).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target active Canon graph name or ID (caller must hold Use permission per Decision A36).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000012"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Payload",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Serialized SKOS (JSON-LD or RDF/XML), MJ-Canon-Bundle JSON, or Apache Ossie 0.1.1 JSON payload (YAML Ossie files must be converted to JSON prior to import; maximum 5 MiB).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000013"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default), validates and plans proposals without writing any rows.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000014"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ImportBatchKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional batch identifier prefix folded into proposal ProblemKeys.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000015"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WrittenProposalCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of Proposed rows written to MJ: AI Agent Learning Cycle Proposals (always 0 on DryRun).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000016"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PlannedProposalCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of valid proposals planned or written.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000017"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of concepts or edges skipped (existing, D68 rejected, or invalid endpoint).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000018"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReportJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON CanonTaxonomyImportResult.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100002-8A12-4F1A-9B02-000000000019"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F8100002-8A12-4F1A-9B02-000000000010"
+    }
+  }
+]

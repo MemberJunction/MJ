@@ -32,6 +32,8 @@ export interface GraphSeedNode {
     readonly Title?: string;
     /** Seed relevance in `(0, 1]`; defaults to `1.0` when omitted. */
     readonly SeedScore?: number;
+    /** ID of the graph that produced this seed (preferred over name across renames; Finding 405). */
+    readonly GraphID?: string;
     /** Graph that produced this seed (e.g. `'MJ Canon'`). */
     readonly GraphName?: string;
 }
@@ -66,6 +68,8 @@ export interface GraphExpandedNode {
     readonly RecordID: string;
     readonly Title: string;
     readonly Snippet?: string;
+    /** ID of the graph that produced this node (used for per-graph caps and rename safety; Findings 405 & 407). */
+    readonly GraphID?: string;
     readonly GraphName?: string;
     readonly NodeKind?: GraphNodeKind;
     /** Relevance of the seed this node was reached from, in `(0, 1]` (defaults to `1.0`). */

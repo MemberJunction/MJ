@@ -44,6 +44,7 @@ export * from './checks/migration-string-collation.js';
 export * from './checks/agent-skill-governance.js';
 export * from './checks/limits-literals.js';
 export * from './checks/tour-anchors.js';
+export * from './checks/file-line-limit.js';
 export * from './lib/migrations.js';
 export * from './lib/markers.js';
 export * from './lib/walk.js';

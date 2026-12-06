@@ -38,7 +38,9 @@ const EXACT_REGISTERED_TOKENS: ReadonlySet<string> = new Set([
     'ActingOrganizationID',
     'ActingPersonID',
     'ActingScopeID',
-    'ActingCompanyIDs'
+    'ActingCompanyIDs',
+    'SupportScopeUserID',
+    'SupportScopeConversationID'
 ]);
 
 const USER_TOKEN_PATTERN = /^User[A-Za-z][A-Za-z0-9_]*$/;
@@ -66,7 +68,8 @@ function UnregisteredTokenMessage(token: string): string {
     return (
         `Token {{${token}}} is not in the registered vocabulary ` +
         `({{User*}}, {{ScopeResourceID}}, {{ScopeResourceType}}, {{ActingOrganizationID}}, ` +
-        `{{ActingPersonID}}, {{ActingScopeID}}, {{ActingCompanyIDs}}).`
+        `{{ActingPersonID}}, {{ActingScopeID}}, {{ActingCompanyIDs}}, ` +
+        `{{SupportScopeUserID}}, {{SupportScopeConversationID}}).`
     );
 }
 
@@ -350,7 +353,7 @@ export async function ProbeRoleRowFilterAgainstEntity(
     contextUser: UserInfo
 ): Promise<string | null> {
     const predicate = new RowLevelSecurityFilterInfo({ FilterText: filterText })
-        .MarkupFilterText(contextUser)
+        .MarkupFilterText(contextUser, { unresolvedBehavior: 'legacy' })
         .replace(/\{\{\w+\}\}/g, () => UNRESOLVED_TOKEN_PLACEHOLDER);
     const sql =
         `SELECT 1 AS ${provider.QuoteIdentifier('Probe')} ` +

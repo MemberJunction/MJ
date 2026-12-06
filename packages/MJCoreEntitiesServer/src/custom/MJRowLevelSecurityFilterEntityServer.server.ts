@@ -1,6 +1,7 @@
-import { BaseEntity, DatabaseProviderBase, IMetadataProvider, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { BaseEntity, DatabaseProviderBase, EntityInfo, EntitySaveOptions, IMetadataProvider, ParsePlatformVariants, ResolvePlatformVariant, ValidationResult } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
+import { BuildRLSFilterCatalogFromMetadata, ClassifyRLSFilterRecord } from '@memberjunction/generic-database-provider';
 import {
     BuildSameEntityErrors,
     CollectRowFilterReferrers,
@@ -49,10 +50,11 @@ export class MJRowLevelSecurityFilterEntityServer extends MJRowLevelSecurityFilt
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
 
-        // Only re-validate when the text changes (or on create — a new filter has
+        // Only re-validate when the text or platform variants change (or on create — a new filter has
         // no referrers yet, so there is nothing to validate against).
         const filterTextDirty = this.GetFieldByName('FilterText')?.Dirty ?? false;
-        if (this.IsSaved && !filterTextDirty) {
+        const variantsDirty = this.GetFieldByName('PlatformVariants')?.Dirty ?? false;
+        if (this.IsSaved && !filterTextDirty && !variantsDirty) {
             return result;
         }
 
@@ -105,12 +107,87 @@ export class MJRowLevelSecurityFilterEntityServer extends MJRowLevelSecurityFilt
         return errors;
     }
 
-    /** A role filter: screened, then compiled against every referencing entity's base view. */
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const filterTextDirty = this.GetFieldByName('FilterText')?.Dirty ?? false;
+        const variantsDirty = this.GetFieldByName('PlatformVariants')?.Dirty ?? false;
+        const missingAnalysis = !this.EnforcementAnalysis || !this.EnforcementLayer;
+        if (!this.IsSaved || filterTextDirty || variantsDirty || missingAnalysis) {
+            await this.reclassifyEnforcementMetadata();
+        }
+        return super.Save(options);
+    }
+
+    /**
+     * Deterministically re-classifies this filter using `@memberjunction/sql-parser` across both
+     * SQL Server and PostgreSQL and stamps `EnforcementAnalysis`, `EnforcementLayer`, and
+     * `EnforcementAnalyzedAt` before persisting.
+     */
+    private async reclassifyEnforcementMetadata(): Promise<void> {
+        const provider = this.ProviderToUse;
+        const md: IMetadataProvider | null =
+            provider instanceof DatabaseProviderBase ? provider : null;
+        const allEntities: EntityInfo[] = md?.Entities ?? [];
+        const boundEntityMap = new Map<string, EntityInfo>();
+
+        // 1. Collect entities bound in metadata via EntityPermission.*RLSFilterID.
+        if (this.ID) {
+            for (const entity of allEntities) {
+                for (const perm of entity.Permissions ?? []) {
+                    if (
+                        (perm.ReadRLSFilterID && UUIDsEqual(perm.ReadRLSFilterID, this.ID)) ||
+                        (perm.CreateRLSFilterID && UUIDsEqual(perm.CreateRLSFilterID, this.ID)) ||
+                        (perm.UpdateRLSFilterID && UUIDsEqual(perm.UpdateRLSFilterID, this.ID)) ||
+                        (perm.DeleteRLSFilterID && UUIDsEqual(perm.DeleteRLSFilterID, this.ID))
+                    ) {
+                        boundEntityMap.set(entity.ID.toLowerCase(), entity);
+                        break;
+                    }
+                }
+            }
+            // 2. Also include any API-key / application scope referrers resolved from DB.
+            if (md) {
+                try {
+                    const referrers = await CollectRowFilterReferrers(this.ID, md, this.ContextCurrentUser);
+                    for (const ref of referrers) {
+                        if (ref.Entity) {
+                            boundEntityMap.set(ref.Entity.ID.toLowerCase(), ref.Entity);
+                        }
+                    }
+                } catch {
+                    // Best-effort: metadata bindings alone still produce a valid deterministic classification.
+                }
+            }
+        }
+
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const analysis = ClassifyRLSFilterRecord(
+            {
+                FilterText: this.FilterText ?? '',
+                PlatformVariants: this.PlatformVariants ?? null,
+            },
+            [...boundEntityMap.values()],
+            catalog
+        );
+
+        const activePlatform =
+            this.ProviderToUse instanceof DatabaseProviderBase && this.ProviderToUse.PlatformKey === 'postgresql'
+                ? 'postgresql'
+                : 'sqlserver';
+
+        this.EnforcementAnalysis = JSON.stringify(analysis);
+        this.EnforcementLayer = analysis.Platforms[activePlatform].Layer;
+        this.EnforcementAnalyzedAt = new Date(analysis.AnalyzedAt);
+    }
+
+    /** A role filter: screened, then compiled against every referencing entity's base view using the active platform's SQL variant when provided. */
     private async validateAsRoleFilter(filterText: string, referrers: RowFilterReferrer[]): Promise<string[]> {
         const provider = this.ProviderToUse;
         if (!(provider instanceof DatabaseProviderBase)) {
             return ['A role row-level-security filter can only be validated against a database provider; rejecting (fail closed).'];
         }
-        return ValidateRoleRowFilterText(filterText, referrers, provider, this.ContextCurrentUser);
+        const effectiveText =
+            ResolvePlatformVariant(ParsePlatformVariants(this.PlatformVariants), 'FilterText', provider.PlatformKey) ??
+            filterText;
+        return ValidateRoleRowFilterText(effectiveText, referrers, provider, this.ContextCurrentUser);
     }
 }

@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { ShellComponent } from './shell.component';
 import { AppSwitcherComponent } from './components/header/app-switcher.component';
 import { AppNavComponent } from './components/header/app-nav.component';
+import { NotificationPopoverComponent } from './components/header/notification-popover.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { AppAccessDialogComponent } from './components/dialogs/app-access-dialog.component';
 import { ShellNoAccessComponent } from './components/no-access/shell-no-access.component';
@@ -24,6 +25,10 @@ import { SharePanelDirective } from '@memberjunction/ng-realtime-media';
 import { RealtimeSessionOverlayComponent } from '@memberjunction/ng-conversations';
 import { AnchorRegistry, DomTourAnchorBridge, MJ_TOUR_HOST, MJToursModule } from '@memberjunction/ng-tours';
 import { EXPLORER_TOUR_ANCHOR_BRIDGE, ExplorerTourHost } from '../tours/explorer-tour-host.service';
+import {
+  UserImpersonationBannerComponent,
+  UserImpersonationDialogComponent,
+} from '../user-impersonation';
 
 @NgModule({
   declarations: [
@@ -52,7 +57,10 @@ import { EXPLORER_TOUR_ANCHOR_BRIDGE, ExplorerTourHost } from '../tours/explorer
     RecordSwitcherSheetComponent,
     SharePanelDirective,
     RealtimeSessionOverlayComponent,
-    MJToursModule
+    MJToursModule,
+    UserImpersonationBannerComponent,
+    UserImpersonationDialogComponent,
+    NotificationPopoverComponent
   ],
   providers: [
     CommandPaletteService,

@@ -648,6 +648,24 @@ describe('GeminiRealtimeClient (extended)', () => {
             expect(noSchedClient.Fake.ToolResponses[0].functionResponses[0].scheduling).toBeUndefined();
         });
 
+        it('says why a scheduling hint was dropped without naming one model as the only one that schedules', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const c = new GeminiTestClient();
+                await c.Connect(
+                    makeGeminiConfig({ model: 'gemini-4-live', config: {}, idleSignal: 'interactionStatus', supportsScheduling: false, supportsBlocking: false }),
+                    new FakeMediaStream([new FakeTrack()])
+                );
+                c.Emit({ toolCall: { functionCalls: [{ id: 'c3', name: 'calc', args: {} }] } } as LiveServerMessage);
+                c.SendToolResult('c3', JSON.stringify({ ans: 42, scheduling: 'SILENT' }));
+                const message = warn.mock.calls.map((call) => String(call[0])).find((m) => m.includes('Dropping scheduling hint'));
+                expect(message).toContain('not supported by this session');
+                expect(message).not.toContain('only supported on gemini-3.8-live');
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
         it('supports __mj_scheduling, accepts INTERRUPTED, strips scheduling keys from payload, and warns on unrecognized (Items 16, 17, 18)', async () => {
             const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
             try {

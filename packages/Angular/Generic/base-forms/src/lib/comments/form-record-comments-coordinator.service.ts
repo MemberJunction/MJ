@@ -14,11 +14,16 @@ import {
     MJConversationDetailEntity,
     MJConversationEntity,
     MJFieldSuggestionEntity,
-    ParseConversationAnchorMetadata
+    ParseConversationAnchorMetadata,
+    ResolvedEvidenceSummary
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { Observable, Subject } from 'rxjs';
 import { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
+import {
+    CoalescePendingFieldSuggestions,
+    CoalescedFieldSuggestionGroup
+} from './field-suggestion-coalescing';
 
 /**
  * Viewport rectangle used to tether the inline anchored comment popover to a field or section trigger button.
@@ -102,6 +107,8 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
     private _commentsByConversationId = new Map<string, MJCommentEntity>();
     private _suggestionsByConversationId = new Map<string, MJFieldSuggestionEntity>();
     private _commentTypeCodeByConversationId = new Map<string, string>();
+    private _coalescedPendingByField = new Map<string, CoalescedFieldSuggestionGroup>();
+    private _evidenceSummaryCache = new Map<string, ResolvedEvidenceSummary>();
     private _rollup: AnchoredCommentRollup = EMPTY_ROLLUP;
     private _isLoading = false;
     private _isLoaded = false;
@@ -213,6 +220,8 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             this._commentsByConversationId.clear();
             this._suggestionsByConversationId.clear();
             this._commentTypeCodeByConversationId.clear();
+            this._coalescedPendingByField.clear();
+            this._evidenceSummaryCache.clear();
             this._rollup = EMPTY_ROLLUP;
             this._isLoaded = false;
             this._activePopoverTarget = null;
@@ -248,6 +257,8 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             this._commentsByConversationId.clear();
             this._suggestionsByConversationId.clear();
             this._commentTypeCodeByConversationId.clear();
+            this._coalescedPendingByField.clear();
+            this._evidenceSummaryCache.clear();
             this._rollup = EMPTY_ROLLUP;
             this._isLoaded = false;
             this.notifyChanged();
@@ -321,6 +332,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             this._commentsByConversationId = commentsBundle.CommentsByConversationId;
             this._suggestionsByConversationId = commentsBundle.SuggestionsByConversationId;
             this._commentTypeCodeByConversationId = commentsBundle.CommentTypeCodeByConversationId;
+            this._coalescedPendingByField = CoalescePendingFieldSuggestions(
+                Array.from(this._suggestionsByConversationId.values())
+            );
             this._rollup = ComputeAnchoredCommentCounts(
                 this._conversations,
                 currentUser,
@@ -576,6 +590,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             NormalizeUUID(Conversation.ID),
             InitialDetail ? [InitialDetail] : []
         );
+        this._coalescedPendingByField = CoalescePendingFieldSuggestions(
+            Array.from(this._suggestionsByConversationId.values())
+        );
         this.recomputeRollup();
         this.notifyChanged();
         return Conversation;
@@ -647,6 +664,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             copy[idx] = updated;
             this._conversations = copy;
         }
+        this._coalescedPendingByField = CoalescePendingFieldSuggestions(
+            Array.from(this._suggestionsByConversationId.values())
+        );
         this.recomputeRollup();
         this.notifyChanged();
         return updated;
@@ -744,6 +764,119 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         return updated;
     }
 
+    /**
+     * Returns the coalesced pending field-suggestion group for a specific field (`FieldName`),
+     * stacking identical proposed values and listing competing proposed values in confidence order.
+     */
+    public GetCoalescedPendingSuggestionsForField(
+        fieldName: string | null | undefined
+    ): CoalescedFieldSuggestionGroup | null {
+        const key = (fieldName ?? '').trim().toLowerCase();
+        if (!key) {
+            return null;
+        }
+        return this._coalescedPendingByField.get(key) ?? null;
+    }
+
+    /**
+     * Resolves permission-checked evidence metadata for a field suggestion's polymorphic
+     * reference strictly under the current user's permissions and RLS. Never reveals text
+     * or existence of inaccessible evidence records.
+     */
+    public async ResolveEvidenceReference(
+        evidenceEntityId: string | null | undefined,
+        evidenceRecordId: string | null | undefined,
+        passageRef?: string | null
+    ): Promise<ResolvedEvidenceSummary> {
+        const unreadable: ResolvedEvidenceSummary = {
+            Readable: false,
+            EntityDisplayName: '',
+            RecordLabel: '',
+            PassageRef: null
+        };
+        const cleanEntityId = evidenceEntityId?.trim();
+        const cleanRecordId = evidenceRecordId?.trim();
+        const provider = this._provider;
+        const currentUser = provider?.CurrentUser ?? null;
+        if (!cleanEntityId || !cleanRecordId || !provider || !currentUser) {
+            return unreadable;
+        }
+        const cacheKey = `${cleanEntityId.toLowerCase()}::${cleanRecordId.toLowerCase()}::${(passageRef ?? '').trim()}`;
+        const cached = this._evidenceSummaryCache.get(cacheKey);
+        if (cached) {
+            return cached;
+        }
+        const resolved = await ConversationEngine.Instance.ResolveReadableEvidenceSummary(
+            cleanEntityId,
+            cleanRecordId,
+            passageRef ?? null,
+            currentUser,
+            provider
+        );
+        this._evidenceSummaryCache.set(cacheKey, resolved);
+        return resolved;
+    }
+
+    /**
+     * Undoes a previously accepted or auto-applied `MJ: Field Suggestions` row as the current
+     * user, reloads the open target record if clean, and refreshes anchored comments and rollups.
+     */
+    public async UndoFieldSuggestion(suggestionId: string): Promise<MJFieldSuggestionEntity | null> {
+        const provider = this._provider;
+        const currentUser = provider?.CurrentUser ?? null;
+        if (!provider || !currentUser) {
+            return null;
+        }
+
+        const updated = await ConversationEngine.Instance.UndoFieldSuggestion(
+            suggestionId,
+            currentUser,
+            provider
+        );
+
+        this.applyDisposedSuggestionOptimistically(updated, suggestionId, 'Undone', currentUser.ID);
+
+        const activeRecord = this._record;
+        if (activeRecord?.IsSaved && activeRecord.PrimaryKey && !activeRecord.Dirty) {
+            const changedField = (updated.AnchorKey ?? '').trim();
+            const changedSet = new Set<string>();
+            if (changedField) {
+                changedSet.add(changedField);
+                changedSet.add(changedField.toLowerCase());
+            }
+            let reloaded = false;
+            if (typeof activeRecord.InnerLoad === 'function') {
+                try {
+                    reloaded = await activeRecord.InnerLoad(activeRecord.PrimaryKey);
+                } catch (reloadError) {
+                    LogError(
+                        `FormRecordCommentsCoordinatorService.UndoFieldSuggestion: target record reload failed after suggestion undo succeeded: ${
+                            reloadError instanceof Error ? reloadError.message : String(reloadError)
+                        }`
+                    );
+                }
+            }
+            if (reloaded && this._refreshCoordinator) {
+                if (changedSet.size > 0) {
+                    this._refreshCoordinator.NotifyRemoteUpdate(activeRecord, changedSet);
+                } else {
+                    this._refreshCoordinator.Notify(activeRecord);
+                }
+            }
+        }
+
+        try {
+            await this.LoadForRecord(this._record, provider, true);
+        } catch (refreshError) {
+            LogError(
+                `FormRecordCommentsCoordinatorService.UndoFieldSuggestion: comments refresh failed after suggestion undo succeeded: ${
+                    refreshError instanceof Error ? refreshError.message : String(refreshError)
+                }`
+            );
+        }
+        return updated;
+    }
+
     private applyDisposedSuggestionOptimistically(
         updated: MJFieldSuggestionEntity,
         fallbackSuggestionId: string,
@@ -781,6 +914,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             }
         }
 
+        this._coalescedPendingByField = CoalescePendingFieldSuggestions(
+            Array.from(this._suggestionsByConversationId.values())
+        );
         this.recomputeRollup();
         this.notifyChanged();
     }

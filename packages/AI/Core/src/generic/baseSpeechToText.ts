@@ -1,6 +1,6 @@
 import { BaseModel } from "./baseModel";
 import { ThrowIfAborted } from "./cancellation";
-import type { AudioModel, AudioSplitter, SpeechResult, SpeechToTextParams, TranscriptionPiece } from "./baseAudio";
+import type { AudioModel, AudioSplitter, SpeechResult, SpeechToTextParams, SpeechTranscriptSegment, TranscriptionPiece } from "./baseAudio";
 
 /**
  * Base class for speech-to-text models: recorded audio in, a transcript out. Drivers are resolved
@@ -92,6 +92,8 @@ async function transcribePieces(
     cancellationToken?: AbortSignal
 ): Promise<TranscriptionPiece> {
     const transcripts: string[] = [];
+    const mergedSegments: SpeechTranscriptSegment[] = [];
+    let hasAnySegments = false;
     let totalDurationSeconds = 0;
     let everyPieceReportedDuration = true;
 
@@ -105,8 +107,24 @@ async function transcribePieces(
                     `piece, above ${providerLabel}'s ${limitMB(maxUploadBytes)}MB limit`,
             );
         }
+        const offsetMs = Math.round(totalDurationSeconds * 1000);
         const transcribed = await transcribeOne(piece, cancellationToken);
         transcripts.push(transcribed.text);
+        if (transcribed.segments && transcribed.segments.length > 0) {
+            hasAnySegments = true;
+            for (const seg of transcribed.segments) {
+                mergedSegments.push({
+                    ...seg,
+                    StartMs: seg.StartMs + offsetMs,
+                    EndMs: Math.max(seg.StartMs + offsetMs, seg.EndMs + offsetMs),
+                    Words: seg.Words?.map((w) => ({
+                        ...w,
+                        StartMs: w.StartMs + offsetMs,
+                        EndMs: Math.max(w.StartMs + offsetMs, w.EndMs + offsetMs),
+                    })),
+                });
+            }
+        }
         if (transcribed.durationSeconds == null) {
             everyPieceReportedDuration = false;
         } else {
@@ -117,6 +135,7 @@ async function transcribePieces(
     return {
         text: transcripts.filter((t) => t.length > 0).join(' '),
         durationSeconds: everyPieceReportedDuration ? totalDurationSeconds : undefined,
+        segments: hasAnySegments ? mergedSegments : undefined,
     };
 }
 

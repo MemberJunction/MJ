@@ -17,6 +17,17 @@ import {
   MJAlertComponent,
   MJAccordionModule
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { ActionGalleryModule } from '@memberjunction/ng-action-gallery';
@@ -43,6 +54,10 @@ import {
   NewCategoryPanelComponent,
   NewActionPanelComponent
 } from './Actions/components/explorer';
+import {
+  ActionsSummaryWidgetComponent,
+  LoadActionsSummaryWidget
+} from './Actions/components/actions-summary-widget.component';
 
 /**
  * ActionsDashboardsModule — Actions feature area: overview, execution monitoring,
@@ -84,12 +99,22 @@ import {
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     ContainerDirectivesModule,
     CodeEditorModule,
     ActionGalleryModule,
     AITestHarnessModule,
     ActionsModule,
-    SharedGenericModule
+    SharedGenericModule,
+    ActionsSummaryWidgetComponent
   ],
   exports: [
     ActionsOverviewComponent,
@@ -103,7 +128,20 @@ import {
     ActionCardComponent,
     ActionListItemComponent,
     NewCategoryPanelComponent,
-    NewActionPanelComponent
+    NewActionPanelComponent,
+    ActionsSummaryWidgetComponent
   ]
 })
 export class ActionsDashboardsModule { }
+
+export {
+  ActionsSummaryWidgetComponent,
+  ACTIONS_SUMMARY_WIDGET_CLASS,
+  LoadActionsSummaryWidget,
+  type ActionsSummaryItem
+} from './Actions/components/actions-summary-widget.component';
+
+/** Retains compiled Actions widgets from tree-shaking. */
+export function LoadActionsDashboardsWidgets(): void {
+  LoadActionsSummaryWidget();
+}

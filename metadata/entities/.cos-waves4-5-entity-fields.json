@@ -1,0 +1,211 @@
+[
+  {
+    "_comments": [
+      "Deprecates the four legacy per-channel columns on MJ: AI Agent User Policies in favor of the normalized",
+      "MJ: AI Agent User Policy Communication Channels table (bound to MJ: Communication Base Message Types),",
+      "and binds JSONType metadata for AutoApplyAllowedChangeTypes."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent User Policies"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Email). Retained as a read-fallback during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=EmailChannelMode"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Phone). Retained as a read-fallback during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=PhoneChannelMode"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Messaging). Retained as a read-fallback during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=MessagingChannelMode"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Calendar). Retained as a read-fallback during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=CalendarChannelMode"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "IAgentUserAutoApplyChangeType",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IAgentUserAutoApplyChangeType.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=AutoApplyAllowedChangeTypes"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policies"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for SettingsJSON on MJ: AI Agent User Policy Communication Channels."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent User Policy Communication Channels"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IAgentUserPolicyCommunicationChannelSettings",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IAgentUserPolicyCommunicationChannelSettings.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels&Name=SettingsJSON"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels"
+    }
+  },
+  {
+    "_comments": [
+      "Server-set provenance columns on MJ: Conversation Details: hidden from generated forms and default views;",
+      "non-system client writes/forgery are refused by MJConversationDetailEntityServer."
+    ],
+    "fields": {
+      "Name": "MJ: Conversation Details"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceTypeID"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceEntityID"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
+    }
+  },
+  {
+    "_comments": [
+      "VerificationCodeHash on MJ: Communication Endpoint Principals is encrypted at rest and never returned over API or generated forms.",
+      "Only the server-side inbound sender verification service writes and compares this hash."
+    ],
+    "fields": {
+      "Name": "MJ: Communication Endpoint Principals"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Encrypt": true,
+            "EncryptionKeyID": "@lookup:MJ: Encryption Keys.Name=Base Encryption Key",
+            "AllowDecryptInAPI": false,
+            "SendEncryptedValue": false,
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false,
+            "IncludeInUserSearchAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Endpoint Principals&Name=VerificationCodeHash"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Communication Endpoint Principals"
+    }
+  },
+  {
+    "_comments": [
+      "ClientStateHash on MJ: Communication Subscriptions is encrypted at rest and never returned over API or generated forms.",
+      "Only the server-side inbound webhook verifier reads it. Configuration is strongly typed via ICommunicationSubscriptionConfiguration."
+    ],
+    "fields": {
+      "Name": "MJ: Communication Subscriptions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Encrypt": true,
+            "EncryptionKeyID": "@lookup:MJ: Encryption Keys.Name=Base Encryption Key",
+            "AllowDecryptInAPI": false,
+            "SendEncryptedValue": false,
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false,
+            "IncludeInUserSearchAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&Name=ClientStateHash"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "ICommunicationSubscriptionConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ICommunicationSubscriptionConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Communication Subscriptions"
+    }
+  }
+]

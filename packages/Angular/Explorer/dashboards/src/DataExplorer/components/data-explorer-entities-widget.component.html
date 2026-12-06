@@ -1,0 +1,58 @@
+<div class="dew-widget">
+  <mj-surface class="dew-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Data Explorer summary metrics">
+    <div class="dew-kpi-grid">
+      <mj-stat-tile
+        class="dew-kpi-tile"
+        Label="Accessible Entities"
+        [Value]="TotalEntities"
+        IconName="activity"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="SchemaCount + ' schemas'"
+        BadgeTone="neutral"
+        BadgeVariant="subtle" />
+    </div>
+  </mj-surface>
+
+  @if (ErrorMessage) {
+    <mj-card class="dew-empty" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (Entities.length > 0) {
+    <mj-card class="dew-list" Level="base" Padding="xs" Gap="xs">
+      @for (entity of Entities; track entity.ID) {
+        <mj-row
+          class="dew-row"
+          Density="sm"
+          [Interactive]="true"
+          (AfterSelect)="OnOpenEntity(entity)">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon Name="info" Size="sm" Tone="info" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="dew-row-body">
+            <span class="dew-row-title">{{ entity.DisplayName }}</span>
+          </span>
+          <span mjRowTrailing class="dew-row-trailing">
+            <mj-badge Tone="neutral" Variant="outline" Size="xs" Pill>{{ entity.SchemaName }}</mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="dew-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No accessible entities available.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>
