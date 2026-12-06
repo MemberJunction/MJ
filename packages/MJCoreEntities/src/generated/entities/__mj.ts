@@ -65127,6 +65127,16 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
 
     /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)

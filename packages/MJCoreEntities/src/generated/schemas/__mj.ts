@@ -21569,6 +21569,11 @@ export const MJConversationSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
         * * Description: Optional parent Conversation ID for structural hierarchy (such as private side conversations anchored to a parent conversation). Strictly structural and never grants implicit read or write access to parent, child, or sibling conversations.`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows are hidden from vwConversations while the conversation shell is retained for observability.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User

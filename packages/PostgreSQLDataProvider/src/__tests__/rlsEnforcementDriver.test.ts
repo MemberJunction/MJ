@@ -374,6 +374,56 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(violations.some(v => v.includes('vwConversations') && v.includes('security_invoker=true'))).toBe(true);
     });
 
+    it('detects stale PG RLS helper EXECUTE grants for newly table-privileged roles and PUBLIC EXECUTE drift (F4)', async () => {
+        const capturedSql: string[] = [];
+        const state = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                capturedSql.push(sql);
+                if (sql.includes('current_user::text')) {
+                    return [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 4 }] as unknown as T[];
+                }
+                if (sql.includes('pg_catalog.pg_get_expr')) {
+                    return makePolRows() as unknown as T[];
+                }
+                if (sql.includes('WITH policy_helpers AS')) {
+                    return [
+                        {
+                            schema_name: '__mj',
+                            table_name: 'Conversation',
+                            fn_name: 'fn_rls_conversation_select_check',
+                            issue_kind: 'missing_role_execute',
+                            role_name: 'late_app_reader',
+                        },
+                        {
+                            schema_name: '__mj',
+                            table_name: 'Conversation',
+                            fn_name: 'fn_rls_conversation_select_check',
+                            issue_kind: 'public_execute',
+                            role_name: 'PUBLIC',
+                        },
+                    ] as unknown as T[];
+                }
+                if (sql.includes('WITH RECURSIVE rls_tables')) {
+                    return [{
+                        src_schema: '__mj',
+                        src_table: 'Conversation',
+                        view_schema: '__mj',
+                        view_name: 'vwConversations',
+                        reloptions: ['security_invoker=true', 'security_barrier=true'],
+                    }] as unknown as T[];
+                }
+                return [] as T[];
+            }
+        );
+
+        const violations = state.IntegrityViolationsByTable?.get('__mj.conversation') ?? [];
+        expect(violations.some(v => v.includes('late_app_reader') && v.includes('fn_rls_conversation_select_check'))).toBe(true);
+        expect(violations.some(v => v.includes('PUBLIC') && v.includes('fn_rls_conversation_select_check'))).toBe(true);
+        // Verify pg_ system-role exclusion escapes underscore so user roles like pgapp/pgbouncer are NOT skipped
+        const helperAclSql = capturedSql.find(q => q.includes('missing_role_execute')) ?? '';
+        expect(helperAclSql).toContain("r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
+    });
+
     it('sanitizes dollar-quotes and newlines in PG helper DDL and revokes EXECUTE on fn_rls_*_check from PUBLIC', () => {
         const driver = new PostgreSQLRLSEnforcementDriver();
         const entity = makeEntity({

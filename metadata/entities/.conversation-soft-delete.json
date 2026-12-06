@@ -1,0 +1,11 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: Conversations",
+      "DeleteType": "Soft"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
+    }
+  }
+]

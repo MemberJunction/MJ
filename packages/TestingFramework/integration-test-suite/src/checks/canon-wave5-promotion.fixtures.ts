@@ -270,6 +270,12 @@ export async function CreateWave5User(
             ctx,
             `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
         );
+        // F1 (R6): MJ: Conversations uses MJ Core soft-delete (__mj_DeletedAt), so purge
+        // soft-deleted test conversations owned by this temporary user before deleting User row.
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'Conversation')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}' AND ${QuoteIdent(ctx, '__mj_DeletedAt')} IS NOT NULL`,
+        );
         await DeleteRecordChangesForUser(ctx, userEntity.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
         await userEntity.Delete();
