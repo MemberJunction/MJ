@@ -18,6 +18,7 @@ import {
     BuildRenderBundle,
     ResolveDeliverableFormats,
 } from '../render/bundle.js';
+import { VideoRenderError } from '../render/video-render-driver-base.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
 import { VideoStudioAgentBase } from './video-studio-agent-base.js';
 
@@ -200,17 +201,56 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
                         bundle,
                         loadedValues ?? {},
                     );
-                    const checkResult = await driver.Check(
-                        checkRequest,
-                        params.cancellationToken,
-                    );
-                    const fmtIssues = Array.isArray(checkResult?.Issues)
-                        ? checkResult.Issues
-                        : [];
+                    let fmtIssues: CheckIssue[];
+                    let blockRender = false;
+                    try {
+                        const checkResult = await driver.Check(
+                            checkRequest,
+                            params.cancellationToken,
+                        );
+                        fmtIssues = Array.isArray(checkResult?.Issues)
+                            ? checkResult.Issues
+                            : [];
+                        blockRender = Boolean(checkResult?.BlockRender);
+                    } catch (checkErr) {
+                        if (
+                            checkErr instanceof VideoRenderError &&
+                            checkErr.Code === 'GEOMETRY_MISMATCH'
+                        ) {
+                            const beats = Array.isArray(workingSpec.Beats)
+                                ? workingSpec.Beats
+                                : [];
+                            const expectedDuration =
+                                beats.length > 0
+                                    ? beats[beats.length - 1].EndSeconds
+                                    : workingSpec.Film?.DurationSeconds;
+                            const durationHint =
+                                typeof expectedDuration === 'number' && expectedDuration > 0
+                                    ? ` data-duration="${expectedDuration}"`
+                                    : '';
+                            const fpsHint =
+                                typeof workingSpec.Render?.Fps === 'number' &&
+                                workingSpec.Render.Fps > 0
+                                    ? ` data-fps="${workingSpec.Render.Fps}"`
+                                    : '';
+                            fmtIssues = [
+                                {
+                                    Category: 'Layout',
+                                    Severity: 'Error',
+                                    Code: 'GEOMETRY_MISMATCH',
+                                    File: bundle.EntryFile,
+                                    Message: `${checkErr.message} Set these exact attributes on the single root composition element for "${fmt}": data-composition-id="root" data-width="${checkRequest.Width}" data-height="${checkRequest.Height}"${fpsHint}${durationHint}.`,
+                                },
+                            ];
+                            blockRender = true;
+                        } else {
+                            throw checkErr;
+                        }
+                    }
                     issuesByFormat[fmt] = fmtIssues;
 
                     const hasError = fmtIssues.some((issue) => issue.Severity === 'Error');
-                    if (hasError || checkResult?.BlockRender) {
+                    if (hasError || blockRender) {
                         failingFormats.push(fmt);
                     }
                 }

@@ -58,6 +58,7 @@ import {
     type VideoStudioSettings,
 } from '../settings.js';
 import { INLINE_EPHEMERAL_FILE_PREFIX, StoreFile } from '../storage.js';
+import { FrameSizeFor, ResolveDeliverableFormats } from '../render/bundle.js';
 import { ValidateVideoGenerationSpecAsync } from '../validate-spec-async.js';
 
 export { VIDEO_STUDIO_STAGES, type VideoStudioStageName };
@@ -1559,13 +1560,32 @@ export class VideoStudioAgent extends BaseAgent {
         }
 
         if (normalizedStage === 'Motion Engineer') {
+            const quality = spec.Render?.Quality ?? this._currentSettings.RenderQuality;
+            const fps =
+                typeof spec.Render?.Fps === 'number' && spec.Render.Fps > 0
+                    ? spec.Render.Fps
+                    : this._currentSettings.Fps;
+            const beats = Array.isArray(spec.Beats) ? spec.Beats : [];
+            const durationSeconds =
+                beats.length > 0
+                    ? beats[beats.length - 1].EndSeconds
+                    : spec.Film?.DurationSeconds;
+            const formats = ResolveDeliverableFormats(spec);
+            const targetFormatSpecs = formats
+                .map((fmt) => {
+                    const { Width, Height } = FrameSizeFor(fmt, quality);
+                    const durationAttr =
+                        typeof durationSeconds === 'number' && durationSeconds > 0
+                            ? ` data-duration="${durationSeconds}"`
+                            : '';
+                    return `- \`${fmt}\` (${quality}): \`data-composition-id="root" data-width="${Width}" data-height="${Height}" data-fps="${fps}"${durationAttr}\``;
+                })
+                .join('\n');
             const repairBrief = BuildRepairBrief(spec);
-            if (repairBrief.length > 0) {
-                return {
-                    repairBrief,
-                };
-            }
-            return {};
+            return {
+                targetFormatSpecs,
+                ...(repairBrief.length > 0 ? { repairBrief } : {}),
+            };
         }
 
         return {};

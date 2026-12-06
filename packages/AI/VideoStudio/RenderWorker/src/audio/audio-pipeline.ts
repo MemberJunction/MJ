@@ -38,6 +38,13 @@ import { MIX_SAMPLE_RATE } from './synth.js';
 /** Seconds of silence appended to the mix so it never ends before the picture. */
 export const MIX_TAIL_PAD_SECONDS = 0.25;
 
+/**
+ * Safety margin (in dB) subtracted from `target.TruePeakDb` before lossy 192 kbps AAC encoding
+ * (`-c:a aac`) so MDCT transform coding overshoot (~0.5–0.9 dB on synthesized transients) keeps
+ * the delivered MP4's measured `TruePeakDb` comfortably within `Target.TruePeakDb + TruePeakToleranceDb`.
+ */
+export const AAC_TRUE_PEAK_HEADROOM_DB = 1.0; // Prevents AAC inter-sample overshoot from exceeding -1.0 dBTP limit
+
 /** Input to {@link FinalizeRenderAudio}. */
 export interface FinalizeRenderAudioParams {
     /** ffmpeg runner. */
@@ -176,14 +183,17 @@ async function normalizeAndMux(
     signal?: AbortSignal,
 ): Promise<{ OutputPath: string; Normalized: boolean }> {
     const outputPath = path.join(params.WorkDir ?? params.RootDir, 'mj-final-audio.mp4');
-    const measured = target.Enabled ? await MeasureLoudnorm(params.Ffmpeg, audioPath, target, signal) : null;
+    const loudnormTarget: RenderAudioMixPlan['Loudness'] = target.Enabled
+        ? { ...target, TruePeakDb: target.TruePeakDb - AAC_TRUE_PEAK_HEADROOM_DB }
+        : target;
+    const measured = target.Enabled ? await MeasureLoudnorm(params.Ffmpeg, audioPath, loudnormTarget, signal) : null;
     await MuxFinalAudio(
         params.Ffmpeg,
         {
             VideoPath: params.VideoPath,
             AudioPath: audioPath,
             OutputPath: outputPath,
-            ...(target.Enabled ? { AudioFilter: BuildLoudnormFilter(target, measured) } : {}),
+            ...(target.Enabled ? { AudioFilter: BuildLoudnormFilter(loudnormTarget, measured) } : {}),
         },
         signal,
     );

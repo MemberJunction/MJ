@@ -171,4 +171,32 @@ describe.skipIf(!HAS_FFMPEG)('FinalizeRenderAudio (real ffmpeg)', () => {
         expect(result.Report.Synthesized[0]).toContain('synthesized Corporate bed');
         expect(Math.abs((result.Report.Measurements.IntegratedLufs ?? 0) - -14)).toBeLessThanOrEqual(1.5);
     }, 60_000);
+
+    it('keeps AAC true peak within tolerance on a 15s un-narrated Uplifting bed with overlapping SFX and swell cues', async () => {
+        const mp4Path15s = path.join(root, 'silent-15s.mp4');
+        ff('-f', 'lavfi', '-i', 'color=c=black:s=320x240:d=15:r=30', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', mp4Path15s);
+        const result = await FinalizeRenderAudio({
+            Ffmpeg: ffmpeg,
+            RootDir: root,
+            VideoPath: mp4Path15s,
+            VideoHasAudio: false,
+            DurationSeconds: 15,
+            Plan: basePlan({
+                DurationSeconds: 15,
+                Seed: 1,
+                Narration: [],
+                Music: { Synthesized: { Mood: 'Uplifting', Bpm: 118 }, GainDb: -10 },
+                Sfx: [
+                    { Key: 's1', StartSeconds: 0.1, Synth: 'Impact', GainDb: 0 },
+                    { Key: 's2', StartSeconds: 3.0, Synth: 'Click', GainDb: 0 },
+                    { Key: 's3', StartSeconds: 7.5, Synth: 'Whoosh', GainDb: 0 },
+                    { Key: 's4', StartSeconds: 11.2, Synth: 'Chime', GainDb: 0 },
+                ],
+                MusicEvents: [{ Kind: 'Swell', StartSeconds: 11.0, DurationSeconds: 2.0, GainDb: 3 }],
+            }),
+        });
+        expect(result.Report.Issues).toEqual([]);
+        expect(result.Report.Measurements.TruePeakDb ?? 0).toBeLessThanOrEqual(-1.0);
+        expect(Math.abs((result.Report.Measurements.IntegratedLufs ?? 0) - -14)).toBeLessThanOrEqual(1.5);
+    }, 60_000);
 });
