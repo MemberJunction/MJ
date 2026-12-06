@@ -2198,8 +2198,9 @@ export class ManageMetadataBase {
     *       (ParentPKType would be NULL) rather than fail. Covered by unit test, not live.
     *
     * Timing: runs AFTER every ParentID-writing pass (config + any previously-synced @lookup) and
-    * BEFORE the 2nd-pass manageParentEntityFields() materializes IS-A virtual fields + view JOINs,
-    * so a broken declaration fails before it produces generated code.
+    * after the first field sync (it needs the primary-key EntityField rows), and BEFORE the SQL pass
+    * generates the IS-A view JOINs and procedures, so a broken declaration fails the run before it
+    * produces generated code.
     */
    protected async validateISARelationships(pool: CodeGenConnection): Promise<{ success: boolean; errorCount: number }> {
       const schema = MjCoreSchema();
@@ -3261,7 +3262,7 @@ export class ManageMetadataBase {
       return { sourceType: 'Query', query: { missingSourceEntities, missingSourceFields, missingComposedQueries, currentOutputColumns, materializedColumns } };
    }
 
-   /** Actual column names of a materialized table (via INFORMATION_SCHEMA), for drift comparison. */
+   /** Actual column names of a table (via INFORMATION_SCHEMA): materialization drift and IS-A collision checks. */
    protected async getMaterializedTableColumns(pool: CodeGenConnection, schema: string, table: string): Promise<string[]> {
       const esc = (s: string) => s.replace(/'/g, "''");
       const res = await this.runQuery(
@@ -3407,6 +3408,17 @@ export class ManageMetadataBase {
          bSuccess = false;
       }
 
+      // Config-driven IS-A relationship setup — set ParentID on child entities. Must run AFTER the
+      // entities exist and BEFORE the field sync below: ManageEntityFields() calls
+      // manageParentEntityFields(), which syncs a child's inherited fields only once the child has a
+      // ParentID (its metadata refresh, which runs whenever additionalSchemaInfo is configured, picks
+      // the new ParentID up). Setting it later left the run that first declares an IS-A generating the
+      // child's views and procedures from un-synced fields, so they failed until a second run.
+      const isaConfigResult = await this.processISARelationshipConfig(pool);
+      if (isaConfigResult.updatedCount > 0) {
+         logStatus(`    > Set ParentID on ${isaConfigResult.updatedCount} IS-A child entit${isaConfigResult.updatedCount === 1 ? 'y' : 'ies'} from config`);
+      }
+
       start = new Date();
       logStatus('   Managing entity fields...');
       // note that we skip Advanced Generation here because we do it again later when the manageSQLScriptsAndExecution occurs in SQLCodeGen class
@@ -3482,16 +3494,11 @@ export class ManageMetadataBase {
       // LLM-assisted virtual entity field decoration — identify PKs, FKs, and descriptions
       await this.decorateVirtualEntitiesWithLLM(pool, currentUser);
 
-      // Config-driven IS-A relationship setup — set ParentID on child entities
-      // Must run AFTER entities exist but BEFORE manageEntityFields() which calls manageParentEntityFields()
-      const isaConfigResult = await this.processISARelationshipConfig(pool);
-      if (isaConfigResult.updatedCount > 0) {
-         logStatus(`    > Set ParentID on ${isaConfigResult.updatedCount} IS-A child entit${isaConfigResult.updatedCount === 1 ? 'y' : 'ies'} from config`);
-      }
-
       // Forward validation — verify every DECLARED IS-A (ParentID set by ANY channel: config,
       // @lookup metadata sync, or a prior run) satisfies what the runtime requires. Hard-fails the
-      // run on a broken declaration BEFORE manageParentEntityFields() generates code from it.
+      // run on a broken declaration BEFORE the SQL pass generates views and procedures from it. It runs
+      // after the field sync above because it reads the child's and parent's primary-key EntityField
+      // rows, which that sync creates for an entity new in this run.
       const isaValidation = await this.validateISARelationships(pool);
       if (!isaValidation.success) {
          logError(`    > IS-A validation failed: ${isaValidation.errorCount} invalid IS-A declaration${isaValidation.errorCount === 1 ? '' : 's'} (see above). Fix or remove ${isaValidation.errorCount === 1 ? 'it' : 'them'} — the IS-A runtime cannot work as declared.`);
@@ -4880,6 +4887,34 @@ export class ManageMetadataBase {
    }
 
    /**
+    * Lower-cased names of the child's own (non-virtual) fields, for IS-A collision detection. A
+    * non-virtual field that shares a parent field's name only collides when its column is still in
+    * the child's base table. The first field sync defers the prune of stale rows to the post-SQL pass,
+    * so when a migration drops a child column in favour of the inherited parent column, that column's
+    * EntityField row is still non-virtual here. It is not a collision: the sync converts it into the
+    * inherited virtual field, and without that the SQL pass generates procedures over the dropped column.
+    */
+   protected async ChildOwnBaseTableFieldNames(pool: CodeGenConnection, childEntity: EntityInfo, parentFields: ReadonlyArray<{ Name: string }>): Promise<Set<string>> {
+      const ownNames = new Set(childEntity.Fields.filter(f => !f.IsVirtual).map(f => f.Name.toLowerCase()));
+      const candidates = parentFields.map(f => f.Name.toLowerCase()).filter(n => ownNames.has(n));
+      if (candidates.length === 0) {
+         return ownNames;
+      }
+      const tableColumns = new Set(
+         (await this.getMaterializedTableColumns(pool, childEntity.SchemaName, childEntity.BaseTable)).map(c => c.toLowerCase())
+      );
+      if (tableColumns.size === 0) {
+         return ownNames; // table not found: keep the metadata answer rather than guess
+      }
+      for (const name of candidates) {
+         if (!tableColumns.has(name)) {
+            ownNames.delete(name);
+         }
+      }
+      return ownNames;
+   }
+
+   /**
     * Creates/updates virtual EntityField records for a single child entity's parent fields.
     * Detects field name collisions between child's own base table columns and parent fields.
     */
@@ -4892,14 +4927,10 @@ export class ManageMetadataBase {
          return { success: true, updated: false };
       }
 
-      // Get child's own (non-virtual) field names for collision detection
-      const childOwnFieldNames = new Set(
-         childEntity.Fields.filter(f => !f.IsVirtual).map(f => f.Name.toLowerCase())
-      );
+      const childOwnFieldNames = await this.ChildOwnBaseTableFieldNames(pool, childEntity, parentFields);
 
       for (const parentField of parentFields) {
          // Collision detection: child's own base table column has same name as parent field.
-         // This uses in-memory metadata which filters to non-virtual (base table) fields only.
          if (childOwnFieldNames.has(parentField.Name.toLowerCase())) {
             logError(
                `   FIELD COLLISION: Entity '${childEntity.Name}' has its own column '${parentField.Name}' ` +
