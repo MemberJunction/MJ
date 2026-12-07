@@ -197,7 +197,7 @@ export class ScheduledGeocodingAction extends BaseAction {
             // Bulk load: lightweight map of all existing RecordGeoCode rows for this entity.
             // Used both for filtering (which records are missing) and passed through to
             // GeoCodeSyncService to eliminate per-record SQL queries.
-            const existingMap = await this.loadExistingGeoCodesMap(entityInfo.ID, contextUser);
+            const existingMap = await this.loadExistingGeoCodesMap(entityInfo, contextUser);
 
             const nonNullConditions = geoFields.map(f => `${f.Name} IS NOT NULL`).join(' OR ');
             let totalProcessed = 0;
@@ -226,13 +226,13 @@ export class ScheduledGeocodingAction extends BaseAction {
                 const pageEntities = pageResult.Results;
 
                 // Filter to records missing geocodes (not in existingMap for any LocationType)
-                const missingRecords = pageEntities.filter(entity => {
-                    const recordId = this.buildRecordId(entity);
-                    // A record is "missing" if it has no existing geocode row at all.
-                    // Check for 'Primary' since that's the only LocationType currently generated.
-                    const key = GeoCodeSyncService.BuildGeoCodeMapKey(recordId, 'Primary');
-                    return !existingMap.has(key);
-                });
+                // A record is "missing" if it has no existing geocode row at all.
+                // Check for 'Primary' since that's the only LocationType currently generated.
+                // The lookup matches the RecordID case-insensitively for GUID keys — SQL Server hands
+                // this page back upper case while save-time rows are lower case (MJ#7316).
+                const missingRecords = pageEntities.filter(
+                    entity => !GeoCodeSyncService.HasExistingGeoCode(existingMap, entity, 'Primary')
+                );
 
                 if (missingRecords.length > 0) {
                     if (!headerLogged) {
@@ -524,7 +524,7 @@ export class ScheduledGeocodingAction extends BaseAction {
         let entityRemoved = 0;
         const sourceRef = dialect.QuoteSchema(entityInfo.SchemaName, entityInfo.BaseView);
         // RecordID is the bare key value for a single-column key and the values joined with '||' for a
-        // composite key (buildRecordId / GeoCodeSyncService). Rebuild that exact string from the source
+        // composite key (GeoCodeSyncService.BuildRecordID). Rebuild that exact string from the source
         // row so the NOT EXISTS probe matches every key shape — probing only the first column would
         // match nothing on a composite key and delete every geocode row for the entity.
         const pkAsString = this.BuildRecordIdExpression(entityInfo, 'src', dialect);
@@ -571,7 +571,7 @@ export class ScheduledGeocodingAction extends BaseAction {
      * invalidation events for each successfully geocoded record.
      *
      * For each record in the batch:
-     * 1. Run GeoCodeSyncService.SyncIfChanged to geocode and update RecordGeoCode
+     * 1. Run GeoCodeSyncService.Sync to geocode and update RecordGeoCode
      * 2. Fire a synthetic BaseEntity 'save' event with the loaded entity so that
      *    LocalCacheManager invalidates any cached RunView results containing stale
      *    lat/lng from the RecordGeoCode JOIN
@@ -622,7 +622,10 @@ export class ScheduledGeocodingAction extends BaseAction {
      * We do this by firing a synthetic BaseEntity 'save' event with the
      * entity instance — the same event that BaseEntity.Save() fires.
      *
-     * @returns true if geocoding succeeded, false otherwise
+     * @returns false when the sync failed (a write or the provider failed — GeoCodeSyncService has
+     *          logged why), true otherwise. A record that was skipped as already settled, or recorded
+     *          as not geocodable, is a success: the job did what it could. Before MJ#7316 every
+     *          outcome except a thrown error counted as success, so a failed INSERT showed ✓.
      */
     private async geocodeAndInvalidate(
         entity: BaseEntity,
@@ -630,11 +633,14 @@ export class ScheduledGeocodingAction extends BaseAction {
         existingGeoCodesMap?: Map<string, ExistingGeoCodeInfo>
     ): Promise<boolean> {
         try {
-            const result = await GeoCodeSyncService.Instance.SyncIfChanged(
+            const outcome = await GeoCodeSyncService.Instance.Sync(
                 entity, contextUser, undefined, existingGeoCodesMap, this.currentGeocodingProvider
             );
+            if (outcome.Status === 'failed') {
+                return false;
+            }
 
-            if (result) {
+            if (outcome.Status === 'geocoded') {
                 // Geocoding produced new coordinates — fire cache invalidation.
                 // Reload the entity to pick up fresh data from the view (including
                 // the updated __mj_Latitude/__mj_Longitude from RecordGeoCode JOIN),
@@ -752,7 +758,7 @@ export class ScheduledGeocodingAction extends BaseAction {
 
     /**
      * Load all existing RecordGeoCode rows for an entity into a lightweight Map.
-     * Keyed by `RecordID|LocationType` for O(1) lookup.
+     * Built by GeoCodeSyncService.IndexExistingGeoCodes, whose keys use the canonical RecordID.
      *
      * This replaces both the old getExistingGeoCodeRecordIds() Set (for filtering
      * missing records) and the per-record FindExistingGeoCode() SQL query in
@@ -761,7 +767,7 @@ export class ScheduledGeocodingAction extends BaseAction {
      * the duration of one entity's processing.
      */
     private async loadExistingGeoCodesMap(
-        entityId: string,
+        entityInfo: EntityInfo,
         contextUser: UserInfo
     ): Promise<Map<string, ExistingGeoCodeInfo>> {
         const rv = new RunView();
@@ -774,7 +780,7 @@ export class ScheduledGeocodingAction extends BaseAction {
             RetryCount: number | null;
         }>({
             EntityName: 'MJ: Record Geo Codes',
-            ExtraFilter: `EntityID = '${entityId}'`,
+            ExtraFilter: `EntityID = '${entityInfo.ID}'`,
             // RetryCount comes along because it is what separates a transient failure from a
             // settled one (IsSettledGeoCode) — without it every not-geocodable address is
             // re-attempted on every pass.
@@ -784,25 +790,24 @@ export class ScheduledGeocodingAction extends BaseAction {
             BypassCache: true
         }, contextUser);
 
-        const map = new Map<string, ExistingGeoCodeInfo>();
-        if (result.Success) {
-            for (const row of result.Results) {
-                const key = GeoCodeSyncService.BuildGeoCodeMapKey(row.RecordID, row.LocationType);
-                map.set(key, {
-                    ID: row.ID,
-                    RecordID: row.RecordID,
-                    LocationType: row.LocationType,
-                    SourceFieldHash: row.SourceFieldHash,
-                    Status: row.Status,
-                    RetryCount: row.RetryCount ?? 0
-                });
-            }
+        // A failed load must stop this entity. Returning an empty map here (as this used to) makes
+        // every record look "missing", so the job re-inserts rows that exist — the MJ#7316 symptom
+        // again, with no log line saying why. The caller logs this error and skips the entity.
+        if (!result.Success) {
+            throw new Error(`could not load existing RecordGeoCode rows for ${entityInfo.Name}: ${result.ErrorMessage ?? 'unknown error'}`);
         }
-        return map;
+        return GeoCodeSyncService.IndexExistingGeoCodes(entityInfo, result.Results.map(row => ({
+            ID: row.ID,
+            RecordID: row.RecordID,
+            LocationType: row.LocationType,
+            SourceFieldHash: row.SourceFieldHash,
+            Status: row.Status,
+            RetryCount: row.RetryCount ?? 0
+        })));
     }
 
     /**
-     * SQL expression that reproduces {@link buildRecordId} for a row of `alias`: each primary key
+     * SQL expression that reproduces `GeoCodeSyncService.BuildRecordID` for a row of `alias`: each primary key
      * column cast to a bounded string, joined with the `||` composite delimiter. Single-column keys
      * reduce to one CAST. Exposed (protected) so the SQL shape is unit-testable per dialect.
      */
@@ -810,17 +815,6 @@ export class ScheduledGeocodingAction extends BaseAction {
         const parts = entityInfo.PrimaryKeys.map(pk => dialect.CastToBoundedString(`${alias}.${dialect.QuoteIdentifier(pk.Name)}`, 450));
         const glue = ` ${dialect.ConcatOperator()} ${dialect.QuoteStringLiteral('||')} ${dialect.ConcatOperator()} `;
         return parts.join(glue);
-    }
-
-    /**
-     * Build a RecordID string from an entity's primary key, matching the
-     * format used in the view's LEFT JOIN to RecordGeoCode.
-     */
-    private buildRecordId(entity: BaseEntity): string {
-        const pkPairs = entity.PrimaryKey.KeyValuePairs;
-        return pkPairs.length === 1
-            ? String(pkPairs[0].Value)
-            : pkPairs.map(pk => String(pk.Value)).join('||');
     }
 
     /**
