@@ -1292,7 +1292,7 @@ export async function CheckFls25RelatedRowsNarrowed(ctx: IntegrationCheckContext
  * FLS26 — a duplicate-key error does not return a denied value. A unique index over
  * (FirstName, Title), filtered to two probe rows that share a Title: multi (read-denied on Title)
  * changes one row's FirstName to the other's, the database reports the duplicate key, and the
- * message multi gets names the index but not the stored Title.
+ * message multi gets reports a duplicate without the stored Title or the executed SQL.
  */
 export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckContext): Promise<void> {
     if (!SkipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS26')) return;
@@ -1332,7 +1332,10 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
         emp.FirstName = 'UQProbeB';
         Assert(!(await emp.Save()), 'the save must fail on the unique index');
         const message = emp.LatestResult?.Message ?? '';
-        Assert(message.includes(indexName), `the failure must come from the probe index (got: ${message})`);
+        // Callers get the plain unique-violation sentence, never the driver text: the probe index is the
+        // only unique constraint this save can break, so that sentence identifies it.
+        Assert(/already exists/i.test(message), `the failure must be the probe index's unique violation (got: ${message})`);
+        Assert(!message.includes('Query:'), `the error returned to a caller must not carry the executed SQL (got: ${message})`);
         Assert(!message.includes(secretTitle), `the error returned to a caller denied ${FLS_DENY_READ_FIELD} must not contain its stored value (got: ${message})`);
     } finally {
         await Q(
