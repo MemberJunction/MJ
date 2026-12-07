@@ -189,10 +189,10 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
     });
 
     it('renders non-Owner active & attention personal accounts without any admin org toggles', async () => {
-        const provider = CreateFakeProvider({
+        const provider = CreateFakeProvider<Record<string, unknown>>({
             currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
             entityByName: fakeEntityByName,
-            runViewResults: (params: RunViewParams) => {
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
                     return makeFakeTypes();
                 }
