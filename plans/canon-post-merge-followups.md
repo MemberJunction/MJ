@@ -228,6 +228,19 @@ Done when: a manually dispatched run of the workflow on the branch is green, wit
 - Sponsor confirmation of A44 to A74 recorded row by row (C11).
 - Documents that still say PostgreSQL 14 corrected to 16 (C5).
 
+### Slice 9b. The same `Load` bypass outside Canon
+
+Slice 6 found that a generated `Load(ID)` calls `super.InnerLoad`, which skips a server subclass's
+read guard, and closed it on 7 Canon and security classes. Reading the code suggests the same bypass
+in `MJUserConnectedAccountTokenEntityServer`, `MJUserConnectedAccountEntityServer`,
+`MJWorkActivityEntityServer` and `MJUserWorkSurfacePreferenceEntityServer`.
+
+- Confirm each with a restricted-user test that fails first, then close it the way slice 6 did.
+- Its own PR into `next`, not part of slice 6.
+
+Done when: a restricted user's `Load(ID)` on each class is refused exactly as `RunView` is, and the
+tests pass on both databases.
+
 ### Slice 10. Who may change Canon caps
 
 Problem: on `MJ: Application Settings` the Developer and Integration roles (including any
