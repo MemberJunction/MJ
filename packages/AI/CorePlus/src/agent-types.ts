@@ -1744,6 +1744,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     ParentRunTainted?: boolean;
     /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
+    /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
      * Its reserved keys (`RESERVED_AGENT_RUN_DATA_KEYS`: `PrimaryScopeEntityName`, `PrimaryScopeEntityID`,
@@ -2947,6 +2954,12 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

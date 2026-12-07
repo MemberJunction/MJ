@@ -916,6 +916,19 @@
                                                 </mj-dropdown>
                                             </label>
                                         </div>
+
+                                        <div class="cos-form-grid cos-form-grid--spaced">
+                                            @for (ch of InboundUntrustedChannels; track ch.Key) {
+                                                <label class="cos-form-field">
+                                                    <span class="cos-form-field__label">
+                                                        <i [class]="ch.IconClass" aria-hidden="true"></i> {{ ch.Label }}
+                                                    </span>
+                                                    <mj-dropdown [Data]="UntrustedSendersOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                 [(ngModel)]="DraftUntrustedSenders[ch.Key]" (ValueChange)="MarkPolicyDirty()">
+                                                    </mj-dropdown>
+                                                </label>
+                                            }
+                                        </div>
                                     </section>
 
                                     <!-- Section 3: Approval Guardrails & Standing Policy Instructions -->
