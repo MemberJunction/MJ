@@ -31,6 +31,19 @@ export interface TargetNearMiss {
   readonly Exact: readonly string[];
 }
 
+/**
+ * A label drafted on a column the person listed among the inputs to use (Task 14c): the label column, the list it is in
+ * (as the person wrote it, in order), and the grain entity's other columns (not listed, not a primary key) in field order.
+ */
+export interface LabelNamedAsInput {
+  readonly Label: string;
+  readonly Listed: readonly string[];
+  readonly Others: readonly string[];
+}
+
+/** What joins two names of one list in a request: a comma (optionally with "and"/"or"/"&"), or "and"/"or"/"&" alone. */
+const LIST_JOINER = /^\s*(?:,\s*(?:(?:and|or|&)\s+)?|(?:and|or|&)\s+)$/i;
+
 /** Collects unresolved names once each, in the order they were found. */
 class ReferenceCollector {
   private readonly seen = new Set<string>();
@@ -241,6 +254,52 @@ export class PlanMetadataValidator {
       if (exact.length > 0 || PlanMetadataValidator.isIdentifierLike(word)) return { Requested: word, Drafted: drafted.Name, Exact: exact };
     }
     return null;
+  }
+
+  /**
+   * The drafted label when the person listed it among the inputs to use rather than naming it as the outcome (Task 14c,
+   * A7b C4 Leakage Trap 2/4: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated", label drafted on
+   * PrevEscalated), else null. A list is two or more of the grain entity's columns joined only by commas, "and", "or" or
+   * "&" ({@link ColumnLists}); a label named on its own ("Predict PrevEscalated from SeverityZ, Tier") is the outcome.
+   */
+  public static LabelNamedAsInput(
+    target: { readonly EntityName?: string; readonly TargetVariable?: string; readonly Unit?: { readonly GrainEntity?: string; readonly LabelColumn?: string } } | undefined,
+    personRequest: string | null,
+    provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>,
+  ): LabelNamedAsInput | null {
+    const entityName = target?.Unit?.GrainEntity?.trim() || target?.EntityName?.trim();
+    const labelName = (target?.Unit?.LabelColumn?.trim() || target?.TargetVariable?.trim() || '').toLowerCase();
+    const entity = entityName ? PredictiveStudioPipelineBuilder.ResolveEntity(entityName, provider) : undefined;
+    const label = entity?.Fields.find((f) => f.Name.toLowerCase() === labelName);
+    if (!entity || !label || !personRequest) return null;
+    const list = PlanMetadataValidator.ColumnLists(personRequest, entity).find((l) => l.includes(label.Name));
+    if (!list) return null;
+    const others = entity.Fields.filter((f) => !f.IsPrimaryKey && !list.includes(f.Name)).map((f) => f.Name);
+    return { Label: label.Name, Listed: list, Others: others };
+  }
+
+  /**
+   * The lists of `entity`'s columns in `text`: runs of two or more column names (case-insensitive, given as the field
+   * names) joined only by {@link LIST_JOINER}, in the order written.
+   */
+  public static ColumnLists(text: string, entity: EntityInfo): string[][] {
+    const byName = new Map(entity.Fields.map((f) => [f.Name.toLowerCase(), f.Name] as const));
+    const lists: string[][] = [];
+    let run: string[] = [];
+    let lastEnd = -1;
+    for (const m of text.matchAll(/[A-Za-z0-9_]+/g)) {
+      const name = byName.get(m[0].toLowerCase());
+      if (!name) continue;
+      const start = m.index ?? 0;
+      if (run.length > 0 && !LIST_JOINER.test(text.slice(lastEnd, start))) {
+        if (run.length > 1) lists.push(run);
+        run = [];
+      }
+      run.push(name);
+      lastEnd = start + m[0].length;
+    }
+    if (run.length > 1) lists.push(run);
+    return lists;
   }
 
   /**

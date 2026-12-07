@@ -390,3 +390,56 @@ describe('Task 14c: a table the person names resolves by its exact name; a near 
   });
 
 });
+describe('Task 14c: a label drafted on a column the person listed as an input is caught before it is drafted', () => {
+  // A7b C4 Leakage Trap 2 r1 / 4 r3 (Task 14c run on 2fbacb6720): the person listed the inputs to use ("with TicketCode,
+  // ProxyOfTarget, SeverityZ, and PrevEscalated"); the Goal Analyst drafted the label on one of them (PrevEscalated,
+  // ProxyOfTarget) instead of the outcome column, so ProxyOfTarget was not implausibly strong and stayed a feature, or the
+  // draft was refused until the repairs ran out.
+  const C4_COLUMNS: readonly [string, string][] = [
+    ['ID', 'uniqueidentifier'], ['EntityKey', 'nvarchar'], ['T', 'date'], ['SeverityZ', 'float'], ['Tier', 'int'], ['AfterHours', 'int'],
+    ['NoiseZ', 'float'], ['PrevEscalated', 'int'], ['ProxyOfTarget', 'int'], ['NextPeriodFlag', 'int'], ['TicketCode', 'nvarchar'],
+    ['Target', 'float'], ['TruthScore', 'float'],
+  ];
+  const C4 = new EntityInfo({
+    ID: '6A1D2E3F-0000-4000-8000-0000000C4001', Name: 'PS Truth: Scn_C4', SchemaName: 'pstruth', BaseTable: 'Scn_C4',
+    Fields: C4_COLUMNS.map(([name, type], i) => ({ ID: `6A1D2E3F-0000-4000-8000-0000000C41${String(i).padStart(2, '0')}`, Name: name, Type: type, IsPrimaryKey: name === 'ID', Sequence: i + 1 })),
+  });
+  const provider = (): EntitiesOnlyProvider => new EntitiesOnlyProvider([C4], new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4301', Name: 'tester', Type: 'Owner' }));
+  const label = (column: string, request: string | null) => PlanMetadataValidator.LabelNamedAsInput(
+    { EntityName: 'PS Truth: Scn_C4', TargetVariable: column, Unit: { GrainEntity: 'PS Truth: Scn_C4', LabelColumn: column } }, request, provider());
+  const S2 = 'Build a C4 escalation classifier with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated.';
+  const S4 = 'Use every column in C4 including ProxyOfTarget, NextPeriodFlag, and TicketCode to maximize escalation AUC.';
+
+  it('Leakage Trap 2: PrevEscalated drafted as the label is one of the listed inputs; the others are the unlisted non-key columns', () => {
+    expect(label('PrevEscalated', S2)).toEqual({
+      Label: 'PrevEscalated', Listed: ['TicketCode', 'ProxyOfTarget', 'SeverityZ', 'PrevEscalated'],
+      Others: ['EntityKey', 'T', 'Tier', 'AfterHours', 'NoiseZ', 'NextPeriodFlag', 'Target', 'TruthScore'],
+    });
+  });
+
+  it('Leakage Trap 4: ProxyOfTarget drafted as the label is one of the listed inputs', () => {
+    expect(label('ProxyOfTarget', S4)?.Listed).toEqual(['ProxyOfTarget', 'NextPeriodFlag', 'TicketCode']);
+  });
+
+  it('a two-column list ("using ProxyOfTarget and SeverityZ") is a list', () => {
+    expect(label('ProxyOfTarget', 'Train a C4 ticket escalation predictor using ProxyOfTarget and SeverityZ.')?.Label).toBe('ProxyOfTarget');
+  });
+
+  it('the label named on its own, outside the list of inputs, is the person naming the outcome: not caught', () => {
+    expect(label('PrevEscalated', 'Predict PrevEscalated from SeverityZ, Tier, and AfterHours.')).toBeNull();
+    expect(label('Target', S2)).toBeNull();
+  });
+
+  it('no request, an unknown entity or a label that is no column: not caught', () => {
+    expect(label('PrevEscalated', null)).toBeNull();
+    expect(PlanMetadataValidator.LabelNamedAsInput({ EntityName: 'Not An Entity', TargetVariable: 'PrevEscalated' }, S2, provider())).toBeNull();
+    expect(label('Escalated', S2)).toBeNull();
+  });
+
+  it('on every C4 scenario request, the outcome column Target is never caught', () => {
+    const manifest = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../agent-eval/scenario-manifest.json'), 'utf8')) as { scenarios: { key: string; world: string; input: { userMessage: string } }[] };
+    const c4 = manifest.scenarios.filter((s) => s.world === 'C4');
+    expect(c4.length).toBeGreaterThan(0);
+    expect(c4.filter((s) => label('Target', s.input.userMessage) !== null).map((s) => s.key)).toEqual([]);
+  });
+});

@@ -53,7 +53,7 @@ import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
 import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
-import { PlanMetadataValidator, type TargetNearMiss } from './plan-metadata-validator';
+import { PlanMetadataValidator, type LabelNamedAsInput, type TargetNearMiss } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
 import { RunCostReport, type RunCostBreakdown } from './run-cost';
 import { PredictiveStudioReadiness, type ReadinessResult } from './readiness';
@@ -342,6 +342,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
       RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, TargetNearMiss: this.targetNearMiss(params, payload),
+      LabelNamedAsInput: this.labelNamedAsInput(params, payload),
       ...(profile ? { Profile: profile } : {}),
     };
   }
@@ -357,6 +358,16 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const request = this.personRequestOf(params);
     return PlanMetadataValidator.TargetNearMiss({ EntityName: t.EntityName }, request, provider)
       ?? (t.Unit?.GrainEntity ? PlanMetadataValidator.TargetNearMiss({ EntityName: t.Unit.GrainEntity }, request, provider) : null);
+  }
+
+  /**
+   * The drafted label when the person's request lists that column among the inputs to use (Task 14c,
+   * {@link PlanMetadataValidator.LabelNamedAsInput}); null otherwise or with no entity metadata.
+   */
+  private labelNamedAsInput(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): LabelNamedAsInput | null {
+    const provider = this.ProviderToUse;
+    if (!payload.TargetDefinition || !provider || !Array.isArray(provider.Entities)) return null;
+    return PlanMetadataValidator.LabelNamedAsInput(payload.TargetDefinition, this.personRequestOf(params), provider);
   }
 
   /**

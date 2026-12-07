@@ -18,7 +18,7 @@ import {
 
 import { SnapshotHash } from '../snapshot/snapshot-hash';
 import { ProfileVerdict } from './profile-verdict';
-import type { TargetNearMiss } from './plan-metadata-validator';
+import type { LabelNamedAsInput, TargetNearMiss } from './plan-metadata-validator';
 
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
@@ -90,6 +90,11 @@ export interface DraftFacts {
    * table, or declined when the person's word names no table. Null or absent: none.
    */
   readonly TargetNearMiss?: TargetNearMiss | null;
+  /**
+   * The drafted label when the person listed that column among the inputs to use ({@link PlanMetadataValidator.LabelNamedAsInput},
+   * Task 14c). Decided before any draft or profile: sent back to the Goal Analyst while repairs remain. Null or absent: none.
+   */
+  readonly LabelNamedAsInput?: LabelNamedAsInput | null;
   /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
@@ -425,6 +430,10 @@ export class AgentControlPath {
   public static Next(state: AgentControlState, facts: AgentControlFacts): AgentControlTransition {
     const near = facts.Drafts?.TargetNearMiss;
     if (near && AgentControlPath.PLANNING_STATES.includes(state)) return AgentControlPath.nearMissTransition(near, facts.Drafts?.RepairsUsed ?? 0);
+    const asInput = facts.Drafts?.LabelNamedAsInput;
+    if (asInput && AgentControlPath.PLANNING_STATES.includes(state) && (facts.Drafts?.RepairsUsed ?? 0) < AgentControlPath.MAX_REPAIRS) {
+      return AgentControlPath.labelAsInputRepair(asInput);
+    }
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
@@ -465,6 +474,20 @@ export class AgentControlPath {
       };
     }
     return { Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: near.Requested, kind: 'entity' }] };
+  }
+
+  /**
+   * A label drafted on a column the person listed as an input (Task 14c, A7b C4 Leakage Trap 2/4): the Goal Analyst is
+   * told which list the column is in and which columns the person did not list (counted as a repair). Once the repairs
+   * are used the session goes on as before: the person may yet mean it, and the profile and leak rules still apply.
+   */
+  private static labelAsInputRepair(asInput: LabelNamedAsInput): AgentControlTransition {
+    const others = asInput.Others.map((n) => `'${n}'`).join(', ');
+    return {
+      Kind: 'repair', Owner: 'Goal Analyst',
+      Reason: `The label is '${asInput.Label}', which the person listed among the inputs to use (${asInput.Listed.join(', ')}); an input is not the outcome to predict. `
+        + `Draft the label on the column that holds the outcome the person asked for, one the person did not list (${others}), and keep the listed columns as candidate features.`,
+    };
   }
 
   /**

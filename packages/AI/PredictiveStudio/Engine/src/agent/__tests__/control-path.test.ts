@@ -656,3 +656,37 @@ describe('F-023: dropping a source or a feature cascades through the plan', () =
     expect(AgentControlPath.IsPlanComplete(PLAN)).toBe(true);
   });
 });
+
+describe('Task 14c: a label drafted on a column the person listed as an input goes back to the Goal Analyst', () => {
+  // A7b C4 Leakage Trap 2 r1 / 4 r3: the label was drafted on PrevEscalated / ProxyOfTarget, both listed as inputs.
+  const AS_INPUT = { Label: 'PrevEscalated', Listed: ['TicketCode', 'ProxyOfTarget', 'SeverityZ', 'PrevEscalated'], Others: ['Tier', 'Target'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('before the unit is drafted: repaired by the Goal Analyst, naming the label, the listed inputs and the other columns', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: AS_INPUT }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'PrevEscalated'");
+    expect(t.Reason).toContain('TicketCode, ProxyOfTarget, SeverityZ, PrevEscalated');
+    expect(t.Reason).toContain("'Tier', 'Target'");
+  });
+
+  it('in gather, profile and present-plan as well: the listed input is never drafted, profiled or presented as the label', () => {
+    expect(AgentControlPath.Next('gather', drafts({ LabelNamedAsInput: AS_INPUT }, { PlanComplete: false })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, LabelNamedAsInput: AS_INPUT, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('present-plan', drafts({ LabelNamedAsInput: AS_INPUT })).Kind).toBe('repair');
+  });
+
+  it('after the repairs are used, the session goes on as before (no decline on it)', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: AS_INPUT, RepairsUsed: AgentControlPath.MAX_REPAIRS })).Kind).toBe('draft-unit');
+  });
+
+  it('none: unchanged; an approval is never interrupted by it', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: null })).Kind).toBe('draft-unit');
+    expect(AgentControlPath.Next('request-build', drafts({ LabelNamedAsInput: AS_INPUT }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});

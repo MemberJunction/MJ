@@ -841,3 +841,37 @@ describe('Task 14c: the draft facts carry a target one letter from the table the
     expect(drafts?.TargetNearMiss ?? null).toBeNull();
   });
 });
+
+describe('Task 14c: the draft facts carry a label drafted on a column the person listed as an input', () => {
+  // A7b C4 Leakage Trap 2 r1: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated"; label drafted on PrevEscalated.
+  const field = (name: string, n: number) => ({ ID: `6A1D2E3F-0000-4000-8000-0000000C45${String(n).padStart(2, '0')}`, Name: name, Type: name === 'ID' ? 'uniqueidentifier' : 'int', IsPrimaryKey: name === 'ID', Sequence: n });
+  const C4 = new EntityInfo({
+    ID: '6A1D2E3F-0000-4000-8000-0000000C4401', Name: 'PS Truth: Scn_C4', SchemaName: 'pstruth', BaseTable: 'Scn_C4',
+    Fields: ['ID', 'SeverityZ', 'PrevEscalated', 'ProxyOfTarget', 'TicketCode', 'Target'].map((n, i) => field(n, i + 1)),
+  });
+  class LabelOrchestrator extends PredictiveStudioModelDevAgent {
+    protected override get ProviderToUse(): IMetadataProvider {
+      return new EntitiesOnlyProvider([C4], new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4601', Name: 't', Type: 'Owner' }));
+    }
+    protected override async CountEntityRows(): Promise<number | null> {
+      return 12000;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const target = (label: string): PredictiveStudioBuilderPayload => ({
+    Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_C4', TargetVariable: label, ProblemType: 'classification', SuccessMetric: 'AUC', Unit: { GrainEntity: 'PS Truth: Scn_C4', LabelColumn: label } },
+  });
+  const REQUEST = 'Build a C4 escalation classifier with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated.';
+
+  it('a label on PrevEscalated is a listed input; the other columns are offered', async () => {
+    const drafts = await new LabelOrchestrator().DraftFacts(params([REQUEST], target('PrevEscalated')), target('PrevEscalated'));
+    expect(drafts?.LabelNamedAsInput).toEqual({ Label: 'PrevEscalated', Listed: ['TicketCode', 'ProxyOfTarget', 'SeverityZ', 'PrevEscalated'], Others: ['Target'] });
+  });
+
+  it('a label on Target is not', async () => {
+    const drafts = await new LabelOrchestrator().DraftFacts(params([REQUEST], target('Target')), target('Target'));
+    expect(drafts?.LabelNamedAsInput ?? null).toBeNull();
+  });
+});
