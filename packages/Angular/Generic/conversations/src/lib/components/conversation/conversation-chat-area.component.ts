@@ -3388,7 +3388,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   } | null = null;
   /** Increments each time {@link UserAvatarMap} is filled, so the chip map is built again with the new avatars. */
   private userAvatarMapVersion = 0;
-  /** Active thread-source filter for home threads (`'all' | 'chats' | 'proactive'`). */
+  /** Active thread-source filter for primary threads (`'all' | 'chats' | 'proactive'`). */
   public SourceFilterMode: ThreadSourceFilterMode = 'all';
 
   /** The loaded rows split for the window view, and the rows shown from that split. */
@@ -6454,7 +6454,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return this.displayState().Rows;
   }
 
-  /** Returns the agent for which the active conversation is the user's home thread, or null. */
+  /** Returns the agent for which the active conversation is the user's primary thread, or null. */
   public get HomeThreadAgent(): HomeConversationAgentInfo | null {
     if (!this.conversation?.ID || !this.homeConversationService) {
       return null;
@@ -6464,7 +6464,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /**
    * Returns the target agent if the user can promote the current conversation to be their
-   * home conversation with that agent (owned, non-archived, editable, and not already home).
+   * primary conversation with that agent (owned, non-archived, editable, and not already primary).
    */
   public get CanMakeHomeConversationTarget(): HomeConversationAgentInfo | null {
     if (
@@ -6510,7 +6510,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.cdr.markForCheck();
   }
 
-  /** Promotes the active conversation to be the user's home thread for its pinned agent. */
+  /** Promotes the active conversation to be the user's primary thread for its pinned agent. */
   public async OnMakeHomeConversation(): Promise<void> {
     const target = this.CanMakeHomeConversationTarget;
     if (!target || !this.conversation?.ID || !this.homeConversationService) {
@@ -6519,14 +6519,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const res = await this.homeConversationService.SetHomeConversation(target.AgentID, this.conversation.ID);
     if (res.Success) {
       MJNotificationService.Instance?.CreateSimpleNotification(
-        `Updated your home conversation with ${target.AgentName}. Future activity will appear here.`,
+        `Updated your primary conversation with ${target.AgentName}. Future activity will appear here.`,
         'success',
         3500
       );
       this.cdr.markForCheck();
     } else {
       MJNotificationService.Instance?.CreateSimpleNotification(
-        res.Message || `Could not update your home conversation with ${target.AgentName}.`,
+        res.Message || `Could not update your primary conversation with ${target.AgentName}.`,
         'error',
         4000
       );
