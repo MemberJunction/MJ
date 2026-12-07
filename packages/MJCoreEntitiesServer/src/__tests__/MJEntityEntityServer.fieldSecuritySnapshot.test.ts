@@ -122,3 +122,22 @@ describe('MJEntityEntityServer — enabling field-level security', () => {
         expect(saved).toEqual([]);
     });
 });
+
+describe('MJEntityEntityServer — who may change field-level security', () => {
+    function validateAs(caller: { ID: string; Type: string }) {
+        const { entity } = buildEntity({ Success: true, Results: [] });
+        Object.defineProperty(entity, 'ContextCurrentUser', { value: caller, configurable: true });
+        vi.spyOn(Object.getPrototypeOf(MJEntityEntityServer.prototype), 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        return entity.Validate();
+    }
+
+    it('refuses a non-Owner turning field-level security on', () => {
+        const result = validateAs({ ID: 'user-1', Type: 'User' });
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('Only an Owner may turn field-level security on or off');
+    });
+
+    it('lets an Owner turn field-level security on', () => {
+        expect(validateAs({ ID: 'owner-1', Type: 'Owner          ' }).Success).toBe(true);
+    });
+});
