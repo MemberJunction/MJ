@@ -1116,6 +1116,151 @@ describe('VideoStudioMotionEngineerAgent (VS-AGT-4)', () => {
         expect(Object.keys(outcome.newPayload?.Output?.Source ?? {})).toEqual(['16:9']);
         expect(outcome.newPayload?.Output?.Source?.['16:9']?.Files?.['index.html']).toBe(authoredHtml);
     });
+
+    it('recovers from GEOMETRY_MISMATCH thrown by driver.Check by running Lint Fix with exact expected root attributes', async () => {
+        const { VideoRenderError } = await import('../render/video-render-driver-base.js');
+        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
+
+        let checkCall = 0;
+        vi.spyOn(driver, 'Check').mockImplementation(async (req: CheckRequest): Promise<CheckResult> => {
+            checkCall += 1;
+            if (checkCall === 1) {
+                throw new VideoRenderError(
+                    'GEOMETRY_MISMATCH',
+                    'Entry HTML data-width (1280) does not match request Width (1920).',
+                );
+            }
+            const html = req.Bundle.Files.find((f) => f.Path === 'index.html')?.Content ?? '';
+            expect(html).toContain('data-composition-id="root"');
+            expect(html).toContain('data-width="2560"');
+            expect(html).toContain('data-height="1440"');
+            return { Passed: true, BlockRender: false, Issues: [] };
+        });
+
+        let capturedIssues = '';
+        const executePromptMock = vi.fn(async (promptParams: AIPromptParams) => {
+            capturedIssues = String((promptParams.data as Record<string, unknown>).issues ?? '');
+            return {
+                success: true,
+                result: {
+                    Files: [
+                        {
+                            Path: 'index.html',
+                            Content:
+                                '<!doctype html><html><body><div data-composition-id="root" data-width="2560" data-height="1440" data-fps="30" data-duration="5">fixed</div></body></html>',
+                        },
+                    ],
+                },
+                promptRun: { ID: 'prompt-run-geometry-fix' },
+            };
+        });
+        vi.spyOn(agent, 'CreatePromptRunner').mockReturnValue({
+            ExecutePrompt: executePromptMock,
+        } as unknown as AIPromptRunner);
+
+        const initialSpec = makeSpec(['16:9']);
+        initialSpec.Render = { Renderer: 'HyperFrames', RendererVersion: '0.1.0', Quality: 'high', Fps: 30, Seed: 1 };
+        initialSpec.Beats = [
+            { Key: 'intro', Role: 'Hook', Title: 'Intro', StartSeconds: 0, EndSeconds: 5, VisualIntent: 'Opening' },
+        ] as unknown as VideoGenerationSpec['Beats'];
+
+        const outcome = await agent.validateSuccessNextStep(
+            { contextUser: MOCK_USER } as ExecuteAgentParams,
+            {
+                step: 'Success',
+                terminate: true,
+                newPayload: initialSpec,
+                previousPayload: initialSpec,
+            },
+            initialSpec,
+            {} as MJAIAgentRunEntityExtended,
+            {} as MJAIAgentRunStepEntityExtended,
+        );
+
+        expect(outcome.step).toBe('Success');
+        expect(checkCall).toBe(2);
+        expect(executePromptMock).toHaveBeenCalledTimes(1);
+        expect(capturedIssues).toContain('[Layout] GEOMETRY_MISMATCH:');
+        expect(capturedIssues).toContain('data-composition-id="root" data-width="2560" data-height="1440" data-fps="30" data-duration="5"');
+        expect(outcome.newPayload?.Output?.Source?.['16:9']?.Files?.['index.html']).toContain('data-width="2560"');
+    });
+
+    it('uses unified VideoStudioSettings fallback for BuildCheckRequest and GEOMETRY_MISMATCH data-fps when Render.Quality and Render.Fps are unset (Finding 1279)', async () => {
+        const { VideoRenderError } = await import('../render/video-render-driver-base.js');
+        vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+            Prompts: [
+                {
+                    ID: LINT_FIX_PROMPT_ID,
+                    Name: MOTION_ENGINEER_LINT_FIX_PROMPT_NAME,
+                },
+            ] as unknown as MJAIPromptEntityExtended[],
+            GetConfigurationParamsWithInheritance: (id: string) =>
+                id === 'cfg-draft-24'
+                    ? [
+                          { Name: 'VideoStudio.RenderQuality', Value: 'draft' },
+                          { Name: 'VideoStudio.Fps', Value: '24' },
+                      ]
+                    : [],
+        } as unknown as AIEngine);
+
+        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
+        let seenRequest: CheckRequest | undefined;
+        let checkCall = 0;
+        vi.spyOn(driver, 'Check').mockImplementation(async (req: CheckRequest): Promise<CheckResult> => {
+            checkCall += 1;
+            if (checkCall === 1) {
+                seenRequest = req;
+                throw new VideoRenderError(
+                    'GEOMETRY_MISMATCH',
+                    'Entry HTML dimensions mismatch.',
+                );
+            }
+            return { Passed: true, BlockRender: false, Issues: [] };
+        });
+
+        let capturedIssues = '';
+        vi.spyOn(agent, 'CreatePromptRunner').mockReturnValue({
+            ExecutePrompt: vi.fn(async (promptParams: AIPromptParams) => {
+                capturedIssues = String((promptParams.data as Record<string, unknown>).issues ?? '');
+                return {
+                    success: true,
+                    result: {
+                        Files: [
+                            {
+                                Path: 'index.html',
+                                Content: '<!doctype html><html><body><div data-composition-id="root" data-width="1280" data-height="720" data-fps="24" data-duration="5">ok</div></body></html>',
+                            },
+                        ],
+                    },
+                    promptRun: { ID: 'prompt-run-settings-fallback' },
+                };
+            }),
+        } as unknown as AIPromptRunner);
+
+        const initialSpec = makeSpec(['16:9']);
+        delete initialSpec.Render;
+        initialSpec.Beats = [
+            { Key: 'intro', Role: 'Hook', Title: 'Intro', StartSeconds: 0, EndSeconds: 5, VisualIntent: 'Opening' },
+        ] as unknown as VideoGenerationSpec['Beats'];
+
+        const outcome = await agent.validateSuccessNextStep(
+            { contextUser: MOCK_USER, configurationId: 'cfg-draft-24' } as ExecuteAgentParams,
+            {
+                step: 'Success',
+                terminate: true,
+                newPayload: initialSpec,
+                previousPayload: initialSpec,
+            },
+            initialSpec,
+            {} as MJAIAgentRunEntityExtended,
+            {} as MJAIAgentRunStepEntityExtended,
+        );
+
+        expect(outcome.step).toBe('Success');
+        expect(seenRequest?.Width).toBe(1280);
+        expect(seenRequest?.Height).toBe(720);
+        expect(capturedIssues).toContain('data-composition-id="root" data-width="1280" data-height="720" data-fps="24" data-duration="5"');
+    });
 });
 
 

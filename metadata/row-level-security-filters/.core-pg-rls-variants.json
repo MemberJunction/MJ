@@ -123,8 +123,8 @@
     "fields": {
       "Name": "Widget Guest: Own Conversation Details",
       "Description": "Isolates a public web-widget guest to messages belonging to its own conversations.",
-      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "B2F7E3D5-5A2C-4D8F-AF4B-2E3C4D5E6F70"
@@ -138,8 +138,8 @@
     "fields": {
       "Name": "Widget Guest: Own Conversation Detail Artifacts",
       "Description": "Isolates a public web-widget guest to detail artifacts belonging to its own conversations.",
-      "FilterText": "[ConversationDetailID] IN (SELECT [cd].[ID] FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationDetailID\\\" IN (SELECT cd.\\\"ID\\\" FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[ConversationDetailID] IN (SELECT [cd].[ID] FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationDetailID\\\" IN (SELECT cd.\\\"ID\\\" FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "D401A7C8-1A5B-4A9D-B931-AFBEEE5F2F6E"
@@ -153,8 +153,8 @@
     "fields": {
       "Name": "Widget Guest: Own Agent Runs",
       "Description": "Isolates a public web-widget guest to AI Agent Runs belonging to its own conversations.",
-      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "48078109-E006-456D-A877-F254EA447B34"
@@ -168,8 +168,8 @@
     "fields": {
       "Name": "Widget Guest: Own Agent Run Steps",
       "Description": "Isolates a public web-widget guest to AI Agent Run Steps belonging to its own conversations.",
-      "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "1E0E85CD-6DAE-4BEC-A543-6EB68DD51BEF"
@@ -183,8 +183,8 @@
     "fields": {
       "Name": "Widget Guest: Own Prompt Runs",
       "Description": "Isolates a public web-widget guest to AI Prompt Runs belonging to its own conversations.",
-      "FilterText": "([UserID] = '{{UserID}}' OR [ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [c].[ParentID] IS NULL AND [c].[ExternalID] = '{{ScopeResourceID}}'))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ExternalID\\\" = '{{ScopeResourceID}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "FilterText": "([UserID] = '{{UserID}}' OR [ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [c].[ParentID] IS NULL AND [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "269C124C-6FB8-474B-A34E-174D0D341815"
