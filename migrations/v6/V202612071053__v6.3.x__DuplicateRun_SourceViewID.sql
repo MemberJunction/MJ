@@ -12,7 +12,7 @@
 -- column is a nullable FK into UserView, a table that proc deletes from, so the proc clears
 -- DuplicateRun.SourceViewID for the entity's views first, as it does List.SourceViewID (policy:
 -- packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json). The proc body is the
--- one from V202612040600__v6.3.x__Transcript_And_Notetaker_Substrate plus that one
+-- one from V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings plus that one
 -- UPDATE. The FK index, base view, stored procedures and EntityField metadata are produced by
 -- CodeGen and appended below the CodeGen banner.
 -- =============================================================================
@@ -107,9 +107,9 @@ BEGIN TRY
       (N'SignatureRequest.EntityID'), (N'SystemEvent.EntityID'), (N'TaggedItem.EntityID'),
       (N'TagScope.ScopeEntityID'), (N'TemplateParam.EntityID'), (N'TestRun.TargetLogEntityID'),
       (N'Transcript.HostEntityID'), (N'TranscriptSegment.SpeakerEntityID'),
-      (N'UserApplicationEntity.EntityID'), (N'UserFavorite.EntityID'), (N'User.LinkedEntityID'),
+      (N'UserApplicationEntity.EntityID'), (N'UserConnectedAccountBinding.TargetEntityID'), (N'UserFavorite.EntityID'), (N'User.LinkedEntityID'),
       (N'UserRecordLog.EntityID'), (N'UserViewCategory.EntityID'), (N'UserView.EntityID'),
-      (N'VersionLabel.EntityID'), (N'VersionLabelItem.EntityID'),
+      (N'VersionLabel.EntityID'), (N'VersionLabelItem.EntityID'), (N'WorkActivity.SourceEntityID'),
       (N'CommunicationEndpointPrincipal.EntityID'), (N'CommunicationLog.EntityID'),
       (N'CommunicationPrincipal.EntityID'), (N'CommunicationPrincipalPreference.EntityID'),
       (N'CommunicationSenderType.EntityID'), (N'CommunicationSuppression.EntityID');
@@ -310,6 +310,8 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[TestRun] SET [TargetLogEntityID] = NULL WHERE [TargetLogEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[User] SET [LinkedEntityID] = NULL WHERE [LinkedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[VersionLabel] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    -- CK_WorkActivity_SourcePair: both SourceEntityID and SourceRecordID or neither
+    UPDATE [${flyway:defaultSchema}].[WorkActivity] SET [SourceEntityID] = NULL, [SourceRecordID] = NULL WHERE [SourceEntityID] = @EntityID;
 
     -- ── Nullable references to rows deleted below: cleared first ──
     UPDATE [${flyway:defaultSchema}].[AIAgentNote] SET [ConsolidatedIntoNoteID] = NULL WHERE [ConsolidatedIntoNoteID] IN (SELECT ID FROM @AgentNoteIDs);
@@ -486,6 +488,8 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[AIAgentNoteSource]
         WHERE [NoteID] IN (SELECT ID FROM @AgentNoteIDs)
            OR [SourceNoteID] IN (SELECT ID FROM @AgentNoteIDs);
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentProposalBlindReview]
+        WHERE [ProposalID] IN (SELECT ID FROM @ProposalIDs);
     DELETE FROM [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] WHERE [PrimaryScopeEntityID] = @EntityID;
 
     -- Scope columns whose NULL means "global": delete rather than widen the scope
@@ -534,6 +538,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[TaggedItem] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[TagScope] WHERE [ScopeEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[UserApplicationEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[UserConnectedAccountBinding] WHERE [TargetEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[UserFavorite] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[UserRecordLog] WHERE [EntityID] = @EntityID;
 
