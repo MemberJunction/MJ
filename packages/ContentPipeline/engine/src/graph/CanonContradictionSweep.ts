@@ -47,6 +47,7 @@ import {
     TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
+import { RunWithBoundedConcurrency } from '../BoundedConcurrency.js';
 import { CreateGraphExtractionCostTracker, type GraphExtractionCostTracker } from '../stages/GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from '../stages/GraphStage.js';
 import type { ExtractionRunState } from '../stages/GraphStageRunState.js';
@@ -57,6 +58,7 @@ import {
     EvaluateExistingContradictionEdge,
     ParseOptionalTimestampMs,
     PersistCanonContradictionSweepRunRecord,
+    ResolveCanonContradictionSweepConcurrency,
     ResolveCanonContradictionSweepSettings,
     ValidateCanonContradictionPayload,
     type CanonContradictionFailedPair,
@@ -90,6 +92,7 @@ export {
     ComputeContradictionConceptFingerprint,
     ComputeContradictionPairFingerprintHash,
     DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
+    DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY,
     DEFAULT_CONTRADICTION_SWEEP_MAX_COST_USD,
     DEFAULT_CONTRADICTION_SWEEP_MAX_TOTAL_COST_USD,
     DEFAULT_CONTRADICTION_SWEEP_MIN_SIMILARITY,
@@ -98,6 +101,7 @@ export {
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
     PersistCanonContradictionSweepRunRecord,
+    ResolveCanonContradictionSweepConcurrency,
     ResolveCanonContradictionSweepRunMaxTotalCostUSD,
     ResolveCanonContradictionSweepSettings,
     ValidateCanonContradictionPayload,
@@ -159,6 +163,7 @@ export interface CanonContradictionSweepParams {
     readonly MinSimilarity?: number;
     readonly OverfetchFactor?: number;
     readonly MaxCostUSD?: number;
+    readonly Concurrency?: number;
     readonly AIConfigurationID?: string | null;
     readonly RequestForUserID?: string | null;
     readonly CostTracker?: GraphExtractionCostTracker;
@@ -219,16 +224,19 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     await authorizeActiveCanonGraphForSweep(params.GraphID, params.ContextUser, params.Provider);
 
     const startedAtMs = Date.now();
-    const settings = await ResolveCanonContradictionSweepSettings(
-        {
-            TopK: params.TopK,
-            MinSimilarity: params.MinSimilarity,
-            OverfetchFactor: params.OverfetchFactor,
-            MaxCostUSD: params.MaxCostUSD,
-        },
-        params.ContextUser,
-        params.Provider,
-    );
+    const [settings, concurrencyResolved] = await Promise.all([
+        ResolveCanonContradictionSweepSettings(
+            {
+                TopK: params.TopK,
+                MinSimilarity: params.MinSimilarity,
+                OverfetchFactor: params.OverfetchFactor,
+                MaxCostUSD: params.MaxCostUSD,
+            },
+            params.ContextUser,
+            params.Provider,
+        ),
+        ResolveCanonContradictionSweepConcurrency(params.Concurrency, params.ContextUser, params.Provider),
+    ]);
     const costTracker = params.CostTracker ?? CreateGraphExtractionCostTracker();
     const spendKey = params.SpendKey ?? `canon:contradiction-sweep:${NormalizeUUID(params.GraphID)}`;
     const neighborFinder = params.NeighborFinder ?? new CanonVectorContradictionNeighborFinder();
@@ -294,6 +302,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
             const loopResult = await evaluateCandidatePairsLoop({
                 Params: params,
                 Settings: settings,
+                Concurrency: concurrencyResolved.Concurrency,
                 ConceptEntityID: conceptEntityID,
                 ContradictsEdgeTypeID: contradictsEdgeTypeID,
                 CandidatePairs: collected.CandidatePairs,
@@ -337,6 +346,8 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 StoppedByUnknownCost: stopReason === 'UnknownCost',
                 ErrorMessage: fatalErrorMessage,
                 DurationMs: Math.max(0, Date.now() - startedAtMs),
+                Concurrency: concurrencyResolved.Concurrency,
+                ConcurrencySource: concurrencyResolved.Source,
             },
             params.ContextUser,
             params.Provider,
@@ -403,9 +414,17 @@ async function authorizeActiveCanonGraphForSweep(
     }
 }
 
+interface PairEvaluationSlot {
+    readonly Outcome: JudgePairOutcome;
+    readonly Match: CanonContradictionMatch | null;
+    readonly SkippedConceptStatusChanged: boolean;
+    readonly PersistError: string | null;
+}
+
 async function evaluateCandidatePairsLoop(input: {
     readonly Params: CanonContradictionSweepParams;
     readonly Settings: ResolvedCanonContradictionSweepSettings;
+    readonly Concurrency: number;
     readonly ConceptEntityID: string;
     readonly ContradictsEdgeTypeID: string;
     readonly CandidatePairs: readonly CandidateContradictionPair[];
@@ -421,37 +440,130 @@ async function evaluateCandidatePairsLoop(input: {
     readonly TotalCostUSD: number;
     readonly StopReason: CanonContradictionSweepStopReason;
 }> {
+    const slots = new Array<PairEvaluationSlot | undefined>(input.CandidatePairs.length);
+    let stopReason: CanonContradictionSweepStopReason = 'Completed';
+    const recordStopReason = (reason: CanonContradictionSweepStopReason): void => {
+        if (stopReason === 'Completed' || reason === 'Aborted' || (reason === 'UnknownCost' && stopReason === 'CostCap')) {
+            stopReason = reason;
+        }
+    };
+    const currentStopTrigger = (): CanonContradictionSweepStopReason | null => {
+        if (input.Params.Signal?.aborted) {
+            return 'Aborted';
+        }
+        return checkBudgetStopReason(input.CostTracker, input.SpendKey, input.Settings.MaxCostUSD);
+    };
+
+    // Serialize RunInEntityTransaction DB writes per sweep while judging runs concurrently so
+    // SQLServerDataProvider / PostgreSQLDataProvider transaction scopes never interleave (#4786).
+    let persistTail: Promise<void> = Promise.resolve();
+    const withSerializedPersist = async <T>(work: () => Promise<T>): Promise<T> => {
+        const previous = persistTail;
+        let release!: () => void;
+        persistTail = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await previous.catch(() => undefined);
+        try {
+            return await work();
+        } finally {
+            release();
+        }
+    };
+
+    await RunWithBoundedConcurrency(
+        input.CandidatePairs,
+        input.Concurrency,
+        async (pair, index) => {
+            const preTrigger = currentStopTrigger();
+            if (preTrigger) {
+                recordStopReason(preTrigger);
+                return;
+            }
+
+            const outcome = await judgeCandidatePairWithRetry({
+                GraphID: input.Params.GraphID,
+                Pair: pair,
+                Judge: input.Judge,
+                AIConfigurationID: input.Params.AIConfigurationID,
+                CostTracker: input.CostTracker,
+                SpendKey: input.SpendKey,
+                MaxCostUSD: input.Settings.MaxCostUSD,
+                ContextUser: input.Params.ContextUser,
+                Provider: input.Params.Provider,
+                Signal: input.Params.Signal,
+            });
+
+            if (outcome.StopReason) {
+                recordStopReason(outcome.StopReason);
+            } else {
+                const postBudget = currentStopTrigger();
+                if (postBudget) {
+                    recordStopReason(postBudget);
+                }
+            }
+
+            let match: CanonContradictionMatch | null = null;
+            let skippedConceptStatusChanged = false;
+            let persistError: string | null = null;
+            if (outcome.Verdict?.Verdict === 'contradicts') {
+                try {
+                    const persisted = await withSerializedPersist(() =>
+                        PersistProposedContradiction({
+                            GraphID: input.Params.GraphID,
+                            ConceptEntityID: input.ConceptEntityID,
+                            ContradictsEdgeTypeID: input.ContradictsEdgeTypeID,
+                            Pair: pair,
+                            Verdict: outcome.Verdict!,
+                            ProposingModelID: outcome.ModelID ?? null,
+                            RequestForUserID: input.Params.RequestForUserID ?? null,
+                            ContextUser: input.Params.ContextUser,
+                            Provider: input.Params.Provider,
+                        }),
+                    );
+                    if (persisted) {
+                        match = persisted;
+                    } else {
+                        skippedConceptStatusChanged = true;
+                    }
+                } catch (err: unknown) {
+                    persistError = err instanceof Error ? err.message : String(err);
+                }
+            }
+
+            slots[index] = {
+                Outcome: outcome,
+                Match: match,
+                SkippedConceptStatusChanged: skippedConceptStatusChanged,
+                PersistError: persistError,
+            };
+        },
+        {
+            ShouldStop: () => {
+                const trigger = currentStopTrigger();
+                if (trigger) {
+                    recordStopReason(trigger);
+                    return true;
+                }
+                return stopReason !== 'Completed';
+            },
+        },
+    );
+
     const matches: CanonContradictionMatch[] = [];
     const malformedPairs: CanonContradictionMalformedPair[] = [];
     const failedPairs: CanonContradictionFailedPair[] = [];
     let evaluatedCount = 0;
     let skippedConceptStatusChangedCount = 0;
     let totalCostUSD = 0;
-    let stopReason: CanonContradictionSweepStopReason = 'Completed';
 
-    for (const pair of input.CandidatePairs) {
-        if (input.Params.Signal?.aborted) {
-            stopReason = 'Aborted';
-            break;
+    for (let i = 0; i < input.CandidatePairs.length; i++) {
+        const slot = slots[i];
+        if (!slot) {
+            continue;
         }
-        const preStop = checkBudgetStopReason(input.CostTracker, input.SpendKey, input.Settings.MaxCostUSD);
-        if (preStop) {
-            stopReason = preStop;
-            break;
-        }
-
-        const outcome = await judgeCandidatePairWithRetry({
-            GraphID: input.Params.GraphID,
-            Pair: pair,
-            Judge: input.Judge,
-            AIConfigurationID: input.Params.AIConfigurationID,
-            CostTracker: input.CostTracker,
-            SpendKey: input.SpendKey,
-            MaxCostUSD: input.Settings.MaxCostUSD,
-            ContextUser: input.Params.ContextUser,
-            Provider: input.Params.Provider,
-            Signal: input.Params.Signal,
-        });
+        const pair = input.CandidatePairs[i];
+        const outcome = slot.Outcome;
         totalCostUSD = Number((totalCostUSD + outcome.SpendUSD).toFixed(6));
 
         if (outcome.MalformedError) {
@@ -477,42 +589,20 @@ async function evaluateCandidatePairsLoop(input: {
 
         if (outcome.Verdict) {
             evaluatedCount++;
-            if (outcome.Verdict.Verdict === 'contradicts') {
-                try {
-                    const match = await PersistProposedContradiction({
-                        GraphID: input.Params.GraphID,
-                        ConceptEntityID: input.ConceptEntityID,
-                        ContradictsEdgeTypeID: input.ContradictsEdgeTypeID,
-                        Pair: pair,
-                        Verdict: outcome.Verdict,
-                        ProposingModelID: outcome.ModelID ?? null,
-                        RequestForUserID: input.Params.RequestForUserID ?? null,
-                        ContextUser: input.Params.ContextUser,
-                        Provider: input.Params.Provider,
-                    });
-                    if (match) {
-                        matches.push(match);
-                    } else {
-                        skippedConceptStatusChangedCount++;
-                    }
-                } catch (err: unknown) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    failedPairs.push({
-                        ConceptAID: pair.ConceptA.ID,
-                        ConceptBID: pair.ConceptB.ID,
-                        Stage: 'persist',
-                        PromptRunID: outcome.PromptRunID,
-                        Error: msg,
-                    });
-                    LogError(`CanonContradictionSweep: continuing after persist failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${msg}`);
-                }
+            if (slot.Match) {
+                matches.push(slot.Match);
+            } else if (slot.SkippedConceptStatusChanged) {
+                skippedConceptStatusChangedCount++;
+            } else if (slot.PersistError) {
+                failedPairs.push({
+                    ConceptAID: pair.ConceptA.ID,
+                    ConceptBID: pair.ConceptB.ID,
+                    Stage: 'persist',
+                    PromptRunID: outcome.PromptRunID,
+                    Error: slot.PersistError,
+                });
+                LogError(`CanonContradictionSweep: continuing after persist failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${slot.PersistError}`);
             }
-        }
-
-        const postStop = outcome.StopReason ?? checkBudgetStopReason(input.CostTracker, input.SpendKey, input.Settings.MaxCostUSD);
-        if (postStop) {
-            stopReason = postStop;
-            break;
         }
     }
 

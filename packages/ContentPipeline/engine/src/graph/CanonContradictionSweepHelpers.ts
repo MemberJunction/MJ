@@ -98,6 +98,7 @@ export const CANON_CONTRADICTION_SWEEP_SETTING_KEYS = {
     OverfetchFactor: 'canon.contradictionSweep.overfetchFactor',
     MaxCostUSD: 'canon.contradictionSweep.maxCostUSD',
     MaxTotalCostUSD: 'canon.contradictionSweep.maxTotalCostUSD',
+    Concurrency: 'canon.contradictionSweep.concurrency',
 } as const;
 
 /** Seeded `MJ: Audit Log Types` name for persisted contradiction sweep run records (Finding 603). */
@@ -117,6 +118,12 @@ export const DEFAULT_CONTRADICTION_SWEEP_MAX_TOTAL_COST_USD = 10.0; // Caps tota
 
 /** Default overfetch multiplier so filtering to Approved same-graph neighbors still yields TopK. */
 export const DEFAULT_CONTRADICTION_SWEEP_OVERFETCH_FACTOR = 2; // Compensates for self-match and non-Approved concepts in the index
+
+/** Default worker concurrency for candidate-pair judging during contradiction sweeps (`canon.contradictionSweep.concurrency`). */
+export const DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY = 8; // Balances multi-pair sweep throughput against LLM vendor rate limits
+
+/** Upper bound for contradiction-sweep worker concurrency. */
+const MAX_CONTRADICTION_SWEEP_CONCURRENCY = 32; // Prevents unbounded LLM request bursts on very large graphs
 
 /** Default AI configuration name used by the contradiction judge (D57 / Finding 613). */
 export const DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME = 'Canon Extraction Strong';
@@ -307,6 +314,27 @@ export async function ResolveCanonContradictionSweepRunMaxTotalCostUSD(
 }
 
 /**
+ * Resolves bounded worker concurrency for candidate-pair judging in {@link RunCanonContradictionSweep}
+ * from an explicit caller override or Knowledge Hub `canon.contradictionSweep.concurrency`.
+ */
+export async function ResolveCanonContradictionSweepConcurrency(
+    override: number | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Concurrency: number; readonly Source: CanonContradictionSweepSettingSource }> {
+    const loadError = await loadAppSettingsWithLogging(contextUser, provider);
+    const resolved = resolveBoundedInt(
+        override,
+        CANON_CONTRADICTION_SWEEP_SETTING_KEYS.Concurrency,
+        DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY,
+        1,
+        MAX_CONTRADICTION_SWEEP_CONCURRENCY,
+        loadError,
+    );
+    return { Concurrency: resolved.Value, Source: resolved.Source };
+}
+
+/**
  * Computes a deterministic SHA-256 fingerprint over strictly the judge-visible concept fields
  * (name, type, synonyms, description, specification, authority tier, effective dates) so
  * unrelated touches to `__mj_UpdatedAt` NEVER re-open a `Rejected` contradiction edge (Decision A67).
@@ -428,6 +456,8 @@ export interface ContradictionSweepRunRecordInput {
     readonly StoppedByUnknownCost: boolean;
     readonly ErrorMessage?: string | null;
     readonly DurationMs: number;
+    readonly Concurrency?: number;
+    readonly ConcurrencySource?: CanonContradictionSweepSettingSource;
 }
 
 /**
@@ -494,6 +524,8 @@ export async function PersistCanonContradictionSweepRunRecord(
             stoppedByUnknownCost: input.StoppedByUnknownCost,
             ...(input.ErrorMessage ? { errorMessage: input.ErrorMessage } : {}),
             durationMs: input.DurationMs,
+            ...(input.Concurrency !== undefined ? { concurrency: input.Concurrency } : {}),
+            ...(input.ConcurrencySource !== undefined ? { concurrencySource: input.ConcurrencySource } : {}),
         });
 
         const saved = await auditLog.Save();

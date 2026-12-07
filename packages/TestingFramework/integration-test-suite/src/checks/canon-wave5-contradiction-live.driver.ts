@@ -57,17 +57,22 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import {
     BuildCanonicalConceptPairKey,
+    CANON_GRAPH_SETTING_KEYS,
     CanonEmbeddingConfigResolver,
     ComputeContradictionConceptFingerprint,
     CreateGraphExtractionCostTracker,
+    DEFAULT_GRAPH_DOC_CONCURRENCY,
     DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
     EntityGraphOverlayStore,
     GraphStage,
     IsCanonEmbeddingConfigResolved,
+    MAX_GRAPH_DOC_CONCURRENCY,
     ManagedPromptConceptSynthesizer,
+    ResolveCanonBoundedIntSetting,
     RunCanonContradictionSweep,
+    RunWithBoundedConcurrency,
     SegmentStage,
     TagStage,
     type CanonContradictionSweepResult,
@@ -79,7 +84,14 @@ import { NormalizeContradictionConceptSynonyms } from '@memberjunction/core-enti
 /** Per-document GraphStage extraction cost cap recorded in the live report (D38 / Finding 1241). */
 export const EXTRACTION_MAX_COST_PER_DOC_USD = 1.0;
 
-/** Valid non-grounding mode for Slice 4.4 CWRS corpus runs (avoids unsupported `'concepts-only'` fallback to `'full-canon'`). */
+/**
+ * Slice 4.4 / Slice 5.6 intent (D37, D63, Findings 605 & 1216): CWRS ("Wildlife Rescue Sanctuary")
+ * is a self-contained, fictional 7-document conservation policy corpus with zero MemberJunction schema
+ * entities, views, or queries. Matches the original Slice 4.4 CWRS driver (`run-slice44-answer-eval.mjs`,
+ * lines 626 & 780) by setting `GroundingMode: 'none'` so extraction isolates domain concepts/edges and
+ * Slice 5.6 verifies un-gamed approval + vector-neighbor contradiction sweep across that extracted graph
+ * (previously `'concepts-only'` was an unsupported string that silently fell back to `'full-canon'`).
+ */
 export const SLICE44_CONTRADICTION_GROUNDING_MODE: ResolvedGraphOverlayConfig['GroundingMode'] = 'none';
 
 /** Committed Slice 4.4 CWRS corpus manifest (4 public reference + 3 fictional org documents). */
@@ -563,43 +575,54 @@ async function ingestSlice44CorpusIntoGraph(params: {
         }
     }
 
-    // Execute GraphStage extraction concurrently across all 7 independent documents; GraphStageSectionPersister
-    // serializes only the DB commit step per graphID so UQ_GraphConcept_GraphID_Name and tx scopes never collide.
-    const documentExtractions = await Promise.all(
-        preparedDocs.map(async (prep): Promise<DocumentExtractionRecord> => {
-            const graphOut = await new GraphStage().Run(prep.Record, prep.StageContext);
-            const docCostUSD = Number(prep.DocCostTracker.GetSpend(source.ID).toFixed(6));
-            const isUnknownCost = Boolean(prep.DocCostTracker.IsCostUnknown?.(source.ID));
-            const msg = graphOut.Message ?? graphOut.Status;
-            const stoppedAtCostCap = /cost cap/i.test(msg) && !isUnknownCost;
-            const stopReason: DocumentExtractionRecord['StopReason'] =
-                isUnknownCost
-                    ? 'UnknownCost'
-                    : stoppedAtCostCap
-                      ? 'CostCap'
-                      : graphOut.Status === 'Complete'
-                        ? 'Completed'
-                        : graphOut.Status === 'Skipped'
-                          ? 'Skipped'
-                          : graphOut.Status === 'Failed'
-                            ? 'Failed'
-                            : 'Retry';
-            if (graphOut.Status !== 'Complete' && !stoppedAtCostCap) {
-                throw new Error(`GraphStage failed on ${prep.DocSpec.FileName}: ${msg}`);
-            }
-            return {
-                FileName: prep.DocSpec.FileName,
-                Kind: prep.DocSpec.Kind,
-                AuthorityTier: prep.DocSpec.AuthorityTier,
-                OutcomeStatus: graphOut.Status,
-                StopReason: stopReason,
-                CostUSD: docCostUSD,
-                StoppedAtCostCap: stoppedAtCostCap,
-                OutcomeMessage: msg,
-                DurationMs: Math.max(0, Date.now() - prep.PreparedAtMs),
-            };
-        }),
-    );
+    // Execute GraphStage extraction with bounded worker concurrency (`canon.graph.docConcurrency`, default 7,
+    // optional `CANON_CWRS_DOC_CONCURRENCY` env override) so larger corpora cannot burst vendor rate limits,
+    // while `GraphStageSectionPersister` serializes per-graph DB commits and handles unique insert races.
+    const rawEnvDocConcurrency = process.env['CANON_CWRS_DOC_CONCURRENCY']?.trim();
+    const parsedEnvDocConcurrency = rawEnvDocConcurrency ? Number(rawEnvDocConcurrency) : NaN;
+    const docConcurrency = await ResolveCanonBoundedIntSetting({
+        Key: CANON_GRAPH_SETTING_KEYS.DocConcurrency,
+        DefaultValue: DEFAULT_GRAPH_DOC_CONCURRENCY,
+        Min: 1,
+        Max: MAX_GRAPH_DOC_CONCURRENCY,
+        ContextUser: user,
+        Provider: provider,
+        Override: Number.isFinite(parsedEnvDocConcurrency) && parsedEnvDocConcurrency >= 1 ? parsedEnvDocConcurrency : undefined,
+    });
+    const documentExtractions = new Array<DocumentExtractionRecord>(preparedDocs.length);
+    await RunWithBoundedConcurrency(preparedDocs, docConcurrency, async (prep, idx): Promise<void> => {
+        const graphOut = await new GraphStage().Run(prep.Record, prep.StageContext);
+        const docCostUSD = Number(prep.DocCostTracker.GetSpend(source.ID).toFixed(6));
+        const isUnknownCost = Boolean(prep.DocCostTracker.IsCostUnknown?.(source.ID));
+        const msg = graphOut.Message ?? graphOut.Status;
+        const stoppedAtCostCap = /cost cap/i.test(msg) && !isUnknownCost;
+        const stopReason: DocumentExtractionRecord['StopReason'] =
+            isUnknownCost
+                ? 'UnknownCost'
+                : stoppedAtCostCap
+                  ? 'CostCap'
+                  : graphOut.Status === 'Complete'
+                    ? 'Completed'
+                    : graphOut.Status === 'Skipped'
+                      ? 'Skipped'
+                      : graphOut.Status === 'Failed'
+                        ? 'Failed'
+                        : 'Retry';
+        if (graphOut.Status !== 'Complete' && !stoppedAtCostCap) {
+            throw new Error(`GraphStage failed on ${prep.DocSpec.FileName}: ${msg}`);
+        }
+        documentExtractions[idx] = {
+            FileName: prep.DocSpec.FileName,
+            Kind: prep.DocSpec.Kind,
+            AuthorityTier: prep.DocSpec.AuthorityTier,
+            OutcomeStatus: graphOut.Status,
+            StopReason: stopReason,
+            CostUSD: docCostUSD,
+            StoppedAtCostCap: stoppedAtCostCap,
+            OutcomeMessage: msg,
+            DurationMs: Math.max(0, Date.now() - prep.PreparedAtMs),
+        };
+    });
 
     return {
         Graph: graph,

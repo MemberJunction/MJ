@@ -35,6 +35,12 @@ import {
     type InRunConceptVectorEntry,
     type ScoredConceptCandidate,
 } from '../graph/CanonVectorStore.js';
+import {
+    CANON_GRAPH_SETTING_KEYS,
+    DEFAULT_CONCEPT_MATCH_CONCURRENCY,
+    MAX_CONCEPT_MATCH_CONCURRENCY,
+    ResolveCanonBoundedIntSetting,
+} from '../BoundedConcurrency.js';
 import type { CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
 import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
@@ -84,6 +90,12 @@ function markConcurrentObserversDirty(graphID: string, selfObserver: GraphCommit
     }
 }
 
+/**
+ * Serializes section commits within a single process for the same `GraphID` as an optimization
+ * (avoiding unnecessary unique-constraint insert failures and overlapping entity transactions);
+ * cross-process/worker `UQ_GraphConcept_GraphID_Name` races are handled cleanly in
+ * {@link PersistSectionResults}.
+ */
 async function withGraphCommitLock<T>(graphID: string, work: () => Promise<T>): Promise<T> {
     const previous = activeGraphCommitTails.Get(graphID) ?? Promise.resolve();
     let releaseCurrent!: () => void;
@@ -356,6 +368,20 @@ export async function ValidateAndPersistSection(
         // Post-extraction semantic concept matching & deterministic verdict execution (Slice 6.1 §5).
         const vectorAdapter = persistence.VectorAdapter;
         if (vectorAdapter && conceptsToWrite.length > 0) {
+            const rawConfiguredConcurrency = context.Configuration['ConceptMatchConcurrency'];
+            const overrideConcurrency =
+                typeof rawConfiguredConcurrency === 'number' && Number.isFinite(rawConfiguredConcurrency)
+                    ? rawConfiguredConcurrency
+                    : undefined;
+            const conceptMatchConcurrency = await ResolveCanonBoundedIntSetting({
+                Key: CANON_GRAPH_SETTING_KEYS.ConceptMatchConcurrency,
+                DefaultValue: DEFAULT_CONCEPT_MATCH_CONCURRENCY,
+                Min: 1,
+                Max: MAX_CONCEPT_MATCH_CONCURRENCY,
+                ContextUser: context.ContextUser,
+                Provider: context.Provider,
+                Override: overrideConcurrency,
+            });
             const matchResult = await MatchSectionConcepts({
                 Section: section,
                 Concepts: conceptsToWrite,
@@ -370,6 +396,7 @@ export async function ValidateAndPersistSection(
                 ConceptMatchTopK: vectorAdapter.Settings.ConceptMatchTopK,
                 ConceptMatchMinScore: persistence.ConceptMatchMinScoreOverride ?? vectorAdapter.Settings.ConceptMatchMinScore,
                 ConceptMatchOverfetchFactor: vectorAdapter.Settings.PromptConceptOverfetchFactor,
+                Concurrency: conceptMatchConcurrency,
                 EmbedConceptText: async (text) => {
                     if (vectorAdapter.EmbedConceptTextWithSpend) {
                         const embedded = await vectorAdapter.EmbedConceptTextWithSpend(text);
@@ -453,6 +480,8 @@ export async function ValidateAndPersistSection(
                     ProposingModelID: rawResult.ProposingModelID ?? null,
                     TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
                     MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
+                    IsCanonGraph: overlayConfig.IsCanon,
+                    FilterReadable: (seeds) => FilterReadableConcepts(section, seeds, overlayConfig, run, store, context),
                     BoundConceptsByID: boundConceptsByID,
                     SynthesizedResults: run.SynthesizedResults,
                     PersistedConceptIDsThisRun: run.PersistedConceptIDs,
@@ -465,6 +494,13 @@ export async function ValidateAndPersistSection(
             markConcurrentObserversDirty(graphID, commitObserver);
             return res;
         });
+        if (written.DroppedReasons && written.DroppedReasons.length > 0) {
+            run.RejectedEntryCount += written.DroppedReasons.length;
+            run.RejectionReasons.push(...written.DroppedReasons.map((r) => `${section.SectionID}: ${r}`));
+            context.Log.Warning(
+                `GraphStage rejected ${written.DroppedReasons.length} entr${written.DroppedReasons.length === 1 ? 'y' : 'ies'} in section '${section.SectionID}': ${written.DroppedReasons.join('; ')}`,
+            );
+        }
         run.PersistedConceptCount += written.ConceptCount;
         run.PersistedEdgeCount += written.EdgeCount;
 
