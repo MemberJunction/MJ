@@ -79,10 +79,11 @@ vi.mock('dotenv', () => ({
   default: { config: vi.fn() },
 }));
 
-const { mockSend, mockMessagesList, mockMessagesGet } = vi.hoisted(() => ({
+const { mockSend, mockMessagesList, mockMessagesGet, mockLabelsList } = vi.hoisted(() => ({
   mockSend: vi.fn(),
   mockMessagesList: vi.fn(),
   mockMessagesGet: vi.fn(),
+  mockLabelsList: vi.fn(),
 }));
 
 vi.mock('googleapis', () => {
@@ -107,7 +108,7 @@ vi.mock('googleapis', () => {
               delete: vi.fn().mockResolvedValue({}),
             },
             labels: {
-              list: vi.fn().mockResolvedValue({ data: { labels: [] } }),
+              list: mockLabelsList,
             },
             drafts: {
               create: vi.fn().mockResolvedValue({ status: 200, data: { id: 'draft-1' } }),
@@ -135,6 +136,7 @@ describe('GmailProvider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockLabelsList.mockResolvedValue({ data: { labels: [] } });
     provider = new GmailProvider();
   });
 
@@ -507,11 +509,170 @@ describe('GmailProvider', () => {
 
     it('reports exactly which narrowings it applied', async () => {
       const { applied } = await queryFor({ ReceivedAfter: new Date('2026-08-30T00:00:00.000Z'), UnreadOnly: true });
-      expect(applied).toEqual({ ReceivedAfter: true, ReceivedBefore: false, UnreadOnly: true });
+      expect(applied).toEqual({
+        ReceivedAfter: true,
+        ReceivedBefore: false,
+        UnreadOnly: true,
+        IncludeFolders: false,
+        ExcludeFolders: false,
+      });
     });
 
-    it('declares both capabilities, because Gmail really does filter server-side', async () => {
-      expect(provider.MessageRetrieval).toEqual({ FilterByReceivedDate: true, FilterByUnread: true });
+    it('declares all retrieval capabilities, because Gmail filters date, unread, and folder server-side', async () => {
+      expect(provider.MessageRetrieval).toEqual({
+        FilterByReceivedDate: true,
+        FilterByUnread: true,
+        FilterByFolder: true,
+      });
+    });
+  });
+
+  describe('GetMessages folder/label filtering (IncludeFolders / ExcludeFolders)', () => {
+    const sampleLabels = [
+      { id: 'INBOX', name: 'INBOX', type: 'system' },
+      { id: 'SENT', name: 'SENT', type: 'system' },
+      { id: 'TRASH', name: 'TRASH', type: 'system' },
+      { id: 'SPAM', name: 'SPAM', type: 'system' },
+      { id: 'Label_1', name: 'GitHub', type: 'user' },
+      { id: 'Label_2', name: 'Work/Projects', type: 'user' },
+      { id: 'Label_3', name: 'Newsletters', type: 'user' },
+    ];
+
+    beforeEach(() => {
+      mockLabelsList.mockResolvedValue({ data: { labels: sampleLabels } });
+      mockMessagesList.mockResolvedValue({ data: { messages: [] } });
+    });
+
+    it('pushes a single system IncludeFolders alias down as in:inbox', async () => {
+      const result = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['Inbox'] });
+      expect(result.Success).toBe(true);
+      const call = mockMessagesList.mock.calls.at(-1)?.[0] as { q: string; includeSpamTrash?: boolean };
+      expect(call.q).toBe('in:inbox');
+      expect(call.includeSpamTrash).toBeUndefined();
+      expect(result.AppliedFilters).toEqual({
+        ReceivedAfter: false,
+        ReceivedBefore: false,
+        UnreadOnly: false,
+        IncludeFolders: true,
+        ExcludeFolders: false,
+      });
+    });
+
+    it('pushes multiple IncludeFolders (system + custom labels) down as an OR group', async () => {
+      const result = await provider.GetMessages({
+        NumMessages: 10,
+        IncludeFolders: ['Inbox', 'GitHub', 'Work/Projects'],
+      });
+      expect(result.Success).toBe(true);
+      const call = mockMessagesList.mock.calls.at(-1)?.[0] as { q: string };
+      expect(call.q).toBe('(in:inbox OR label:"GitHub" OR label:"Work/Projects")');
+      expect(result.AppliedFilters?.IncludeFolders).toBe(true);
+    });
+
+    it('pushes ExcludeFolders down as negated label terms alongside IncludeFolders and UnreadOnly', async () => {
+      const result = await provider.GetMessages({
+        NumMessages: 10,
+        UnreadOnly: true,
+        IncludeFolders: ['Inbox'],
+        ExcludeFolders: ['GitHub', 'Newsletters', 'Trash'],
+      });
+      expect(result.Success).toBe(true);
+      const call = mockMessagesList.mock.calls.at(-1)?.[0] as { q: string };
+      expect(call.q).toBe('is:unread in:inbox -label:"GitHub" -label:"Newsletters" -in:trash');
+      expect(result.AppliedFilters).toEqual({
+        ReceivedAfter: false,
+        ReceivedBefore: false,
+        UnreadOnly: true,
+        IncludeFolders: true,
+        ExcludeFolders: true,
+      });
+    });
+
+    it('sets includeSpamTrash=true when Trash or Spam is explicitly included', async () => {
+      const result = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['Spam'] });
+      expect(result.Success).toBe(true);
+      const call = mockMessagesList.mock.calls.at(-1)?.[0] as { q: string; includeSpamTrash?: boolean };
+      expect(call.q).toBe('in:spam');
+      expect(call.includeSpamTrash).toBe(true);
+    });
+
+    it('fails cleanly without leaking unfiltered mailbox when IncludeFolders cannot be resolved', async () => {
+      const result = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['NonExistentLabel'] });
+      expect(result.Success).toBe(false);
+      expect(result.Messages).toEqual([]);
+      expect(result.ErrorMessage).toContain('NonExistentLabel');
+      expect(result.AppliedFilters?.IncludeFolders).toBe(false);
+      expect(mockMessagesList).not.toHaveBeenCalled();
+    });
+
+    it('short-circuits with empty messages when IncludeFolders and ExcludeFolders cancel out', async () => {
+      const result = await provider.GetMessages({
+        NumMessages: 10,
+        IncludeFolders: ['GitHub'],
+        ExcludeFolders: ['GitHub'],
+      });
+      expect(result.Success).toBe(true);
+      expect(result.Messages).toEqual([]);
+      expect(result.AppliedFilters?.IncludeFolders).toBe(true);
+      expect(result.AppliedFilters?.ExcludeFolders).toBe(true);
+      expect(mockMessagesList).not.toHaveBeenCalled();
+    });
+
+    it('populates FolderID and FolderName on returned messages from Gmail labelIds', async () => {
+      const b64url = (s: string) => Buffer.from(s, 'utf-8').toString('base64url');
+      mockMessagesList.mockResolvedValue({ data: { messages: [{ id: 'msg-1' }, { id: 'msg-2' }] } });
+      mockMessagesGet
+        .mockResolvedValueOnce({
+          data: {
+            id: 'msg-1',
+            threadId: 'th-1',
+            labelIds: ['UNREAD', 'INBOX'],
+            payload: {
+              mimeType: 'text/plain',
+              headers: [{ name: 'From', value: 'a@example.com' }, { name: 'Subject', value: 'Direct Inbox' }],
+              body: { data: b64url('hello') },
+            },
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'msg-2',
+            threadId: 'th-2',
+            labelIds: ['INBOX', 'Label_1'],
+            payload: {
+              mimeType: 'text/plain',
+              headers: [{ name: 'From', value: 'notifications@github.com' }, { name: 'Subject', value: 'PR Review' }],
+              body: { data: b64url('review') },
+            },
+          },
+        });
+
+      const result = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['Inbox', 'GitHub'] });
+      expect(result.Success).toBe(true);
+      expect(result.Messages).toHaveLength(2);
+      expect(result.Messages[0].FolderID).toBe('INBOX');
+      expect(result.Messages[0].FolderName).toBe('Inbox');
+      // Both INBOX and Label_1 are in IncludeFolders; preferred order picks INBOX first
+      expect(result.Messages[1].FolderID).toBe('INBOX');
+      expect(result.Messages[1].FolderName).toBe('Inbox');
+
+      // When filtering specifically for GitHub, FolderID/FolderName reflect Label_1 / GitHub
+      mockMessagesList.mockResolvedValue({ data: { messages: [{ id: 'msg-2' }] } });
+      mockMessagesGet.mockResolvedValueOnce({
+        data: {
+          id: 'msg-2',
+          threadId: 'th-2',
+          labelIds: ['INBOX', 'Label_1'],
+          payload: {
+            mimeType: 'text/plain',
+            headers: [{ name: 'From', value: 'notifications@github.com' }, { name: 'Subject', value: 'PR Review' }],
+            body: { data: b64url('review') },
+          },
+        },
+      });
+      const ghOnly = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['GitHub'] });
+      expect(ghOnly.Messages[0].FolderID).toBe('Label_1');
+      expect(ghOnly.Messages[0].FolderName).toBe('GitHub');
     });
   });
 });
