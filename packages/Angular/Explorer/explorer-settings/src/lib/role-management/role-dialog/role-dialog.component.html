@@ -86,6 +86,20 @@
                     </div>
                   </div>
                 }
+                <div class="form-field">
+                  <label class="field-label" for="sqlName">Database Role Name</label>
+                  <input
+                    id="sqlName"
+                    type="text"
+                    class="field-input"
+                    formControlName="sqlName"
+                    placeholder="Optional, e.g. cdp_Sales"
+                    />
+                  <div class="field-hint">
+                    The SQL Server role this role maps to. CodeGen uses it to write database permission
+                    statements, and field-level security uses it to deny restricted columns at the database tier.
+                  </div>
+                </div>
               </div>
             </div>
           </div>

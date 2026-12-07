@@ -2,11 +2,12 @@ import { Component, OnDestroy, ChangeDetectorRef, NgZone } from '@angular/core';
 import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
-import { ResourceData, MJRoleEntity, MJEntityPermissionEntity } from '@memberjunction/core-entities';
+import { ResourceData, MJRoleEntity, MJEntityPermissionEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { RoleDialogData, RoleDialogResult } from './role-dialog/role-dialog.component';
+import { AdminActorFor, CanManageRoles, USER_ADMIN_REASONS } from '../user-management/user-admin-permissions';
 import {
   BuildRoleManagementAgentContext,
   IsValidRoleTypeFilter,
@@ -377,9 +378,10 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
       this.isLoading = true;
       this.error = null;
       
-      // Load roles
-      const roles = await this.loadRoles();
+      // Load roles and who holds them
+      const [roles, memberCounts] = await Promise.all([this.loadRoles(), this.loadMemberCounts()]);
       this.Roles = roles;
+      this.memberCounts = memberCounts;
       this.calculateStats();
       this.applyFilters();
       
@@ -398,6 +400,46 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   /** @deprecated Use {@link LoadInitialData}. */
   public async loadInitialData(): Promise<void> {
     return this.LoadInitialData();
+  }
+
+  /** Members per role ID, from one User Roles query. */
+  private memberCounts = new Map<string, number>();
+
+  private async loadMemberCounts(): Promise<Map<string, number>> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const result = await rv.RunView<Pick<MJUserRoleEntity, 'RoleID'>>({
+      EntityName: 'MJ: User Roles',
+      Fields: ['RoleID'],
+      ResultType: 'simple'
+    });
+    if (!result.Success) {
+      throw new Error(result.ErrorMessage || 'Failed to load role members');
+    }
+    const counts = new Map<string, number>();
+    for (const row of result.Results) {
+      const key = row.RoleID.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  /** How many users hold the role. */
+  public GetMemberCount(role: MJRoleEntity): number {
+    return this.memberCounts.get(role.ID.toLowerCase()) ?? 0;
+  }
+
+  /** Creating, changing and deleting roles is Owner-only on the server. */
+  public get CanManageRoles(): boolean {
+    return CanManageRoles(AdminActorFor(this.ProviderToUse.CurrentUser));
+  }
+
+  public readonly ManageRolesReason = USER_ADMIN_REASONS.ManageRoles;
+
+  /** A refused or failed action, shown above the list instead of replacing it. */
+  public ActionError: string | null = null;
+
+  public DismissActionError(): void {
+    this.ActionError = null;
   }
 
   private async loadRoles(): Promise<MJRoleEntity[]> {
@@ -605,6 +647,7 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   }
   
   public CreateNewRole(): void {
+    if (!this.CanManageRoles) return;
     this.RoleDialogData = {
       mode: 'create'
     };
@@ -641,6 +684,7 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   
   public async DeleteRole(): Promise<void> {
     if (!this.SelectedRole) return;
+    if (this.GetMemberCount(this.SelectedRole) > 0) return; // the confirmation explains and offers no Delete
     
     try {
       // Load role entity to delete
@@ -662,7 +706,8 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     } catch (error: unknown) {
       console.error('Error deleting role:', error);
       this.ngZone.run(() => {
-        this.error = error instanceof Error ? error.message : 'Failed to delete role';
+        this.ShowDeleteConfirm = false;
+        this.ActionError = error instanceof Error ? error.message : 'Failed to delete role';
         this.cdr.markForCheck();
       });
     }

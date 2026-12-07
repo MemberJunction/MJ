@@ -9,6 +9,7 @@ import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { UserDialogData, UserDialogResult } from './user-dialog/user-dialog.component';
 import { EnrolledRow, ServerRefusalReasons } from './transaction-group-refusals';
 import {
+  AdminActorFor,
   CanAssignRole,
   CanChangeUserAccount,
   CanCreateUsers,
@@ -700,9 +701,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   
   /** The signed-in administrator, as the server's user and role guards evaluate them. */
   public get Actor(): UserAdminActor | null {
-    const current = this.ProviderToUse.CurrentUser;
-    if (!current) return null;
-    return { ID: current.ID, Type: current.Type, RoleIDs: (current.UserRoles ?? []).map(r => r.RoleID) };
+    return AdminActorFor(this.ProviderToUse.CurrentUser);
   }
 
   public get CanCreateUsers(): boolean {

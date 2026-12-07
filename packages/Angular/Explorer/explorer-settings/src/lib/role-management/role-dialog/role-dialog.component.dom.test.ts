@@ -87,6 +87,21 @@ describe('RoleDialogComponent (DOM)', () => {
     expect(fixture.componentInstance.isSystemRole).toBe(true);
   });
 
+  it('re-enables Name for a custom role edited after a system role', () => {
+    const fixture = render({ mode: 'edit', role: { Name: 'Developer', Description: '' } as RoleDialogData['role'] });
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).disabled).toBe(true);
+
+    fixture.componentRef.setInput('data', { mode: 'edit', role: { Name: 'Sales Manager', Description: '' } as RoleDialogData['role'] });
+    fixture.detectChanges();
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("shows and patches the role's database role name", () => {
+    const role = { Name: 'Sales Manager', Description: '', SQLName: 'cdp_Sales' } as RoleDialogData['role'];
+    const fixture = render({ mode: 'edit', role });
+    expect((query(fixture, 'input[formControlName="sqlName"]') as HTMLInputElement).value).toBe('cdp_Sales');
+  });
+
   it('scopes dialog styles with emulated encapsulation so .section-title does not leak globally', () => {
     const fixture = render(CREATE);
     const dialogTitle = query(fixture, '.section-title') as HTMLElement;

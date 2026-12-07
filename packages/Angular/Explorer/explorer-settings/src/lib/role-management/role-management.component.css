@@ -255,33 +255,9 @@
 /* -----------------------------------------------------------------------------
    Permissions Preview
    ----------------------------------------------------------------------------- */
-.permissions-preview {
-  padding: 1.25rem;
-  background: var(--mj-bg-surface-sunken);
-  border-radius: var(--mj-radius-lg);
-  border: 1px solid var(--mj-border-default);
-}
 
-.permissions-preview .section-title {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--mj-text-primary);
-  margin: 0 0 0.5rem 0;
-}
 
-.permissions-preview .section-title i {
-  color: var(--mj-brand-primary);
-  font-size: 1.125rem;
-}
 
-.permissions-preview .permissions-note {
-  font-size: 0.9375rem;
-  color: var(--mj-text-secondary);
-  margin: 0;
-}
 
 /* Modal Body Override - line-height and warning callout */
 .modal-body p {
@@ -451,9 +427,6 @@
     padding: 1rem;
   }
 
-  .permissions-preview {
-    padding: 1rem;
-  }
 
   .loading-container {
     padding: 3rem 1.5rem;
@@ -473,4 +446,11 @@
   .role-header {
     padding: 0.75rem;
   }
+}
+
+/* Result of the last refused or failed action. */
+.action-message {
+  display: block;
+  margin-bottom: var(--mj-space-3);
+  white-space: pre-line;
 }

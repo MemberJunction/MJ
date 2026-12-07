@@ -1,3 +1,4 @@
+import type { UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 
 /**
@@ -8,6 +9,12 @@ export interface UserAdminActor {
   ID: string;
   Type: string | null;
   RoleIDs: readonly string[];
+}
+
+/** The signed-in user as an {@link UserAdminActor}, or null when nobody is signed in. */
+export function AdminActorFor(user: UserInfo | null | undefined): UserAdminActor | null {
+  if (!user) return null;
+  return { ID: user.ID, Type: user.Type, RoleIDs: (user.UserRoles ?? []).map(r => r.RoleID) };
 }
 
 /**
