@@ -156,14 +156,18 @@ export async function DeleteContradictionSweepVerdictsForConcept(
     }
     const entityInfo = provider.EntityByName?.(CONTRADICTION_SWEEP_VERDICTS_ENTITY);
     if (!entityInfo) {
-        return;
+        const msg = `Cannot delete contradiction sweep verdicts for concept '${trimmed}': metadata for '${CONTRADICTION_SWEEP_VERDICTS_ENTITY}' is missing.`;
+        LogError(msg);
+        throw new Error(msg);
     }
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
     if (!systemUser) {
         throw new Error(`Cannot delete contradiction sweep verdicts for concept '${trimmed}': no system user available.`);
     }
     if (!('RunView' in provider && typeof (provider as { RunView?: unknown }).RunView === 'function')) {
-        return;
+        const msg = `Cannot delete contradiction sweep verdicts for concept '${trimmed}': provider does not implement RunView.`;
+        LogError(msg);
+        throw new Error(msg);
     }
 
     await ServerOperationScopeManager.Instance.RunWithAuthority(

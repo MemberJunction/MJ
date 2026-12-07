@@ -2156,13 +2156,24 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                         const list = entityIdClauseMatch[1];
                         matched = matched.filter((rc) => list.includes(String(rc['EntityID']).toLowerCase()));
                     }
-                    if (f.includes("fullrecordjson like '%secret%'") || String(params.UserSearchString ?? '').toLowerCase().includes('secret')) {
+                    if (f.includes("fullrecordjson like '%nonexistent%'")) {
+                        matched = [];
+                    } else if (f.includes("fullrecordjson like '%secret%'") || String(params.UserSearchString ?? '').toLowerCase().includes('secret')) {
                         matched = matched.filter((rc) => JSON.stringify(rc).toLowerCase().includes('secret'));
                     }
+                    const startRow = !params.IgnoreMaxRows && typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+                    const paged =
+                        params.ResultType === 'count_only'
+                            ? []
+                            : !params.IgnoreMaxRows && typeof params.MaxRows === 'number' && params.MaxRows >= 0
+                              ? matched.slice(startRow, startRow + params.MaxRows)
+                              : startRow > 0
+                                ? matched.slice(startRow)
+                                : matched;
                     const raw: RunViewResult = {
                         Success: true,
-                        Results: matched.map((r) => ({ ...r })),
-                        RowCount: matched.length,
+                        Results: paged.map((r) => ({ ...r })),
+                        RowCount: paged.length,
                         TotalRowCount: matched.length,
                         ExecutionTime: 0,
                         ErrorMessage: '',
@@ -2550,6 +2561,107 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             );
             expect(sortOracleQueryRes.Allowed).toBe(true);
             expect(sortOracleQueryRes.Rows).toHaveLength(0);
+
+            // Finding 1369: TotalRowCount on empty pages (StartRow past end) and bounded pages (MaxRows < hidden set)
+            // never leaks redacted or denied rows matching an existence probe.
+            const emptyPageMatchingProbe = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 100,
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            const emptyPageNonMatchingProbe = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%NONEXISTENT%'",
+                    StartRow: 100,
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            expect(emptyPageMatchingProbe.Results).toEqual([]);
+            expect(emptyPageMatchingProbe.RowCount).toBe(0);
+            expect(emptyPageMatchingProbe.TotalRowCount).toBe(0);
+            expect(emptyPageNonMatchingProbe.TotalRowCount).toBe(0);
+
+            // MaxRows smaller than the 3 hidden/redacted secret rows never leaks TotalRowCount = 3 -> returns 0!
+            const smallPageProbeOut = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 0,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            expect(smallPageProbeOut.Results).toEqual([]);
+            expect(smallPageProbeOut.RowCount).toBe(0);
+            expect(smallPageProbeOut.TotalRowCount).toBe(0);
+
+            // Mixed visible + hidden/redacted (1 non-graph visible row + 3 hidden/redacted rows = 4 raw total):
+            // Page 1 returning ONLY the visible row with MaxRows: 1 must still recompute TotalRowCount === 1 (never 4!).
+            const visibleSecretNonGraphRow = {
+                ID: '91500000-0000-4000-8000-000000000099',
+                EntityID: ENT_USERS,
+                RecordID: 'ID|u-public',
+                FullRecordJSON: JSON.stringify({ Note: 'PUBLIC_SECRET_DOC' }),
+            };
+            const mixedVisiblePageOut = await GraphRecordChangesPostRunViewHook(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 0,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                {
+                    Success: true,
+                    Results: [visibleSecretNonGraphRow],
+                    RowCount: 1,
+                    TotalRowCount: 4,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                approver,
+                c15Prov,
+            );
+            expect((mixedVisiblePageOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+                visibleSecretNonGraphRow.ID,
+            ]);
+            expect(mixedVisiblePageOut.TotalRowCount).toBe(1);
+
+            // Page 1 returning one redacted row with MaxRows: 1 and TotalRowCount: 4 (1 visible later + 3 hidden/redacted)
+            // drops the page row AND recomputes TotalRowCount === 1 (concealing the 3 hidden/redacted rows).
+            const mixedRedactedPageOut = await GraphRecordChangesPostRunViewHook(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 0,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                {
+                    Success: true,
+                    Results: [{ ...storedChanges[2] }],
+                    RowCount: 1,
+                    TotalRowCount: 4,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                approver,
+                c15Prov,
+            );
+            expect(mixedRedactedPageOut.Results).toEqual([]);
+            expect(mixedRedactedPageOut.RowCount).toBe(0);
+            expect(mixedRedactedPageOut.TotalRowCount).toBe(1);
         } finally {
             sysSpy.mockRestore();
             visSpy.mockRestore();

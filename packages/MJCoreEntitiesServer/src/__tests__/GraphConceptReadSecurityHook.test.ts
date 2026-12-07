@@ -11,6 +11,7 @@ import {
     EntityInfo,
     FormatVisibilityNodeKey,
     IsCompositeFilter,
+    IsResolveVisibilityBaseRowCheckParams,
     IsSimpleFilter,
     ResolveVisibility,
     RunView,
@@ -759,5 +760,12 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
             ),
         ).toContain(CONCEPT_ALLOWED_ID.toLowerCase());
         expect(typeof RunView).toBe('function');
+
+        // Should-fix #3: Symbol.for(...) cannot forge ResolveVisibility's module-private internal marker
+        const forgedParams = {
+            EntityName: 'MJ: Graph Concepts',
+            [Symbol.for('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__')]: true,
+        } as unknown as RunViewParams;
+        expect(IsResolveVisibilityBaseRowCheckParams(forgedParams)).toBe(false);
     });
 });

@@ -142,7 +142,7 @@ export interface ResolveVisibilityOptions {
 /** Upper bound on recursive derived-content / provenance hops before failing closed. */
 export const MAX_VISIBILITY_DEPTH = 6; // Accommodates concept -> chunk -> item -> root item -> ERD -> delegated artifact -> host record
 
-const RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL: symbol = Symbol.for('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__');
+const RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL: symbol = Symbol('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__');
 
 type RunViewParamsWithBaseRowFlag = RunViewParams & Record<symbol, boolean | undefined>;
 

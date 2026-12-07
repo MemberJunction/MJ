@@ -1071,12 +1071,44 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             if (index.ByEntityId.Size === 0) {
                 return results;
             }
-            return await adjustCountOnlyResult(params, results, index, contextUser, provider);
+            const visibleTotal = await computeVisibleRecordChangesTotal(
+                params,
+                results.TotalRowCount ?? 0,
+                index,
+                contextUser,
+                provider,
+            );
+            if (visibleTotal === null) {
+                return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+            return visibleTotal === (results.TotalRowCount ?? 0)
+                ? results
+                : { ...results, TotalRowCount: visibleTotal };
         }
 
         const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
+        const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
+        const isPagedOrEmptyWithTotal =
+            index.ByEntityId.Size > 0 &&
+            rawTotal > 0 &&
+            (rawTotal > rows.length ||
+                (!params.SkipTotalRowCount &&
+                    ((typeof params.StartRow === 'number' && params.StartRow > 0) ||
+                        (typeof params.MaxRows === 'number' && params.MaxRows > 0 && rows.length >= params.MaxRows))));
+
         if (rows.length === 0) {
-            return results;
+            if (!isPagedOrEmptyWithTotal) {
+                return results;
+            }
+            // Finding 1369: empty pages (e.g. StartRow past end) must never leak raw SQL TotalRowCount
+            // over denied or oracle-probed redacted rows.
+            const exactTotal = await computeVisibleRecordChangesTotal(params, rawTotal, index, contextUser, provider);
+            if (exactTotal === null) {
+                return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+            return exactTotal === results.TotalRowCount
+                ? results
+                : { ...results, Results: [], RowCount: 0, TotalRowCount: exactTotal };
         }
 
         let survivingRows: unknown[] = rows;
@@ -1120,7 +1152,15 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
 
         const blindFiltered = FilterBlindReviewRecordChangeRows(survivingRows, contextUser, provider);
         const workingRows = blindFiltered.RemovedCount > 0 ? blindFiltered.Rows : survivingRows;
-        if (!graphChanged && blindFiltered.RemovedCount === 0) {
+
+        const visibleTotal = isPagedOrEmptyWithTotal
+            ? await computeVisibleRecordChangesTotal(params, rawTotal, index, contextUser, provider)
+            : workingRows.length;
+        if (visibleTotal === null) {
+            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        const boundedTotal = Math.max(workingRows.length, visibleTotal);
+        if (!graphChanged && blindFiltered.RemovedCount === 0 && boundedTotal === rawTotal) {
             return stripSyntheticFieldsIfNeeded(results, originalFields);
         }
 
@@ -1139,15 +1179,11 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
                   return stripped;
               })
             : workingRows;
-        const removedCount = rows.length - finalRows.length;
         return {
             ...results,
             Results: finalRows,
             RowCount: finalRows.length,
-            TotalRowCount: Math.max(
-                finalRows.length,
-                (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
-            ),
+            TotalRowCount: boundedTotal,
         };
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1173,16 +1209,21 @@ function stripSyntheticFieldsIfNeeded(
     };
 }
 
-async function adjustCountOnlyResult(
+/**
+ * Recomputes `TotalRowCount` over the visible set across all pages (`count_only`, empty pages
+ * past the end, and bounded `MaxRows` pages — Finding 1369) by querying only graph-scoped change
+ * rows without paging limits and subtracting denied rows plus oracle-probed redacted rows.
+ * Returns `null` when the visibility probe fails so callers can fail closed.
+ */
+async function computeVisibleRecordChangesTotal(
     params: RunViewParams,
-    results: RunViewResult,
+    rawTotal: number,
     index: GraphScopedEntityIndex,
     user: UserInfo,
     provider: IMetadataProvider,
-): Promise<RunViewResult> {
-    const rawCount = results.TotalRowCount ?? 0;
-    if (rawCount <= 0) {
-        return results;
+): Promise<number | null> {
+    if (rawTotal <= 0) {
+        return 0;
     }
     const entityIdList = Array.from(index.ByEntityId.Keys())
         .map((id) => `'${EscapeSQLString(id)}'`)
@@ -1224,22 +1265,16 @@ async function adjustCountOnlyResult(
     getInternalParamsSet().add(probeParams);
     const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
     if (!probeRes.Success) {
-        LogError(`GraphRecordChangesPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        LogError(`GraphRecordChangesPostRunViewHook visible total probe failed; failing closed: ${probeRes.ErrorMessage}`);
+        return null;
     }
     const graphRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
     if (graphRows.length === 0) {
-        return results;
+        return rawTotal;
     }
     const { Denied: denied, Redacted: redacted } = await evaluateGraphRecordChangeRows(graphRows, index, user, provider);
     const hiddenCount = denied.size + (probeRestricted ? redacted.size : 0);
-    if (hiddenCount === 0) {
-        return results;
-    }
-    return {
-        ...results,
-        TotalRowCount: Math.max(0, rawCount - hiddenCount),
-    };
+    return Math.max(0, rawTotal - hiddenCount);
 }
 
 function extractNonEmptyRowId(row: Record<string, unknown>): string | null {

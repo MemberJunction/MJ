@@ -484,6 +484,26 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
             expect(prov.ExecutedSql.some((q) => q.sql.includes('spDeleteGraphContradictionSweepVerdict'))).toBe(true);
             expect(prov.StoredRowsById.size).toBe(0);
         }
+
+        const missingMetaProv = {
+            ProviderType: 'Database',
+            EntityByName: () => undefined,
+            RunView: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }),
+        } as unknown as IMetadataProvider;
+        await expect(DeleteContradictionSweepVerdictsForConcept(CONCEPT_A, sysUser, missingMetaProv)).rejects.toThrow(
+            /metadata.*missing/i,
+        );
+
+        const baseProv = new VerdictTestDbProvider({ dialect: 'sqlserver' });
+        const missingRunViewProv = {
+            ProviderType: 'Database',
+            Entities: baseProv.Entities,
+            EntityByName: (name: string) => baseProv.EntityByName(name),
+            EntityByID: (id: string) => baseProv.EntityByID(id),
+        } as unknown as IMetadataProvider;
+        await expect(DeleteContradictionSweepVerdictsForConcept(CONCEPT_A, sysUser, missingRunViewProv)).rejects.toThrow(
+            /does not implement RunView/i,
+        );
     });
 
     it('enforces per-graph Read, endpoint ResolveVisibility, PromptRunID redaction, and probe-column drop across RunView, InnerLoad, and GraphQL single-record checker', async () => {

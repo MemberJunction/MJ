@@ -19,8 +19,8 @@ import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    MJGraphConceptEntity,
     MJGraphConceptSchema,
-    type MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
 
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
@@ -1107,16 +1107,56 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             expect(await becomingApproved.Save()).toBe(true);
             expect(cleanupSpy).not.toHaveBeenCalled();
 
-            // 4. Cleanup failure rolls back tx and refuses Save with error message
+            // 4. Cleanup failure rolls back tx, restores pre-save field state / approval stamp, and refuses Save with error message
             txEvents.length = 0;
             cleanupSpy.mockRejectedValueOnce(new Error('verdict delete lock timeout'));
             const failDeprecate = makeConcept('Deprecated', curator, auths);
             failDeprecate.ID = conceptId;
+            failDeprecate.ApprovalMode = 'Person';
+            failDeprecate.ApprovedByUserID = curator.ID;
+            const initialApprovedAt = new Date('2026-12-01T00:00:00Z');
+            failDeprecate.ApprovedAt = initialApprovedAt;
             asInternal(failDeprecate).ProviderToUse = txProvider;
             markSaved(failDeprecate, 'Approved');
-            expect(await failDeprecate.Save()).toBe(false);
-            expect(txEvents).toEqual(['begin', 'rollback']);
-            expect(failDeprecate.LatestResult?.Message).toContain('verdict delete lock timeout');
+            const simulatedFieldState = {
+                Value: 'Deprecated' as unknown,
+                OldValue: 'Approved' as unknown,
+                NotLoaded: false,
+                NeverSet: false,
+                WrittenAfterNotLoaded: false,
+            };
+            const fieldWithState = {
+                Name: 'Status',
+                Dirty: true,
+                GetState: () => ({ ...simulatedFieldState }),
+                RestoreState: (s: typeof simulatedFieldState) => {
+                    simulatedFieldState.Value = s.Value;
+                    simulatedFieldState.OldValue = s.OldValue;
+                    simulatedFieldState.NotLoaded = s.NotLoaded;
+                    simulatedFieldState.NeverSet = s.NeverSet;
+                    simulatedFieldState.WrittenAfterNotLoaded = s.WrittenAfterNotLoaded;
+                },
+            };
+            asInternal(failDeprecate).ExtraFields = [fieldWithState];
+            const superSaveSpy = vi.spyOn(MJGraphConceptEntity.prototype, 'Save').mockImplementationOnce(async () => {
+                // Simulate BaseEntity.Save finalizing in-memory baseline before tx cleanup throws
+                simulatedFieldState.OldValue = simulatedFieldState.Value;
+                asInternal(failDeprecate).FieldState['Status'].OldValue = 'Deprecated';
+                asInternal(failDeprecate).FieldState['Status'].Dirty = false;
+                return true;
+            });
+            try {
+                expect(await failDeprecate.Save()).toBe(false);
+                expect(txEvents).toEqual(['begin', 'rollback']);
+                expect(failDeprecate.LatestResult?.Message).toContain('verdict delete lock timeout');
+                expect(simulatedFieldState.Value).toBe('Deprecated');
+                expect(simulatedFieldState.OldValue).toBe('Approved');
+                expect(failDeprecate.ApprovalMode).toBe('Person');
+                expect(failDeprecate.ApprovedByUserID).toBe(curator.ID);
+                expect(failDeprecate.ApprovedAt).toEqual(initialApprovedAt);
+            } finally {
+                superSaveSpy.mockRestore();
+            }
         } finally {
             cleanupSpy.mockRestore();
         }

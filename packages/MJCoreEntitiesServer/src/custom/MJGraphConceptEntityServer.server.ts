@@ -5,6 +5,7 @@ import {
     BaseEntityResult,
     CompositeKey,
     EntityDeleteOptions,
+    type EntityFieldState,
     EntitySaveOptions,
     FieldValueCollection,
     IMetadataProvider,
@@ -646,6 +647,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (IsRedactedConceptEntity(this)) {
             return this.refuseOperation(this.IsSaved ? 'update' : 'create', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
         }
+        const preSaveSnapshot = this.capturePreSaveSnapshot();
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
@@ -711,6 +713,8 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                     }
                 });
             } catch (err: unknown) {
+                saved = false;
+                this.restorePreSaveSnapshot(preSaveSnapshot);
                 if (err === saveAbort) {
                     return false;
                 }
@@ -1178,6 +1182,56 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 ApprovedByUserID: null,
                 ApprovedAtMs: null,
             };
+        }
+    }
+
+    private capturePreSaveSnapshot(): {
+        ServerStampedApproval: ServerApprovalStampSnapshot | null;
+        ApprovalMode: MJGraphConceptEntity['ApprovalMode'];
+        ApprovedByUserID: string | null;
+        ApprovedAt: Date | null;
+        FieldStates: Array<{
+            Field: {
+                RestoreState?: (state: EntityFieldState) => void;
+            };
+            State: EntityFieldState | null;
+        }>;
+    } {
+        const fieldStates = this.Fields.map((field) => {
+            const stateAware = field as unknown as {
+                GetState?: () => EntityFieldState;
+                RestoreState?: (state: EntityFieldState) => void;
+            };
+            return {
+                Field: stateAware,
+                State: typeof stateAware.GetState === 'function' ? stateAware.GetState() : null,
+            };
+        });
+        return {
+            ServerStampedApproval: this._serverStampedApproval
+                ? { ...this._serverStampedApproval }
+                : null,
+            ApprovalMode: this.ApprovalMode,
+            ApprovedByUserID: this.ApprovedByUserID,
+            ApprovedAt: this.ApprovedAt,
+            FieldStates: fieldStates,
+        };
+    }
+
+    private restorePreSaveSnapshot(snapshot: ReturnType<MJGraphConceptEntityServer['capturePreSaveSnapshot']>): void {
+        this._serverStampedApproval = snapshot.ServerStampedApproval
+            ? { ...snapshot.ServerStampedApproval }
+            : null;
+        for (const entry of snapshot.FieldStates) {
+            if (entry.State && typeof entry.Field.RestoreState === 'function') {
+                entry.Field.RestoreState(entry.State);
+            }
+        }
+        const approvalField = this.GetFieldByName('ApprovalMode') as { RestoreState?: unknown } | undefined;
+        if (typeof approvalField?.RestoreState !== 'function') {
+            this.ApprovalMode = snapshot.ApprovalMode;
+            this.ApprovedByUserID = snapshot.ApprovedByUserID;
+            this.ApprovedAt = snapshot.ApprovedAt;
         }
     }
 
