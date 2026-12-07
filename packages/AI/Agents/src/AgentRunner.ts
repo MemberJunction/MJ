@@ -649,7 +649,7 @@ export class AgentRunner {
 
                 // Step 2: Create conversation detail for user message
                 LogStatus('Creating conversation detail for user message');
-                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntity>(
+                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
                     'MJ: Conversation Details',
                     conversationWriter
                 );

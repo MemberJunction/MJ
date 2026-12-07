@@ -6,6 +6,7 @@ import {
     IsUntrustedExternalConversationDetailRow,
     UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
     type MJConversationDetailEntity,
+    type MJConversationDetailEntityExtended,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDSet } from '@memberjunction/global';
 
@@ -18,24 +19,38 @@ export interface TurnSourceProvenance {
     isUntrustedExternal?: boolean;
 }
 
-/** Stamps optional `SourceTypeID`, `SourceEntityID`, `SourceRecordID`, and untrusted `ExternalID` onto a conversation detail row. */
+/**
+ * Stamps optional `SourceTypeID`, `SourceEntityID`, `SourceRecordID`, and untrusted `ExternalID`
+ * onto a conversation detail row. When any provenance field is stamped, calls
+ * {@link MJConversationDetailEntityExtended.MarkServerProvenance} so the server-only provenance
+ * gate accepts saves executed under a non-System `contextUser` (for example, Wake Now, scheduled
+ * routines, or inbound channel turns).
+ */
 export function StampConversationDetailSourceProvenance(
-    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'> & {
-        ExternalID?: string | null;
-    },
+    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'> &
+        Partial<Pick<MJConversationDetailEntityExtended, 'MarkServerProvenance'>> & {
+            ExternalID?: string | null;
+        },
     provenance?: TurnSourceProvenance
 ): void {
     if (!provenance) {
         return;
     }
+    let stamped = false;
     if (provenance.sourceTypeId) {
         detail.SourceTypeID = provenance.sourceTypeId;
+        stamped = true;
     }
     if (provenance.sourceEntityId) {
         detail.SourceEntityID = provenance.sourceEntityId;
+        stamped = true;
     }
     if (provenance.sourceRecordId) {
         detail.SourceRecordID = provenance.sourceRecordId;
+        stamped = true;
+    }
+    if (stamped && typeof detail.MarkServerProvenance === 'function') {
+        detail.MarkServerProvenance();
     }
     if (provenance.isUntrustedExternal) {
         const suffix = (provenance.sourceRecordId ?? 'inbound').trim() || 'inbound';
