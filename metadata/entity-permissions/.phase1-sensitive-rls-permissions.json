@@ -291,7 +291,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "2A3C75F4-BE43-4981-8663-7A64E00887B8"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Notifications&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -305,7 +305,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4CC9F733-E00F-4CF3-9561-23C6C5C76A1A"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Notification Preferences&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -319,7 +319,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "0E1A7342-EF29-40A5-B33E-C0FCD2D75120"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Settings&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -333,7 +333,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "CF965BF6-E661-4F63-ADB4-371E8D742F2A"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routines&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -347,7 +347,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "EBB01C6A-59F0-4E28-9BB3-0C6F4A3FAF15"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routine Runs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -361,7 +361,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "A5EA6CEF-28B2-4C7A-AB5B-32A588D29F6F"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routine Recipients&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -375,7 +375,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "3882B58A-F736-46AF-8043-9F21340959BD"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Requests&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -389,7 +389,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "24C68DC9-0D82-450E-AD35-947D27EF309B"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Action Execution Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -403,7 +403,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4E2F083C-095F-4E63-9C92-ED76E8A911FA"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Runs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -417,7 +417,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "7FB8E3BF-3453-43A3-B019-1ACF2FAE3E5C"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -431,7 +431,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "AF3BF3D5-A6A4-44B0-A056-B91B4E375521"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -445,7 +445,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "F5922576-106E-410A-9F43-D74B415773DC"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Sessions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -459,7 +459,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "DEAE45DE-A0E8-4521-B9B5-70F233C3E2F9"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Bundles&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -473,7 +473,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "DA585891-E8AA-4D45-9CF9-A077EE2308C6"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Magic Link Invites&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -487,7 +487,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "F357E3CF-CE35-4E37-92F0-3E59731027F7"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: O Auth Authorization States&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -501,7 +501,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "614B4702-C6AE-4B1D-BAAD-CAC32883E76B"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Suggestions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -515,7 +515,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "88C3C8C3-F677-4C48-A086-0FA1D3F5657E"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -529,7 +529,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "A3F53D6C-3DD1-4DE3-AE23-326954C51EA7"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -543,7 +543,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "0C58CF8F-CE82-4931-9D3E-E03DFBC8A3AE"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Sessions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -557,7 +557,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "C4132E11-445A-4A62-AF12-7D2374E2098A"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Session Channels&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -571,7 +571,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "31D155FD-255D-4D19-95F1-91A3C961E387"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Session Bridge Participants&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -585,7 +585,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "6C548391-F2F7-4EAF-9556-9752254974D3"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Projects&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -599,7 +599,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "393C210C-0C01-4CE7-AD58-F7864F863649"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Identity Claims&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -613,7 +613,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "50164AFC-C737-40BA-BC05-5B0AD416FDCB"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Audit Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -627,7 +627,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "E1491EE7-449B-4430-8B78-C2E8DA083D39"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: MCP Tool Execution Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -641,7 +641,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "C67EEE06-733C-40DB-AEEC-FAA7EB9C2511"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Search Execution Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -655,7 +655,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "E49415F8-5E03-478A-A193-B53621782AFB"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Record Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -669,7 +669,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "8A8865AA-17F6-482A-B3E0-6C1759B5A7BA"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User View Runs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -683,7 +683,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4CA3842A-DE60-435E-BECC-15B756CA712B"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User View Run Details&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -697,7 +697,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "C6994947-7B5E-4077-833F-24A8170E27C5"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: API Keys&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   }
 ]
