@@ -78,6 +78,13 @@ export class CreatePlatformMeetingAction extends BaseAction {
             HostEmail: hostEmail,
         };
 
+        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
+        const trustedAgentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
+        const trustedAppId =
+            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
+                ? ctx.ApplicationID.trim()
+                : null;
+
         try {
             const result = await CreatePlatformMeeting(
                 {
@@ -85,7 +92,13 @@ export class CreatePlatformMeetingAction extends BaseAction {
                     MeetingProviderCode: meetingProviderCode,
                 },
                 input,
-                params.ContextUser
+                params.ContextUser,
+                {
+                    AgentId: trustedAgentId,
+                    ApplicationId: trustedAppId,
+                    RequireExplicitBinding: true,
+                    MetadataProvider: params.Provider,
+                }
             );
             return this.buildSuccessResponse(result);
         } catch (error) {

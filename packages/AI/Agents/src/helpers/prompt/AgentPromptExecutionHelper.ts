@@ -41,6 +41,7 @@ import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scope
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
+import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -683,6 +684,8 @@ export class AgentPromptExecutionHelper {
                     LogStatus(`Scratchpad: pruned ${pruned} completed tasks (limit: ${maxTasks})`);
                 }
             }
+
+            AppendEnvelopeInlineCallTurn(ctx, params, initialNextStep);
 
             const artifactToolCalls = initialNextStep.artifactToolCalls as ArtifactToolCall[] | undefined;
             const artifactToolsExecutedThisTurn = !!artifactToolCalls?.length;

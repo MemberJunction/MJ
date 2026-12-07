@@ -1838,5 +1838,28 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: User Connected Account Bindings: TargetRecordID pairs with TargetEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "TargetEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&Name=TargetRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
   }
 ]

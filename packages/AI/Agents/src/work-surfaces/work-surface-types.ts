@@ -20,6 +20,7 @@ const MAX_SAFE_ERROR_CODE_CHARS = 64;
 export interface WorkSurfaceOAuthContext {
     ConnectedAccount: MJUserConnectedAccountEntity;
     AccessToken: string;
+    AllowedScopes?: readonly string[] | null;
 }
 
 /**

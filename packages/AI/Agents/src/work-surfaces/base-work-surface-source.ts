@@ -8,6 +8,7 @@ import {
 import {
     MJUserWorkSurfacePreferenceEntity,
     MJWorkSurfaceTypeEntity,
+    ResolveRequiredScopesForWorkSurface,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -18,6 +19,7 @@ import {
     DefaultWorkSurfaceSummarizer,
     type IWorkActivityStore,
     type IWorkSurfaceOAuthResolver,
+    type WorkSurfaceOAuthBindingContext,
     type WorkSurfacePreferenceLiveSnapshot,
 } from './work-surface-default-stores';
 import {
@@ -38,6 +40,7 @@ export {
     DefaultWorkSurfaceSummarizer,
     type IWorkActivityStore,
     type IWorkSurfaceOAuthResolver,
+    type WorkSurfaceOAuthBindingContext,
     type WorkSurfacePreferenceLiveSnapshot,
 };
 
@@ -80,7 +83,12 @@ export interface WorkSurfaceSyncOptions {
     ActivityStore?: IWorkActivityStore;
     Summarizer?: IWorkSurfaceSummarizer;
     Provider?: IMetadataProvider;
+    AgentId?: string | null;
+    ApplicationId?: string | null;
+    RequiredScopes?: readonly string[];
+    RequireExplicitBinding?: boolean;
 }
+
 
 /**
  * Abstract base class for every followed work surface (`MJ: Work Surface Types.DriverClass`).
@@ -195,7 +203,14 @@ export abstract class BaseWorkSurfaceSource {
 
         const oauthResolver =
             options?.OAuthResolver ?? new DefaultWorkSurfaceOAuthResolver(options?.Provider);
-        const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser);
+        const requiredScopes = options?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code);
+        const bindingCtx: WorkSurfaceOAuthBindingContext = {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes: requiredScopes,
+            RequireExplicitBinding: options?.RequireExplicitBinding ?? true,
+        };
+        const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser, bindingCtx);
         if (!oauth) {
             return {
                 SurfaceCode: surfaceType.Code,
@@ -542,7 +557,10 @@ export abstract class BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         externalItemKey: string,
         ownerUser: UserInfo,
-        options?: Pick<WorkSurfaceSyncOptions, 'OAuthResolver' | 'Provider'>
+        options?: Pick<
+            WorkSurfaceSyncOptions,
+            'OAuthResolver' | 'Provider' | 'AgentId' | 'ApplicationId' | 'RequiredScopes' | 'RequireExplicitBinding'
+        >
     ): Promise<ObservedWorkSurfaceItem | null> {
         if (!ownerUser?.ID?.trim() || !UUIDsEqual(preference.UserID, ownerUser.ID)) {
             return null;
@@ -552,7 +570,14 @@ export abstract class BaseWorkSurfaceSource {
         }
         const oauthResolver =
             options?.OAuthResolver ?? new DefaultWorkSurfaceOAuthResolver(options?.Provider);
-        const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser);
+        const requiredScopes = options?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code);
+        const bindingCtx: WorkSurfaceOAuthBindingContext = {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes: requiredScopes,
+            RequireExplicitBinding: options?.RequireExplicitBinding ?? true,
+        };
+        const oauth = await oauthResolver.ResolveForPreference(preference, surfaceType, ownerUser, bindingCtx);
         if (!oauth) {
             return null;
         }
