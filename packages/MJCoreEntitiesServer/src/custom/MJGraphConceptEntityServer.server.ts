@@ -661,6 +661,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             }
             this.applyServerApprovalStamp();
         }
+        const isLeavingApproved =
+            !options?.ReplayOnly &&
+            this.IsSaved &&
+            this.previousStatus() === 'Approved' &&
+            this.Status !== 'Approved';
         const isDeprecating =
             !options?.ReplayOnly &&
             this.IsSaved &&
@@ -683,7 +688,39 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 this.GetFieldByName('Description')?.Dirty === true ||
                 this.GetFieldByName('Specification')?.Dirty === true ||
                 this.GetFieldByName('ConceptTypeID')?.Dirty === true);
-        const saved = await super.Save(options);
+
+        let saved = false;
+        if (isLeavingApproved) {
+            const provider = this.ProviderToUse;
+            const txProvider =
+                provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                    ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                    : undefined;
+            const saveAbort = Symbol('concept-save-aborted');
+            const conceptId = this.ID;
+            try {
+                await RunInEntityTransaction(txProvider, async () => {
+                    saved = await super.Save(options);
+                    if (!saved) {
+                        throw saveAbort;
+                    }
+                    // Finding 1349: stale contradiction sweep verdicts must not linger once a concept
+                    // leaves Approved status (deprecated/reopened/re-proposed), and cleanup must stay atomic.
+                    if (conceptId && IsGraphDataProvider(provider)) {
+                        await DeleteContradictionSweepVerdictsForConcept(conceptId, this.ContextCurrentUser, provider);
+                    }
+                });
+            } catch (err: unknown) {
+                if (err === saveAbort) {
+                    return false;
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                LogError(`MJGraphConceptEntityServer.Save verdict cleanup failed for concept '${conceptId}': ${message}`);
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', message);
+            }
+        } else {
+            saved = await super.Save(options);
+        }
         if (saved) {
             this._serverStampedApproval = null;
             if (wasNewRecord && !options?.ReplayOnly && this.Origin === 'Inferred' && this.Status === 'Proposed') {

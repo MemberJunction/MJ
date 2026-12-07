@@ -5,7 +5,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogWarning, type UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, type AIPromptRunResult, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -300,6 +300,42 @@ function isPurePreCallNoCredentialsFailure(
 }
 
 /**
+ * Resolves the effective `MJ: AI Configurations` ID used by the contradiction judge (Finding 1342):
+ * returns normalized `explicitAIConfigurationID` when provided, otherwise resolves
+ * {@link DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME} (`'Canon Extraction Strong'`) from `AIEngine`.
+ * Throws loudly when AI metadata is loaded/configured in `provider` and loading `AIEngine` fails.
+ */
+export async function ResolveContradictionJudgeAIConfigurationID(
+    explicitAIConfigurationID: string | null | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const trimmed = typeof explicitAIConfigurationID === 'string' ? explicitAIConfigurationID.trim() : '';
+    if (trimmed.length > 0) {
+        return trimmed;
+    }
+    const hasAIConfigMetadata = Boolean(
+        provider.EntityByName?.('MJ: AI Configurations') ?? provider.EntityByName?.('AI Configurations'),
+    );
+    try {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+    } catch (err: unknown) {
+        if (hasAIConfigMetadata) {
+            throw err;
+        }
+        LogWarning(
+            `CanonContradictionSweep: AIEngine.Config unavailable while resolving default AI configuration on minimal provider: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+    }
+    const matched = AIEngine.Instance.Configurations?.find(
+        (c) => (c.Name ?? '').trim().toLowerCase() === DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME.toLowerCase(),
+    );
+    const matchedId = typeof matched?.ID === 'string' ? matched.ID.trim() : '';
+    return matchedId.length > 0 ? matchedId : null;
+}
+
+/**
  * Production {@link ICanonContradictionJudge} backed by MJ's managed prompt
  * `'Graph Contradiction Detection'`. Defaults to `'Canon Extraction Strong'` (Priority 1,
  * Gemini 4 Neon) when `request.AIConfigurationID` is omitted (D57 / Finding 613).
@@ -318,11 +354,11 @@ export class ManagedPromptCanonContradictionJudge implements ICanonContradiction
             throw new GraphModelExtractionError(`Managed prompt '${CONTRADICTION_DETECTION_PROMPT_NAME}' is not available or inactive`);
         }
 
-        const effectiveConfigID = request.AIConfigurationID
-            ?? engine.Configurations?.find(
-                (c) => (c.Name ?? '').trim().toLowerCase() === DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME.toLowerCase(),
-            )?.ID
-            ?? null;
+        const effectiveConfigID = await ResolveContradictionJudgeAIConfigurationID(
+            request.AIConfigurationID,
+            request.ContextUser,
+            request.Provider,
+        );
         let createdPromptRunId: string | null = null;
         const params = this.BuildPromptParams(prompt, { ...request, AIConfigurationID: effectiveConfigID });
         params.onPromptRunCreated = (id: string) => {

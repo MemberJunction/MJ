@@ -174,16 +174,7 @@ function canonicalizeEntityName(name: string, provider?: IMetadataProvider | nul
     if (!trimmed) {
         return '';
     }
-    let entity = provider?.EntityByName?.(trimmed);
-    if (!entity && provider) {
-        try {
-            entity = provider.Entities?.find((e) => e.Name.trim().toLowerCase() === trimmed.toLowerCase());
-        } catch {
-            // Bare test mock providers inheriting DatabaseProviderBase without initialized _metadata
-            // throw when accessing provider.Entities; trimmed name fallback remains canonical.
-            entity = undefined;
-        }
-    }
+    const entity = provider?.EntityByName?.(trimmed);
     return entity ? entity.Name : trimmed;
 }
 

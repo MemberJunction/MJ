@@ -23,10 +23,8 @@ import {
     type RunViewResult,
 } from '@memberjunction/core';
 import {
-    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GraphEngine,
-    NeutralGraphNodeLabel,
     type MJGraphPermissionEntity,
 } from '@memberjunction/core-entities';
 import * as CoreModule from '@memberjunction/core';
@@ -35,6 +33,8 @@ import {
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
 } from '../custom/CanonProposalAndContextReadSecurityHooks';
 import {
+    DoesRecordChangeQueryProbeRestrictedColumns,
+    DoesRecordChangeSqlProbeRestrictedColumns,
     GRAPH_SCOPED_RECORD_CHANGE_ENTITIES,
     EnsureGraphRecordChangesReadHookRegistered,
     EvaluateGraphRecordChangeQueryRows,
@@ -2043,20 +2043,15 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         expect(Object.keys(kept[0]).sort()).toEqual(['ID', 'Type']);
     });
 
-    it('Decision C15 / Q5 (Finding 1258): enforces visibility, A69 allow-list redaction, snapshot checks, count_only, and saved-query parity on Proposal, ProposalSource, and SweepVerdict Record Changes', async () => {
+    it('Decision C15 (Finding 1258 / 1338 / 1352): enforces visibility, A69 allow-list redaction, snapshot checks, count_only, Filter/PlatformSQL oracle probes, and saved-query parity on Proposal and ProposalSource Record Changes', async () => {
         expect(GRAPH_SCOPED_RECORD_CHANGE_ENTITIES).toContain(LEARNING_CYCLE_PROPOSALS_ENTITY);
         expect(GRAPH_SCOPED_RECORD_CHANGE_ENTITIES).toContain(LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY);
-        expect(GRAPH_SCOPED_RECORD_CHANGE_ENTITIES).toContain(CONTRADICTION_SWEEP_VERDICTS_ENTITY);
 
         const ENT_PROPOSALS = '22222222-2222-4000-8000-000000000C15';
         const ENT_PROP_SOURCES = '22222222-2222-4000-8000-000000000C16';
-        const ENT_VERDICTS = '22222222-2222-4000-8000-000000000C17';
-        const ENT_PROMPT_RUNS = '22222222-2222-4000-8000-000000000C18';
 
         const C_PUB = 'cccccccc-0000-4000-8000-000000000001';
-        const C_PUB_2 = 'cccccccc-0000-4000-8000-000000000005';
         const C_HIDDEN = 'cccccccc-0000-4000-8000-000000000002';
-        const C_REDACTED = 'cccccccc-0000-4000-8000-000000000003';
         const C_RETRACTED = 'cccccccc-0000-4000-8000-000000000004';
         const P_ALLOWED = 'dddddddd-0000-4000-8000-000000000001';
         const P_HIDDEN = 'dddddddd-0000-4000-8000-000000000002';
@@ -2067,12 +2062,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         const PS_VISIBLE = 'ffffffff-0000-4000-8000-000000000001';
         const PS_HIDDEN_PARENT = 'ffffffff-0000-4000-8000-000000000002';
         const PS_A69 = 'ffffffff-0000-4000-8000-000000000003';
-        const V_ALLOWED = '99999999-0000-4000-8000-000000000001';
-        const V_REDACTED = '99999999-0000-4000-8000-000000000002';
-        const V_HIDDEN = '99999999-0000-4000-8000-000000000003';
-        const V_PROMPT_HIDDEN = '99999999-0000-4000-8000-000000000004';
-        const PR_VISIBLE = 'aaaaaaaa-0000-4000-8000-000000000001';
-        const PR_HIDDEN = 'aaaaaaaa-0000-4000-8000-000000000002';
 
         const approver = makeUser('bbbbbbbb-0000-4000-8000-000000000001', [{ id: ROLE_STEWARD, name: 'Steward' }]);
         const deniedAdmin = makeUser('bbbbbbbb-0000-4000-8000-000000000002', [{ id: 'role-admin', name: 'Administrator' }]);
@@ -2101,8 +2090,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             makeEnt(ENT_RC, 'MJ: Record Changes'),
             makeEnt(ENT_PROPOSALS, LEARNING_CYCLE_PROPOSALS_ENTITY),
             makeEnt(ENT_PROP_SOURCES, LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY),
-            makeEnt(ENT_VERDICTS, CONTRADICTION_SWEEP_VERDICTS_ENTITY),
-            makeEnt(ENT_PROMPT_RUNS, 'MJ: AI Prompt Runs', false),
         ];
 
         const liveProposals: Record<string, unknown>[] = [
@@ -2118,12 +2105,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             { ID: PS_HIDDEN_PARENT, ProposalID: P_HIDDEN, SourceGraphConceptID: C_PUB, SourceGraphEdgeID: null, SourceGraphConcept: 'Public Concept' },
             { ID: PS_A69, ProposalID: P_A69, SourceGraphConceptID: C_PUB, SourceGraphEdgeID: null, SourceGraphConcept: 'Public Concept', Proposal: 'Contradicts: Public Concept <-> SECRET_CONCEPT_NAME' },
         ];
-        const liveVerdicts: Record<string, unknown>[] = [
-            { ID: V_ALLOWED, GraphID: GRAPH_A, ConceptAID: C_PUB, ConceptBID: C_PUB_2, PromptRunID: PR_VISIBLE },
-            { ID: V_REDACTED, GraphID: GRAPH_A, ConceptAID: C_PUB, ConceptBID: C_REDACTED, PromptRunID: PR_VISIBLE },
-            { ID: V_HIDDEN, GraphID: GRAPH_A, ConceptAID: C_PUB, ConceptBID: C_HIDDEN, PromptRunID: PR_VISIBLE },
-            { ID: V_PROMPT_HIDDEN, GraphID: GRAPH_A, ConceptAID: C_PUB, ConceptBID: C_PUB_2, PromptRunID: PR_HIDDEN },
-        ];
 
         const RC_PROP_OK = '91500000-0000-4000-8000-000000000001';
         const RC_PROP_HIDE = '91500000-0000-4000-8000-000000000002';
@@ -2134,10 +2115,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         const RC_PSRC_OK = '91500000-0000-4000-8000-000000000007';
         const RC_PSRC_HIDE = '91500000-0000-4000-8000-000000000008';
         const RC_PSRC_A69 = '91500000-0000-4000-8000-000000000013';
-        const RC_VERD_OK = '91500000-0000-4000-8000-000000000009';
-        const RC_VERD_REDACT = '91500000-0000-4000-8000-000000000010';
-        const RC_VERD_HIDE = '91500000-0000-4000-8000-000000000011';
-        const RC_VERD_PROMPT = '91500000-0000-4000-8000-000000000012';
 
         const storedChanges: Array<Record<string, unknown>> = [
             { ID: RC_PROP_OK, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_ALLOWED}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveProposals[0]), ChangesJSON: null },
@@ -2149,10 +2126,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             { ID: RC_PSRC_OK, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_VISIBLE}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[0]), ChangesJSON: null },
             { ID: RC_PSRC_HIDE, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_HIDDEN_PARENT}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[1]), ChangesJSON: null },
             { ID: RC_PSRC_A69, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_A69}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[2]), ChangesJSON: null, ChangesDescription: 'Created source for Contradicts: Public Concept <-> SECRET_CONCEPT_NAME' },
-            { ID: RC_VERD_OK, EntityID: ENT_VERDICTS, RecordID: `ID|${V_ALLOWED}`, Type: 'Create', FullRecordJSON: JSON.stringify({ ...liveVerdicts[0], Verdict: 'Consistent' }), ChangesJSON: null },
-            { ID: RC_VERD_REDACT, EntityID: ENT_VERDICTS, RecordID: `ID|${V_REDACTED}`, Type: 'Create', FullRecordJSON: JSON.stringify({ ...liveVerdicts[1], ConceptB: 'SECRET_REDACTED_NAME' }), ChangesJSON: null, ChangesDescription: 'Secret concept B', Comments: 'Secret note' },
-            { ID: RC_VERD_HIDE, EntityID: ENT_VERDICTS, RecordID: `ID|${V_HIDDEN}`, Type: 'Create', FullRecordJSON: JSON.stringify({ ...liveVerdicts[2], ConceptB: 'TOTALLY_HIDDEN' }), ChangesJSON: null },
-            { ID: RC_VERD_PROMPT, EntityID: ENT_VERDICTS, RecordID: `ID|${V_PROMPT_HIDDEN}`, Type: 'Create', FullRecordJSON: JSON.stringify({ ...liveVerdicts[3], PromptRun: 'SECRET_PROMPT_RUN' }), ChangesJSON: null },
         ];
 
         const permRows: PermRow[] = [
@@ -2204,7 +2177,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                     const rows = [
                         { ID: C_PUB, GraphID: GRAPH_A, Status: 'Approved' },
                         { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Provisional' },
-                        { ID: C_REDACTED, GraphID: GRAPH_A, Status: 'Approved' },
                         { ID: C_RETRACTED, GraphID: GRAPH_A, Status: 'Deprecated' },
                     ];
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
@@ -2222,13 +2194,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 if (params.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
                     const rows = liveSources.filter((s) => !f.includes(' in ') || f.includes(String(s['ID']).toLowerCase()));
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-                }
-                if (params.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
-                    const rows = liveVerdicts.filter((v) => !f.includes(' in ') || f.includes(String(v['ID']).toLowerCase()));
-                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-                }
-                if (params.EntityName === 'MJ: AI Prompt Runs') {
-                    return { Success: true, Results: [{ ID: PR_VISIBLE }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
@@ -2248,8 +2213,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 if (!isOwner) {
                     if (r.RecordID.toLowerCase() === C_HIDDEN.toLowerCase() || r.RecordID.toLowerCase() === C_RETRACTED.toLowerCase()) {
                         outcome = 'Hidden';
-                    } else if (r.RecordID.toLowerCase() === C_REDACTED.toLowerCase()) {
-                        outcome = 'Redacted';
                     }
                 }
                 map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
@@ -2286,9 +2249,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 RC_PROP_RETRACTED,
                 RC_PSRC_OK,
                 RC_PSRC_A69,
-                RC_VERD_OK,
-                RC_VERD_REDACT,
-                RC_VERD_PROMPT,
             ]);
 
             // A69 Proposal Source change row: allow-list redacted so Proposal contradiction title does not leak!
@@ -2315,26 +2275,75 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             expect(String(retRow['ChangesJSON'])).not.toContain('RETRACTED_CONCEPT_NAME');
             expect(retRow['ChangesDescription']).toBeNull();
 
-            // Redacted concept & unreadable PromptRun verdicts: allow-list redacted!
-            const verdRed = rows.find((r) => r['ID'] === RC_VERD_REDACT)!;
-            expect(verdRed['FullRecordJSON']).toBeNull();
-            expect(verdRed['ChangesDescription']).toBeNull();
-            const verdPr = rows.find((r) => r['ID'] === RC_VERD_PROMPT)!;
-            expect(verdPr['FullRecordJSON']).toBeNull();
-            expect(JSON.stringify(verdPr)).not.toContain('SECRET_PROMPT_RUN');
-
-            // count_only subtracts all 5 denied C15 rows (13 -> 8)
+            // count_only subtracts all 4 denied C15 rows (9 -> 5)
             const countOut = await GraphRecordChangesPostRunViewHook(
                 { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
                 { Success: true, Results: [], RowCount: 0, TotalRowCount: storedChanges.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
                 approver,
                 c15Prov,
             );
-            expect(countOut.TotalRowCount).toBe(8);
+            expect(countOut.TotalRowCount).toBe(5);
 
-            // Inference-oracle protection: filtering/searching/sorting on restricted columns MUST drop Redacted rows
-            // from BOTH regular results AND count_only AND EvaluateGraphRecordChangeQueryRows!
+            // Inference-oracle protection (Finding 1338): Filter (CompositeFilter), PlatformSQL ExtraFilter/OrderBy,
+            // Aggregates, OverrideExcludeFilter, UserSearchString, and LIKE MUST drop Redacted rows from results AND count_only!
             const secretMatchedRows = storedChanges.filter((rc) => JSON.stringify(rc).toLowerCase().includes('secret'));
+            expect(secretMatchedRows.length).toBeGreaterThan(0);
+
+            const compositeFilterOracle: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ field: 'FullRecordJSON', operator: 'contains', value: 'SECRET_OVERRULE_NOTE' }],
+                },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(compositeFilterOracle)).toBe(true);
+            const compositeOracleOut = await GraphRecordChangesPostRunViewHook(
+                compositeFilterOracle,
+                { Success: true, Results: [{ ...storedChanges[2] }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(compositeOracleOut.Results).toHaveLength(0);
+
+            const compositeOracleCountOut = await GraphRecordChangesPostRunViewHook(
+                { ...compositeFilterOracle, ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(compositeOracleCountOut.TotalRowCount).toBe(0);
+
+            const platformSqlOracle: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: {
+                    default: "FullRecordJSON LIKE '%SECRET%'",
+                    postgresql: `"FullRecordJSON" ILIKE '%SECRET%'`,
+                },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(platformSqlOracle)).toBe(true);
+            const platformSqlOracleOut = await GraphRecordChangesPostRunViewHook(
+                platformSqlOracle,
+                { Success: true, Results: secretMatchedRows.map((r) => ({ ...r })), RowCount: secretMatchedRows.length, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(platformSqlOracleOut.Results).toHaveLength(0);
+
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    Aggregates: [{ expression: 'COUNT(*)', alias: 'cnt' }],
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    OverrideExcludeFilter: "FullRecordJSON <> ''",
+                }),
+            ).toBe(true);
+
             const likeParams: RunViewParams = {
                 EntityName: 'MJ: Record Changes',
                 ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
@@ -2372,7 +2381,14 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             );
             expect(likeCountOut.TotalRowCount).toBe(0);
 
-            // Safe structural filter (matching W5P3) MUST keep Redacted rows allow-listed!
+            // Safe structural filters (ExtraFilter & CompositeFilter on allowlisted EntityID/RecordID) keep Redacted rows allow-listed!
+            const safeCompositeParams: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                Filter: { logic: 'and', filters: [{ field: 'EntityID', operator: 'eq', value: ENT_PROPOSALS }] },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(safeCompositeParams)).toBe(false);
+
             const safeFilterParams: RunViewParams = {
                 EntityName: 'MJ: Record Changes',
                 ExtraFilter: `[EntityID] = '${ENT_PROPOSALS}' AND LOWER([RecordID]) IN ('${P_A69}')`,
@@ -2415,9 +2431,6 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 RC_PROP_RETRACTED,
                 RC_PSRC_OK,
                 RC_PSRC_A69,
-                RC_VERD_OK,
-                RC_VERD_REDACT,
-                RC_VERD_PROMPT,
             ]);
             const qA69 = queryRes.Rows.find((r) => r['ID'] === RC_PROP_A69)!;
             expect(qA69['FullRecordJSON']).toBeNull();
@@ -2435,8 +2448,108 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             expect(oracleQueryRes.Allowed).toBe(true);
             expect(oracleQueryRes.Rows).toHaveLength(0);
 
-            // NeutralGraphNodeLabel sanity for verdict tests
-            expect(NeutralGraphNodeLabel('MJ: Graph Concepts', C_REDACTED)).toBeTruthy();
+            // Audit Must-Fix #2: PG dollar-quoted string smuggling + SELECT CASE + positional ORDER BY sort oracles drop Redacted rows too!
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `$$'$$ <> $$id$$ AND [FullRecordJSON] LIKE $$%SECRET%$$ AND '' = $$'$$`,
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE $$'$$ <> $$id$$ AND \"FullRecordJSON\" LIKE $$%SECRET%$$ AND '' = $$'$$",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* ' */ \"FullRecordJSON\" LIKE '%SECRET%' /* ' */",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID, CASE WHEN FullRecordJSON LIKE '%SECRET%' THEN 0 ELSE 1 END AS SortKey FROM __mj.vwRecordChanges ORDER BY 4, ID",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges ORDER BY 4, ID',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT "ID", "EntityID", "RecordID", STRPOS("FullRecordJSON", \'SECRET\') AS "Status" FROM __mj."vwRecordChanges" ORDER BY "Status", "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID, FullRecordJSON AS "Status" FROM __mj.vwRecordChanges ORDER BY "Status", ID',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID AS "$t$", CASE WHEN FullRecordJSON LIKE \'%SECRET%\' THEN 0 ELSE 1 END + (0 * (SELECT 1 AS "$t$")) AS "Status" FROM __mj.vwRecordChanges ORDER BY "Status", "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* /* \' */ \' */ "FullRecordJSON" = \'id\' /* \' */',
+                ),
+            ).toBe(true);
+            // Blockers 1 & 2: FROM-clause escapes (CROSS APPLY OPENJSON, comma JSONB_ARRAY_ELEMENTS, PIVOT, OFFSET subquery) and T-SQL non-nested /* /* */ */ comment smuggling!
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j WHERE Status = 'Complete'",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j ORDER BY ID",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT rc."ID", rc."EntityID", rc."RecordID" FROM __mj."vwRecordChanges" rc, JSONB_ARRAY_ELEMENTS(rc."FullRecordJSON"::jsonb -> \'secrets\') e ORDER BY "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID FROM (SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges) src PIVOT (COUNT(ID) FOR FullRecordJSON IN ([SECRET])) p',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT "ID", "EntityID", "RecordID" FROM __mj."vwRecordChanges" OFFSET (SELECT COUNT(*) FROM __mj."vwRecordChanges")',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* /* */ [FullRecordJSON] LIKE '%SECRET%' AND '*/' <> ''",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "/* /* */ [FullRecordJSON] LIKE '%SECRET%' AND '*/' <> ''",
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    `SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc WHERE rc.EntityID = '${ENT_PROPOSALS}' ORDER BY rc.ID`,
+                ),
+            ).toBe(false);
+            const sortOracleQueryRes = await EvaluateGraphRecordChangeQueryRows(
+                secretMatchedRows.map((r) => ({ ID: r['ID'], EntityID: r['EntityID'], RecordID: r['RecordID'], FullRecordJSON: r['FullRecordJSON'] })),
+                "SELECT ID, EntityID, RecordID, CASE WHEN FullRecordJSON LIKE '%SECRET%' THEN 0 ELSE 1 END AS SortKey FROM __mj.vwRecordChanges ORDER BY 4, ID",
+                approver,
+                c15Prov,
+            );
+            expect(sortOracleQueryRes.Allowed).toBe(true);
+            expect(sortOracleQueryRes.Rows).toHaveLength(0);
         } finally {
             sysSpy.mockRestore();
             visSpy.mockRestore();

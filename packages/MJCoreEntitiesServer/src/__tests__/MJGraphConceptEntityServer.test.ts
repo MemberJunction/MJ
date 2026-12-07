@@ -123,6 +123,7 @@ import {
     type ConceptFieldStateView,
     type GraphConceptApprovalInput,
 } from '../custom/MJGraphConceptEntityServer.server';
+import * as verdictGuards from '../custom/GraphContradictionSweepVerdictGuards.server';
 
 const APPROVE_AUTH_ID = 'F0000001-0000-0000-0000-000000000002';
 const STAFF_ROLE_ID = 'F0000002-0000-0000-0000-000000000001';
@@ -1044,6 +1045,80 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         } finally {
             RegisterGraphConceptVectorSyncHandler(null);
             InvalidateGraphBuildingEnabledCache();
+        }
+    });
+
+    it('Finding 1349: atomically deletes contradiction sweep verdicts when a saved concept leaves Approved status and rolls back if cleanup fails', async () => {
+        const auths = makeApproveAuthorizations();
+        const txEvents: string[] = [];
+        const txProvider = {
+            ...makeProvider(auths),
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                txEvents.push('begin');
+                return {
+                    Commit: async () => {
+                        txEvents.push('commit');
+                    },
+                    Rollback: async () => {
+                        txEvents.push('rollback');
+                    },
+                };
+            },
+        };
+
+        const cleanupSpy = vi.spyOn(verdictGuards, 'DeleteContradictionSweepVerdictsForConcept').mockResolvedValue(undefined);
+        try {
+            const conceptId = 'C0000001-0000-4000-8000-000000001349';
+
+            // 1. Approved -> Deprecated triggers atomic verdict cleanup inside tx
+            const deprecating = makeConcept('Deprecated', curator, auths);
+            deprecating.ID = conceptId;
+            asInternal(deprecating).ProviderToUse = txProvider;
+            markSaved(deprecating, 'Approved');
+            expect(await deprecating.Save()).toBe(true);
+            expect(cleanupSpy).toHaveBeenCalledTimes(1);
+            expect(cleanupSpy).toHaveBeenCalledWith(conceptId, curator, txProvider);
+            expect(txEvents).toEqual(['begin', 'commit']);
+
+            // 2. Approved -> Proposed / Draft also triggers atomic verdict cleanup
+            txEvents.length = 0;
+            cleanupSpy.mockClear();
+            const reopening = makeConcept('Proposed', curator, auths);
+            reopening.ID = conceptId;
+            asInternal(reopening).ProviderToUse = txProvider;
+            markSaved(reopening, 'Approved');
+            expect(await reopening.Save()).toBe(true);
+            expect(cleanupSpy).toHaveBeenCalledTimes(1);
+            expect(txEvents).toEqual(['begin', 'commit']);
+
+            // 3. Approved -> Approved (description edit) or Proposed -> Approved MUST NOT delete verdicts during transition-in
+            txEvents.length = 0;
+            cleanupSpy.mockClear();
+            const stillApproved = makeConcept('Approved', curator, auths);
+            stillApproved.ID = conceptId;
+            asInternal(stillApproved).ProviderToUse = txProvider;
+            markSaved(stillApproved, 'Approved', ['Description']);
+            expect(await stillApproved.Save()).toBe(true);
+            const becomingApproved = makeConcept('Approved', curator, auths);
+            becomingApproved.ID = conceptId;
+            asInternal(becomingApproved).ProviderToUse = txProvider;
+            markSaved(becomingApproved, 'Proposed');
+            expect(await becomingApproved.Save()).toBe(true);
+            expect(cleanupSpy).not.toHaveBeenCalled();
+
+            // 4. Cleanup failure rolls back tx and refuses Save with error message
+            txEvents.length = 0;
+            cleanupSpy.mockRejectedValueOnce(new Error('verdict delete lock timeout'));
+            const failDeprecate = makeConcept('Deprecated', curator, auths);
+            failDeprecate.ID = conceptId;
+            asInternal(failDeprecate).ProviderToUse = txProvider;
+            markSaved(failDeprecate, 'Approved');
+            expect(await failDeprecate.Save()).toBe(false);
+            expect(txEvents).toEqual(['begin', 'rollback']);
+            expect(failDeprecate.LatestResult?.Message).toContain('verdict delete lock timeout');
+        } finally {
+            cleanupSpy.mockRestore();
         }
     });
 });

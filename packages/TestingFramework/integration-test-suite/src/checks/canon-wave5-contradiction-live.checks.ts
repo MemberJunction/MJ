@@ -55,32 +55,47 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
         report.CandidatePairsEvaluated > 0 && report.CandidatePairsEvaluated <= report.CandidatePairsConsidered,
         `W5CL1 (D63): CandidatePairsEvaluated (${report.CandidatePairsEvaluated}) must be in (0, ${report.CandidatePairsConsidered}]`,
     );
-    if (report.StopReason !== 'Completed') {
-        Assert(
-            Boolean(report.StoppingDiagnostic && report.StoppingDiagnostic.Error.trim().length > 0),
-            `W5CL1 (F1253): StoppingDiagnostic must record the stopping pair and error whenever StopReason=${report.StopReason}`,
-        );
+    Assert(report.CoveragePassesCount >= 1 && report.CoveragePasses.length === report.CoveragePassesCount, 'W5CL1 (1339): CoveragePasses must record all $2.00 passes');
+    for (const pass of report.CoveragePasses) {
+        AssertEqual(pass.RejudgedPriorCoveredPairsCount, 0, `W5CL1 (1346): CoveragePass #${pass.PassNumber} re-judged prior covered pairs`);
+        if (pass.StopReason !== 'Completed') {
+            Assert(
+                Boolean(pass.StoppingDiagnostic && pass.StoppingDiagnostic.Error.trim().length > 0),
+                `W5CL1 (F1253): CoveragePass #${pass.PassNumber} must record StoppingDiagnostic whenever StopReason=${pass.StopReason}`,
+            );
+        }
     }
+    AssertEqual(report.StopReason, 'Completed', 'W5CL1 (1339): sequential $2.00 default-cap passes must reach StopReason=Completed');
+    AssertEqual(report.UncoveredNeighborPairsCount, 0, 'W5CL1 (1339): sequential $2.00 default-cap passes must cover 100% of overlapping neighbor pairs (Uncovered=0)');
+    AssertEqual(report.NeighborPairCoverageRatio, 1, 'W5CL1 (1339): NeighborPairCoverageRatio must reach 1');
     AssertEqual(
         report.UnchangedSecondSweep.RejudgedPriorCoveredPairsCount,
         0,
-        'W5CL1 (Q5/F1215): unchanged 2nd sweep must skip 100% of pairs already covered by Sweep 1 stored verdicts/edges',
+        'W5CL1 (Q5/F1215/1346): unchanged final sweep must re-judge 0 prior covered pairs',
     );
-    if (report.StopReason === 'Completed' && report.UncoveredNeighborPairsCount === 0) {
-        AssertEqual(
-            report.UnchangedSecondSweep.CandidatePairsEvaluated,
-            0,
-            'W5CL1 (Q5/F1215): unchanged 2nd sweep after 100% coverage must make ZERO judge calls',
-        );
-    }
+    AssertEqual(
+        report.UnchangedSecondSweep.CandidatePairsConsidered,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph must consider 0 candidate pairs',
+    );
+    AssertEqual(
+        report.UnchangedSecondSweep.CandidatePairsEvaluated,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph MUST make ZERO judge calls',
+    );
+    AssertEqual(
+        report.UnchangedSecondSweep.TotalCostUSD,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph MUST spend $0',
+    );
     Assert(Boolean(report.RunAuditLogID), 'W5CL1 (F603): sweep must persist an MJ: Audit Logs run record');
 
     console.log(
         `[W5CL1] CWRS 7 docs: raw=${report.RawConceptsExtracted} persisted=${report.PersistedNewConceptsCount} ` +
             `matched=${report.MatchedExistingConceptsCount} dropped=${report.DroppedConceptsCount} (edited=0), ` +
-            `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
+            `passes=${report.CoveragePassesCount}, considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
             `judged=${report.CandidatePairsEvaluated}, covered=${report.CoveredNeighborPairsCount}/${report.TotalOverlappingNeighborPairs} ` +
-            `(${(report.NeighborPairCoverageRatio * 100).toFixed(1)}%), 2ndSweepJudged=${report.UnchangedSecondSweep.CandidatePairsEvaluated} ` +
+            `(${(report.NeighborPairCoverageRatio * 100).toFixed(1)}%), finalUnchangedJudged=${report.UnchangedSecondSweep.CandidatePairsEvaluated} ` +
             `(skippedVerdicts=${report.UnchangedSecondSweep.SkippedUnchangedVerdictPairs}), ` +
             `droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
             `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +

@@ -142,6 +142,22 @@ export interface ResolveVisibilityOptions {
 /** Upper bound on recursive derived-content / provenance hops before failing closed. */
 export const MAX_VISIBILITY_DEPTH = 6; // Accommodates concept -> chunk -> item -> root item -> ERD -> delegated artifact -> host record
 
+const RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL: symbol = Symbol.for('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__');
+
+type RunViewParamsWithBaseRowFlag = RunViewParams & Record<symbol, boolean | undefined>;
+
+/**
+ * Returns `true` when `params` was constructed internally by {@link ResolveVisibility}'s
+ * Step 1 base-row RLS check (selecting only primary keys so SQL `CanRead` + RLS are enforced
+ * before downstream visibility rules classify `'Allowed' | 'Redacted' | 'Hidden'`).
+ */
+export function IsResolveVisibilityBaseRowCheckParams(params: RunViewParams | null | undefined): boolean {
+    if (!params || typeof params !== 'object') {
+        return false;
+    }
+    return (params as RunViewParamsWithBaseRowFlag)[RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL] === true;
+}
+
 type GenericRow = Record<string, string | number | boolean | Date | null | undefined>;
 
 interface NormalizedNodeItem {
@@ -567,7 +583,7 @@ function buildReadableKeysParams(
     }
 
     const extraFilter = rlsClause ? `(${pkFilter}) AND (${rlsClause})` : pkFilter;
-    return {
+    const params: RunViewParamsWithBaseRowFlag = {
         EntityName: entity.Name,
         Fields: pkFields.map((pk) => pk.Name),
         ExtraFilter: extraFilter,
@@ -575,6 +591,8 @@ function buildReadableKeysParams(
         MaxRows: validKeys.length,
         SkipTotalRowCount: true,
     };
+    params[RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL] = true;
+    return params;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────

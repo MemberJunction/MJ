@@ -32,6 +32,7 @@ import {
     ResolveCanonContradictionSweepSettings,
     ResolveJudgeRunCostUSD,
     RunCanonContradictionSweep,
+    UpsertContradictionSweepVerdict,
     type CanonContradictionConceptSummary,
     type CanonContradictionStoppingDiagnostic,
     type ICanonContradictionJudge,
@@ -676,6 +677,7 @@ interface MockStoredVerdictRow {
     ConceptBFingerprint: string;
     Verdict: MJGraphContradictionSweepVerdictEntity['Verdict'];
     Confidence: number;
+    AIConfigurationID: string | null;
     PromptRunID: string | null;
     LastEvaluatedAt: Date | null;
 }
@@ -684,6 +686,7 @@ function createSlice6VerdictMockProvider(opts: {
     concepts: MockRow[];
     existingEdges?: MockEdge[];
     initialVerdicts?: MockStoredVerdictRow[];
+    simulateInsertConflictOnNewSave?: (row: MockStoredVerdictRow) => { mode: 'return-false' | 'throw'; message: string; seedWinner: MockStoredVerdictRow } | null;
 }) {
     const verdictsById = new Map<string, MockStoredVerdictRow>();
     for (const v of opts.initialVerdicts ?? []) {
@@ -695,6 +698,95 @@ function createSlice6VerdictMockProvider(opts: {
     });
     const verdictEntityId = 'AA000000-0000-4000-8000-0000000000E7';
     let verdictSeq = 1;
+    let conflictInjectedOnce = false;
+
+    const makeVerdictEntityObject = () => {
+        let loadedFromDb = false;
+        const rec: MockStoredVerdictRow & {
+            ContextCurrentUser?: UserInfo;
+            NewRecord: () => void;
+            InnerLoad: (key: { KeyValuePairs?: Array<{ Value: unknown }> }) => Promise<boolean>;
+            Save: () => Promise<boolean>;
+            LatestResult: { CompleteMessage: string };
+        } = {
+            ID: `EE000000-0000-4000-8000-${String(verdictSeq++).padStart(12, '0')}`,
+            GraphID: '',
+            ConceptAID: '',
+            ConceptBID: '',
+            ConceptAFingerprint: '',
+            ConceptBFingerprint: '',
+            Verdict: 'Consistent',
+            Confidence: 0,
+            AIConfigurationID: null,
+            PromptRunID: null,
+            LastEvaluatedAt: null,
+            LatestResult: { CompleteMessage: '' },
+            NewRecord: () => {
+                loadedFromDb = false;
+            },
+            InnerLoad: async (key) => {
+                const id = String(key?.KeyValuePairs?.[0]?.Value ?? '');
+                const hit = verdictsById.get(NormalizeUUID(id));
+                if (!hit) return false;
+                Object.assign(rec, hit);
+                loadedFromDb = true;
+                return true;
+            },
+            Save: async () => {
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION],
+                    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                );
+                if (!frame || frame.source !== 'ServerEngine') {
+                    rec.LatestResult = { CompleteMessage: 'Missing ServerEngine verdict write scope' };
+                    return false;
+                }
+                if (NormalizeUUID(rec.ConceptAID) >= NormalizeUUID(rec.ConceptBID)) {
+                    rec.LatestResult = { CompleteMessage: 'Non-canonical ConceptAID >= ConceptBID' };
+                    return false;
+                }
+                if (!loadedFromDb && !conflictInjectedOnce && opts.simulateInsertConflictOnNewSave) {
+                    const conflict = opts.simulateInsertConflictOnNewSave({ ...rec });
+                    if (conflict) {
+                        conflictInjectedOnce = true;
+                        verdictsById.set(NormalizeUUID(conflict.seedWinner.ID), { ...conflict.seedWinner });
+                        if (conflict.mode === 'throw') {
+                            throw new Error(conflict.message);
+                        }
+                        rec.LatestResult = { CompleteMessage: conflict.message };
+                        return false;
+                    }
+                }
+                for (const existing of verdictsById.values()) {
+                    if (
+                        UUIDsEqual(existing.GraphID, rec.GraphID) &&
+                        UUIDsEqual(existing.ConceptAID, rec.ConceptAID) &&
+                        UUIDsEqual(existing.ConceptBID, rec.ConceptBID) &&
+                        !UUIDsEqual(existing.ID, rec.ID)
+                    ) {
+                        rec.LatestResult = { CompleteMessage: 'Violation of UNIQUE KEY constraint UQ_GraphContradictionSweepVerdict_Pair (2627).' };
+                        return false;
+                    }
+                }
+                verdictsById.set(NormalizeUUID(rec.ID), {
+                    ID: rec.ID,
+                    GraphID: rec.GraphID,
+                    ConceptAID: rec.ConceptAID,
+                    ConceptBID: rec.ConceptBID,
+                    ConceptAFingerprint: rec.ConceptAFingerprint,
+                    ConceptBFingerprint: rec.ConceptBFingerprint,
+                    Verdict: rec.Verdict,
+                    Confidence: rec.Confidence,
+                    AIConfigurationID: rec.AIConfigurationID ?? null,
+                    PromptRunID: rec.PromptRunID,
+                    LastEvaluatedAt: rec.LastEvaluatedAt,
+                });
+                loadedFromDb = true;
+                return true;
+            },
+        };
+        return rec;
+    };
 
     const provider = {
         ...base.provider,
@@ -708,13 +800,36 @@ function createSlice6VerdictMockProvider(opts: {
             if (params.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
                 const start = params.StartRow ?? 0;
                 const max = params.MaxRows ?? 1000;
-                const all = Array.from(verdictsById.values());
-                const page = all.slice(start, start + max);
+                const filterLower = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.toLowerCase() : '';
+                const filtered = Array.from(verdictsById.values()).filter((v) => {
+                    if (!filterLower) return true;
+                    if (filterLower.includes('conceptaid') && !filterLower.includes(NormalizeUUID(v.ConceptAID))) return false;
+                    if (filterLower.includes('conceptbid') && !filterLower.includes(NormalizeUUID(v.ConceptBID))) return false;
+                    return filterLower.includes(NormalizeUUID(v.GraphID));
+                });
+                const page = filtered.slice(start, start + max);
+                if (params.ResultType === 'entity_object') {
+                    const entities = [];
+                    for (const row of page) {
+                        const ent = makeVerdictEntityObject();
+                        await ent.InnerLoad({ KeyValuePairs: [{ Value: row.ID }] });
+                        entities.push(ent);
+                    }
+                    return {
+                        Success: true,
+                        Results: entities,
+                        RowCount: entities.length,
+                        TotalRowCount: filtered.length,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
                 return {
                     Success: true,
                     Results: page,
                     RowCount: page.length,
-                    TotalRowCount: all.length,
+                    TotalRowCount: filtered.length,
                     ExecutionTime: 1,
                     ErrorMessage: '',
                     UserViewRunID: '',
@@ -724,61 +839,7 @@ function createSlice6VerdictMockProvider(opts: {
         },
         GetEntityObject: async (entityName: string) => {
             if (entityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
-                const rec: MockStoredVerdictRow & {
-                    NewRecord: () => void;
-                    InnerLoad: (key: { KeyValuePairs?: Array<{ Value: unknown }> }) => Promise<boolean>;
-                    Save: () => Promise<boolean>;
-                    LatestResult: { CompleteMessage: string };
-                } = {
-                    ID: `EE000000-0000-4000-8000-${String(verdictSeq++).padStart(12, '0')}`,
-                    GraphID: '',
-                    ConceptAID: '',
-                    ConceptBID: '',
-                    ConceptAFingerprint: '',
-                    ConceptBFingerprint: '',
-                    Verdict: 'Consistent',
-                    Confidence: 0,
-                    PromptRunID: null,
-                    LastEvaluatedAt: null,
-                    LatestResult: { CompleteMessage: '' },
-                    NewRecord: () => undefined,
-                    InnerLoad: async (key) => {
-                        const id = String(key?.KeyValuePairs?.[0]?.Value ?? '');
-                        const hit = verdictsById.get(NormalizeUUID(id));
-                        if (!hit) return false;
-                        Object.assign(rec, hit);
-                        return true;
-                    },
-                    Save: async () => {
-                        // Mirror ServerEngine authority requirement on unit verdict store too
-                        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                            [GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION],
-                            CONTRADICTION_SWEEP_VERDICTS_ENTITY,
-                        );
-                        if (!frame || frame.source !== 'ServerEngine') {
-                            rec.LatestResult = { CompleteMessage: 'Missing ServerEngine verdict write scope' };
-                            return false;
-                        }
-                        if (NormalizeUUID(rec.ConceptAID) >= NormalizeUUID(rec.ConceptBID)) {
-                            rec.LatestResult = { CompleteMessage: 'Non-canonical ConceptAID >= ConceptBID' };
-                            return false;
-                        }
-                        verdictsById.set(NormalizeUUID(rec.ID), {
-                            ID: rec.ID,
-                            GraphID: rec.GraphID,
-                            ConceptAID: rec.ConceptAID,
-                            ConceptBID: rec.ConceptBID,
-                            ConceptAFingerprint: rec.ConceptAFingerprint,
-                            ConceptBFingerprint: rec.ConceptBFingerprint,
-                            Verdict: rec.Verdict,
-                            Confidence: rec.Confidence,
-                            PromptRunID: rec.PromptRunID,
-                            LastEvaluatedAt: rec.LastEvaluatedAt,
-                        });
-                        return true;
-                    },
-                };
-                return rec;
+                return makeVerdictEntityObject();
             }
             return base.provider.GetEntityObject(entityName);
         },
@@ -846,6 +907,8 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
         expect(run1.UpdatedVerdictsCount).toBe(0);
         expect(run1.TotalOverlappingNeighborPairs).toBe(2);
         expect(run1.CoveredNeighborPairsCount).toBe(2);
+        expect(run1.EvaluatedPairKeys).toHaveLength(2);
+        expect(run1.CoveredNeighborPairKeys).toHaveLength(2);
         expect(run1.UncoveredNeighborPairsCount).toBe(0);
         expect(run1.NeighborPairCoverageRatio).toBe(1);
         expect(store.verdictsById.size).toBe(2);
@@ -871,6 +934,8 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
         expect(judgeSpy).not.toHaveBeenCalled();
         expect(run2.CandidatePairsConsidered).toBe(0);
         expect(run2.CandidatePairsEvaluated).toBe(0);
+        expect(run2.EvaluatedPairKeys).toEqual([]);
+        expect(run2.CoveredNeighborPairKeys).toEqual(run1.CoveredNeighborPairKeys);
         expect(run2.SkippedUnchangedVerdictPairs).toBe(2);
         expect(run2.TotalOverlappingNeighborPairs).toBe(2);
         expect(run2.CoveredNeighborPairsCount).toBe(2);
@@ -880,7 +945,7 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
         expect(run2.StopReason).toBe('Completed');
         expect(run2.StoppingDiagnostic).toBeNull();
 
-        // Pure helper EvaluateStoredContradictionVerdict matches only on identical fingerprints + non-contradiction verdicts
+        // Pure helper EvaluateStoredContradictionVerdict matches only on identical fingerprints + AIConfigurationID + non-contradiction verdicts (1342)
         const verdictRow = storedVerdicts.find((v) => v.ID === verdict12Id)!;
         const evalUnchanged = EvaluateStoredContradictionVerdict(
             {
@@ -891,15 +956,57 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
                 ConceptBFingerprint: verdictRow.ConceptBFingerprint,
                 Verdict: 'Consistent',
                 Confidence: verdictRow.Confidence,
+                AIConfigurationID: null,
             },
             { ...c1, Synonyms: [] },
             { ...c2, Synonyms: [] },
+            null,
         );
         expect(evalUnchanged).toEqual({
             Skip: true,
             Reason: 'UnchangedNonContradictionVerdict',
             ExistingVerdictID: verdictRow.ID,
         });
+        const cfgDraftId = 'AA000000-0000-4000-8000-000000000D01';
+        const cfgStrongId = 'AA000000-0000-4000-8000-000000000D02';
+        expect(
+            EvaluateStoredContradictionVerdict(
+                {
+                    VerdictID: verdictRow.ID,
+                    ConceptAID: verdictRow.ConceptAID,
+                    ConceptBID: verdictRow.ConceptBID,
+                    ConceptAFingerprint: verdictRow.ConceptAFingerprint,
+                    ConceptBFingerprint: verdictRow.ConceptBFingerprint,
+                    Verdict: 'Consistent',
+                    Confidence: verdictRow.Confidence,
+                    AIConfigurationID: cfgDraftId,
+                },
+                { ...c1, Synonyms: [] },
+                { ...c2, Synonyms: [] },
+                cfgStrongId,
+            ),
+        ).toEqual({
+            Skip: false,
+            Reason: null,
+            ExistingVerdictID: verdictRow.ID,
+        });
+        expect(
+            EvaluateStoredContradictionVerdict(
+                {
+                    VerdictID: verdictRow.ID,
+                    ConceptAID: verdictRow.ConceptAID,
+                    ConceptBID: verdictRow.ConceptBID,
+                    ConceptAFingerprint: verdictRow.ConceptAFingerprint,
+                    ConceptBFingerprint: verdictRow.ConceptBFingerprint,
+                    Verdict: 'Consistent',
+                    Confidence: verdictRow.Confidence,
+                    AIConfigurationID: null,
+                },
+                { ...c1, Synonyms: [] },
+                { ...c2, Synonyms: [] },
+                cfgStrongId,
+            ).Skip,
+        ).toBe(false);
 
         // Edit judge-visible Description on c2 -> Run 3 re-judges ONLY (c1, c2) and updates in place!
         c2.Description = 'Amended policy description for c2 requiring re-evaluation.';
@@ -928,6 +1035,120 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
         });
         expect(judgeSpy).not.toHaveBeenCalled();
         expect(run4.SkippedUnchangedVerdictPairs).toBe(2);
+
+        // Finding 1342 end-to-end: switching from Draft AIConfigurationID to Strong AIConfigurationID re-evaluates and updates AIConfigurationID in place; then re-sweep skips again with 0 calls!
+        const run5Draft = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            AIConfigurationID: cfgDraftId,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(run5Draft.CandidatePairsEvaluated).toBe(2);
+        expect(run5Draft.UpdatedVerdictsCount).toBe(2);
+        expect(Array.from(store.verdictsById.values()).every((v) => UUIDsEqual(v.AIConfigurationID, cfgDraftId))).toBe(true);
+
+        judgeSpy.mockClear();
+        const run6Strong = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            AIConfigurationID: cfgStrongId,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).toHaveBeenCalledTimes(2);
+        expect(run6Strong.CandidatePairsEvaluated).toBe(2);
+        expect(run6Strong.UpdatedVerdictsCount).toBe(2);
+        expect(Array.from(store.verdictsById.values()).every((v) => UUIDsEqual(v.AIConfigurationID, cfgStrongId))).toBe(true);
+
+        judgeSpy.mockClear();
+        const run7StrongZero = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            AIConfigurationID: cfgStrongId,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).not.toHaveBeenCalled();
+        expect(run7StrongZero.SkippedUnchangedVerdictPairs).toBe(2);
+
+        // Finding 1347: concurrent insert conflict (SQL Server 2627 return-false & PG 23505 throw) retries via RunView + Save() update in place!
+        const winnerIdSql = 'EE000000-0000-4000-8000-000000000991';
+        const c1Summary: CanonContradictionConceptSummary = { ...c1, Synonyms: [] };
+        const c2Summary: CanonContradictionConceptSummary = { ...c2, Synonyms: [] };
+        const sqlRaceStore = createSlice6VerdictMockProvider({
+            concepts: [c1, c2],
+            simulateInsertConflictOnNewSave: () => ({
+                mode: 'return-false',
+                message: 'Violation of UNIQUE KEY constraint UQ_GraphContradictionSweepVerdict_Pair (2627).',
+                seedWinner: {
+                    ID: winnerIdSql,
+                    GraphID: GRAPH_ID,
+                    ConceptAID: c1.ID,
+                    ConceptBID: c2.ID,
+                    ConceptAFingerprint: '0'.repeat(64),
+                    ConceptBFingerprint: '0'.repeat(64),
+                    Verdict: 'Unrelated',
+                    Confidence: 0.4,
+                    AIConfigurationID: cfgDraftId,
+                    PromptRunID: null,
+                    LastEvaluatedAt: new Date('2026-12-01T00:00:00Z'),
+                },
+            }),
+        });
+        const sqlUpsert = await UpsertContradictionSweepVerdict({
+            GraphID: GRAPH_ID,
+            ConceptA: c1Summary,
+            ConceptB: c2Summary,
+            Verdict: { Verdict: 'consistent', Confidence: 0.96, Reason: 'Retried after race.' },
+            AIConfigurationID: cfgStrongId,
+            PromptRunID: promptRunA,
+            ExistingVerdictID: null,
+            ContextUser: testUser,
+            Provider: sqlRaceStore.provider,
+        });
+        expect(sqlUpsert).toEqual({ VerdictID: winnerIdSql, Action: 'updated' });
+        expect(sqlRaceStore.verdictsById.get(NormalizeUUID(winnerIdSql))?.Confidence).toBe(0.96);
+        expect(sqlRaceStore.verdictsById.get(NormalizeUUID(winnerIdSql))?.AIConfigurationID).toBe(cfgStrongId);
+
+        const winnerIdPg = 'EE000000-0000-4000-8000-000000000992';
+        const pgRaceStore = createSlice6VerdictMockProvider({
+            concepts: [c1, c2],
+            simulateInsertConflictOnNewSave: () => ({
+                mode: 'throw',
+                message: 'duplicate key value violates unique constraint "uq_graphcontradictionsweepverdict_pair" (23505)',
+                seedWinner: {
+                    ID: winnerIdPg,
+                    GraphID: GRAPH_ID,
+                    ConceptAID: c1.ID,
+                    ConceptBID: c2.ID,
+                    ConceptAFingerprint: '1'.repeat(64),
+                    ConceptBFingerprint: '1'.repeat(64),
+                    Verdict: 'Consistent',
+                    Confidence: 0.5,
+                    AIConfigurationID: null,
+                    PromptRunID: null,
+                    LastEvaluatedAt: new Date('2026-12-01T00:00:00Z'),
+                },
+            }),
+        });
+        const pgUpsert = await UpsertContradictionSweepVerdict({
+            GraphID: GRAPH_ID,
+            ConceptA: c1Summary,
+            ConceptB: c2Summary,
+            Verdict: { Verdict: 'unrelated', Confidence: 0.88, Reason: 'PG retried after 23505 race.' },
+            AIConfigurationID: cfgStrongId,
+            PromptRunID: promptRunB,
+            ExistingVerdictID: null,
+            ContextUser: testUser,
+            Provider: pgRaceStore.provider,
+        });
+        expect(pgUpsert).toEqual({ VerdictID: winnerIdPg, Action: 'updated' });
+        expect(pgRaceStore.verdictsById.get(NormalizeUUID(winnerIdPg))?.Verdict).toBe('Unrelated');
+        expect(pgRaceStore.verdictsById.get(NormalizeUUID(winnerIdPg))?.AIConfigurationID).toBe(cfgStrongId);
     });
 
     it('Q5 + Finding 1253: reports partial coverage cleanly and captures StoppingDiagnostic on CostCap, UnknownCost, Aborted, and VectorQueryError', async () => {
@@ -963,6 +1184,8 @@ describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics
         expect(capRes.StopReason).toBe('CostCap');
         expect(capRes.TotalOverlappingNeighborPairs).toBe(2);
         expect(capRes.CoveredNeighborPairsCount).toBe(1);
+        expect(capRes.CoveredNeighborPairKeys).toHaveLength(1);
+        expect(capRes.EvaluatedPairKeys).toHaveLength(1);
         expect(capRes.UncoveredNeighborPairsCount).toBe(1);
         expect(capRes.NeighborPairCoverageRatio).toBe(0.5);
         expect(capRes.StoppingDiagnostic).not.toBeNull();

@@ -8,10 +8,14 @@ import {
     BaseEntity,
     CompositeKey,
     DatabaseProviderBase,
+    type DeleteSQLResult,
+    type EntityDeleteOptions,
     EntityFieldInfo,
     EntityInfo,
+    type EntitySaveOptions,
     ProviderConfigDataBase,
     ProviderType,
+    type SaveSQLResult,
     ServerOperationScopeManager,
     UserInfo,
     UserRoleInfo,
@@ -20,13 +24,11 @@ import {
     type IMetadataProvider,
     type RunViewParams,
     type RunViewResult,
-    type EntityPermissionType,
 } from '@memberjunction/core';
 import * as CoreModule from '@memberjunction/core';
 import {
     CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
-    GraphEngine,
     NeutralGraphNodeLabel,
     type MJGraphContradictionSweepVerdictEntity,
 } from '@memberjunction/core-entities';
@@ -48,6 +50,7 @@ const CONCEPT_A = '22222222-2222-4000-8000-000000000001';
 const CONCEPT_B = '22222222-2222-4000-8000-000000000002';
 const CONCEPT_HIDDEN = '22222222-2222-4000-8000-000000000003';
 const CONCEPT_REDACTED = '22222222-2222-4000-8000-000000000004';
+const AI_CONFIG_STRONG = '33333333-3333-4000-8000-000000000099';
 const PROMPT_RUN_VISIBLE = '33333333-3333-4000-8000-000000000001';
 const PROMPT_RUN_HIDDEN = '33333333-3333-4000-8000-000000000002';
 const ENT_VERDICTS_ID = '44444444-4444-4000-8000-000000000001';
@@ -84,26 +87,32 @@ function buildVerdictEntityInfo(): EntityInfo {
         SchemaName: '__mj',
         BaseTable: 'GraphContradictionSweepVerdict',
         BaseView: 'vwGraphContradictionSweepVerdicts',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
         Fields: [
             new EntityFieldInfo({ ID: 'fv-id', EntityID: ENT_VERDICTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
-            new EntityFieldInfo({ ID: 'fv-g', EntityID: ENT_VERDICTS_ID, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 }),
-            new EntityFieldInfo({ ID: 'fv-ca', EntityID: ENT_VERDICTS_ID, Name: 'ConceptAID', Type: 'uniqueidentifier', Sequence: 3 }),
-            new EntityFieldInfo({ ID: 'fv-cb', EntityID: ENT_VERDICTS_ID, Name: 'ConceptBID', Type: 'uniqueidentifier', Sequence: 4 }),
-            new EntityFieldInfo({ ID: 'fv-fpa', EntityID: ENT_VERDICTS_ID, Name: 'ConceptAFingerprint', Type: 'nvarchar', Sequence: 5 }),
-            new EntityFieldInfo({ ID: 'fv-fpb', EntityID: ENT_VERDICTS_ID, Name: 'ConceptBFingerprint', Type: 'nvarchar', Sequence: 6 }),
-            new EntityFieldInfo({ ID: 'fv-v', EntityID: ENT_VERDICTS_ID, Name: 'Verdict', Type: 'nvarchar', Sequence: 7 }),
-            new EntityFieldInfo({ ID: 'fv-conf', EntityID: ENT_VERDICTS_ID, Name: 'Confidence', Type: 'decimal', Sequence: 8 }),
-            new EntityFieldInfo({ ID: 'fv-pr', EntityID: ENT_VERDICTS_ID, Name: 'PromptRunID', Type: 'uniqueidentifier', Sequence: 9, AllowsNull: true }),
-            new EntityFieldInfo({ ID: 'fv-le', EntityID: ENT_VERDICTS_ID, Name: 'LastEvaluatedAt', Type: 'datetimeoffset', Sequence: 10 }),
-            new EntityFieldInfo({ ID: 'fv-can', EntityID: ENT_VERDICTS_ID, Name: 'ConceptA', Type: 'nvarchar', IsVirtual: true, ReadOnly: true, Sequence: 11 }),
-            new EntityFieldInfo({ ID: 'fv-cbn', EntityID: ENT_VERDICTS_ID, Name: 'ConceptB', Type: 'nvarchar', IsVirtual: true, ReadOnly: true, Sequence: 12 }),
-            new EntityFieldInfo({ ID: 'fv-prn', EntityID: ENT_VERDICTS_ID, Name: 'PromptRun', Type: 'nvarchar', IsVirtual: true, ReadOnly: true, Sequence: 13 }),
+            new EntityFieldInfo({ ID: 'fv-g', EntityID: ENT_VERDICTS_ID, Name: 'GraphID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 2 }),
+            new EntityFieldInfo({ ID: 'fv-ca', EntityID: ENT_VERDICTS_ID, Name: 'ConceptAID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 3 }),
+            new EntityFieldInfo({ ID: 'fv-cb', EntityID: ENT_VERDICTS_ID, Name: 'ConceptBID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 4 }),
+            new EntityFieldInfo({ ID: 'fv-fpa', EntityID: ENT_VERDICTS_ID, Name: 'ConceptAFingerprint', Type: 'varchar', Length: 64, AllowUpdateAPI: true, Sequence: 5 }),
+            new EntityFieldInfo({ ID: 'fv-fpb', EntityID: ENT_VERDICTS_ID, Name: 'ConceptBFingerprint', Type: 'varchar', Length: 64, AllowUpdateAPI: true, Sequence: 6 }),
+            new EntityFieldInfo({ ID: 'fv-v', EntityID: ENT_VERDICTS_ID, Name: 'Verdict', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 7 }),
+            new EntityFieldInfo({ ID: 'fv-conf', EntityID: ENT_VERDICTS_ID, Name: 'Confidence', Type: 'decimal', AllowUpdateAPI: true, Sequence: 8 }),
+            new EntityFieldInfo({ ID: 'fv-aic', EntityID: ENT_VERDICTS_ID, Name: 'AIConfigurationID', Type: 'uniqueidentifier', AllowUpdateAPI: true, AllowsNull: true, Sequence: 9 }),
+            new EntityFieldInfo({ ID: 'fv-pr', EntityID: ENT_VERDICTS_ID, Name: 'PromptRunID', Type: 'uniqueidentifier', AllowUpdateAPI: true, AllowsNull: true, Sequence: 10 }),
+            new EntityFieldInfo({ ID: 'fv-le', EntityID: ENT_VERDICTS_ID, Name: 'LastEvaluatedAt', Type: 'datetimeoffset', AllowUpdateAPI: true, Sequence: 11 }),
+            new EntityFieldInfo({ ID: 'fv-can', EntityID: ENT_VERDICTS_ID, Name: 'ConceptA', Type: 'nvarchar', IsVirtual: true, AllowUpdateAPI: false, AllowsNull: true, Sequence: 12 }),
+            new EntityFieldInfo({ ID: 'fv-cbn', EntityID: ENT_VERDICTS_ID, Name: 'ConceptB', Type: 'nvarchar', IsVirtual: true, AllowUpdateAPI: false, AllowsNull: true, Sequence: 13 }),
+            new EntityFieldInfo({ ID: 'fv-aicn', EntityID: ENT_VERDICTS_ID, Name: 'AIConfiguration', Type: 'nvarchar', IsVirtual: true, AllowUpdateAPI: false, AllowsNull: true, Sequence: 14 }),
+            new EntityFieldInfo({ ID: 'fv-prn', EntityID: ENT_VERDICTS_ID, Name: 'PromptRun', Type: 'nvarchar', IsVirtual: true, AllowUpdateAPI: false, AllowsNull: true, Sequence: 15 }),
         ],
     });
 }
 
 class VerdictTestDbProvider extends DatabaseProviderBase {
     public readonly ExecutedSql: Array<{ sql: string; params: unknown[] }> = [];
+    public readonly RunViewCalls: RunViewParams[] = [];
     public StoredRowsById = new Map<string, Record<string, unknown>>();
     private readonly _dialect: DatabasePlatform;
     private readonly _entities: EntityInfo[];
@@ -176,18 +185,62 @@ class VerdictTestDbProvider extends DatabaseProviderBase {
     public override async BeginTransaction(): Promise<void> {}
     public override async CommitTransaction(): Promise<void> {}
     public override async RollbackTransaction(): Promise<void> {}
+    protected override async CheckRecordRLS(): Promise<boolean> {
+        return true;
+    }
+    protected override async CheckCreateRLS(): Promise<boolean> {
+        return true;
+    }
+    protected override async CheckUpdateRLSPostImage(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async GenerateSaveSQL(
+        entity: BaseEntity,
+        isNew: boolean,
+        _user: UserInfo,
+        _options?: EntitySaveOptions,
+    ): Promise<SaveSQLResult> {
+        const snapshot = { ...entity.GetAll() } as Record<string, unknown>;
+        const spName = isNew ? 'spCreateGraphContradictionSweepVerdict' : 'spUpdateGraphContradictionSweepVerdict';
+        return {
+            fullSQL: `EXEC ${this.QuoteSchemaAndView('__mj', spName)}`,
+            parameters: [snapshot],
+        };
+    }
+
+    protected override GenerateDeleteSQL(
+        entity: BaseEntity,
+        _user: UserInfo,
+        _options?: EntityDeleteOptions,
+    ): DeleteSQLResult {
+        const id = String((entity as MJGraphContradictionSweepVerdictEntity).ID ?? '');
+        return {
+            fullSQL: `EXEC ${this.QuoteSchemaAndView('__mj', 'spDeleteGraphContradictionSweepVerdict')}`,
+            parameters: [id],
+        };
+    }
 
     public override async ExecuteSQL<T>(sql: string, params: unknown[] = []): Promise<Array<T>> {
         this.ExecutedSql.push({ sql, params });
-        if (sql.startsWith('SELECT * FROM')) {
+        if (sql.includes('spCreateGraphContradictionSweepVerdict') || sql.includes('spUpdateGraphContradictionSweepVerdict')) {
+            const row = { ...(params[0] as Record<string, unknown>) };
+            const id = String(row['ID'] ?? '').toLowerCase();
+            if (id) {
+                this.StoredRowsById.set(id, row);
+            }
+            return [row] as unknown as Array<T>;
+        }
+        if (sql.includes('spDeleteGraphContradictionSweepVerdict')) {
             const id = String(params[0] ?? '').toLowerCase();
-            const stored = this.StoredRowsById.get(id);
-            return (stored ? [{ ...stored }] : []) as unknown as Array<T>;
+            this.StoredRowsById.delete(id);
+            return [{ ID: params[0] }] as unknown as Array<T>;
         }
         return [];
     }
 
-    public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+    public override async RunView<T>(params: RunViewParams, user?: UserInfo): Promise<RunViewResult<T>> {
+        this.RunViewCalls.push(params);
         if (params.EntityName === 'MJ: Graph Permissions') {
             return {
                 Success: true,
@@ -213,6 +266,25 @@ class VerdictTestDbProvider extends DatabaseProviderBase {
         }
         if (params.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
             const rows = Array.from(this.StoredRowsById.values());
+            if (params.ResultType === 'entity_object') {
+                const entityInfo = this.EntityByName(CONTRADICTION_SWEEP_VERDICTS_ENTITY)!;
+                const entities: MJGraphContradictionSweepVerdictEntityServer[] = [];
+                for (const row of rows) {
+                    const ent = new MJGraphContradictionSweepVerdictEntityServer(entityInfo, this);
+                    ent.ContextCurrentUser = user;
+                    await ent.LoadFromData(row);
+                    entities.push(ent);
+                }
+                return {
+                    Success: true,
+                    Results: entities as unknown as T[],
+                    RowCount: entities.length,
+                    TotalRowCount: entities.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
             return {
                 Success: true,
                 Results: rows as unknown as T[],
@@ -315,7 +387,33 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
                 badConf.Confidence = 1.25;
                 expect((await badConf.ValidateAsync()).Success).toBe(false);
 
-                // Valid save inserts directly via SQL & Delete executes direct SQL DELETE
+                // Non-hex fingerprint and invalid AIConfigurationID fail validation (1342, 1348)
+                const badFp = new MJGraphContradictionSweepVerdictEntityServer(entityInfo, provider);
+                badFp.ContextCurrentUser = sysUser;
+                badFp.NewRecord();
+                badFp.GraphID = GRAPH_1;
+                badFp.ConceptAID = CONCEPT_A;
+                badFp.ConceptBID = CONCEPT_B;
+                badFp.ConceptAFingerprint = 'not-a-sha256-hex';
+                badFp.ConceptBFingerprint = SAMPLE_FP_B;
+                badFp.Verdict = 'Consistent';
+                badFp.Confidence = 0.8;
+                expect((await badFp.ValidateAsync()).Success).toBe(false);
+
+                const badCfg = new MJGraphContradictionSweepVerdictEntityServer(entityInfo, provider);
+                badCfg.ContextCurrentUser = sysUser;
+                badCfg.NewRecord();
+                badCfg.GraphID = GRAPH_1;
+                badCfg.ConceptAID = CONCEPT_A;
+                badCfg.ConceptBID = CONCEPT_B;
+                badCfg.ConceptAFingerprint = SAMPLE_FP_A;
+                badCfg.ConceptBFingerprint = SAMPLE_FP_B;
+                badCfg.AIConfigurationID = 'not-a-uuid';
+                badCfg.Verdict = 'Consistent';
+                badCfg.Confidence = 0.8;
+                expect((await badCfg.ValidateAsync()).Success).toBe(false);
+
+                // Valid save normalizes uppercase SHA-256 hex -> lowercase and uses standard BaseEntity.Save() / spCreate; Delete uses standard BaseEntity.Delete() / spDelete (1345, 1348)
                 const valid = new MJGraphContradictionSweepVerdictEntityServer(entityInfo, provider);
                 valid.ContextCurrentUser = sysUser;
                 valid.NewRecord();
@@ -323,24 +421,23 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
                 valid.GraphID = GRAPH_1;
                 valid.ConceptAID = CONCEPT_A;
                 valid.ConceptBID = CONCEPT_B;
-                valid.ConceptAFingerprint = SAMPLE_FP_A;
-                valid.ConceptBFingerprint = SAMPLE_FP_B;
+                valid.ConceptAFingerprint = SAMPLE_FP_A.toUpperCase();
+                valid.ConceptBFingerprint = SAMPLE_FP_B.toUpperCase();
+                valid.AIConfigurationID = AI_CONFIG_STRONG;
                 valid.Verdict = 'Consistent';
                 valid.Confidence = 0.91;
-                provider.StoredRowsById.set(valid.ID.toLowerCase(), {
-                    ID: valid.ID,
-                    GraphID: GRAPH_1,
-                    ConceptAID: CONCEPT_A,
-                    ConceptBID: CONCEPT_B,
-                    ConceptAFingerprint: SAMPLE_FP_A,
-                    ConceptBFingerprint: SAMPLE_FP_B,
-                    Verdict: 'Consistent',
-                    Confidence: 0.91,
-                    PromptRunID: null,
-                    LastEvaluatedAt: new Date(),
-                });
                 expect(await valid.Save()).toBe(true);
-                expect(provider.ExecutedSql.some((q) => q.sql.startsWith('INSERT INTO [__mj].[GraphContradictionSweepVerdict]'))).toBe(true);
+                expect(valid.ConceptAFingerprint).toBe(SAMPLE_FP_A);
+                expect(valid.ConceptBFingerprint).toBe(SAMPLE_FP_B);
+                expect(valid.AIConfigurationID).toBe(AI_CONFIG_STRONG);
+                expect(provider.ExecutedSql.some((q) => q.sql.includes('spCreateGraphContradictionSweepVerdict'))).toBe(true);
+                expect(provider.StoredRowsById.has(valid.ID.toLowerCase())).toBe(true);
+
+                // Standard update clears AIConfigurationID cleanly (simulating cascade-NULL update path on spDeleteAIConfiguration, 1353/1342)
+                valid.AIConfigurationID = null;
+                expect(await valid.Save()).toBe(true);
+                expect(valid.AIConfigurationID).toBeNull();
+                expect(provider.ExecutedSql.some((q) => q.sql.includes('spUpdateGraphContradictionSweepVerdict'))).toBe(true);
 
                 // Client Delete on loaded saved record is still refused outside scope
                 valid.ContextCurrentUser = ownerUser;
@@ -350,28 +447,42 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
 
                 valid.ContextCurrentUser = sysUser;
                 expect(await valid.Delete()).toBe(true);
-                expect(provider.ExecutedSql.some((q) => q.sql.startsWith('DELETE FROM [__mj].[GraphContradictionSweepVerdict]'))).toBe(true);
+                expect(provider.ExecutedSql.some((q) => q.sql.includes('spDeleteGraphContradictionSweepVerdict'))).toBe(true);
+                expect(provider.StoredRowsById.has(valid.ID.toLowerCase())).toBe(false);
             },
         );
     });
 
-    it('DeleteContradictionSweepVerdictsForConcept issues parameterized SQL DELETE for both SQL Server and PostgreSQL', async () => {
+    it('DeleteContradictionSweepVerdictsForConcept queries via RunView and deletes via standard BaseEntity.Delete for SQL Server & PostgreSQL (1345)', async () => {
         const sysUser = makeUser(SYSTEM_USER_ID, { type: 'Owner' });
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
 
         for (const dialect of ['sqlserver', 'postgresql'] as const) {
             const prov = new VerdictTestDbProvider({ dialect });
+            const verdictId = '77777777-7777-4000-8000-000000000001';
+            prov.StoredRowsById.set(verdictId, {
+                ID: verdictId,
+                GraphID: GRAPH_1,
+                ConceptAID: CONCEPT_A,
+                ConceptBID: CONCEPT_B,
+                ConceptAFingerprint: SAMPLE_FP_A,
+                ConceptBFingerprint: SAMPLE_FP_B,
+                Verdict: 'Consistent',
+                Confidence: 0.9,
+                AIConfigurationID: AI_CONFIG_STRONG,
+                PromptRunID: null,
+                LastEvaluatedAt: new Date(),
+            });
             await DeleteContradictionSweepVerdictsForConcept(CONCEPT_A, sysUser, prov);
-            const del = prov.ExecutedSql.find((q) => q.sql.startsWith('DELETE FROM'));
-            expect(del).toBeDefined();
+            const listCall = prov.RunViewCalls.find((c) => c.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY);
+            expect(listCall).toBeDefined();
             if (dialect === 'postgresql') {
-                expect(del!.sql).toContain('"__mj"."GraphContradictionSweepVerdict"');
-                expect(del!.sql).toContain('"ConceptAID" = $1 OR "ConceptBID" = $2');
+                expect(listCall!.ExtraFilter).toBe(`"ConceptAID" = '${CONCEPT_A}' OR "ConceptBID" = '${CONCEPT_A}'`);
             } else {
-                expect(del!.sql).toContain('[__mj].[GraphContradictionSweepVerdict]');
-                expect(del!.sql).toContain('[ConceptAID] = @p0 OR [ConceptBID] = @p1');
+                expect(listCall!.ExtraFilter).toBe(`[ConceptAID] = '${CONCEPT_A}' OR [ConceptBID] = '${CONCEPT_A}'`);
             }
-            expect(del!.params).toEqual([CONCEPT_A, CONCEPT_A]);
+            expect(prov.ExecutedSql.some((q) => q.sql.includes('spDeleteGraphContradictionSweepVerdict'))).toBe(true);
+            expect(prov.StoredRowsById.size).toBe(0);
         }
     });
 
@@ -409,6 +520,8 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
                 GraphID: GRAPH_1,
                 ConceptAID: CONCEPT_A,
                 ConceptBID: CONCEPT_B,
+                ConceptAFingerprint: SAMPLE_FP_A,
+                ConceptBFingerprint: SAMPLE_FP_B,
                 ConceptA: 'Public Policy A',
                 ConceptB: 'Public Policy B',
                 Verdict: 'Consistent',
@@ -429,12 +542,14 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
                 PromptRunID: PROMPT_RUN_HIDDEN,
                 PromptRun: 'Secret Run',
             },
-            // 3. Redacted Concept B -> ConceptB replaced with NeutralGraphNodeLabel & PromptRunID nulled
+            // 3. Redacted Concept B -> ConceptB replaced with NeutralGraphNodeLabel, PromptRunID + SHA-256 fingerprints blanked (1337)
             {
                 ID: 'v-redacted',
                 GraphID: GRAPH_1,
                 ConceptAID: CONCEPT_A,
                 ConceptBID: CONCEPT_REDACTED,
+                ConceptAFingerprint: SAMPLE_FP_A,
+                ConceptBFingerprint: SAMPLE_FP_B,
                 ConceptA: 'Public Policy A',
                 ConceptB: 'Secret Restricted Concept',
                 Verdict: 'Contradicts',
@@ -497,10 +612,121 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
         // Synthetic ConceptAID field stripped back out
         expect('ConceptAID' in keptStd[0]).toBe(false);
 
-        // Probe query (filtering on ConceptB virtual name or PromptRunID) drops redacted / unreadable-PromptRun rows to prevent existence oracles!
+        // Full-row (unfiltered Fields) query keeps v-allowed's fingerprints intact while blanking ConceptAFingerprint & ConceptBFingerprint on v-redacted (1337)
+        const outFull = await ContradictionSweepVerdictPostRunViewHook(
+            {
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `GraphID = '${GRAPH_1}'`,
+                ResultType: 'simple',
+            },
+            { Success: true, Results: rawRows, RowCount: rawRows.length, TotalRowCount: rawRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            steward,
+            provider,
+        );
+        const keptFull = outFull.Results as Array<Record<string, unknown>>;
+        expect(keptFull.map((r) => r['ID'])).toEqual(['v-allowed', 'v-prompt-hidden', 'v-redacted']);
+        expect(keptFull[0]['ConceptAFingerprint']).toBe(SAMPLE_FP_A);
+        expect(keptFull[0]['ConceptBFingerprint']).toBe(SAMPLE_FP_B);
+        expect(keptFull[2]['ConceptAFingerprint']).toBeNull();
+        expect(keptFull[2]['ConceptBFingerprint']).toBeNull();
+
+        // Probe query (ExtraFilter, Filter CompositeFilter, PlatformSQL ExtraFilter, Aggregates, OverrideExcludeFilter, OrderBy) drops redacted / unreadable-PromptRun rows to prevent existence oracles (1337)!
         expect(DoesVerdictQueryProbeRestrictedColumns({ EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY, ExtraFilter: "ConceptB LIKE '%Secret%'" })).toBe(true);
+        expect(DoesVerdictQueryProbeRestrictedColumns({ EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY, ExtraFilter: `ConceptBFingerprint = '${SAMPLE_FP_B}'` })).toBe(true);
         expect(DoesVerdictQueryProbeRestrictedColumns({ EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY, OrderBy: 'PromptRunID ASC' })).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                Filter: { logic: 'and', filters: [{ field: 'ConceptBFingerprint', operator: 'eq', value: SAMPLE_FP_B }] },
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: { default: `ConceptB = 'Secret'`, postgresql: `"ConceptB" = 'Secret'` },
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                Aggregates: [{ expression: 'COUNT(*)', alias: 'total' }],
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                OverrideExcludeFilter: `ConceptAFingerprint = '${SAMPLE_FP_A}'`,
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                OverrideExcludeFilter: { default: `ID = '11111111-1111-4000-8000-000000000001'`, postgresql: `"ConceptAFingerprint" = '${SAMPLE_FP_A}'` },
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `$$'$$ <> $$id$$ AND [ConceptAFingerprint] LIKE $$%dead%$$ AND '' = $$'$$`,
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `/* ' */ [ConceptAFingerprint] = '${SAMPLE_FP_A}' /* ' */`,
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `-- '\n[ConceptBFingerprint] = '${SAMPLE_FP_B}'`,
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `/* /* */ [ConceptBFingerprint] = '${SAMPLE_FP_B}' AND '*/' <> ''`,
+            }),
+        ).toBe(true);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `AIConfigurationID = '${AI_CONFIG_STRONG}'`,
+            }),
+        ).toBe(false);
+        expect(
+            DoesVerdictQueryProbeRestrictedColumns({
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: `AIConfiguration LIKE '%Strong%'`,
+            }),
+        ).toBe(true);
         expect(DoesVerdictQueryProbeRestrictedColumns(stdParams)).toBe(false);
+
+        const compositeFilterProbeParams: RunViewParams = {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            Filter: { logic: 'and', filters: [{ field: 'ConceptBFingerprint', operator: 'eq', value: SAMPLE_FP_B }] },
+            ResultType: 'simple',
+        };
+        const outCompositeProbe = await ContradictionSweepVerdictPostRunViewHook(
+            compositeFilterProbeParams,
+            { Success: true, Results: rawRows, RowCount: rawRows.length, TotalRowCount: rawRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            steward,
+            provider,
+        );
+        expect((outCompositeProbe.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual(['v-allowed']);
+
+        const platformSqlProbeParams: RunViewParams = {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: { default: `ConceptAFingerprint = '${SAMPLE_FP_A}'`, postgresql: `"ConceptAFingerprint" = '${SAMPLE_FP_A}'` },
+            ResultType: 'simple',
+        };
+        const outPlatformProbe = await ContradictionSweepVerdictPostRunViewHook(
+            platformSqlProbeParams,
+            { Success: true, Results: rawRows, RowCount: rawRows.length, TotalRowCount: rawRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            steward,
+            provider,
+        );
+        expect((outPlatformProbe.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual(['v-allowed']);
 
         const probeParams: RunViewParams = {
             EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
@@ -531,6 +757,8 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
         expect(await CheckSingleContradictionSweepVerdictRecordForUser(provider, steward, CONTRADICTION_SWEEP_VERDICTS_ENTITY, singleRedacted)).toBe(true);
         expect(singleRedacted['ConceptB']).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED));
         expect(singleRedacted['PromptRunID']).toBeNull();
+        expect(singleRedacted['ConceptAFingerprint']).toBeNull();
+        expect(singleRedacted['ConceptBFingerprint']).toBeNull();
         expect(await CheckSingleContradictionSweepVerdictRecordForUser(provider, owner, CONTRADICTION_SWEEP_VERDICTS_ENTITY, { ...rawRows[3] })).toBe(true);
 
         // Direct InnerLoad enforcement helper (EnforceContradictionSweepVerdictDirectLoadVisibility)
@@ -553,6 +781,8 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
         expect(await EnforceContradictionSweepVerdictDirectLoadVisibility(redactedEnt, steward, provider)).toBe(true);
         expect(redactedEnt.ConceptB).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED));
         expect(redactedEnt.PromptRunID).toBeNull();
+        expect(redactedEnt.ConceptAFingerprint).toBeNull();
+        expect(redactedEnt.ConceptBFingerprint).toBeNull();
 
         // Blocking B1: BaseEntity .Load(ID) on MJGraphContradictionSweepVerdictEntityServer must route through InnerLoad (never bypass security guards)
         const baseInnerLoadSpy = vi
@@ -592,6 +822,8 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
         expect(await loadRedactedVerdict.Load('v-redacted')).toBe(true);
         expect(loadRedactedVerdict.ConceptB).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED));
         expect(loadRedactedVerdict.PromptRunID).toBeNull();
+        expect(loadRedactedVerdict.ConceptAFingerprint).toBeNull();
+        expect(loadRedactedVerdict.ConceptBFingerprint).toBeNull();
         expect(baseInnerLoadSpy).toHaveBeenCalledTimes(2);
     });
 });

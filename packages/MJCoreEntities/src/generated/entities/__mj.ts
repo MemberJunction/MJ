@@ -87469,7 +87469,7 @@ export class MJGraphConceptEntity extends BaseEntity<MJGraphConceptEntityType> {
  * * Schema: __mj
  * * Base Table: GraphContradictionSweepVerdict
  * * Base View: vwGraphContradictionSweepVerdicts
- * * @description Latest contradiction-sweep judge verdict per canonical concept pair within a graph (Q5 / Finding 1215): keyed by (GraphID, ConceptAID, ConceptBID) together with SHA-256 fingerprints of both concepts' judge-visible fields so unchanged pairs are skipped with zero model calls on subsequent sweeps.
+ * * @description Latest contradiction-sweep judge verdict per canonical concept pair within a graph (Q5 / Finding 1215): keyed by (GraphID, ConceptAID, ConceptBID) together with SHA-256 fingerprints of both concepts' judge-visible fields so unchanged pairs are skipped with zero model calls on subsequent sweeps once covered.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -87492,30 +87492,6 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
-    }
-
-    /**
-    * MJ: Graph Contradiction Sweep Verdicts - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJGraphContradictionSweepVerdictEntity
-    * @throws {Error} - Save is not allowed for MJ: Graph Contradiction Sweep Verdicts, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    */
-    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
-        throw new Error('Save is not allowed for MJ: Graph Contradiction Sweep Verdicts, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
-    }
-
-    /**
-    * MJ: Graph Contradiction Sweep Verdicts - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJGraphContradictionSweepVerdictEntity
-    * @throws {Error} - Delete is not allowed for MJ: Graph Contradiction Sweep Verdicts, to enable it set AllowDeleteAPI to 1 in the database.
-    */
-    public override async Delete(): Promise<boolean> {
-        throw new Error('Delete is not allowed for MJ: Graph Contradiction Sweep Verdicts, to enable it set AllowDeleteAPI to 1 in the database.');
     }
 
     /**
@@ -87577,7 +87553,7 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
     /**
     * * Field Name: ConceptAFingerprint
     * * Display Name: Concept A Fingerprint
-    * * SQL Data Type: nvarchar(64)
+    * * SQL Data Type: varchar(64)
     * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.
     */
     get ConceptAFingerprint(): string {
@@ -87590,7 +87566,7 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
     /**
     * * Field Name: ConceptBFingerprint
     * * Display Name: Concept B Fingerprint
-    * * SQL Data Type: nvarchar(64)
+    * * SQL Data Type: varchar(64)
     * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.
     */
     get ConceptBFingerprint(): string {
@@ -87629,6 +87605,20 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
     }
     set Confidence(value: number) {
         this.Set('Confidence', value);
+    }
+
+    /**
+    * * Field Name: AIConfigurationID
+    * * Display Name: AI Configuration ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+    * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.
+    */
+    get AIConfigurationID(): string | null {
+        return this.Get('AIConfigurationID');
+    }
+    set AIConfigurationID(value: string | null) {
+        this.Set('AIConfigurationID', value);
     }
 
     /**
@@ -87704,6 +87694,15 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
     */
     get ConceptB(): string | null {
         return this.Get('ConceptB');
+    }
+
+    /**
+    * * Field Name: AIConfiguration
+    * * Display Name: AI Configuration
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AIConfiguration(): string | null {
+        return this.Get('AIConfiguration');
     }
 
     /**

@@ -76,14 +76,14 @@
   },
   {
     "_comments": [
-      "Canon Slice 6 (Decision Q5 / A55 / A69 / Finding 1215): GraphContradictionSweepVerdict is system-written pair verdict storage keyed by (GraphID, ConceptAID, ConceptBID) and both concept fingerprints; disable client CRUD, AllowAllRowsAPI, AllowCaching, AllowUserSearchAPI, and TrackRecordChanges."
+      "Canon Slice 6 (Decision Q5 / A55 / A69 / Finding 1215): GraphContradictionSweepVerdict is system-written pair verdict storage keyed by (GraphID, ConceptAID, ConceptBID) and both concept fingerprints; AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI remain enabled so System BaseEntity.Save()/Delete() and nullable FK cascade-NULL updates (spDeleteAIPromptRun / spDeleteAIConfiguration) run through standard stored procedures, while read-only non-System EntityPermissions, AllowAllRowsAPI=false, AllowUserSearchAPI=false, AllowCaching=false, TrackRecordChanges=false, and MJGraphContradictionSweepVerdictEntityServer block all non-System writes and client CRUD."
     ],
     "fields": {
       "Name": "MJ: Graph Contradiction Sweep Verdicts",
       "AllowAllRowsAPI": false,
-      "AllowCreateAPI": false,
-      "AllowUpdateAPI": false,
-      "AllowDeleteAPI": false,
+      "AllowCreateAPI": true,
+      "AllowUpdateAPI": true,
+      "AllowDeleteAPI": true,
       "AllowUserSearchAPI": false,
       "AllowCaching": false,
       "TrustServerCacheCompletely": false,

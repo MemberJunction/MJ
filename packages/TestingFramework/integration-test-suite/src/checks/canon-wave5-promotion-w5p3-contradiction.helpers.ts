@@ -18,11 +18,14 @@ import { ReviewCanonProposalWithAI } from '@memberjunction/ai-agents';
 import '@memberjunction/actions-content-autotag';
 import {
     CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+    GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GraphEngine,
+    NeutralGraphNodeLabel,
     PROPOSAL_LEDGER_ENTITY,
     SettleCanonProposal,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
+    type MJAIPromptRunEntity,
     type MJAuditLogEntity,
     type MJConversationDetailEntity,
     type MJConversationEntity,
@@ -35,6 +38,7 @@ import { GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE } from '@me
 import {
     CANON_CONTRADICTION_SWEEP_SETTING_KEYS,
     CONTRADICTION_SWEEP_AUDIT_LOG_TYPE,
+    DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
     RunCanonContradictionSweep,
     type ICanonContradictionJudge,
     type ICanonContradictionNeighborFinder,
@@ -161,6 +165,7 @@ async function createSweepFixture(
 function createSweepProviders(
     fixture: SweepFixtureData,
     lookups: Wave5Lookups,
+    judgeOptions?: { NextPromptRunID?: string | null },
 ): {
     readonly NeighborFinder: ICanonContradictionNeighborFinder;
     readonly Judge: ICanonContradictionJudge;
@@ -215,7 +220,7 @@ function createSweepProviders(
                     ? { verdict: 'contradicts', confidence: 0.94, reason: 'Refund window specifies 14 days in one policy and 60 days in the other.' }
                     : { verdict: 'unrelated', confidence: 0.9, reason: 'Unrelated operational terms.' },
                 CostUSD: 0.001,
-                PromptRunID: null,
+                PromptRunID: judgeOptions?.NextPromptRunID ?? null,
                 ModelID: lookups.ModelAID,
             };
         },
@@ -296,7 +301,8 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
     const fixture = await createSweepFixture(ctx, lookups, suffix, tracker);
-    const { NeighborFinder, Judge, JudgedPairKeys } = createSweepProviders(fixture, lookups);
+    const judgeOptions: { NextPromptRunID: string | null } = { NextPromptRunID: null };
+    const { NeighborFinder, Judge, JudgedPairKeys } = createSweepProviders(fixture, lookups, judgeOptions);
 
     // Run 1: initial sweep surfaces (conflictA, conflictB), skips non-overlapping (612), writes Audit Log (603)
     const run1 = await RunCanonContradictionSweep({
@@ -422,6 +428,133 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     }
     AssertEqual(JudgedPairKeys.length, judgedAfterRun1 + 1, 'Q5: sweep after updated verdict must again make ZERO judge calls');
 
+    // Findings 1342 & 1353: AIConfigurationID invalidation across tiers (Draft vs Strong) + real PromptRun deletion nulling PromptRunID
+    const cfgRes = await rvVerdicts.RunView<{ ID: string; Name: string }>(
+        {
+            EntityName: 'MJ: AI Configurations',
+            Fields: ['ID', 'Name'],
+            ExtraFilter: `[Name] IN ('Canon Extraction Draft', '${EscapeSQLString(DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME)}')`,
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    const strongCfgID = cfgRes.Results?.find((c) => c.Name.trim().toLowerCase() === DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME.toLowerCase())?.ID;
+    const draftCfgID = cfgRes.Results?.find((c) => c.Name.trim().toLowerCase() === 'canon extraction draft')?.ID;
+    Assert(Boolean(strongCfgID && draftCfgID), 'Finding 1342: seeded Canon Extraction Draft and Strong AI Configurations must exist');
+
+    // Sweep under Draft tier -> re-judges both non-contradiction pairs & records draftCfgID
+    const run1eDraft = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        AIConfigurationID: draftCfgID!,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    if (run1eDraft.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1eDraft.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(run1eDraft.CandidatePairsEvaluated, 2, 'Finding 1342: Draft sweep must re-judge Strong verdicts');
+    AssertEqual(run1eDraft.UpdatedVerdictsCount, 2, 'Finding 1342: Draft sweep must update both verdict rows in place');
+
+    // Create a real MJ: AI Prompt Runs row to prove Finding 1353 cascade-NULL delete behavior
+    const [promptLookup, modelVendorLookup] = await rvVerdicts.RunViews<{ ID?: string; ModelID?: string; VendorID?: string }>(
+        [
+            { EntityName: 'MJ: AI Prompts', Fields: ['ID'], ExtraFilter: "[Name] = 'Graph Contradiction Detection'", MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: AI Model Vendors', Fields: ['ModelID', 'VendorID'], MaxRows: 1, ResultType: 'simple' },
+        ],
+        ctx.User,
+    );
+    const promptID = promptLookup.Results?.[0]?.ID;
+    const promptModelID = modelVendorLookup.Results?.[0]?.ModelID;
+    const promptVendorID = modelVendorLookup.Results?.[0]?.VendorID;
+    Assert(Boolean(promptID && promptModelID && promptVendorID), 'Finding 1353: seeded AI Prompt and AI Model Vendor required');
+    const tempPromptRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+    tempPromptRun.NewRecord();
+    tempPromptRun.PromptID = promptID!;
+    tempPromptRun.ModelID = promptModelID!;
+    tempPromptRun.VendorID = promptVendorID!;
+    tempPromptRun.RunAt = new Date();
+    tempPromptRun.Success = true;
+    tempPromptRun.RunType = 'Single';
+    Assert(await tempPromptRun.Save(), `Finding 1353: failed creating MJ: AI Prompt Runs row: ${tempPromptRun.LatestResult?.CompleteMessage ?? ''}`);
+    const tempPromptRunId = tempPromptRun.ID;
+    tracker.Cleanups.push(async () => {
+        const pr = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+        if (await pr.InnerLoad(CompositeKey.FromID(tempPromptRunId))) await pr.Delete(); // first-pk-ok: MJ: AI Prompt Runs single PK ID
+    });
+
+    // Strong sweep (default AIConfigurationID omitted) MUST NOT reuse Draft verdicts, and stores Strong + PromptRunID
+    judgeOptions.NextPromptRunID = tempPromptRunId;
+    const run1fStrong = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    judgeOptions.NextPromptRunID = null;
+    if (run1fStrong.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1fStrong.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(run1fStrong.CandidatePairsEvaluated, 2, 'Finding 1342: Strong sweep must NOT reuse Draft verdicts');
+    AssertEqual(run1fStrong.UpdatedVerdictsCount, 2, 'Finding 1342: Strong sweep must update both rows back to Strong config');
+
+    const postStrongVerdicts = await rvVerdicts.RunView<MJGraphContradictionSweepVerdictEntity>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(fixture.Graph.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    const linkedVerdictIds = (postStrongVerdicts.Results ?? [])
+        .filter((v) => UUIDsEqual(v.PromptRunID, tempPromptRunId))
+        .map((v) => v.ID);
+    AssertEqual(linkedVerdictIds.length, 2, 'Finding 1353: updated Strong verdicts must reference the created PromptRunID');
+
+    // Delete referenced PromptRun -> spDeleteAIPromptRun must succeed cleanly & null PromptRunID via AllowUpdateAPI=1!
+    Assert(await tempPromptRun.Delete(), `Finding 1353: deleting referenced MJ: AI Prompt Runs row failed: ${tempPromptRun.LatestResult?.CompleteMessage ?? ''}`);
+    const afterPromptDeleteRes = await rvVerdicts.RunView<MJGraphContradictionSweepVerdictEntity>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(fixture.Graph.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    for (const vRow of afterPromptDeleteRes.Results ?? []) {
+        Assert(!UUIDsEqual(vRow.PromptRunID, tempPromptRunId), 'Finding 1353: deleting PromptRun must null PromptRunID on verdict rows');
+    }
+
+    // Immediate Strong re-sweep after PromptRunID nulling still makes 0 judge calls!
+    const judgedBeforePromptNullResweep = JudgedPairKeys.length;
+    const run1gZeroAfterPrDelete = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    if (run1gZeroAfterPrDelete.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1gZeroAfterPrDelete.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(JudgedPairKeys.length, judgedBeforePromptNullResweep, 'Finding 1353: re-sweep after PromptRun deletion still skips unchanged verdicts with 0 judge calls');
+
     // Finding 603: reload and verify persisted MJ: Audit Logs run record
     const auditLog = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
     Assert(await auditLog.InnerLoad(CompositeKey.FromID(run1.RunAuditLogID!)), 'Finding 603: persisted audit log row must load'); // first-pk-ok: MJ: Audit Logs single PK ID
@@ -540,6 +673,24 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     // Finding 1230 (A67) & Decision A69 (Finding 1231)
     await verifyExtractionEdgeFingerprintRejection(ctx, lookups, fixture, NeighborFinder, tracker);
     await verifyA69RestrictedContradictionBlanking(ctx, lookups, fixture, suffix, tracker);
+
+    // Finding 1349: transitioning an Approved concept with stored verdicts to Proposed cleans up its verdicts automatically
+    const u3Demote = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await u3Demote.InnerLoad(CompositeKey.FromID(fixture.Unrelated[3].ID)), 'Finding 1349: Unrelated[3] must load for demotion test'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    u3Demote.Status = 'Proposed';
+    Assert(await u3Demote.Save(), `Finding 1349: failed demoting Unrelated[3] to Proposed: ${u3Demote.LatestResult?.CompleteMessage ?? ''}`);
+    const staleVerdictsAfterDemote = await rvVerdicts.RunView<{ ID: string }>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            Fields: ['ID'],
+            ExtraFilter: `[ConceptAID] = '${EscapeSQLString(fixture.Unrelated[3].ID)}' OR [ConceptBID] = '${EscapeSQLString(fixture.Unrelated[3].ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(staleVerdictsAfterDemote.Success, `Finding 1349: verdict check after demotion failed: ${staleVerdictsAfterDemote.ErrorMessage ?? ''}`);
+    AssertEqual(staleVerdictsAfterDemote.Results?.length ?? -1, 0, 'Finding 1349: demoting Approved concept to Proposed must delete its stored verdicts');
 
     // Finding 1217: direct RunCanonContradictionSweep call by unauthorized user MUST fail closed
     let unauthDirectThrew = false;
@@ -1012,6 +1163,197 @@ async function verifyA69RestrictedContradictionBlanking(
     );
     Assert(oracleRcCount.Success, `C15: Steward count_only LIKE oracle probe failed: ${oracleRcCount.ErrorMessage ?? ''}`);
     AssertEqual(oracleRcCount.TotalRowCount ?? 0, 0, 'C15: count_only FullRecordJSON LIKE probe over Redacted Record Changes must return 0');
+
+    // Finding 1338: Filter (CompositeFilter) & PlatformSQL probes on MJ: Record Changes restricted columns drop Redacted rows
+    const compositeRcProbe = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: rcFilter,
+            Filter: { logic: 'and', filters: [{ field: 'FullRecordJSON', operator: 'contains', value: secretOverruleText }] },
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(compositeRcProbe.Success, `Finding 1338: Record Changes CompositeFilter probe failed: ${compositeRcProbe.ErrorMessage ?? ''}`);
+    AssertEqual(compositeRcProbe.Results?.length ?? 0, 0, 'Finding 1338: CompositeFilter probe over Redacted Record Changes must return 0 rows');
+
+    const platformSqlRcProbe = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: {
+                default: `${rcFilter} AND [ChangesJSON] LIKE '%${EscapeSQLString(secretOverruleText)}%'`,
+                postgresql: `"EntityID" = '${EscapeSQLString(propEntityID!)}' AND LOWER("RecordID") IN ('${EscapeSQLString(a69Match.ProposalID.toLowerCase())}', 'id|${EscapeSQLString(a69Match.ProposalID.toLowerCase())}') AND "ChangesJSON" LIKE '%${EscapeSQLString(secretOverruleText)}%'`,
+            },
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(platformSqlRcProbe.Success, `Finding 1338: Record Changes PlatformSQL probe failed: ${platformSqlRcProbe.ErrorMessage ?? ''}`);
+    AssertEqual(platformSqlRcProbe.Results?.length ?? 0, 0, 'Finding 1338: PlatformSQL probe over Redacted Record Changes must return 0 rows');
+
+    // Finding 1337: Approved non-human Policy concept with mixed public + private sources resolves to 'Redacted' for a Read-only user:
+    // verdicts keep the row with NeutralGraphNodeLabel, blank ConceptAFingerprint & ConceptBFingerprint + PromptRunID, and drop ExtraFilter/Filter/PlatformSQL fingerprint probes.
+    const readOnlyUser = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', 'W5P3 Verdict Reader', suffix, tracker);
+    await GrantWave5GraphPermission(ctx, fixture.Graph.ID, readOnlyUser.ID, 'Read', tracker);
+    const mixedApprovedConcept = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: ['MJ: Graph Concepts'],
+            userId: ctx.User.ID,
+        },
+        () =>
+            CreateWave5Concept(
+                ctx,
+                lookups,
+                {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: lookups.PolicyConceptTypeID,
+                    Name: `W5P3 1337 Mixed Source Policy ${suffix}`,
+                    Description: 'Confidential policy with mixed public+private provenance for 1337 verdict blanking.',
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                },
+                tracker,
+            ),
+    );
+    AssertEqual(mixedApprovedConcept.ApprovalMode, 'Policy', 'Finding 1337: pipeline-scoped Approved concept must be stamped ApprovalMode=Policy by server');
+
+    const publicProvEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    publicProvEdge.NewRecord();
+    publicProvEdge.GraphID = fixture.Graph.ID;
+    publicProvEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+    publicProvEdge.SourceEntityID = lookups.ConceptsEntityID;
+    publicProvEdge.SourceRecordID = mixedApprovedConcept.ID;
+    publicProvEdge.TargetEntityID = lookups.ConceptsEntityID;
+    publicProvEdge.TargetRecordID = fixture.ConflictA.ID;
+    publicProvEdge.Status = 'Approved';
+    publicProvEdge.Origin = 'Inferred';
+    Assert(await publicProvEdge.Save(), `Finding 1337: failed saving public SourcedFrom edge: ${publicProvEdge.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.EdgeIDs.push(publicProvEdge.ID);
+
+    const hiddenProvEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    hiddenProvEdge.NewRecord();
+    hiddenProvEdge.GraphID = fixture.Graph.ID;
+    hiddenProvEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+    hiddenProvEdge.SourceEntityID = lookups.ConceptsEntityID;
+    hiddenProvEdge.SourceRecordID = mixedApprovedConcept.ID;
+    hiddenProvEdge.TargetEntityID = lookups.ConversationDetailsEntityID;
+    hiddenProvEdge.TargetRecordID = privateDetail.ID;
+    hiddenProvEdge.Status = 'Approved';
+    hiddenProvEdge.Origin = 'Inferred';
+    Assert(await hiddenProvEdge.Save(), `Finding 1337: failed saving private SourcedFrom edge: ${hiddenProvEdge.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.EdgeIDs.push(hiddenProvEdge.ID);
+
+    const [f1337PromptLookup, f1337VendorLookup] = await rvSteward.RunViews<{ ID?: string; ModelID?: string; VendorID?: string }>(
+        [
+            { EntityName: 'MJ: AI Prompts', Fields: ['ID'], ExtraFilter: "[Name] = 'Graph Contradiction Detection'", MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: AI Model Vendors', Fields: ['ModelID', 'VendorID'], MaxRows: 1, ResultType: 'simple' },
+        ],
+        ctx.User,
+    );
+    const f1337PromptRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+    f1337PromptRun.NewRecord();
+    f1337PromptRun.PromptID = f1337PromptLookup.Results![0].ID!;
+    f1337PromptRun.ModelID = f1337VendorLookup.Results![0].ModelID!;
+    f1337PromptRun.VendorID = f1337VendorLookup.Results![0].VendorID!;
+    f1337PromptRun.RunAt = new Date();
+    f1337PromptRun.Success = true;
+    f1337PromptRun.RunType = 'Single';
+    Assert(await f1337PromptRun.Save(), `Finding 1337: failed saving real PromptRun: ${f1337PromptRun.LatestResult?.CompleteMessage ?? ''}`);
+    const f1337PromptRunId = f1337PromptRun.ID;
+    tracker.Cleanups.push(async () => {
+        const pr = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+        if (await pr.InnerLoad(CompositeKey.FromID(f1337PromptRunId))) await pr.Delete(); // first-pk-ok: MJ: AI Prompt Runs single PK ID
+    });
+
+    const f1337Run = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder: {
+            FindNearestNeighbors: async (q) =>
+                UUIDsEqual(q.Concept.ID, mixedApprovedConcept.ID) ? [{ ConceptID: fixture.Unrelated[0].ID, Similarity: 0.88 }] : [],
+        },
+        Judge: {
+            JudgePair: async () => ({
+                RawPayload: { verdict: 'unrelated', confidence: 0.87, reason: 'Unrelated operational rule.' },
+                CostUSD: 0.001,
+                PromptRunID: f1337PromptRunId,
+                ModelID: lookups.ModelAID,
+            }),
+        },
+    });
+    if (f1337Run.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(f1337Run.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+
+    const ownerVerdictRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphContradictionSweepVerdictEntity>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(fixture.Graph.ID)}' AND ([ConceptAID] = '${EscapeSQLString(mixedApprovedConcept.ID)}' OR [ConceptBID] = '${EscapeSQLString(mixedApprovedConcept.ID)}')`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(ownerVerdictRes.Success && (ownerVerdictRes.Results?.length ?? 0) === 1, 'Finding 1337: Owner must see the persisted mixed-source verdict row');
+    const f1337Verdict = ownerVerdictRes.Results![0];
+    Assert(UUIDsEqual(f1337Verdict.PromptRunID, f1337PromptRunId), 'Finding 1337: Owner must see PromptRunID on persisted verdict row');
+    const redactedSideIsA = UUIDsEqual(f1337Verdict.ConceptAID, mixedApprovedConcept.ID);
+    const readerVerdictRes = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(f1337Verdict.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readOnlyUser,
+    );
+    Assert(readerVerdictRes.Success && (readerVerdictRes.Results?.length ?? 0) === 1, 'Finding 1337: Read-only user must receive Redacted verdict row');
+    const readerVerdictRow = readerVerdictRes.Results![0];
+    AssertEqual(
+        readerVerdictRow[redactedSideIsA ? 'ConceptA' : 'ConceptB'],
+        NeutralGraphNodeLabel('MJ: Graph Concepts', mixedApprovedConcept.ID),
+        'Finding 1337: Read-only user must receive neutral label for Redacted endpoint concept',
+    );
+    AssertEqual(readerVerdictRow['ConceptAFingerprint'], null, 'Finding 1337: Redacted verdict row must blank ConceptAFingerprint');
+    AssertEqual(readerVerdictRow['ConceptBFingerprint'], null, 'Finding 1337: Redacted verdict row must blank ConceptBFingerprint');
+    AssertEqual(readerVerdictRow['PromptRunID'], null, 'Finding 1337: Redacted verdict row must blank PromptRunID');
+
+    const verdictCompositeProbe = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(f1337Verdict.ID)}'`,
+            Filter: { logic: 'and', filters: [{ field: 'ConceptAFingerprint', operator: 'eq', value: f1337Verdict.ConceptAFingerprint }] },
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readOnlyUser,
+    );
+    Assert(verdictCompositeProbe.Success, `Finding 1337: verdict CompositeFilter probe failed: ${verdictCompositeProbe.ErrorMessage ?? ''}`);
+    AssertEqual(verdictCompositeProbe.Results?.length ?? 0, 0, 'Finding 1337: CompositeFilter probe over Redacted verdict must return 0 rows');
+
+    const verdictPlatformSqlProbe = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: {
+                default: `[ID] = '${EscapeSQLString(f1337Verdict.ID)}' AND [ConceptAFingerprint] = '${EscapeSQLString(f1337Verdict.ConceptAFingerprint)}'`,
+                postgresql: `"ID" = '${EscapeSQLString(f1337Verdict.ID)}' AND "ConceptAFingerprint" = '${EscapeSQLString(f1337Verdict.ConceptAFingerprint)}'`,
+            },
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readOnlyUser,
+    );
+    Assert(verdictPlatformSqlProbe.Success, `Finding 1337: verdict PlatformSQL probe failed: ${verdictPlatformSqlProbe.ErrorMessage ?? ''}`);
+    AssertEqual(verdictPlatformSqlProbe.Results?.length ?? 0, 0, 'Finding 1337: PlatformSQL probe over Redacted verdict must return 0 rows');
 
     // B2: Proposal & Proposal Source existence-oracle probes on restricted text columns return 0 rows and 0 count_only
     const oracleProposalRes = await rvSteward.RunView<Record<string, unknown>>(

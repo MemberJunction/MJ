@@ -1,13 +1,11 @@
 /**
- * @fileoverview Decision C15 / A55 / A69 / Finding 1258 helpers evaluating `MJ: Record Changes`
+ * @fileoverview Decision C15 / A69 / Finding 1258 helpers evaluating `MJ: Record Changes`
  * audit rows for:
  * - `MJ: AI Agent Learning Cycle Proposals`
  * - `MJ: AI Agent Learning Cycle Proposal Sources`
- * - `MJ: Graph Contradiction Sweep Verdicts`
  *
  * Extracted from `GraphRecordChangesReadSecurityHook.ts` to keep each module focused and compact
- * while sharing the authoritative visibility evaluators in `CanonProposalAndContextReadSecurityHooks`
- * and `GraphContradictionSweepVerdictGuards`.
+ * while sharing the authoritative visibility evaluators in `CanonProposalAndContextReadSecurityHooks`.
  *
  * Every entity evaluates the **stricter of live DB state and historical `FullRecordJSON` /
  * `ChangesJSON` snapshots** (`Drop` > A69 `RedactRecordChangeRowByAllowList` > strip virtual names >
@@ -18,21 +16,14 @@
 
 import {
     BaseEntity,
-    FormatVisibilityNodeKey,
     type IMetadataProvider,
     LogError,
-    ResolveVisibility,
     RunView,
     type RunViewParams,
     type UserInfo,
-    type VisibilityNodeRef,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
-import {
-    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
-    LoadCoreVisibilityRules,
-} from '@memberjunction/core-entities';
 import {
     type DetailedProposalRowDecision,
     type DetailedProposalSourceRowDecision,
@@ -43,12 +34,8 @@ import {
     PROPOSAL_REQUIRED_FIELDS,
     PROPOSAL_SOURCE_REQUIRED_FIELDS,
 } from './CanonProposalAndContextReadSecurityHooks';
-import { ResolveCallerReadablePromptRunIds } from './GraphContradictionSweepVerdictGuards.server';
 import { ReadJsonFieldCaseInsensitive, ReadRecordChangeRowField } from './GraphRecordChangePayloadHelpers';
 import { QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
-
-const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
-const VERDICT_SECURITY_FIELDS = ['ID', 'GraphID', 'ConceptAID', 'ConceptBID', 'PromptRunID'] as const;
 
 export interface ProposalRelatedRecordChangeInput {
     readonly RowIndex: number;
@@ -294,13 +281,11 @@ export function StripAppliedGraphConceptFromRecordChangePayload(row: unknown): u
 }
 
 /**
- * Evaluates `MJ: Record Changes` rows targeting `MJ: AI Agent Learning Cycle Proposals`,
- * `MJ: AI Agent Learning Cycle Proposal Sources`, and `MJ: Graph Contradiction Sweep Verdicts`
- * for Decision C15 / Q5 / Finding 1258.
+ * Evaluates `MJ: Record Changes` rows targeting `MJ: AI Agent Learning Cycle Proposals` and
+ * `MJ: AI Agent Learning Cycle Proposal Sources` for Decision C15 / Finding 1258.
  */
-export async function EvaluateProposalAndVerdictRecordChangeRows(
+export async function EvaluateProposalRelatedRecordChangeRows(
     items: readonly ProposalRelatedRecordChangeInput[],
-    canReadGraph: (graphId: string) => boolean | Promise<boolean>,
     user: UserInfo,
     provider: IMetadataProvider,
     markInternal: (p: RunViewParams) => void,
@@ -315,19 +300,16 @@ export async function EvaluateProposalAndVerdictRecordChangeRows(
 
     const proposalItems: ProposalRelatedRecordChangeInput[] = [];
     const sourceItems: ProposalRelatedRecordChangeInput[] = [];
-    const verdictItems: ProposalRelatedRecordChangeInput[] = [];
 
     for (const item of items) {
         if (item.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
             proposalItems.push(item);
         } else if (item.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
             sourceItems.push(item);
-        } else if (item.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
-            verdictItems.push(item);
         }
     }
 
-    const [liveProposals, liveSources, liveVerdicts] = await Promise.all([
+    const [liveProposals, liveSources] = await Promise.all([
         lookupLiveRowsByRecordIds(
             LEARNING_CYCLE_PROPOSALS_ENTITY,
             proposalItems.map((i) => i.RecordId).filter((id): id is string => Boolean(id)),
@@ -344,20 +326,11 @@ export async function EvaluateProposalAndVerdictRecordChangeRows(
             provider,
             markInternal,
         ),
-        lookupLiveRowsByRecordIds(
-            CONTRADICTION_SWEEP_VERDICTS_ENTITY,
-            verdictItems.map((i) => i.RecordId).filter((id): id is string => Boolean(id)),
-            VERDICT_SECURITY_FIELDS,
-            user,
-            provider,
-            markInternal,
-        ),
     ]);
 
     await Promise.all([
         evaluateProposalChangeRows(proposalItems, liveProposals, denied, redacted, stripAppliedConcept, user, provider, markInternal),
         evaluateProposalSourceChangeRows(sourceItems, liveSources, denied, redacted, user, provider, markInternal),
-        evaluateVerdictChangeRows(verdictItems, liveVerdicts, canReadGraph, denied, redacted, user, provider, markInternal),
     ]);
 
     return { Denied: denied, Redacted: redacted, StripAppliedConceptFromPayload: stripAppliedConcept };
@@ -500,132 +473,5 @@ async function evaluateProposalSourceChangeRows(
             `GraphRecordChangesReadSecurityHook: proposal-source record-change visibility check failed; failing closed: ${err instanceof Error ? err.message : String(err)}`,
         );
         for (const range of sliceRanges) denied.add(range.RowIndex);
-    }
-}
-
-async function evaluateVerdictChangeRows(
-    items: readonly ProposalRelatedRecordChangeInput[],
-    liveLookup: { readonly Ok: boolean; readonly RowsById: UUIDMap<Record<string, unknown>> },
-    canReadGraph: (graphId: string) => boolean | Promise<boolean>,
-    denied: Set<number>,
-    redacted: Set<number>,
-    user: UserInfo,
-    provider: IMetadataProvider,
-    markInternal: (p: RunViewParams) => void,
-): Promise<void> {
-    if (items.length === 0) return;
-    if (!liveLookup.Ok) {
-        for (const item of items) denied.add(item.RowIndex);
-        return;
-    }
-    const conceptsEntity = provider.EntityByName?.(GRAPH_CONCEPTS_ENTITY);
-    if (!conceptsEntity) {
-        for (const item of items) denied.add(item.RowIndex);
-        return;
-    }
-
-    const rowChecks: Array<{
-        readonly RowIndex: number;
-        readonly ConceptIds: string[];
-        readonly PromptRunIds: string[];
-    }> = [];
-    const allConceptIds = new UUIDSet();
-    const allPromptRunIds = new UUIDSet();
-
-    for (const item of items) {
-        const snaps = extractSnapshotsFromChangeRow(item.RawRow, item.RecordId, VERDICT_SECURITY_FIELDS);
-        if (snaps.ParseError) {
-            denied.add(item.RowIndex);
-            continue;
-        }
-        const liveRow = item.RecordId ? liveLookup.RowsById.Get(item.RecordId) : undefined;
-        const states = buildOverlaySnapshotStates(liveRow, snaps, item.RecordId);
-        if (states.length === 0) {
-            denied.add(item.RowIndex);
-            continue;
-        }
-        const graphIds = new UUIDSet();
-        const conceptIds = new UUIDSet();
-        const promptRunIds = new UUIDSet();
-        for (const st of states) {
-            const g = typeof st['GraphID'] === 'string' ? st['GraphID'].trim() : '';
-            if (g) graphIds.Add(g);
-            const cA = typeof st['ConceptAID'] === 'string' ? st['ConceptAID'].trim() : '';
-            if (cA) conceptIds.Add(cA);
-            const cB = typeof st['ConceptBID'] === 'string' ? st['ConceptBID'].trim() : '';
-            if (cB) conceptIds.Add(cB);
-            const pr = typeof st['PromptRunID'] === 'string' ? st['PromptRunID'].trim() : '';
-            if (pr) promptRunIds.Add(pr);
-        }
-
-        let allGraphsReadable = graphIds.Size > 0;
-        if (allGraphsReadable) {
-            for (const gid of graphIds) {
-                if (!(await canReadGraph(gid))) {
-                    allGraphsReadable = false;
-                    break;
-                }
-            }
-        }
-        if (!allGraphsReadable || conceptIds.Size < 2) {
-            denied.add(item.RowIndex);
-            continue;
-        }
-        for (const cid of conceptIds) allConceptIds.Add(cid);
-        for (const pid of promptRunIds) allPromptRunIds.Add(pid);
-        rowChecks.push({
-            RowIndex: item.RowIndex,
-            ConceptIds: Array.from(conceptIds),
-            PromptRunIds: Array.from(promptRunIds),
-        });
-    }
-
-    if (rowChecks.length === 0) return;
-
-    LoadCoreVisibilityRules();
-    const refs: VisibilityNodeRef[] = Array.from(allConceptIds).map((id) => ({
-        EntityName: GRAPH_CONCEPTS_ENTITY,
-        EntityID: conceptsEntity.ID,
-        RecordID: id,
-    }));
-    const [decisions, promptRunAccess] = await Promise.all([
-        ResolveVisibility(refs, user, {
-            Provider: provider,
-            Caller: 'GraphRecordChangesReadSecurityHook',
-        }),
-        ResolveCallerReadablePromptRunIds(Array.from(allPromptRunIds), user, provider, markInternal),
-    ]);
-
-    const outcomeOf = (id: string) =>
-        decisions.get(
-            FormatVisibilityNodeKey(
-                { EntityName: GRAPH_CONCEPTS_ENTITY, EntityID: conceptsEntity.ID, RecordID: id },
-                provider,
-            ),
-        )?.Outcome;
-
-    for (const check of rowChecks) {
-        let hasHidden = false;
-        let hasRedacted = false;
-        for (const cid of check.ConceptIds) {
-            const outcome = outcomeOf(cid);
-            if (!outcome || outcome === 'Hidden') {
-                hasHidden = true;
-                break;
-            }
-            if (outcome === 'Redacted') {
-                hasRedacted = true;
-            }
-        }
-        if (hasHidden) {
-            denied.add(check.RowIndex);
-            continue;
-        }
-        const promptRunUnreadable =
-            !promptRunAccess.Exempt &&
-            check.PromptRunIds.some((pid) => !promptRunAccess.ReadableIds.Has(pid));
-        if (hasRedacted || promptRunUnreadable) {
-            redacted.add(check.RowIndex);
-        }
     }
 }

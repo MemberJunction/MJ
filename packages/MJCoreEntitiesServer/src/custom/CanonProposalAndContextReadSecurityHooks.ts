@@ -1704,6 +1704,9 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
         let probeParams: RunViewParams = {
             EntityName: AI_AGENT_CONTEXT_ITEMS_ENTITY,
             ExtraFilter: params.ExtraFilter,
+            ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+            ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+            ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
             UserSearchString: params.UserSearchString,
             ViewID: params.ViewID,
             ViewName: params.ViewName,

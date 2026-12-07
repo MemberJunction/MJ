@@ -191,6 +191,32 @@ export interface PlantedContradictionEvaluation {
     readonly MatchedSweepSimilarity: number | null;
 }
 
+/** One sequential `$2.00` default-cap contradiction sweep pass over an unchanging graph (Decision Q5 / Finding 1339). */
+export interface SweepCoveragePassRecord {
+    readonly PassNumber: number;
+    readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
+    readonly CandidatePairsConsidered: number;
+    readonly CandidatePairsEvaluated: number;
+    readonly SkippedExistingPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
+    /** Exact key-set intersection between this pass's `EvaluatedPairKeys` and prior cumulative covered keys (Finding 1346). */
+    readonly RejudgedPriorCoveredPairsCount: number;
+    readonly ContradictionsFound: number;
+    readonly MalformedReplyCount: number;
+    readonly FailedPairCount: number;
+    readonly TotalCostUSD: number;
+    readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppingDiagnostic: CanonContradictionSweepResult['StoppingDiagnostic'];
+    readonly DurationMs: number;
+    readonly RunAuditLogID: string | null;
+}
+
 export interface UnchangedSecondSweepRecord {
     readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
     readonly CandidatePairsConsidered: number;
@@ -274,6 +300,8 @@ export interface Slice56LiveContradictionReport {
     readonly StoppedByUnknownCost: boolean;
     readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
     readonly RunAuditLogID: string | null;
+    readonly CoveragePassesCount: number;
+    readonly CoveragePasses: readonly SweepCoveragePassRecord[];
     readonly UnchangedSecondSweep: UnchangedSecondSweepRecord;
     readonly PlantedContradictionsTotal: number;
     readonly PlantedDetectedBySweepCount: number;
@@ -669,6 +697,18 @@ function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibl
     };
 }
 
+/**
+ * Safety ceiling on sequential `$2.00` default-cap passes while covering one graph so a misbehaving
+ * cost estimate cannot spin indefinitely.
+ */
+const MAX_COVERAGE_PASSES_SAFETY_GUARD = 25;
+
+interface CapturedSweepPass {
+    readonly Result: CanonContradictionSweepResult;
+    readonly DurationMs: number;
+    readonly RejudgedPriorCoveredPairsCount: number;
+}
+
 function buildSlice56LiveReport(input: {
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
@@ -681,14 +721,19 @@ function buildSlice56LiveReport(input: {
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
     readonly EntityNameByID: ReadonlyMap<string, string>;
     readonly ChunkLabelByID: ReadonlyMap<string, string>;
-    readonly SweepRes: CanonContradictionSweepResult;
-    readonly SweepDurationMs: number;
+    readonly CoveragePasses: readonly CapturedSweepPass[];
     readonly SweepRes2: CanonContradictionSweepResult;
     readonly SweepDurationMs2: number;
+    readonly Sweep2RejudgedCount: number;
     readonly StartedAtMs: number;
 }): Slice56LiveContradictionReport {
+    if (input.CoveragePasses.length === 0) {
+        throw new Error('buildSlice56LiveReport requires at least one completed sweep pass.');
+    }
+    const firstPass = input.CoveragePasses[0].Result;
+    const finalPass = input.CoveragePasses[input.CoveragePasses.length - 1].Result;
     const conceptById = new Map<string, MJGraphConceptEntity>(input.ExtractedConcepts.map((c) => [NormalizeUUID(c.ID), c]));
-    const skippedKeySet = new Set<string>(input.SweepRes.SkippedExistingPairKeys);
+    const skippedKeySet = new Set<string>(firstPass.SkippedExistingPairKeys);
 
     const resolveTargetLabel = (entityName: string, recordID: string): string => {
         if (!recordID) return '';
@@ -727,7 +772,8 @@ function buildSlice56LiveReport(input: {
         };
     });
 
-    const sweepMatches = input.SweepRes.Matches.map((m) => ({
+    const allMatches = input.CoveragePasses.flatMap((p) => p.Result.Matches);
+    const sweepMatches = allMatches.map((m) => ({
         ConceptAID: m.ConceptAID,
         ConceptAName: conceptById.get(NormalizeUUID(m.ConceptAID))?.Name ?? m.ConceptAID,
         ConceptBID: m.ConceptBID,
@@ -773,11 +819,10 @@ function buildSlice56LiveReport(input: {
         };
     });
 
-    // Finding 1241: real vector narrowing ratio is strictly CandidatePairsConsidered / AllPairsCount
-    // (NOT CandidatePairsEvaluated, which can be truncated by the CostCap).
+    // Finding 1241: real vector narrowing ratio is strictly pass-1 CandidatePairsConsidered / AllPairsCount.
     const narrowingRatio =
-        input.SweepRes.AllPairsCount > 0
-            ? Number((input.SweepRes.CandidatePairsConsidered / input.SweepRes.AllPairsCount).toFixed(4))
+        firstPass.AllPairsCount > 0
+            ? Number((firstPass.CandidatePairsConsidered / firstPass.AllPairsCount).toFixed(4))
             : 0;
     const extractionTotalCostUSD = Number(
         input.DocumentExtractions.reduce((sum, d) => sum + d.CostUSD, 0).toFixed(6),
@@ -801,8 +846,38 @@ function buildSlice56LiveReport(input: {
         rawConceptsExtracted === persistedNewConceptsCount + matchedExistingConceptsCount + droppedConceptsCount &&
         persistedNewConceptsCount === input.ExtractedConcepts.length;
 
-    const skippedInSweep2 = input.SweepRes2.SkippedExistingPairs + input.SweepRes2.SkippedUnchangedVerdictPairs;
-    const rejudgedPriorCoveredPairsCount = Math.max(0, input.SweepRes.CoveredNeighborPairsCount - skippedInSweep2);
+    const cumulativeEvaluated = input.CoveragePasses.reduce((sum, p) => sum + p.Result.CandidatePairsEvaluated, 0);
+    const cumulativeNewVerdicts = input.CoveragePasses.reduce((sum, p) => sum + p.Result.NewVerdictsPersistedCount, 0);
+    const cumulativeUpdatedVerdicts = input.CoveragePasses.reduce((sum, p) => sum + p.Result.UpdatedVerdictsCount, 0);
+    const cumulativeContradictionsFound = input.CoveragePasses.reduce((sum, p) => sum + p.Result.ContradictionsFound, 0);
+    const cumulativeMalformed = input.CoveragePasses.reduce((sum, p) => sum + p.Result.MalformedReplyCount, 0);
+    const cumulativeFailedPairs = input.CoveragePasses.reduce((sum, p) => sum + p.Result.FailedPairCount, 0);
+    const cumulativeCostUSD = Number(input.CoveragePasses.reduce((sum, p) => sum + p.Result.TotalCostUSD, 0).toFixed(6));
+    const cumulativeDurationMs = input.CoveragePasses.reduce((sum, p) => sum + p.DurationMs, 0);
+
+    const coveragePasses: SweepCoveragePassRecord[] = input.CoveragePasses.map((p, idx) => ({
+        PassNumber: idx + 1,
+        SettingsUsed: p.Result.SettingsUsed,
+        CandidatePairsConsidered: p.Result.CandidatePairsConsidered,
+        CandidatePairsEvaluated: p.Result.CandidatePairsEvaluated,
+        SkippedExistingPairs: p.Result.SkippedExistingPairs,
+        SkippedUnchangedVerdictPairs: p.Result.SkippedUnchangedVerdictPairs,
+        NewVerdictsPersistedCount: p.Result.NewVerdictsPersistedCount,
+        UpdatedVerdictsCount: p.Result.UpdatedVerdictsCount,
+        TotalOverlappingNeighborPairs: p.Result.TotalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: p.Result.CoveredNeighborPairsCount,
+        UncoveredNeighborPairsCount: p.Result.UncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: p.Result.NeighborPairCoverageRatio,
+        RejudgedPriorCoveredPairsCount: p.RejudgedPriorCoveredPairsCount,
+        ContradictionsFound: p.Result.ContradictionsFound,
+        MalformedReplyCount: p.Result.MalformedReplyCount,
+        FailedPairCount: p.Result.FailedPairCount,
+        TotalCostUSD: p.Result.TotalCostUSD,
+        StopReason: p.Result.StopReason,
+        StoppingDiagnostic: p.Result.StoppingDiagnostic,
+        DurationMs: p.DurationMs,
+        RunAuditLogID: p.Result.RunAuditLogID,
+    }));
 
     return {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v4',
@@ -820,7 +895,7 @@ function buildSlice56LiveReport(input: {
         CostCapPolicy: {
             ExtractionCapUSDPerDoc: EXTRACTION_MAX_COST_PER_DOC_USD,
             ExtractionCheckTiming: 'BeforeEachSectionModelCall',
-            SweepCapUSDPerGraph: input.SweepRes.SettingsUsed.MaxCostUSD,
+            SweepCapUSDPerGraph: firstPass.SettingsUsed.MaxCostUSD,
             SweepCheckTiming: 'BeforeEachJudgePairCall',
             InFlightOvershootPossible: true,
             Explanation:
@@ -840,33 +915,35 @@ function buildSlice56LiveReport(input: {
         ConceptsEditedBeforeSweep: input.ConceptsEditedBeforeSweep,
         ExtractionContradictsEdgesProposed: preSweepEdges.length,
         PreSweepContradictsEdges: preSweepEdges,
-        SettingsUsed: input.SweepRes.SettingsUsed,
-        AllPairsCount: input.SweepRes.AllPairsCount,
-        CandidatePairsConsidered: input.SweepRes.CandidatePairsConsidered,
-        CandidatePairsEvaluated: input.SweepRes.CandidatePairsEvaluated,
+        SettingsUsed: firstPass.SettingsUsed,
+        AllPairsCount: firstPass.AllPairsCount,
+        CandidatePairsConsidered: firstPass.CandidatePairsConsidered,
+        CandidatePairsEvaluated: cumulativeEvaluated,
         VectorNarrowingRatio: narrowingRatio,
-        HitsDroppedBySimilarityFloor: input.SweepRes.HitsDroppedBySimilarityFloor,
-        SkippedExistingPairs: input.SweepRes.SkippedExistingPairs,
-        SkippedExistingPairKeys: [...input.SweepRes.SkippedExistingPairKeys],
-        SkippedUnchangedVerdictPairs: input.SweepRes.SkippedUnchangedVerdictPairs,
-        SkippedUnchangedVerdictPairKeys: [...input.SweepRes.SkippedUnchangedVerdictPairKeys],
-        SkippedNonOverlappingEffectiveDatePairs: input.SweepRes.SkippedNonOverlappingEffectiveDatePairs,
-        NewVerdictsPersistedCount: input.SweepRes.NewVerdictsPersistedCount,
-        UpdatedVerdictsCount: input.SweepRes.UpdatedVerdictsCount,
-        TotalOverlappingNeighborPairs: input.SweepRes.TotalOverlappingNeighborPairs,
-        CoveredNeighborPairsCount: input.SweepRes.CoveredNeighborPairsCount,
-        UncoveredNeighborPairsCount: input.SweepRes.UncoveredNeighborPairsCount,
-        NeighborPairCoverageRatio: input.SweepRes.NeighborPairCoverageRatio,
-        ContradictionsFoundBySweep: input.SweepRes.ContradictionsFound,
-        MalformedReplyCount: input.SweepRes.MalformedReplyCount,
-        FailedPairCount: input.SweepRes.FailedPairCount,
-        TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
-        SweepDurationMs: input.SweepDurationMs,
-        StopReason: input.SweepRes.StopReason,
-        StoppedByCostCap: input.SweepRes.StoppedByCostCap,
-        StoppedByUnknownCost: input.SweepRes.StoppedByUnknownCost,
-        StoppingDiagnostic: input.SweepRes.StoppingDiagnostic,
-        RunAuditLogID: input.SweepRes.RunAuditLogID,
+        HitsDroppedBySimilarityFloor: firstPass.HitsDroppedBySimilarityFloor,
+        SkippedExistingPairs: firstPass.SkippedExistingPairs,
+        SkippedExistingPairKeys: [...firstPass.SkippedExistingPairKeys],
+        SkippedUnchangedVerdictPairs: firstPass.SkippedUnchangedVerdictPairs,
+        SkippedUnchangedVerdictPairKeys: [...firstPass.SkippedUnchangedVerdictPairKeys],
+        SkippedNonOverlappingEffectiveDatePairs: firstPass.SkippedNonOverlappingEffectiveDatePairs,
+        NewVerdictsPersistedCount: cumulativeNewVerdicts,
+        UpdatedVerdictsCount: cumulativeUpdatedVerdicts,
+        TotalOverlappingNeighborPairs: finalPass.TotalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: finalPass.CoveredNeighborPairsCount,
+        UncoveredNeighborPairsCount: finalPass.UncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: finalPass.NeighborPairCoverageRatio,
+        ContradictionsFoundBySweep: cumulativeContradictionsFound,
+        MalformedReplyCount: cumulativeMalformed,
+        FailedPairCount: cumulativeFailedPairs,
+        TotalSweepCostUSD: cumulativeCostUSD,
+        SweepDurationMs: cumulativeDurationMs,
+        StopReason: finalPass.StopReason,
+        StoppedByCostCap: finalPass.StoppedByCostCap,
+        StoppedByUnknownCost: finalPass.StoppedByUnknownCost,
+        StoppingDiagnostic: finalPass.StoppingDiagnostic,
+        RunAuditLogID: finalPass.RunAuditLogID,
+        CoveragePassesCount: coveragePasses.length,
+        CoveragePasses: coveragePasses,
         UnchangedSecondSweep: {
             SettingsUsed: input.SweepRes2.SettingsUsed,
             CandidatePairsConsidered: input.SweepRes2.CandidatePairsConsidered,
@@ -878,7 +955,7 @@ function buildSlice56LiveReport(input: {
             CoveredNeighborPairsCount: input.SweepRes2.CoveredNeighborPairsCount,
             UncoveredNeighborPairsCount: input.SweepRes2.UncoveredNeighborPairsCount,
             NeighborPairCoverageRatio: input.SweepRes2.NeighborPairCoverageRatio,
-            RejudgedPriorCoveredPairsCount: rejudgedPriorCoveredPairsCount,
+            RejudgedPriorCoveredPairsCount: input.Sweep2RejudgedCount,
             ContradictionsFound: input.SweepRes2.ContradictionsFound,
             TotalCostUSD: input.SweepRes2.TotalCostUSD,
             StopReason: input.SweepRes2.StopReason,
@@ -1043,20 +1120,62 @@ export async function RunSlice44ContradictionSweepLive(
         }
         await EnsureCanonConceptsIndexedForGraph(createdGraphID, resolvedVec, user, provider);
 
-        // Omit AIConfigurationID when running the default Strong tier so RunCanonContradictionSweep
-        // exercises the exact shipped default configuration (Findings 605 / 1232).
-        const sweepStartedAtMs = Date.now();
-        const sweepRes = await RunCanonContradictionSweep({
-            GraphID: createdGraphID,
-            ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
-            ContextUser: user,
-            Provider: provider,
-        });
-        const sweepDurationMs = Math.max(0, Date.now() - sweepStartedAtMs);
-        if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
+        // Run sequential sweeps at the shipped $2.00 default cap (MaxCostUSD omitted) until UncoveredNeighborPairsCount === 0 (Finding 1339),
+        // checking exact key-set intersection RejudgedPriorCoveredPairsCount === 0 after every pass (Finding 1346).
+        const coveragePasses: CapturedSweepPass[] = [];
+        const cumulativeCoveredKeys = new Set<string>();
+        let prevCoveredCount = -1;
 
-        // Second immediate sweep over the exact same unchanged graph proves stored verdict skipping
-        // (Q5 / Finding 1215): makes 0 judge calls if Sweep 1 covered 100%, or re-judges 0 covered pairs.
+        for (let passIndex = 1; passIndex <= MAX_COVERAGE_PASSES_SAFETY_GUARD; passIndex++) {
+            const passStartMs = Date.now();
+            const passRes = await RunCanonContradictionSweep({
+                GraphID: createdGraphID,
+                ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
+                ContextUser: user,
+                Provider: provider,
+            });
+            const passDurationMs = Math.max(0, Date.now() - passStartMs);
+            if (passRes.RunAuditLogID) createdAuditLogIDs.push(passRes.RunAuditLogID);
+
+            const rejudgedCount = passRes.EvaluatedPairKeys.filter((k) => cumulativeCoveredKeys.has(k)).length;
+            for (const coveredKey of passRes.CoveredNeighborPairKeys) {
+                cumulativeCoveredKeys.add(coveredKey);
+            }
+            coveragePasses.push({
+                Result: passRes,
+                DurationMs: passDurationMs,
+                RejudgedPriorCoveredPairsCount: rejudgedCount,
+            });
+            LogStatus(
+                `[IT223][Pass ${passIndex}] judged=${passRes.CandidatePairsEvaluated} skippedExisting=${passRes.SkippedExistingPairs} ` +
+                    `skippedVerdicts=${passRes.SkippedUnchangedVerdictPairs} covered=${passRes.CoveredNeighborPairsCount}/${passRes.TotalOverlappingNeighborPairs} ` +
+                    `uncovered=${passRes.UncoveredNeighborPairsCount} rejudged=${rejudgedCount} stop=${passRes.StopReason} cost=$${passRes.TotalCostUSD.toFixed(6)}`,
+            );
+
+            if (passRes.StopReason === 'Completed' && passRes.UncoveredNeighborPairsCount === 0) {
+                break;
+            }
+            if (passRes.StopReason !== 'CostCap') {
+                throw new Error(
+                    `IT223 coverage pass ${passIndex} stopped with unexpected StopReason=${passRes.StopReason} ` +
+                        `while ${passRes.UncoveredNeighborPairsCount} pairs remained uncovered: ` +
+                        `${passRes.StoppingDiagnostic?.Error ?? passRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            if (passRes.CoveredNeighborPairsCount <= prevCoveredCount && passRes.CandidatePairsEvaluated === 0) {
+                throw new Error(
+                    `IT223 coverage pass ${passIndex} made zero coverage progress under $2.00 default cap (${passRes.CoveredNeighborPairsCount}/${passRes.TotalOverlappingNeighborPairs}).`,
+                );
+            }
+            prevCoveredCount = passRes.CoveredNeighborPairsCount;
+            if (passIndex === MAX_COVERAGE_PASSES_SAFETY_GUARD && passRes.UncoveredNeighborPairsCount > 0) {
+                throw new Error(
+                    `IT223 exceeded safety limit of ${MAX_COVERAGE_PASSES_SAFETY_GUARD} $2.00 passes with ${passRes.UncoveredNeighborPairsCount} uncovered pairs remaining.`,
+                );
+            }
+        }
+
+        // Immediate sweep over the 100%-covered unchanged graph MUST make ZERO judge calls and spend $0 (Decision Q5 / Findings 1215 & 1339).
         const sweepStartedAtMs2 = Date.now();
         const sweepRes2 = await RunCanonContradictionSweep({
             GraphID: createdGraphID,
@@ -1066,6 +1185,7 @@ export async function RunSlice44ContradictionSweepLive(
         });
         const sweepDurationMs2 = Math.max(0, Date.now() - sweepStartedAtMs2);
         if (sweepRes2.RunAuditLogID) createdAuditLogIDs.push(sweepRes2.RunAuditLogID);
+        const sweep2RejudgedCount = sweepRes2.EvaluatedPairKeys.filter((k) => cumulativeCoveredKeys.has(k)).length;
 
         const embeddingModelName =
             AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, resolvedVec.ModelID))?.Name ??
@@ -1084,10 +1204,10 @@ export async function RunSlice44ContradictionSweepLive(
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
             EntityNameByID: entityNameById,
             ChunkLabelByID: chunkLabelById,
-            SweepRes: sweepRes,
-            SweepDurationMs: sweepDurationMs,
+            CoveragePasses: coveragePasses,
             SweepRes2: sweepRes2,
             SweepDurationMs2: sweepDurationMs2,
+            Sweep2RejudgedCount: sweep2RejudgedCount,
             StartedAtMs: startedAtMs,
         });
     } finally {
@@ -1128,7 +1248,6 @@ async function cleanupSlice44LiveArtifacts(input: {
     };
 
     if (input.GraphID) {
-        await safeDeleteAll('MJ: Graph Contradiction Sweep Verdicts', `GraphID = '${input.GraphID}'`);
         await safeDeleteAll('MJ: AI Agent Learning Cycle Proposals', `PrimaryScopeRecordID = '${input.GraphID}'`);
         await safeDeleteAll('MJ: Graph Edges', `GraphID = '${input.GraphID}'`);
         try {
@@ -1148,6 +1267,23 @@ async function cleanupSlice44LiveArtifacts(input: {
             }
         } catch (err: unknown) {
             LogStatus(`[IT223 cleanup] MJ: Graph Concepts: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        // Verdicts are deleted atomically by MJGraphConceptEntityServer.Delete() -> DeleteContradictionSweepVerdictsForConcept; verify zero remain.
+        try {
+            const verdictRemainRes = await rv.RunView(
+                {
+                    EntityName: 'MJ: Graph Contradiction Sweep Verdicts',
+                    ExtraFilter: `GraphID = '${input.GraphID}'`,
+                    ResultType: 'count_only',
+                    BypassCache: true,
+                },
+                input.User,
+            );
+            if ((verdictRemainRes.TotalRowCount ?? 0) > 0) {
+                LogStatus(`[IT223 cleanup] Warning: ${verdictRemainRes.TotalRowCount} residual verdict rows still exist for graph '${input.GraphID}'.`);
+            }
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] verdict check: ${err instanceof Error ? err.message : String(err)}`);
         }
         await safeDeleteAll('MJ: Graphs', `ID = '${input.GraphID}'`);
     }

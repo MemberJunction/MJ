@@ -29891,12 +29891,12 @@ export const MJGraphContradictionSweepVerdictSchema = z.object({
     ConceptAFingerprint: z.string().describe(`
         * * Field Name: ConceptAFingerprint
         * * Display Name: Concept A Fingerprint
-        * * SQL Data Type: nvarchar(64)
+        * * SQL Data Type: varchar(64)
         * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.`),
     ConceptBFingerprint: z.string().describe(`
         * * Field Name: ConceptBFingerprint
         * * Display Name: Concept B Fingerprint
-        * * SQL Data Type: nvarchar(64)
+        * * SQL Data Type: varchar(64)
         * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.`),
     Verdict: z.union([z.literal('Consistent'), z.literal('Contradicts'), z.literal('Unrelated')]).describe(`
         * * Field Name: Verdict
@@ -29913,6 +29913,12 @@ export const MJGraphContradictionSweepVerdictSchema = z.object({
         * * Display Name: Confidence
         * * SQL Data Type: decimal(5, 4)
         * * Description: Judge confidence score in [0, 1] recorded with the verdict.`),
+    AIConfigurationID: z.string().nullable().describe(`
+        * * Field Name: AIConfigurationID
+        * * Display Name: AI Configuration ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+        * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.`),
     PromptRunID: z.string().nullable().describe(`
         * * Field Name: PromptRunID
         * * Display Name: Prompt Run ID
@@ -29947,6 +29953,10 @@ export const MJGraphContradictionSweepVerdictSchema = z.object({
         * * Field Name: ConceptB
         * * Display Name: Concept B
         * * SQL Data Type: nvarchar(255)`),
+    AIConfiguration: z.string().nullable().describe(`
+        * * Field Name: AIConfiguration
+        * * Display Name: AI Configuration
+        * * SQL Data Type: nvarchar(100)`),
     PromptRun: z.string().nullable().describe(`
         * * Field Name: PromptRun
         * * Display Name: Prompt Run

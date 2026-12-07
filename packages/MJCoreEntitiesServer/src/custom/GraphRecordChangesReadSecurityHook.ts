@@ -1,12 +1,11 @@
 import {
-    EntityInfo, FormatVisibilityNodeKey, GetDataHooks, IMetadataProvider, LogError, Metadata,
-    PostRunViewHook, PreRunViewHook, RegisterDataHook, RegisterPostRunViewProtectedEntity,
+    EntityInfo, FormatVisibilityNodeKey, GetDataHooks, IMetadataProvider, IsPlatformSQL, LogError, Metadata,
+    type PlatformSQL, PostRunViewHook, PreRunViewHook, RegisterDataHook, RegisterPostRunViewProtectedEntity,
     RegisterRecordChangeQueryRowFilter, ResolveVisibility, RunView, RunViewParams, RunViewResult,
     UserInfo, WellKnownUserSource, type RecordChangeQueryRowFilterResult, type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GraphEngine,
     GraphPermissionProvider,
     LoadCoreVisibilityRules,
@@ -17,12 +16,18 @@ import {
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
 import {
-    EvaluateProposalAndVerdictRecordChangeRows,
+    EvaluateProposalRelatedRecordChangeRows,
     StripAppliedGraphConceptFromRecordChangePayload,
     type ProposalRelatedRecordChangeInput,
 } from './GraphProposalRecordChangesHelper';
 import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
-import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import {
+    DoesRunViewQueryProbeRestrictedColumns,
+    IsProtectedHookExemptUser,
+    IsProtectedHookSystemUser,
+    QuoteSqlColumnForProvider,
+    StripSqlCommentsAndLiteralsVariants,
+} from './ProtectedEntityReadHookHelper';
 import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
 import {
     BuildRecordChangeEntityFieldNamesSet, ExtractConceptEndpointsFromEdgeChangePayloads, ExtractGraphIdsFromRecordChangePayloads,
@@ -53,13 +58,11 @@ export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
     'MJ: Graph Metric Trigger Events',
     LEARNING_CYCLE_PROPOSALS_ENTITY,
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
-    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
 ] as const;
 
-const PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES: ReadonlySet<string> = new Set([
+const PROPOSAL_RELATED_RECORD_CHANGE_ENTITY_NAMES: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSALS_ENTITY,
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
-    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
 ]);
 
 const CHILD_TO_PARENT_GRAPH_TABLE: Readonly<Record<string, { readonly ForeignKeyField: string; readonly ParentEntityName: string }>> = {
@@ -74,7 +77,6 @@ const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
 const GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS = '__MJ_BLIND_BLOCKED_GRAPH_RC_PARAMS__';
 const GLOBAL_KEY_REDACTED_RC_ROWS = '__MJ_C15_REDACTED_RECORD_CHANGE_ROWS__';
 
-const SAFE_RECORD_CHANGE_ORDER_BY_RE = /^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(?:ASC|DESC))?$/i;
 const SAFE_RECORD_CHANGE_SQL_KEYWORDS = new Set<string>([
     'and', 'or', 'not', 'in', 'is', 'null', 'like', 'between',
     'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'cast', 'convert',
@@ -92,22 +94,173 @@ function getRedactedRecordChangeRowsSet(): WeakSet<object> {
     return store[GLOBAL_KEY_REDACTED_RC_ROWS] as WeakSet<object>;
 }
 
-function stripQuotedSqlLiterals(fragment: string): string {
-    return fragment.replace(/'(?:''|[^'])*'/g, "''");
+const SAFE_SELECT_IDENT_PATTERN = '(?:\\[(?:\\]\\]|[^\\]])+\\]|"(?:""|[^"])+"|[A-Za-z_][A-Za-z0-9_]*)';
+const SAFE_SELECT_WILDCARD_RE = new RegExp(`^(?:${SAFE_SELECT_IDENT_PATTERN}\\s*\\.\\s*){0,2}\\*$`);
+const SAFE_SELECT_LITERAL_ALIAS_RE = new RegExp(`^AS\\s+${SAFE_SELECT_IDENT_PATTERN}$`, 'i');
+const SAFE_SELECT_COLUMN_RE = new RegExp(
+    `^((?:${SAFE_SELECT_IDENT_PATTERN}\\s*\\.\\s*){0,2}${SAFE_SELECT_IDENT_PATTERN})(?:\\s+(?:AS\\s+)?(${SAFE_SELECT_IDENT_PATTERN}))?$`,
+    'i',
+);
+const FROM_TABLE_TARGET_RE = new RegExp(
+    `^(${SAFE_SELECT_IDENT_PATTERN}(?:\\s*\\.\\s*${SAFE_SELECT_IDENT_PATTERN}){0,2})(?=$|[\\s,;])`,
+    'i',
+);
+const FROM_ALIAS_AS_RE = new RegExp(`^AS\\s+(${SAFE_SELECT_IDENT_PATTERN})(?=$|[\\s,;])`, 'i');
+const FROM_ALIAS_BARE_RE = new RegExp(`^(${SAFE_SELECT_IDENT_PATTERN})(?=$|[\\s,;])`, 'i');
+const FROM_CLAUSE_ALLOWED_TAIL_RE = /^(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT)\b/i;
+const FROM_DISALLOWED_ALIAS_KEYWORDS = new Set<string>([
+    'where', 'join', 'inner', 'left', 'right', 'full', 'cross', 'outer',
+    'natural', 'apply', 'pivot', 'unpivot', 'lateral', 'tablesample',
+    'group', 'having', 'order', 'union', 'intersect', 'except',
+    'limit', 'offset', 'fetch', 'for', 'option', 'with', 'on', 'using',
+    'into', 'set', 'values', 'as',
+]);
+const REMAINDER_TOKEN_RE = new RegExp(
+    `(${SAFE_SELECT_IDENT_PATTERN})\\s*\\.\\s*(${SAFE_SELECT_IDENT_PATTERN})|(${SAFE_SELECT_IDENT_PATTERN})`,
+    'g',
+);
+
+function normalizeSelectIdent(token: string): string {
+    const t = token.trim();
+    if (t.startsWith('[') && t.endsWith(']')) {
+        return t.slice(1, -1).replace(/\]\]/g, ']').trim().toLowerCase();
+    }
+    if (t.startsWith('"') && t.endsWith('"')) {
+        return t.slice(1, -1).replace(/""/g, '"').trim().toLowerCase();
+    }
+    return t.toLowerCase();
 }
 
-function extractSqlIdentifiers(fragment: string): string[] {
-    const stripped = stripQuotedSqlLiterals(fragment);
-    const out: string[] = [];
-    const re = /\[([^\]]+)\]|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)/g;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(stripped)) !== null) {
-        const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase();
-        if (raw) {
-            out.push(raw);
+function selectListHasRestrictedExpressionOrRename(strippedSql: string, fromIndex: number | null): boolean {
+    const rawSelect = fromIndex != null ? strippedSql.slice(0, fromIndex) : strippedSql;
+    const selectClause = rawSelect
+        .replace(/^\s*SELECT\b(?:\s+(?:ALL|DISTINCT))?(?:\s+TOP\s+(?:\(\s*\d+\s*\)|\d+)(?:\s+PERCENT)?(?:\s+WITH\s+TIES)?)?/i, '')
+        .trim();
+    if (!selectClause) {
+        return false;
+    }
+    if (/[()]/.test(selectClause)) {
+        return true;
+    }
+    for (const rawItem of selectClause.split(',')) {
+        const item = rawItem.trim();
+        if (!item) {
+            continue; // Stripped constant string literal (e.g. SELECT 'uuid' AS EntityID)
+        }
+        if (SAFE_SELECT_WILDCARD_RE.test(item) || SAFE_SELECT_LITERAL_ALIAS_RE.test(item)) {
+            continue;
+        }
+        const colMatch = SAFE_SELECT_COLUMN_RE.exec(item);
+        if (!colMatch) {
+            return true;
+        }
+        const srcSegments = colMatch[1].split('.');
+        const srcCol = normalizeSelectIdent(srcSegments[srcSegments.length - 1]);
+        const aliasRaw = colMatch[2];
+        if (aliasRaw) {
+            const aliasCol = normalizeSelectIdent(aliasRaw);
+            if (aliasCol !== srcCol && !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(srcCol)) {
+                return true;
+            }
         }
     }
-    return out;
+    return false;
+}
+
+function paginationClauseHasDisallowedTokens(remainder: string): boolean {
+    const clauseRe =
+        /\b(?:OFFSET|FETCH|LIMIT)\b([\s\S]*?)(?=\b(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT|FOR|OPTION|UNION|INTERSECT|EXCEPT)\b|$)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = clauseRe.exec(remainder)) !== null) {
+        const cleaned = m[1]
+            .replace(/\b(?:FIRST|NEXT|ROW|ROWS|ONLY)\b/gi, ' ')
+            .replace(/\b\d+\b/g, ' ')
+            .trim();
+        if (cleaned.length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function doesSingleSqlVariantProbeRestrictedColumns(stripped: string): boolean {
+    const trimmed = stripped.trim().replace(/;\s*$/, '').trim();
+    if (!trimmed) {
+        return false;
+    }
+    if (trimmed.includes(';') || !/^SELECT\b/i.test(trimmed)) {
+        return true;
+    }
+    const fromMatch = /\bFROM\b/i.exec(trimmed);
+    if (selectListHasRestrictedExpressionOrRename(trimmed, fromMatch ? fromMatch.index : null)) {
+        return true;
+    }
+    if (!fromMatch) {
+        return false;
+    }
+    const afterFrom = trimmed.slice(fromMatch.index + fromMatch[0].length).trim();
+    const tableMatch = FROM_TABLE_TARGET_RE.exec(afterFrom);
+    if (!tableMatch) {
+        return true;
+    }
+    const tableSegments = tableMatch[1].split('.');
+    const tableBaseName = normalizeSelectIdent(tableSegments[tableSegments.length - 1]);
+    let remainder = afterFrom.slice(tableMatch[0].length).trim();
+
+    let tableAlias: string | null = null;
+    const aliasAsMatch = FROM_ALIAS_AS_RE.exec(remainder);
+    if (aliasAsMatch) {
+        tableAlias = normalizeSelectIdent(aliasAsMatch[1]);
+        remainder = remainder.slice(aliasAsMatch[0].length).trim();
+    } else {
+        const aliasBareMatch = FROM_ALIAS_BARE_RE.exec(remainder);
+        if (aliasBareMatch) {
+            const candidate = normalizeSelectIdent(aliasBareMatch[1]);
+            if (!FROM_DISALLOWED_ALIAS_KEYWORDS.has(candidate)) {
+                tableAlias = candidate;
+                remainder = remainder.slice(aliasBareMatch[0].length).trim();
+            }
+        }
+    }
+
+    if (remainder.length === 0) {
+        return false;
+    }
+    if (!FROM_CLAUSE_ALLOWED_TAIL_RE.test(remainder)) {
+        return true;
+    }
+    if (paginationClauseHasDisallowedTokens(remainder)) {
+        return true;
+    }
+    const positionalSortOrGroupRe =
+        /\b(?:ORDER|GROUP)\s+BY\b([\s\S]*?)(?=\b(?:HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT|FOR|OPTION|UNION|INTERSECT|EXCEPT)\b|$)/gi;
+    let clauseMatch: RegExpExecArray | null;
+    while ((clauseMatch = positionalSortOrGroupRe.exec(remainder)) !== null) {
+        if (/\b\d+\b/.test(clauseMatch[1])) {
+            return true;
+        }
+    }
+
+    REMAINDER_TOKEN_RE.lastIndex = 0;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = REMAINDER_TOKEN_RE.exec(remainder)) !== null) {
+        if (tokenMatch[1] && tokenMatch[2]) {
+            const qualifier = normalizeSelectIdent(tokenMatch[1]);
+            const column = normalizeSelectIdent(tokenMatch[2]);
+            if (qualifier !== tableAlias && qualifier !== tableBaseName) {
+                return true;
+            }
+            if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(column)) {
+                return true;
+            }
+        } else if (tokenMatch[3]) {
+            const ident = normalizeSelectIdent(tokenMatch[3]);
+            if (!SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident) && !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /**
@@ -117,60 +270,24 @@ function extractSqlIdentifiers(fragment: string): string[] {
  * `Redacted` rows would create an existence oracle (Finding 1258 / C15).
  */
 export function DoesRecordChangeQueryProbeRestrictedColumns(params: RunViewParams): boolean {
-    if (!params) {
-        return false;
-    }
-    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
-        return true;
-    }
-    if (params.ViewID || params.ViewName || params.ViewEntity) {
-        return true;
-    }
-    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
-        for (const ident of extractSqlIdentifiers(params.ExtraFilter)) {
-            if (SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident)) {
-                continue;
-            }
-            if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
-                return true;
-            }
-        }
-    }
-    if (typeof params.OrderBy === 'string' && params.OrderBy.trim().length > 0) {
-        const clauses = params.OrderBy.split(',').map((s) => s.trim()).filter(Boolean);
-        for (const clause of clauses) {
-            const m = SAFE_RECORD_CHANGE_ORDER_BY_RE.exec(clause);
-            if (!m || !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(m[1].toLowerCase())) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return DoesRunViewQueryProbeRestrictedColumns(params, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS);
 }
 
 /**
- * Returns `true` when a saved SQL query over `MJ: Record Changes` filters, joins, groups, or sorts
- * on any column outside {@link REDACTED_RECORD_CHANGE_ALLOWED_FIELDS} (outside the `SELECT` list),
- * where retaining `Redacted` rows would turn the query into a text-search oracle.
+ * Returns `true` when a saved SQL query over `MJ: Record Changes` filters, joins, `CROSS APPLY`s,
+ * `PIVOT`s, subqueries, paginates with expressions, groups, sorts (including positional
+ * `ORDER BY <ordinal>` / `GROUP BY <ordinal>`), computes `SELECT`-list functions/expressions, or
+ * renames a restricted column to an alias outside {@link REDACTED_RECORD_CHANGE_ALLOWED_FIELDS},
+ * where retaining `Redacted` rows would turn the query into an existence or sort oracle (Finding
+ * 1258 / C15). Evaluated under both PostgreSQL nested and T-SQL non-nested block-comment rules.
  */
 export function DoesRecordChangeSqlProbeRestrictedColumns(sql: string): boolean {
     if (typeof sql !== 'string' || sql.trim().length === 0) {
         return false;
     }
-    const stripped = stripQuotedSqlLiterals(sql);
-    const tailMatch = /\b(WHERE|JOIN|GROUP\s+BY|HAVING|ORDER\s+BY)\b[\s\S]*/i.exec(stripped);
-    if (!tailMatch) {
-        return false;
-    }
-    for (const ident of extractSqlIdentifiers(tailMatch[0])) {
-        if (SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident)) {
-            continue;
-        }
-        if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
-            return true;
-        }
-    }
-    return false;
+    return StripSqlCommentsAndLiteralsVariants(sql).some((stripped) =>
+        doesSingleSqlVariantProbeRestrictedColumns(stripped),
+    );
 }
 
 function getInternalParamsSet(): WeakSet<object> {
@@ -453,7 +570,7 @@ async function evaluateGraphRecordChangeRows(
         }
         const rawRecordId = ReadRecordChangeRowField(row, 'RecordID');
         const recordId = ExtractSingleRecordIdFromChange(entity, typeof rawRecordId === 'string' ? rawRecordId : null);
-        if (PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(entity.Name)) {
+        if (PROPOSAL_RELATED_RECORD_CHANGE_ENTITY_NAMES.has(entity.Name)) {
             proposalVerdictItems.push({
                 RowIndex: i,
                 EntityName: entity.Name,
@@ -501,7 +618,7 @@ async function evaluateGraphRecordChangeRows(
     const missingByEntity = new UUIDMap<{ Entity: EntityInfo; RecordIds: string[] }>();
     for (const item of graphRows) {
         if (
-            !PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name) &&
+            !PROPOSAL_RELATED_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name) &&
             item.GraphIds.length === 0 &&
             item.RecordId &&
             (!index.GraphsEntityID || !UUIDsEqual(item.Entity.ID, index.GraphsEntityID))
@@ -583,7 +700,7 @@ async function evaluateGraphRecordChangeRows(
     const edgesNeedingLiveLookup: Array<{ RowIndex: number; RecordId: string | null; ExistingConceptIds: string[] }> = [];
 
     for (const item of graphRows) {
-        if (PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name)) {
+        if (PROPOSAL_RELATED_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name)) {
             continue;
         }
         let effectiveGraphIds = item.GraphIds;
@@ -785,10 +902,9 @@ async function evaluateGraphRecordChangeRows(
         }
     }
 
-    // Decision C15 / Q5 / Finding 1258: evaluate proposal, proposal-source, and contradiction-verdict rows.
-    const c15Eval = await EvaluateProposalAndVerdictRecordChangeRows(
+    // Decision C15 / Finding 1258: evaluate proposal and proposal-source rows.
+    const c15Eval = await EvaluateProposalRelatedRecordChangeRows(
         proposalVerdictItems,
-        canReadGraph,
         user,
         provider,
         (p) => getInternalParamsSet().add(p),
@@ -1072,15 +1188,31 @@ async function adjustCountOnlyResult(
         .map((id) => `'${EscapeSQLString(id)}'`)
         .join(',');
     const graphEntityFilter = `${QuoteSqlColumnForProvider(provider, 'EntityID')} IN (${entityIdList})`;
-    const callerFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0
-        ? `(${params.ExtraFilter}) AND (${graphEntityFilter})`
-        : graphEntityFilter;
+    let callerFilter: string | PlatformSQL = graphEntityFilter;
+    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
+        callerFilter = `(${params.ExtraFilter}) AND (${graphEntityFilter})`;
+    } else if (IsPlatformSQL(params.ExtraFilter)) {
+        callerFilter = {
+            default: params.ExtraFilter.default?.trim()
+                ? `(${params.ExtraFilter.default}) AND (${graphEntityFilter})`
+                : graphEntityFilter,
+            ...(params.ExtraFilter.sqlserver?.trim()
+                ? { sqlserver: `(${params.ExtraFilter.sqlserver}) AND (${graphEntityFilter})` }
+                : {}),
+            ...(params.ExtraFilter.postgresql?.trim()
+                ? { postgresql: `(${params.ExtraFilter.postgresql}) AND (${graphEntityFilter})` }
+                : {}),
+        };
+    }
 
     const probeRestricted = DoesRecordChangeQueryProbeRestrictedColumns(params);
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
     const probeParams: RunViewParams = {
         EntityName: RECORD_CHANGES_ENTITY_NAME,
         ExtraFilter: callerFilter,
+        ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+        ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+        ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
         UserSearchString: params.UserSearchString,
         ViewID: params.ViewID,
         ViewName: params.ViewName,

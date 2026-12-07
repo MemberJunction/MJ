@@ -104,7 +104,7 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
         expect(report.SettingsUsed.OverfetchFactor).toBe(2);
         expect(report.SettingsUsed.MaxCostUSD).toBeCloseTo(2.0, 5);
 
-        // Real vector narrowing proof & Q5 verdict coverage accounting.
+        // Real vector narrowing proof, sequential $2.00 coverage passes, and Q5 zero-call proof (Findings 1215, 1253, 1339, 1346).
         expect(report.AllPairsCount).toBe((report.ConceptsApprovedWithoutEditing * (report.ConceptsApprovedWithoutEditing - 1)) / 2);
         expect(report.CandidatePairsConsidered).toBeGreaterThan(0);
         expect(report.CandidatePairsConsidered).toBeLessThan(report.AllPairsCount);
@@ -113,43 +113,53 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
         expect(report.TotalOverlappingNeighborPairs).toBe(
             report.SkippedExistingPairs + report.SkippedUnchangedVerdictPairs + report.CandidatePairsConsidered,
         );
-        expect(report.CoveredNeighborPairsCount + report.UncoveredNeighborPairsCount).toBe(report.TotalOverlappingNeighborPairs);
-        const expectedCoverageRatio = report.TotalOverlappingNeighborPairs > 0
-            ? Number((report.CoveredNeighborPairsCount / report.TotalOverlappingNeighborPairs).toFixed(4))
-            : 1;
-        expect(report.NeighborPairCoverageRatio).toBeCloseTo(expectedCoverageRatio, 4);
+        expect(report.CoveragePassesCount).toBeGreaterThanOrEqual(1);
+        expect(report.CoveragePasses).toHaveLength(report.CoveragePassesCount);
+        let prevCovered = 0;
+        let expectedCostSum = 0;
+        let expectedEvaluatedSum = 0;
+        for (const pass of report.CoveragePasses) {
+            expect(pass.SettingsUsed.MaxCostUSD).toBeCloseTo(2.0, 5);
+            expect(pass.RejudgedPriorCoveredPairsCount).toBe(0);
+            expect(pass.CoveredNeighborPairsCount).toBeGreaterThanOrEqual(prevCovered);
+            expect(pass.CoveredNeighborPairsCount + pass.UncoveredNeighborPairsCount).toBe(report.TotalOverlappingNeighborPairs);
+            expect(pass.RunAuditLogID).toBeTruthy();
+            if (pass.StopReason !== 'Completed') {
+                expect(pass.StoppingDiagnostic).not.toBeNull();
+                expect(pass.StoppingDiagnostic?.Error.trim().length).toBeGreaterThan(0);
+                expect(pass.StoppingDiagnostic?.ConceptAID).toBeTruthy();
+                expect(pass.StoppingDiagnostic?.ConceptBID).toBeTruthy();
+                if (pass.StoppingDiagnostic?.Stage === 'judge') {
+                    expect(pass.StoppingDiagnostic?.PromptRunID).toBeTruthy();
+                }
+            } else {
+                expect(pass.StoppingDiagnostic).toBeNull();
+            }
+            prevCovered = pass.CoveredNeighborPairsCount;
+            expectedCostSum = Number((expectedCostSum + pass.TotalCostUSD).toFixed(6));
+            expectedEvaluatedSum += pass.CandidatePairsEvaluated;
+        }
+        expect(report.CandidatePairsEvaluated).toBe(expectedEvaluatedSum);
+        expect(report.TotalSweepCostUSD).toBeCloseTo(expectedCostSum, 6);
+        expect(report.UncoveredNeighborPairsCount).toBe(0);
+        expect(report.CoveredNeighborPairsCount).toBe(report.TotalOverlappingNeighborPairs);
+        expect(report.NeighborPairCoverageRatio).toBe(1);
+        expect(report.StopReason).toBe('Completed');
+        expect(report.StoppingDiagnostic).toBeNull();
         const expectedNarrowingRatio = Number((report.CandidatePairsConsidered / report.AllPairsCount).toFixed(4));
         expect(report.VectorNarrowingRatio).toBeCloseTo(expectedNarrowingRatio, 4);
         expect(report.HitsDroppedBySimilarityFloor).toBeGreaterThanOrEqual(0);
         expect(report.RunAuditLogID).toBeTruthy();
 
-        // Finding 1253: whenever a sweep stops for a reason other than Completed, StoppingDiagnostic MUST identify pair, prompt run, and error.
-        if (report.StopReason !== 'Completed') {
-            expect(report.StoppingDiagnostic).not.toBeNull();
-            expect(report.StoppingDiagnostic?.Stage).toBeTruthy();
-            expect(report.StoppingDiagnostic?.Error.trim().length).toBeGreaterThan(0);
-            expect(report.StoppingDiagnostic?.ConceptAID).toBeTruthy();
-            expect(report.StoppingDiagnostic?.ConceptBID).toBeTruthy();
-            if (report.StoppingDiagnostic?.Stage === 'judge') {
-                expect(report.StoppingDiagnostic?.PromptRunID).toBeTruthy();
-            }
-        } else {
-            expect(report.StoppingDiagnostic).toBeNull();
-        }
-
-        // Q5 / Finding 1215: unchanged second sweep must re-judge ZERO already-covered pairs, and make 0 judge calls if 100% covered.
+        // Q5 / Findings 1215 & 1339: final sweep over 100%-covered unchanged graph MUST make ZERO judge calls and spend $0!
         expect(report.UnchangedSecondSweep.RejudgedPriorCoveredPairsCount).toBe(0);
         expect(report.UnchangedSecondSweep.RunAuditLogID).toBeTruthy();
-        if (report.StopReason === 'Completed' && report.UncoveredNeighborPairsCount === 0) {
-            expect(report.UnchangedSecondSweep.CandidatePairsConsidered).toBe(0);
-            expect(report.UnchangedSecondSweep.CandidatePairsEvaluated).toBe(0);
-            expect(report.UnchangedSecondSweep.TotalCostUSD).toBe(0);
-            expect(report.UnchangedSecondSweep.StopReason).toBe('Completed');
-            expect(report.UnchangedSecondSweep.StoppingDiagnostic).toBeNull();
-        } else if (report.UnchangedSecondSweep.StopReason !== 'Completed') {
-            expect(report.UnchangedSecondSweep.StoppingDiagnostic).not.toBeNull();
-            expect(report.UnchangedSecondSweep.StoppingDiagnostic?.Error.trim().length).toBeGreaterThan(0);
-        }
+        expect(report.UnchangedSecondSweep.CandidatePairsConsidered).toBe(0);
+        expect(report.UnchangedSecondSweep.CandidatePairsEvaluated).toBe(0);
+        expect(report.UnchangedSecondSweep.UncoveredNeighborPairsCount).toBe(0);
+        expect(report.UnchangedSecondSweep.TotalCostUSD).toBe(0);
+        expect(report.UnchangedSecondSweep.StopReason).toBe('Completed');
+        expect(report.UnchangedSecondSweep.StoppingDiagnostic).toBeNull();
 
         // Honest sweep-only planted evaluation (Decision A70 / Finding 1241): never presents combined count as meeting the sweep target.
         expect(report.PlantedContradictionsTotal).toBe(SLICE44_PLANTED_CONTRADICTIONS.length);

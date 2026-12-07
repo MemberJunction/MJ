@@ -4,31 +4,34 @@
  * (Decision Q5 / A55 / A69 / Finding 1215).
  *
  * Security & data-integrity guarantees:
- * 1. System-only writes: `AllowCreateAPI = 0`, `AllowUpdateAPI = 0`, `AllowDeleteAPI = 0`.
- *    `MJGraphContradictionSweepVerdictEntityServer` refuses client CRUD (`IsInDirectClientCrud()`)
- *    and non-system writes outside an active `ServerEngine` scope for
+ * 1. System-only writes: `AllowCreateAPI = 1`, `AllowUpdateAPI = 1`, `AllowDeleteAPI = 1`
+ *    (so `System` writes via standard `BaseEntity.Save()`/`Delete()` and `spDeleteAIPromptRun`/
+ *    `spDeleteAIConfiguration` cascade-NULL updates run cleanly), with `System`-only write
+ *    `EntityPermissions` and `MJGraphContradictionSweepVerdictEntityServer` refusing client CRUD
+ *    (`IsInDirectClientCrud()`) and non-system writes outside an active `ServerEngine` scope for
  *    {@link GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION}.
  * 2. Canonical UUID pair invariant: `NormalizeUUID(ConceptAID) < NormalizeUUID(ConceptBID)`,
- *    non-empty SHA-256 fingerprints (`<= 64` chars), valid `Verdict`, and finite `Confidence` in `[0, 1]`.
+ *    64-character lowercase hexadecimal SHA-256 fingerprints (`VARCHAR(64)` binary collation),
+ *    optional valid `AIConfigurationID` UUID, valid `Verdict`, and finite `Confidence` in `[0, 1]`.
  * 3. Concept delete cleanup: `DeleteContradictionSweepVerdictsForConcept` deletes verdict rows
- *    referencing a deleted concept inside the concept's delete transaction before `super.Delete()`
- *    so `NO ACTION` foreign keys never block concept deletion.
+ *    referencing a deleted concept inside the concept's save/delete transaction via `RunView` and
+ *    standard `BaseEntity.Delete()` so `NO ACTION` foreign keys never block concept deletion.
  * 4. Read security (`verdictsHooks` + single-record checker): enforces per-graph `Read`
  *    (honoring direct user `None` deny; Owners exempt), drops rows where either endpoint concept
  *    resolves absent/`Hidden`, and redacts `ConceptA`/`ConceptB` display names (with
- *    `NeutralGraphNodeLabel`) + clears `PromptRunID`/`PromptRun` when an endpoint is `Redacted`
- *    or when the caller cannot read `PromptRunID` in `MJ: AI Prompt Runs` (also dropping `Redacted`
- *    rows on unsafe filters/sorts/search probes to prevent existence oracles).
+ *    `NeutralGraphNodeLabel`), clears `PromptRunID`/`PromptRun` + `ConceptAFingerprint`/
+ *    `ConceptBFingerprint` when an endpoint is `Redacted` (preventing unsalted hash-guessing
+ *    oracles), and drops `Redacted`/unreadable rows on restricted-column probes via the shared
+ *    `DoesRunViewQueryProbeRestrictedColumns` helper.
  *
  * @module @memberjunction/core-entities-server
  */
 
-import { randomUUID } from 'node:crypto';
 import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
-    DatabaseProviderBase,
+    type EntityDeleteOptions,
     EntityPermissionType,
     EntitySaveOptions,
     FormatVisibilityNodeKey,
@@ -46,7 +49,7 @@ import {
     type UserInfo,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
@@ -57,8 +60,8 @@ import {
     NeutralGraphNodeLabel,
 } from '@memberjunction/core-entities';
 import {
-    BlankFieldsOnProtectedRow,
     CreateProtectedEntityReadHooks,
+    DoesRunViewQueryProbeRestrictedColumns,
     IsProtectedHookExemptUser,
     IsProtectedHookSystemUser,
     QuoteSqlColumnForProvider,
@@ -69,7 +72,7 @@ import {
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
 const AI_PROMPT_RUNS_ENTITY = 'MJ: AI Prompt Runs';
-const MAX_CONCEPT_FINGERPRINT_LENGTH = 64; // Matches NVARCHAR(64) / VARCHAR(64) SHA-256 hex digest column width
+const SHA256_LOWERCASE_HEX_RE = /^[0-9a-f]{64}$/; // Matches VARCHAR(64) lowercase hex SHA-256 digest columns
 
 const VALID_VERDICT_VALUES: ReadonlySet<MJGraphContradictionSweepVerdictEntity['Verdict']> = new Set([
     'Consistent',
@@ -84,17 +87,18 @@ const VERDICT_SAFE_ALLOWED_FIELDS = new Set<string>([
     'conceptbid',
     'verdict',
     'confidence',
+    'aiconfigurationid',
     'lastevaluatedat',
     '__mj_createdat',
     '__mj_updatedat',
 ]);
 
-const UUID_LITERAL_PATTERN = "'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'";
-const SAFE_VERDICT_FILTER_RE = new RegExp(
-    `^(?:\\[?(?:ID|GraphID|ConceptAID|ConceptBID)\\]?\\s*=\\s*${UUID_LITERAL_PATTERN}|\\[?(?:ID|GraphID|ConceptAID|ConceptBID)\\]?\\s+IN\\s*\\(\\s*${UUID_LITERAL_PATTERN}(?:\\s*,\\s*${UUID_LITERAL_PATTERN})*\\s*\\))$`,
-    'i',
-);
-const SAFE_VERDICT_ORDER_BY_RE = /^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(?:ASC|DESC))?$/i;
+/** Explicit allow-list of non-sensitive fields preserved when redacting a verdict row. */
+const VERDICT_REDACTED_ROW_ALLOWED_FIELDS = new Set<string>([
+    ...VERDICT_SAFE_ALLOWED_FIELDS,
+    'graph',
+    'aiconfiguration',
+]);
 
 export const GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE =
     'Access denied: MJ: Graph Contradiction Sweep Verdicts is system-written only and cannot be created, updated, or deleted by client callers (Decision Q5 / A55).';
@@ -135,196 +139,11 @@ function buildRefusedResult(
     return false;
 }
 
-type SqlParamValue = string | number | boolean | Date | null;
-
-function normalizeSqlValue(value: unknown): SqlParamValue {
-    if (value === null || value === undefined) {
-        return null;
-    }
-    if (
-        typeof value === 'string' ||
-        typeof value === 'number' ||
-        typeof value === 'boolean' ||
-        value instanceof Date
-    ) {
-        return value;
-    }
-    return JSON.stringify(value);
-}
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-async function saveVerdictEntityDirectly(
-    entity: MJGraphContradictionSweepVerdictEntity,
-    dbProvider: DatabaseProviderBase,
-    options?: EntitySaveOptions,
-): Promise<boolean> {
-    const isNew = !entity.IsSaved;
-    const res = new BaseEntityResult();
-    res.Type = isNew ? 'create' : 'update';
-    res.StartedAt = new Date();
-
-    try {
-        const syncValidation = entity.Validate();
-        if (!syncValidation.Success) {
-            res.Success = false;
-            res.EndedAt = new Date();
-            res.Errors.push(...syncValidation.Errors);
-            res.Message = syncValidation.Errors.map((e) => e.Message).join('; ') || 'Synchronous validation failed.';
-            entity.ResultHistory.push(res);
-            return false;
-        }
-        if (!options?.SkipAsyncValidation) {
-            const validation = await entity.ValidateAsync();
-            if (!validation.Success) {
-                res.Success = false;
-                res.EndedAt = new Date();
-                res.Errors.push(...validation.Errors);
-                res.Message = validation.Errors.map((e) => e.Message).join('; ') || 'Validation failed.';
-                entity.ResultHistory.push(res);
-                return false;
-            }
-        }
-
-        const entityInfo = entity.EntityInfo;
-        const schema = dbProvider.ConfigData.MJCoreSchemaName || '__mj';
-        const tableRef = dbProvider.QuoteSchemaAndView(schema, entityInfo.BaseTable);
-        const viewRef = dbProvider.QuoteSchemaAndView(schema, entityInfo.BaseView);
-        const colId = dbProvider.QuoteIdentifier('ID');
-        const systemUser =
-            (await WellKnownUserSource.Instance.GetSystemUser(dbProvider)) ?? entity.ContextCurrentUser;
-
-        const idField = entity.Fields.find((f) => f.Name === 'ID');
-        let recordId = typeof idField?.Value === 'string' && IsValidUUID(idField.Value)
-            ? idField.Value.trim()
-            : '';
-        if (isNew && !recordId) {
-            recordId = randomUUID();
-            if (idField) {
-                idField.Value = recordId;
-            }
-        }
-        if (!recordId) {
-            throw new Error(`Cannot save ${entityInfo.Name} without a valid UUID ID.`);
-        }
-
-        if (isNew) {
-            const cols: string[] = [];
-            const placeholders: string[] = [];
-            const params: SqlParamValue[] = [];
-            for (const field of entity.Fields) {
-                const info = field.EntityFieldInfo;
-                if (info.IsVirtual || info.AutoIncrement || info.Name.startsWith('__mj_')) {
-                    continue;
-                }
-                if (info.Name === 'ID') {
-                    cols.push(colId);
-                    placeholders.push(dbProvider.BuildParameterPlaceholder(params.length));
-                    params.push(recordId);
-                    continue;
-                }
-                const val = field.Value;
-                if (val === undefined) {
-                    continue;
-                }
-                if (val === null && !info.AllowsNull && info.DefaultValue) {
-                    continue;
-                }
-                cols.push(dbProvider.QuoteIdentifier(info.Name));
-                placeholders.push(dbProvider.BuildParameterPlaceholder(params.length));
-                params.push(normalizeSqlValue(val));
-            }
-            const sql = `INSERT INTO ${tableRef} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
-            await dbProvider.ExecuteSQL(sql, params, { isMutation: true }, systemUser);
-        } else {
-            const setClauses: string[] = [];
-            const params: SqlParamValue[] = [];
-            for (const field of entity.Fields) {
-                const info = field.EntityFieldInfo;
-                if (info.IsVirtual || info.IsPrimaryKey || info.ReadOnly || info.Name.startsWith('__mj_')) {
-                    continue;
-                }
-                if (!field.Dirty) {
-                    continue;
-                }
-                setClauses.push(`${dbProvider.QuoteIdentifier(info.Name)} = ${dbProvider.BuildParameterPlaceholder(params.length)}`);
-                params.push(normalizeSqlValue(field.Value));
-            }
-            if (setClauses.length > 0) {
-                const wherePlaceholder = dbProvider.BuildParameterPlaceholder(params.length);
-                params.push(recordId);
-                const sql = `UPDATE ${tableRef} SET ${setClauses.join(', ')} WHERE ${colId} = ${wherePlaceholder}`;
-                await dbProvider.ExecuteSQL(sql, params, { isMutation: true }, systemUser);
-            }
-        }
-
-        const readSql = `SELECT * FROM ${viewRef} WHERE ${colId} = ${dbProvider.BuildParameterPlaceholder(0)}`;
-        const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
-            readSql,
-            [recordId],
-            { isMutation: false },
-            systemUser,
-        );
-        if (Array.isArray(rows) && rows.length > 0 && isRecordObject(rows[0])) {
-            await entity.LoadFromData(rows[0]);
-        }
-
-        res.Success = true;
-        res.EndedAt = new Date();
-        entity.ResultHistory.push(res);
-        return true;
-    } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        res.Success = false;
-        res.EndedAt = new Date();
-        res.Message = message;
-        entity.ResultHistory.push(res);
-        return false;
-    }
-}
-
-async function deleteVerdictEntityDirectly(
-    entity: MJGraphContradictionSweepVerdictEntity,
-    dbProvider: DatabaseProviderBase,
-): Promise<boolean> {
-    const res = new BaseEntityResult();
-    res.Type = 'delete';
-    res.StartedAt = new Date();
-
-    try {
-        const entityInfo = entity.EntityInfo;
-        const schema = dbProvider.ConfigData.MJCoreSchemaName || '__mj';
-        const tableRef = dbProvider.QuoteSchemaAndView(schema, entityInfo.BaseTable);
-        const colId = dbProvider.QuoteIdentifier('ID');
-        const idField = entity.Fields.find((f) => f.Name === 'ID');
-        const recordId = typeof idField?.Value === 'string' ? idField.Value.trim() : '';
-        if (!IsValidUUID(recordId)) {
-            throw new Error(`Cannot delete ${entityInfo.Name} without a valid UUID ID.`);
-        }
-        const systemUser =
-            (await WellKnownUserSource.Instance.GetSystemUser(dbProvider)) ?? entity.ContextCurrentUser;
-        const sql = `DELETE FROM ${tableRef} WHERE ${colId} = ${dbProvider.BuildParameterPlaceholder(0)}`;
-        await dbProvider.ExecuteSQL(sql, [recordId], { isMutation: true }, systemUser);
-        res.Success = true;
-        res.EndedAt = new Date();
-        entity.ResultHistory.push(res);
-        return true;
-    } catch (err: unknown) {
-        res.Success = false;
-        res.EndedAt = new Date();
-        res.Message = err instanceof Error ? err.message : String(err);
-        entity.ResultHistory.push(res);
-        return false;
-    }
-}
-
 /**
  * Deletes all `MJ: Graph Contradiction Sweep Verdicts` rows referencing `conceptId` as either
- * `ConceptAID` or `ConceptBID`. Called inside `MJGraphConceptEntityServer.Delete()`'s entity
- * transaction because `ConceptAID`/`ConceptBID` use `NO ACTION` foreign keys alongside
- * `GraphID ON DELETE CASCADE` to prevent SQL Server multiple-cascade-path errors.
+ * `ConceptAID` or `ConceptBID`. Called inside `MJGraphConceptEntityServer.Save()`/`Delete()`'s entity
+ * transaction via `RunView` and `BaseEntity.Delete()` so `NO ACTION` foreign keys never block
+ * concept deletion and non-Approved concepts retain no stale cached verdicts.
  */
 export async function DeleteContradictionSweepVerdictsForConcept(
     conceptId: string,
@@ -343,6 +162,9 @@ export async function DeleteContradictionSweepVerdictsForConcept(
     if (!systemUser) {
         throw new Error(`Cannot delete contradiction sweep verdicts for concept '${trimmed}': no system user available.`);
     }
+    if (!('RunView' in provider && typeof (provider as { RunView?: unknown }).RunView === 'function')) {
+        return;
+    }
 
     await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
@@ -352,39 +174,27 @@ export async function DeleteContradictionSweepVerdictsForConcept(
             userId: systemUser.ID,
         },
         async () => {
-            if (provider instanceof DatabaseProviderBase) {
-                const schema = entityInfo.SchemaName?.trim() || provider.ConfigData.MJCoreSchemaName || '__mj';
-                const tableRef = provider.QuoteSchemaAndView(schema, entityInfo.BaseTable);
-                const colA = provider.QuoteIdentifier('ConceptAID');
-                const colB = provider.QuoteIdentifier('ConceptBID');
-                const p0 = provider.BuildParameterPlaceholder(0);
-                const p1 = provider.BuildParameterPlaceholder(1);
-                const sql = `DELETE FROM ${tableRef} WHERE ${colA} = ${p0} OR ${colB} = ${p1}`;
-                await provider.ExecuteSQL(sql, [trimmed, trimmed], { isMutation: true }, systemUser);
-                return;
+            const escaped = EscapeSQLString(trimmed);
+            const filter = `${QuoteSqlColumnForProvider(provider, 'ConceptAID')} = '${escaped}' OR ${QuoteSqlColumnForProvider(provider, 'ConceptBID')} = '${escaped}'`;
+            const listParams: RunViewParams = {
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                ExtraFilter: filter,
+                ResultType: 'entity_object',
+                IgnoreMaxRows: true,
+                BypassCache: true,
+            };
+            verdictHooks.MarkInternalParams(listParams);
+            const res = await RunView.FromMetadataProvider(provider).RunView<MJGraphContradictionSweepVerdictEntity>(
+                listParams,
+                systemUser,
+            );
+            if (!res.Success) {
+                throw new Error(`Failed loading verdicts referencing concept '${trimmed}': ${res.ErrorMessage ?? 'unknown error'}`);
             }
-            if ('RunView' in provider && typeof (provider as { RunView?: unknown }).RunView === 'function') {
-                const escaped = EscapeSQLString(trimmed);
-                const filter = `${QuoteSqlColumnForProvider(provider, 'ConceptAID')} = '${escaped}' OR ${QuoteSqlColumnForProvider(provider, 'ConceptBID')} = '${escaped}'`;
-                const listParams: RunViewParams = {
-                    EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
-                    ExtraFilter: filter,
-                    ResultType: 'entity_object',
-                    IgnoreMaxRows: true,
-                    BypassCache: true,
-                };
-                verdictHooks.MarkInternalParams(listParams);
-                const res = await RunView.FromMetadataProvider(provider).RunView<MJGraphContradictionSweepVerdictEntity>(
-                    listParams,
-                    systemUser,
-                );
-                if (!res.Success) {
-                    throw new Error(`Failed loading verdicts referencing concept '${trimmed}': ${res.ErrorMessage ?? 'unknown error'}`);
-                }
-                for (const row of res.Results ?? []) {
-                    if (!(await row.Delete())) {
-                        throw new Error(`Failed deleting verdict '${row.ID}' for concept '${trimmed}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                    }
+            for (const row of res.Results ?? []) {
+                row.ContextCurrentUser = systemUser;
+                if (!(await row.Delete())) {
+                    throw new Error(`Failed deleting verdict '${row.ID}' for concept '${trimmed}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                 }
             }
         },
@@ -392,35 +202,12 @@ export async function DeleteContradictionSweepVerdictsForConcept(
 }
 
 /**
- * Returns `true` when `params` filters, searches, views, or orders on non-structural fields
- * (such as virtual `ConceptA`, `ConceptB`, `PromptRun`, `PromptRunID`, or fingerprints) where
- * keeping `'Redacted'` rows would act as a SQL-side existence oracle.
+ * Returns `true` when `params` filters, searches, aggregates, views, or orders on non-structural
+ * fields (such as virtual `ConceptA`, `ConceptB`, `PromptRun`, `PromptRunID`, `AIConfiguration`,
+ * or SHA-256 concept fingerprints) where keeping `'Redacted'` rows would act as a SQL-side oracle.
  */
 export function DoesVerdictQueryProbeRestrictedColumns(params: RunViewParams): boolean {
-    if (!params) {
-        return false;
-    }
-    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
-        return true;
-    }
-    if (params.ViewID || params.ViewName || params.ViewEntity) {
-        return true;
-    }
-    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
-        if (!SAFE_VERDICT_FILTER_RE.test(params.ExtraFilter.trim())) {
-            return true;
-        }
-    }
-    if (typeof params.OrderBy === 'string' && params.OrderBy.trim().length > 0) {
-        const clauses = params.OrderBy.split(',').map((s) => s.trim()).filter(Boolean);
-        for (const clause of clauses) {
-            const m = SAFE_VERDICT_ORDER_BY_RE.exec(clause);
-            if (!m || !VERDICT_SAFE_ALLOWED_FIELDS.has(m[1].toLowerCase())) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return DoesRunViewQueryProbeRestrictedColumns(params, VERDICT_SAFE_ALLOWED_FIELDS);
 }
 
 /** Batch resolves per-graph `Read` for `candidateGraphIds` honoring direct `'None'` denies. */
@@ -560,6 +347,9 @@ function redactVerdictRow(
     conceptBRedacted: boolean,
     redactPromptRun: boolean,
 ): unknown {
+    if (!conceptARedacted && !conceptBRedacted && !redactPromptRun) {
+        return row;
+    }
     let working = row;
     if (conceptARedacted) {
         working = replaceVirtualConceptNameOnRow(working, 'ConceptA', conceptAId);
@@ -567,10 +357,49 @@ function redactVerdictRow(
     if (conceptBRedacted) {
         working = replaceVirtualConceptNameOnRow(working, 'ConceptB', conceptBId);
     }
-    if (conceptARedacted || conceptBRedacted || redactPromptRun) {
-        working = BlankFieldsOnProtectedRow(working, ['PromptRunID', 'PromptRun']);
+    const redactedEndpoint = conceptARedacted || conceptBRedacted;
+    const isFieldPreserved = (lowerName: string): boolean => {
+        if (!redactedEndpoint) {
+            return lowerName !== 'promptrunid' && lowerName !== 'promptrun';
+        }
+        return (
+            lowerName === 'concepta' ||
+            lowerName === 'conceptb' ||
+            VERDICT_REDACTED_ROW_ALLOWED_FIELDS.has(lowerName)
+        );
+    };
+
+    if (working instanceof BaseEntity) {
+        for (const field of working.Fields) {
+            const lower = field.Name.trim().toLowerCase();
+            if (!isFieldPreserved(lower) && field.Value != null) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
+                field.Value = null;
+                field.ResetOldValue();
+            }
+        }
+        return working;
     }
-    return working;
+    if (!working || typeof working !== 'object') {
+        return working;
+    }
+    const rec = working as Record<string, unknown>;
+    const copy: Record<string, unknown> = {};
+    let changed = working !== row;
+    for (const [k, v] of Object.entries(rec)) {
+        const lower = k.trim().toLowerCase();
+        if (!isFieldPreserved(lower)) {
+            if (v !== null) {
+                changed = true;
+            }
+            copy[k] = null;
+        } else {
+            copy[k] = v;
+        }
+    }
+    return changed ? copy : row;
 }
 
 async function evaluateVerdictRows(
@@ -802,6 +631,12 @@ export class MJGraphContradictionSweepVerdictEntityServer extends MJGraphContrad
                 GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE,
             );
         }
+        if (typeof this.ConceptAFingerprint === 'string') {
+            this.ConceptAFingerprint = this.ConceptAFingerprint.trim().toLowerCase();
+        }
+        if (typeof this.ConceptBFingerprint === 'string') {
+            this.ConceptBFingerprint = this.ConceptBFingerprint.trim().toLowerCase();
+        }
         if (!this.LastEvaluatedAt) {
             this.LastEvaluatedAt = new Date();
         }
@@ -811,13 +646,10 @@ export class MJGraphContradictionSweepVerdictEntityServer extends MJGraphContrad
                 return buildRefusedResult(this, this.IsSaved ? 'update' : 'create', invariantErr.Message);
             }
         }
-        if (this.ProviderToUse instanceof DatabaseProviderBase) {
-            return saveVerdictEntityDirectly(this, this.ProviderToUse, options);
-        }
-        return BaseEntity.prototype.Save.call(this, options);
+        return super.Save(options);
     }
 
-    public override async Delete(): Promise<boolean> {
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (!isSystemWriteAuthorized(this.ContextCurrentUser)) {
             return buildRefusedResult(
                 this,
@@ -833,10 +665,7 @@ export class MJGraphContradictionSweepVerdictEntityServer extends MJGraphContrad
                 GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE,
             );
         }
-        if (this.ProviderToUse instanceof DatabaseProviderBase) {
-            return deleteVerdictEntityDirectly(this, this.ProviderToUse);
-        }
-        return BaseEntity.prototype.Delete.call(this);
+        return super.Delete(options);
     }
 
     private validateVerdictInvariants(): ValidationErrorInfo | null {
@@ -861,11 +690,20 @@ export class MJGraphContradictionSweepVerdictEntityServer extends MJGraphContrad
         }
         const fpA = typeof this.ConceptAFingerprint === 'string' ? this.ConceptAFingerprint.trim() : '';
         const fpB = typeof this.ConceptBFingerprint === 'string' ? this.ConceptBFingerprint.trim() : '';
-        if (!fpA || fpA.length > MAX_CONCEPT_FINGERPRINT_LENGTH || !fpB || fpB.length > MAX_CONCEPT_FINGERPRINT_LENGTH) {
+        if (!SHA256_LOWERCASE_HEX_RE.test(fpA) || !SHA256_LOWERCASE_HEX_RE.test(fpB)) {
             return new ValidationErrorInfo(
                 'ConceptAFingerprint',
-                `ConceptAFingerprint and ConceptBFingerprint must be non-empty strings of at most ${MAX_CONCEPT_FINGERPRINT_LENGTH} characters.`,
+                'ConceptAFingerprint and ConceptBFingerprint must be 64-character lowercase hexadecimal SHA-256 digests.',
                 this.ConceptAFingerprint,
+                ValidationErrorType.Failure,
+            );
+        }
+        const aiConfigId = this.AIConfigurationID;
+        if (aiConfigId != null && String(aiConfigId).trim().length > 0 && !IsValidUUID(String(aiConfigId).trim())) {
+            return new ValidationErrorInfo(
+                'AIConfigurationID',
+                `AIConfigurationID must be a valid UUID or null when set; received '${String(aiConfigId)}'.`,
+                this.AIConfigurationID,
                 ValidationErrorType.Failure,
             );
         }

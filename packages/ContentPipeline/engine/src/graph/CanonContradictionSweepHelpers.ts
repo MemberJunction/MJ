@@ -22,7 +22,7 @@ import {
     type MJGraphContradictionSweepVerdictEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
+import { NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import type { ExtractionRawValue } from './ModelExtractionOutputValidator.js';
 
 /** Allowed verdict values returned by the contradiction judge model. */
@@ -240,6 +240,7 @@ export interface ExistingContradictionVerdictInfo {
     readonly ConceptBFingerprint: string;
     readonly Verdict: CanonContradictionStoredVerdictKind;
     readonly Confidence: number;
+    readonly AIConfigurationID: string | null;
 }
 
 /** Decision returned by {@link EvaluateStoredContradictionVerdict} for skipping unchanged non-contradicting pairs. */
@@ -472,19 +473,28 @@ function readStoredConceptFingerprints(rawAttributes: string | null | undefined)
     return fps as Record<string, unknown>;
 }
 
+function normalizeOptionalVerdictConfigId(id: string | null | undefined): string | null {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    return trimmed.length > 0 ? NormalizeUUID(trimmed) : null;
+}
+
 /**
  * Evaluates whether a stored row in `MJ: Graph Contradiction Sweep Verdicts` allows skipping
- * re-judging `(conceptA, conceptB)` on subsequent sweeps (Decision Q5 / Finding 1215):
+ * re-judging `(conceptA, conceptB)` on subsequent sweeps (Decision Q5 / Findings 1215 & 1342):
  * - Computes canonical endpoint ordering `(first, second)` by normalized UUID and fresh SHA-256
  *   fingerprints over judge-visible fields (`ComputeContradictionConceptFingerprint`).
- * - Skips strictly when BOTH fingerprints match the stored row AND the stored `Verdict` is
- *   `'Consistent'` or `'Unrelated'`. Any fingerprint change invalidates the verdict so the pair is
- *   re-judged and the existing row is updated in place (`ExistingVerdictID`).
+ * - Compares both normalized lowercase SHA-256 fingerprints AND `AIConfigurationID` (matching
+ *   only when both are null or `UUIDsEqual`, never letting a cheaper-tier or null-config verdict
+ *   satisfy a stronger-tier sweep).
+ * - Skips strictly when fingerprints AND configuration match AND stored `Verdict` is
+ *   `'Consistent'` or `'Unrelated'`. Any fingerprint or configuration change invalidates the
+ *   verdict so the pair is re-judged and the existing row is updated in place (`ExistingVerdictID`).
  */
 export function EvaluateStoredContradictionVerdict(
     existing: ExistingContradictionVerdictInfo | undefined,
     conceptA: ConceptJudgeVisibleFields & { readonly ID: string },
     conceptB: ConceptJudgeVisibleFields & { readonly ID: string },
+    currentAIConfigurationID: string | null = null,
 ): StoredVerdictSkipDecision {
     if (!existing) {
         return { Skip: false, Reason: null, ExistingVerdictID: null };
@@ -493,9 +503,15 @@ export function EvaluateStoredContradictionVerdict(
     const currentFpA = ComputeContradictionConceptFingerprint(first);
     const currentFpB = ComputeContradictionConceptFingerprint(second);
     const fingerprintsMatch =
-        existing.ConceptAFingerprint === currentFpA &&
-        existing.ConceptBFingerprint === currentFpB;
-    if (fingerprintsMatch && SKIPPABLE_NON_CONTRADICTION_VERDICTS.has(existing.Verdict)) {
+        existing.ConceptAFingerprint.trim().toLowerCase() === currentFpA &&
+        existing.ConceptBFingerprint.trim().toLowerCase() === currentFpB;
+    const storedCfg = normalizeOptionalVerdictConfigId(existing.AIConfigurationID);
+    const currentCfg = normalizeOptionalVerdictConfigId(currentAIConfigurationID);
+    const configsMatch =
+        storedCfg === null && currentCfg === null
+            ? true
+            : storedCfg !== null && currentCfg !== null && UUIDsEqual(storedCfg, currentCfg);
+    if (fingerprintsMatch && configsMatch && SKIPPABLE_NON_CONTRADICTION_VERDICTS.has(existing.Verdict)) {
         return {
             Skip: true,
             Reason: 'UnchangedNonContradictionVerdict',
@@ -644,7 +660,11 @@ export async function PersistCanonContradictionSweepRunRecord(
 async function resolveAuditWriter(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
     try {
         const sys = await WellKnownUserSource.Instance.GetSystemUser(provider);
-        return sys ?? fallback;
+        if (!sys) {
+            LogWarning('CanonContradictionSweep: GetSystemUser returned null/undefined for audit write; falling back to caller.');
+            return fallback;
+        }
+        return sys;
     } catch (err: unknown) {
         LogWarning(
             `CanonContradictionSweep: failed resolving system user for audit write, falling back to caller: ${err instanceof Error ? err.message : String(err)}`,

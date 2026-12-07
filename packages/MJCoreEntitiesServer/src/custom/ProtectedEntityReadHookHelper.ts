@@ -72,8 +72,8 @@ export interface ProtectedEntityReadHookConfig {
     readonly RequiredFields: (params: RunViewParams) => readonly string[];
     /** Fields fetched by the internal caller-scoped probe when computing visible `TotalRowCount`. */
     readonly ProbeFields?: (params: RunViewParams) => readonly string[];
-    /** Optional re-entrancy predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
-    readonly IsInternalCall?: () => boolean;
+    /** Optional re-entrancy / trusted-internal-query predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
+    readonly IsInternalCall?: (params?: RunViewParams) => boolean;
     /**
      * Batched row evaluator invoked for both `PostRunView` rows and `count_only`/paged probes.
      * Must return an array of the exact same length as `rows`, failing closed on any error.
@@ -413,7 +413,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             !params ||
             !contextUser ||
             internalParams.has(params) ||
-            config.IsInternalCall?.() ||
+            config.IsInternalCall?.(params) ||
             IsProtectedHookExemptUser(contextUser, exemptOwners)
         ) {
             return params;
@@ -472,7 +472,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         const originalFields = origMap.get(params);
         origMap.delete(params);
 
-        if (!results?.Success || !params || internalParams.has(params) || config.IsInternalCall?.()) {
+        if (!results?.Success || !params || internalParams.has(params) || config.IsInternalCall?.(params)) {
             return results;
         }
         const provider = ResolveProtectedHookProvider(hookProvider, contextUser);
@@ -669,8 +669,179 @@ const SAFE_EXTRA_FILTER_SQL_KEYWORDS = new Set<string>([
 const SAFE_ORDER_BY_CLAUSE_RE =
     /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
 
-function stripSqlStringLiterals(fragment: string): string {
-    return fragment.replace(/(?<![A-Za-z0-9_])[Nn]'(?:''|[^'])*'|'(?:''|[^'])*'/g, "''");
+function isAsciiIdentChar(ch: string): boolean {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch === '_';
+}
+
+function matchDollarQuoteTag(sql: string, pos: number): string | null {
+    if (sql[pos] !== '$') {
+        return null;
+    }
+    const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(pos));
+    return m ? m[0] : null;
+}
+
+export interface StripSqlCommentsAndLiteralsOptions {
+    /**
+     * When `true` (default, matching PostgreSQL), nested block comments track nesting depth.
+     * When `false` (matching SQL Server T-SQL), the first closing delimiter closes the comment.
+     */
+    readonly nestedBlockComments?: boolean;
+}
+
+/**
+ * Strips SQL block comments, line comments (`-- ...`), PostgreSQL dollar-quoted strings
+ * (`$$...$$`, `$tag$...$tag$`), PostgreSQL escaped strings (`E'...'`), and standard / national
+ * `'...'` / `N'...'` string literals in a single left-to-right pass while preserving `"..."` and
+ * `[...]` quoted identifiers verbatim.
+ */
+export function StripSqlCommentsAndLiterals(
+    fragment: string,
+    options?: StripSqlCommentsAndLiteralsOptions,
+): string {
+    const nestedBlockComments = options?.nestedBlockComments !== false;
+    const out: string[] = [];
+    let i = 0;
+    while (i < fragment.length) {
+        const ch = fragment[i];
+        // 1. Line comment: -- ... \r|\n
+        if (ch === '-' && fragment[i + 1] === '-') {
+            out.push(' ');
+            i += 2;
+            while (i < fragment.length && fragment[i] !== '\r' && fragment[i] !== '\n') {
+                i++;
+            }
+            continue;
+        }
+        // 2. Block comment (PostgreSQL nested depth when enabled, or T-SQL non-nested first-close)
+        if (ch === '/' && fragment[i + 1] === '*') {
+            let depth = 1;
+            let j = i + 2;
+            while (j < fragment.length && depth > 0) {
+                if (nestedBlockComments && fragment[j] === '/' && fragment[j + 1] === '*') {
+                    depth++;
+                    j += 2;
+                } else if (fragment[j] === '*' && fragment[j + 1] === '/') {
+                    depth--;
+                    j += 2;
+                } else {
+                    j++;
+                }
+            }
+            if (depth === 0) {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+        }
+        // 3. Double-quoted SQL identifier ("..." with "" escape) — preserve verbatim
+        if (ch === '"') {
+            let j = i + 1;
+            let closed = false;
+            while (j < fragment.length) {
+                if (fragment[j] === '"') {
+                    if (fragment[j + 1] === '"') {
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(fragment.slice(i, j));
+                i = j;
+                continue;
+            }
+        }
+        // 4. Bracketed SQL identifier ([...] with ]] escape) — preserve verbatim
+        if (ch === '[') {
+            let j = i + 1;
+            let closed = false;
+            while (j < fragment.length) {
+                if (fragment[j] === ']') {
+                    if (fragment[j + 1] === ']') {
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(fragment.slice(i, j));
+                i = j;
+                continue;
+            }
+        }
+        // 5. PostgreSQL dollar-quoted string literal ($tag$...$tag$)
+        if (ch === '$') {
+            const tag = matchDollarQuoteTag(fragment, i);
+            if (tag) {
+                const closeIdx = fragment.indexOf(tag, i + tag.length);
+                if (closeIdx !== -1) {
+                    out.push(' ');
+                    i = closeIdx + tag.length;
+                    continue;
+                }
+            }
+        }
+        // 6. Single-quoted string literal (E'...', N'...', '...')
+        const isPrefixedQuote =
+            (ch === 'E' || ch === 'e' || ch === 'N' || ch === 'n') &&
+            fragment[i + 1] === "'" &&
+            (i === 0 || !isAsciiIdentChar(fragment[i - 1]));
+        if (ch === "'" || isPrefixedQuote) {
+            const isPgEscaped = (ch === 'E' || ch === 'e') && isPrefixedQuote;
+            let j = isPrefixedQuote ? i + 2 : i + 1;
+            let closed = false;
+            while (j < fragment.length) {
+                if (isPgEscaped && fragment[j] === '\\' && j + 1 < fragment.length) {
+                    j += 2;
+                    continue;
+                }
+                if (fragment[j] === "'") {
+                    if (fragment[j + 1] === "'") {
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+/**
+ * Produces stripped SQL variants under both PostgreSQL nested block-comment rules and T-SQL
+ * non-nested block-comment rules so security probes cannot be bypassed by dialect nesting
+ * differences.
+ */
+export function StripSqlCommentsAndLiteralsVariants(fragment: string): string[] {
+    const pgNested = StripSqlCommentsAndLiterals(fragment, { nestedBlockComments: true });
+    if (!fragment.includes('/*')) {
+        return [pgNested];
+    }
+    const tsqlFlat = StripSqlCommentsAndLiterals(fragment, { nestedBlockComments: false });
+    return tsqlFlat === pgNested ? [pgNested] : [pgNested, tsqlFlat];
 }
 
 function sqlFragmentReferencesRestrictedColumn(
@@ -678,26 +849,28 @@ function sqlFragmentReferencesRestrictedColumn(
     allowedFieldsLower: ReadonlySet<string>,
     parameters?: RunViewParameters,
 ): boolean {
-    const stripped = stripSqlStringLiterals(sqlText);
     const normalizedParamKeys = new Set(
         Object.keys(parameters ?? {}).map((k) => k.trim().replace(/^@/, '').toLowerCase()),
     );
     const tokenRe = /(@[A-Za-z_][A-Za-z0-9_]*)|\[([^\]]+)\]|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)/g;
-    let match: RegExpExecArray | null;
-    while ((match = tokenRe.exec(stripped)) !== null) {
-        if (match[1]) {
-            const paramName = match[1].slice(1).toLowerCase();
-            if (!normalizedParamKeys.has(paramName)) {
+    for (const stripped of StripSqlCommentsAndLiteralsVariants(sqlText)) {
+        tokenRe.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = tokenRe.exec(stripped)) !== null) {
+            if (match[1]) {
+                const paramName = match[1].slice(1).toLowerCase();
+                if (!normalizedParamKeys.has(paramName)) {
+                    return true;
+                }
+                continue;
+            }
+            const raw = (match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase();
+            if (!raw || SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(raw)) {
+                continue;
+            }
+            if (!allowedFieldsLower.has(raw)) {
                 return true;
             }
-            continue;
-        }
-        const raw = (match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase();
-        if (!raw || SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(raw)) {
-            continue;
-        }
-        if (!allowedFieldsLower.has(raw)) {
-            return true;
         }
     }
     return false;
@@ -788,10 +961,8 @@ export function DoesRunViewQueryProbeRestrictedColumns(
     if (Array.isArray(params.Aggregates) && params.Aggregates.length > 0) {
         return true;
     }
-    if (typeof params.OverrideExcludeFilter === 'string' && params.OverrideExcludeFilter.trim().length > 0) {
-        if (sqlFragmentReferencesRestrictedColumn(params.OverrideExcludeFilter, allowedFieldsLower, params.Parameters)) {
-            return true;
-        }
+    if (platformSqlOrStringReferencesRestricted(params.OverrideExcludeFilter, allowedFieldsLower, params.Parameters, false)) {
+        return true;
     }
     if (params.Filter != null && compositeFilterReferencesRestrictedColumn(params.Filter, allowedFieldsLower)) {
         return true;

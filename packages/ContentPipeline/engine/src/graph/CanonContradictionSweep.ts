@@ -79,6 +79,7 @@ import {
 import {
     CanonVectorContradictionNeighborFinder,
     ManagedPromptCanonContradictionJudge,
+    ResolveContradictionJudgeAIConfigurationID,
     type CanonContradictionConceptSummary,
     type CanonContradictionJudgeRequest,
     type CanonContradictionJudgeResponse,
@@ -133,6 +134,7 @@ export {
     CanonVectorContradictionNeighborFinder,
     FAILOVER_UNKEYED_VENDOR_COST_POLICY,
     ManagedPromptCanonContradictionJudge,
+    ResolveContradictionJudgeAIConfigurationID,
     ResolveJudgeRunCostUSD,
     type CanonContradictionConceptSummary,
     type CanonContradictionJudgeRequest,
@@ -194,6 +196,7 @@ export interface CanonContradictionSweepResult {
     readonly ApprovedConceptCount: number;
     readonly CandidatePairsConsidered: number;
     readonly CandidatePairsEvaluated: number;
+    readonly EvaluatedPairKeys: readonly string[];
     readonly AllPairsCount: number;
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
@@ -207,6 +210,7 @@ export interface CanonContradictionSweepResult {
     readonly UpdatedVerdictsCount: number;
     readonly TotalOverlappingNeighborPairs: number;
     readonly CoveredNeighborPairsCount: number;
+    readonly CoveredNeighborPairKeys: readonly string[];
     readonly UncoveredNeighborPairsCount: number;
     readonly NeighborPairCoverageRatio: number;
     readonly ContradictionsFound: number;
@@ -270,6 +274,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     let allPairsCount = 0;
     let candidatePairsConsidered = 0;
     let candidatePairsEvaluated = 0;
+    let evaluatedPairKeys: readonly string[] = [];
     let hitsDroppedBySimilarityFloor = 0;
     let skippedExistingPairs = 0;
     let skippedExistingPairKeys: readonly string[] = [];
@@ -282,6 +287,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     let updatedVerdictsCount = 0;
     let totalOverlappingNeighborPairs = 0;
     let coveredNeighborPairsCount = 0;
+    let coveredNeighborPairKeys: readonly string[] = [];
     let uncoveredNeighborPairsCount = 0;
     let neighborPairCoverageRatio = 1;
     let matches: CanonContradictionMatch[] = [];
@@ -309,9 +315,10 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
             if (!conceptEntityID) throw new Error(`RunCanonContradictionSweep requires '${GRAPH_CONCEPTS_ENTITY}' entity metadata.`);
 
             const contradictsEdgeTypeID = await resolveContradictsEdgeTypeID(params.GraphID, params.ContextUser, params.Provider);
-            const [existingEdges, existingVerdicts] = await Promise.all([
+            const [existingEdges, existingVerdicts, effectiveAIConfigurationID] = await Promise.all([
                 loadExistingContradictionEdges(params.GraphID, contradictsEdgeTypeID, conceptEntityID, params.ContextUser, params.Provider),
                 LoadExistingContradictionVerdicts(params.GraphID, params.ContextUser, params.Provider),
+                ResolveContradictionJudgeAIConfigurationID(params.AIConfigurationID, params.ContextUser, params.Provider),
             ]);
 
             activeStage = 'vector';
@@ -324,6 +331,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 ApprovedConcepts: approvedConcepts,
                 ExistingEdges: existingEdges,
                 ExistingVerdicts: existingVerdicts,
+                AIConfigurationID: effectiveAIConfigurationID,
                 NeighborFinder: neighborFinder,
                 Settings: settings,
                 ContextUser: params.ContextUser,
@@ -358,7 +366,8 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                     PromptRunID: null,
                     Error: 'Sweep aborted during vector-neighbor candidate collection.',
                 };
-                coveredNeighborPairsCount = skippedExistingPairs + skippedUnchangedVerdictPairs;
+                coveredNeighborPairKeys = Array.from(new Set([...skippedExistingPairKeys, ...skippedUnchangedVerdictPairKeys])).sort();
+                coveredNeighborPairsCount = coveredNeighborPairKeys.length;
                 uncoveredNeighborPairsCount = Math.max(0, totalOverlappingNeighborPairs - coveredNeighborPairsCount);
                 neighborPairCoverageRatio =
                     totalOverlappingNeighborPairs > 0
@@ -368,6 +377,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 const loopResult = await evaluateCandidatePairsLoop({
                     Params: params,
                     Settings: settings,
+                    EffectiveAIConfigurationID: effectiveAIConfigurationID,
                     ConceptEntityID: conceptEntityID,
                     ContradictsEdgeTypeID: contradictsEdgeTypeID,
                     CandidatePairs: collected.CandidatePairs,
@@ -376,6 +386,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                     SpendKey: spendKey,
                 });
                 candidatePairsEvaluated = loopResult.EvaluatedCount;
+                evaluatedPairKeys = loopResult.EvaluatedPairKeys;
                 skippedConceptStatusChangedCount = loopResult.SkippedConceptStatusChangedCount;
                 newVerdictsPersistedCount = loopResult.NewVerdictsPersistedCount;
                 updatedVerdictsCount = loopResult.UpdatedVerdictsCount;
@@ -386,7 +397,10 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 stopReason = loopResult.StopReason;
                 stoppingDiagnostic = loopResult.StoppingDiagnostic;
 
-                coveredNeighborPairsCount = skippedExistingPairs + skippedUnchangedVerdictPairs + loopResult.CoveredPairCount;
+                coveredNeighborPairKeys = Array.from(
+                    new Set([...skippedExistingPairKeys, ...skippedUnchangedVerdictPairKeys, ...loopResult.CoveredPairKeys]),
+                ).sort();
+                coveredNeighborPairsCount = coveredNeighborPairKeys.length;
                 uncoveredNeighborPairsCount = Math.max(0, totalOverlappingNeighborPairs - coveredNeighborPairsCount);
                 neighborPairCoverageRatio =
                     totalOverlappingNeighborPairs > 0
@@ -452,6 +466,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
         ApprovedConceptCount: approvedCount,
         CandidatePairsConsidered: candidatePairsConsidered,
         CandidatePairsEvaluated: candidatePairsEvaluated,
+        EvaluatedPairKeys: evaluatedPairKeys,
         AllPairsCount: allPairsCount,
         HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
         SkippedExistingPairs: skippedExistingPairs,
@@ -465,6 +480,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
         UpdatedVerdictsCount: updatedVerdictsCount,
         TotalOverlappingNeighborPairs: totalOverlappingNeighborPairs,
         CoveredNeighborPairsCount: coveredNeighborPairsCount,
+        CoveredNeighborPairKeys: coveredNeighborPairKeys,
         UncoveredNeighborPairsCount: uncoveredNeighborPairsCount,
         NeighborPairCoverageRatio: neighborPairCoverageRatio,
         ContradictionsFound: matches.length,
@@ -536,6 +552,7 @@ async function upsertVerdictSafely(input: {
     readonly GraphID: string;
     readonly Pair: CandidateContradictionPair;
     readonly Verdict: ValidatedCanonContradictionVerdict;
+    readonly AIConfigurationID: string | null;
     readonly PromptRunID: string | null;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
@@ -547,6 +564,7 @@ async function upsertVerdictSafely(input: {
             ConceptA: input.Pair.ConceptA,
             ConceptB: input.Pair.ConceptB,
             Verdict: input.Verdict,
+            AIConfigurationID: input.AIConfigurationID,
             PromptRunID: input.PromptRunID,
             ExistingVerdictID: input.Pair.ExistingVerdictID,
             ContextUser: input.ContextUser,
@@ -572,6 +590,7 @@ async function upsertVerdictSafely(input: {
 async function evaluateCandidatePairsLoop(input: {
     readonly Params: CanonContradictionSweepParams;
     readonly Settings: ResolvedCanonContradictionSweepSettings;
+    readonly EffectiveAIConfigurationID: string | null;
     readonly ConceptEntityID: string;
     readonly ContradictsEdgeTypeID: string;
     readonly CandidatePairs: readonly CandidateContradictionPair[];
@@ -583,10 +602,12 @@ async function evaluateCandidatePairsLoop(input: {
     readonly MalformedPairs: CanonContradictionMalformedPair[];
     readonly FailedPairs: CanonContradictionFailedPair[];
     readonly EvaluatedCount: number;
+    readonly EvaluatedPairKeys: readonly string[];
     readonly SkippedConceptStatusChangedCount: number;
     readonly NewVerdictsPersistedCount: number;
     readonly UpdatedVerdictsCount: number;
     readonly CoveredPairCount: number;
+    readonly CoveredPairKeys: readonly string[];
     readonly TotalCostUSD: number;
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
@@ -594,6 +615,7 @@ async function evaluateCandidatePairsLoop(input: {
     const matches: CanonContradictionMatch[] = [];
     const malformedPairs: CanonContradictionMalformedPair[] = [];
     const failedPairs: CanonContradictionFailedPair[] = [];
+    const evaluatedPairKeys = new Set<string>();
     const coveredPairKeys = new Set<string>();
     let evaluatedCount = 0;
     let skippedConceptStatusChangedCount = 0;
@@ -630,7 +652,7 @@ async function evaluateCandidatePairsLoop(input: {
             GraphID: input.Params.GraphID,
             Pair: pair,
             Judge: input.Judge,
-            AIConfigurationID: input.Params.AIConfigurationID,
+            AIConfigurationID: input.EffectiveAIConfigurationID ?? input.Params.AIConfigurationID,
             CostTracker: input.CostTracker,
             SpendKey: input.SpendKey,
             MaxCostUSD: input.Settings.MaxCostUSD,
@@ -663,6 +685,7 @@ async function evaluateCandidatePairsLoop(input: {
 
         if (outcome.Verdict) {
             evaluatedCount++;
+            evaluatedPairKeys.add(pair.Key);
             if (outcome.Verdict.Verdict === 'contradicts') {
                 let match: CanonContradictionMatch | null = null;
                 let persistThrew = false;
@@ -696,6 +719,7 @@ async function evaluateCandidatePairsLoop(input: {
                         GraphID: input.Params.GraphID,
                         Pair: pair,
                         Verdict: outcome.Verdict,
+                        AIConfigurationID: input.EffectiveAIConfigurationID,
                         PromptRunID: outcome.PromptRunID,
                         ContextUser: input.Params.ContextUser,
                         Provider: input.Params.Provider,
@@ -712,6 +736,7 @@ async function evaluateCandidatePairsLoop(input: {
                     GraphID: input.Params.GraphID,
                     Pair: pair,
                     Verdict: outcome.Verdict,
+                    AIConfigurationID: input.EffectiveAIConfigurationID,
                     PromptRunID: outcome.PromptRunID,
                     ContextUser: input.Params.ContextUser,
                     Provider: input.Params.Provider,
@@ -752,10 +777,12 @@ async function evaluateCandidatePairsLoop(input: {
         MalformedPairs: malformedPairs,
         FailedPairs: failedPairs,
         EvaluatedCount: evaluatedCount,
+        EvaluatedPairKeys: Array.from(evaluatedPairKeys).sort(),
         SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
         NewVerdictsPersistedCount: newVerdictsPersistedCount,
         UpdatedVerdictsCount: updatedVerdictsCount,
         CoveredPairCount: coveredPairKeys.size,
+        CoveredPairKeys: Array.from(coveredPairKeys).sort(),
         TotalCostUSD: totalCostUSD,
         StopReason: stopReason,
         StoppingDiagnostic: stoppingDiagnostic,
@@ -905,6 +932,7 @@ async function collectUniqueCandidatePairs(params: {
     readonly ApprovedConcepts: readonly CanonContradictionConceptSummary[];
     readonly ExistingEdges: ReadonlyMap<string, ExistingContradictionEdgeInfo>;
     readonly ExistingVerdicts: ReadonlyMap<string, ExistingContradictionVerdictInfo>;
+    readonly AIConfigurationID: string | null;
     readonly NeighborFinder: ICanonContradictionNeighborFinder;
     readonly Settings: ResolvedCanonContradictionSweepSettings;
     readonly ContextUser: UserInfo;
@@ -968,7 +996,12 @@ async function collectUniqueCandidatePairs(params: {
                 continue;
             }
 
-            const verdictDecision = EvaluateStoredContradictionVerdict(params.ExistingVerdicts.get(pairKey), concept, neighbor);
+            const verdictDecision = EvaluateStoredContradictionVerdict(
+                params.ExistingVerdicts.get(pairKey),
+                concept,
+                neighbor,
+                params.AIConfigurationID,
+            );
             if (verdictDecision.Skip) {
                 skippedUnchangedVerdictKeys.add(pairKey);
                 continue;
