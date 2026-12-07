@@ -3,6 +3,7 @@ import {
     ConversationEngine,
     GetBuiltInConversationDetailSourceTypeMeta,
     type MJConversationDetailEntity,
+    type MJConversationDetailEntityExtended,
 } from '@memberjunction/core-entities';
 
 /** Optional provenance tuple stamped onto `MJ: Conversation Details` rows for non-chat turns. */
@@ -12,22 +13,35 @@ export interface TurnSourceProvenance {
     sourceRecordId?: string | null;
 }
 
-/** Stamps optional `SourceTypeID`, `SourceEntityID`, and `SourceRecordID` onto a conversation detail row. */
+/**
+ * Stamps optional `SourceTypeID`, `SourceEntityID`, and `SourceRecordID` onto a conversation detail row.
+ * When any provenance field is stamped, calls {@link MJConversationDetailEntityExtended.MarkServerProvenance}
+ * so the server-only provenance gate accepts saves executed under a non-System `contextUser` (for example,
+ * Wake Now, scheduled routines, or inbound channel turns).
+ */
 export function StampConversationDetailSourceProvenance(
-    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'>,
+    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'> &
+        Partial<Pick<MJConversationDetailEntityExtended, 'MarkServerProvenance'>>,
     provenance?: TurnSourceProvenance
 ): void {
     if (!provenance) {
         return;
     }
+    let stamped = false;
     if (provenance.sourceTypeId) {
         detail.SourceTypeID = provenance.sourceTypeId;
+        stamped = true;
     }
     if (provenance.sourceEntityId) {
         detail.SourceEntityID = provenance.sourceEntityId;
+        stamped = true;
     }
     if (provenance.sourceRecordId) {
         detail.SourceRecordID = provenance.sourceRecordId;
+        stamped = true;
+    }
+    if (stamped && typeof detail.MarkServerProvenance === 'function') {
+        detail.MarkServerProvenance();
     }
 }
 

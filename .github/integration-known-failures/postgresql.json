@@ -49,7 +49,5 @@
         "sqlpipe-extraction-fixtures.EF18": "The check needs a SQL Server pool or T-SQL fixture and has no PostgreSQL implementation yet.",
         "sqlpipe-extraction-fixtures.EF19": "The check needs a SQL Server pool or T-SQL fixture and has no PostgreSQL implementation yet."
     },
-    "Flaky": {
-        "performance-benchmark.PB18": "A speed ratio measured on the runner; it fails on slow runners in the SQL Server lane too, and the baselines are SQL Server measurements."
-    }
+    "Flaky": {}
 }
