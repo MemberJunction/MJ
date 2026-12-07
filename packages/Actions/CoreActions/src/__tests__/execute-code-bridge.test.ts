@@ -87,8 +87,13 @@ describe('ExecuteCodeAction governed RuntimeActionBridge wiring', () => {
                 contextUser,
                 config: {
                     permissions: {
-                        allowedEntities: ['Users', 'MJ: AI Models'],
+                        allowedEntities: [
+                            { id: 'Users', name: 'Users' },
+                            { id: 'MJ: AI Models', name: 'MJ: AI Models' },
+                        ],
                         allowedActions: [],
+                        allowedAgents: [],
+                        allowAnyEntity: false,
                     },
                     limits: { maxBridgeCalls: 25 },
                 },

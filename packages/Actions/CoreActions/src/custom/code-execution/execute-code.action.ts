@@ -115,8 +115,10 @@ export class ExecuteCodeAction extends BaseAction {
                 }
                 const bridgeConfig: MJActionEntity_IRuntimeActionConfiguration = {
                     permissions: {
-                        allowedEntities: allowedEntities.length > 0 ? allowedEntities : ['*'],
-                        allowedActions: allowedActions,
+                        allowedEntities: allowedEntities.map((name) => ({ id: name, name })),
+                        allowedActions: allowedActions.map((name) => ({ id: name, name })),
+                        allowedAgents: [],
+                        allowAnyEntity: allowedEntities.length === 0,
                     },
                     limits: {
                         maxBridgeCalls,

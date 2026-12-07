@@ -22,6 +22,10 @@ import type { MCPSessionContext, AuthMode, AuthResult } from './types.js';
 import { GetAuthMode, IsOAuthEnabled } from './OAuthConfig.js';
 import { ValidateBearerToken, ResolveOAuthUser } from './TokenValidator.js';
 import { Send401Response, Send403Response, Send503Response } from './WWWAuthenticate.js';
+import {
+  SubstrateActorJwtVerifier,
+  type SubstrateActorRunResolver,
+} from './SubstrateActorJwtVerifier.js';
 
 /**
  * Credential extraction result from HTTP request.
@@ -52,6 +56,15 @@ export interface AuthGateConfig {
   }>;
   /** Function to get system user for 'none' mode */
   getSystemUser: () => UserInfo | undefined;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
+  /**
+   * Optional Agent Substrate `actorJwt` verification configuration for keyless callbacks
+   * from sandboxed Substrate Actors into MJ MCPServer.
+   */
+  substrateActorJwt?: {
+    verifier: SubstrateActorJwtVerifier;
+    resolveRun: SubstrateActorRunResolver;
+    resolveUser: (userId: string) => Promise<UserInfo | undefined>;
+  };
 }
 
 /**
@@ -157,7 +170,7 @@ export async function AuthenticateRequest(
 
   // Mode: oauth - only accept OAuth tokens
   if (mode === 'oauth') {
-    return handleOAuthMode(credentials);
+    return handleOAuthMode(credentials, config);
   }
 
   // Should never reach here
@@ -231,7 +244,10 @@ async function handleApiKeyMode(
 /**
  * Handles mode='oauth' - only OAuth Bearer token authentication.
  */
-async function handleOAuthMode(credentials: ExtractedCredentials): Promise<AuthResult> {
+async function handleOAuthMode(
+  credentials: ExtractedCredentials,
+  config: AuthGateConfig
+): Promise<AuthResult> {
   if (!credentials.bearerToken) {
     return {
       authenticated: false,
@@ -244,7 +260,7 @@ async function handleOAuthMode(credentials: ExtractedCredentials): Promise<AuthR
     };
   }
 
-  return validateOAuthCredentials(credentials.bearerToken);
+  return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
 }
 
 /**
@@ -262,16 +278,16 @@ async function handleBothMode(
     if (result.authenticated) {
       return result;
     }
-    // API key validation failed - try OAuth if available
+    // API key validation failed - try OAuth / Substrate actorJwt if available
     if (credentials.bearerToken) {
-      return validateOAuthCredentials(credentials.bearerToken);
+      return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
     }
     return result; // Return API key error
   }
 
-  // No API key - try OAuth
+  // No API key - try OAuth / Substrate actorJwt
   if (credentials.bearerToken) {
-    return validateOAuthCredentials(credentials.bearerToken);
+    return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
   }
 
   // No credentials provided
@@ -367,6 +383,66 @@ async function validateApiKeyCredentials(
         message: error instanceof Error ? error.message : 'API key validation failed',
       },
     };
+  }
+}
+
+/**
+ * Validates a Bearer token as an Agent Substrate `actorJwt` when configured (matching `sub: actor/...`),
+ * falling back to standard OAuth Bearer validation otherwise.
+ */
+async function validateBearerOrSubstrateJwt(
+  token: string,
+  config: AuthGateConfig
+): Promise<AuthResult> {
+  if (config.substrateActorJwt && isLikelySubstrateActorJwt(token)) {
+    const verified = await config.substrateActorJwt.verifier.Verify(
+      token,
+      config.substrateActorJwt.resolveRun
+    );
+    if (verified.valid === false) {
+      const failure = verified as { valid: false; statusCode: 401 | 403; reason: string };
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: failure.statusCode,
+          code: failure.statusCode === 403 ? 'actor_run_inactive' : 'invalid_token',
+          message: failure.reason,
+        },
+      };
+    }
+    const user = verified.run.UserId
+      ? await config.substrateActorJwt.resolveUser(verified.run.UserId)
+      : config.getSystemUser();
+    if (!user) {
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: 403,
+          code: 'access_denied',
+          message: 'Access denied',
+        },
+      };
+    }
+    return {
+      authenticated: true,
+      method: 'oauth',
+      user,
+      scopes: ['*'],
+    };
+  }
+  return validateOAuthCredentials(token);
+}
+
+function isLikelySubstrateActorJwt(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: unknown };
+    return typeof payload.sub === 'string' && payload.sub.startsWith('actor/');
+  } catch {
+    return false;
   }
 }
 
