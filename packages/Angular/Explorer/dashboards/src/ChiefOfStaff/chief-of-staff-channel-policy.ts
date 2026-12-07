@@ -3,10 +3,10 @@ import type { MJAIAgentUserPolicyCommunicationChannelEntity } from '@memberjunct
 import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     DEFAULT_UNTRUSTED_SENDERS_POLICY,
-    LEGACY_EMAIL_CHANNEL_MODE_MAP,
-    LEGACY_PHONE_CHANNEL_MODE_MAP,
+    ResolveEffectiveCommunicationChannelPolicy,
     ResolveUntrustedSendersPolicy,
-    type NormalizedCommunicationChannelMode,
+    type CommunicationChannelPolicySettings,
+    type ResolvedCommunicationChannelPolicy,
     type UntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
@@ -24,24 +24,28 @@ export const INBOUND_UNTRUSTED_CHANNELS: readonly {
     Label: string;
     IconClass: string;
     BaseMessageTypeID: string;
+    HasLegacyChannelDropdown: boolean;
 }[] = [
     {
         Key: 'Email',
         Label: 'Email — Non-owner inbound messages',
         IconClass: 'fa-solid fa-envelope',
         BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+        HasLegacyChannelDropdown: true,
     },
     {
         Key: 'SMS',
         Label: 'SMS — Non-owner inbound messages',
         IconClass: 'fa-solid fa-comment-sms',
         BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.SMS,
+        HasLegacyChannelDropdown: false,
     },
     {
         Key: 'Phone',
         Label: 'Phone — Non-owner inbound messages',
         IconClass: 'fa-solid fa-phone',
         BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.PHONE,
+        HasLegacyChannelDropdown: true,
     },
 ];
 
@@ -55,9 +59,18 @@ export const UNTRUSTED_SENDERS_POLICY_OPTIONS: readonly {
     { Value: 'DraftForApproval', Label: 'Draft for approval' },
 ];
 
+const UNTRUSTED_POLICY_PERMISSIVENESS_RANK: Readonly<Record<UntrustedSendersPolicy, number>> = {
+    Ignore: 0,
+    NotifyOnly: 1,
+    DraftForApproval: 2,
+};
+
 /**
  * Extracts per-channel R7 `untrustedSenders` settings from a policy's
  * `MJ: AI Agent User Policy Communication Channels` rows, defaulting every unset channel to `'Ignore'`.
+ * When both a base-type default row and provider-specific row(s) exist for a channel, reports the
+ * most permissive effective setting so the UI never displays `'Ignore'` while a provider-specific
+ * override allows `'NotifyOnly'` or `'DraftForApproval'`.
  */
 export function BuildUntrustedSendersDraftFromChannelRows(
     rows: readonly Pick<
@@ -73,32 +86,34 @@ export function BuildUntrustedSendersDraftFromChannelRows(
     if (!rows?.length) {
         return draft;
     }
-    const defaultByBaseType = new UUIDMap<(typeof rows)[number]>();
-    const fallbackByBaseType = new UUIDMap<(typeof rows)[number]>();
+    const maxPolicyByBaseType = new UUIDMap<UntrustedSendersPolicy>();
     for (const r of rows) {
-        if (!r.CommunicationProviderID && !defaultByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
-            defaultByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
-        }
-        if (!fallbackByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
-            fallbackByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
+        const resolved = ResolveUntrustedSendersPolicy(r.SettingsJSON);
+        const current = maxPolicyByBaseType.Get(r.CommunicationBaseMessageTypeID);
+        if (
+            !current ||
+            UNTRUSTED_POLICY_PERMISSIVENESS_RANK[resolved] > UNTRUSTED_POLICY_PERMISSIVENESS_RANK[current]
+        ) {
+            maxPolicyByBaseType.Set(r.CommunicationBaseMessageTypeID, resolved);
         }
     }
     for (const ch of INBOUND_UNTRUSTED_CHANNELS) {
-        const matchedRow =
-            defaultByBaseType.Get(ch.BaseMessageTypeID) ??
-            fallbackByBaseType.Get(ch.BaseMessageTypeID);
-        draft[ch.Key] = ResolveUntrustedSendersPolicy(matchedRow?.SettingsJSON);
+        draft[ch.Key] = maxPolicyByBaseType.Get(ch.BaseMessageTypeID) ?? DEFAULT_UNTRUSTED_SENDERS_POLICY;
     }
     return draft;
 }
 
 /**
- * Merges a new R7 `untrustedSenders` value into an existing `SettingsJSON` string without
- * clobbering any other channel settings keys (e.g., `replyIdentity`).
+ * Merges a new R7 `untrustedSenders` value (and optional legacy `replyIdentity` sync) into an
+ * existing `SettingsJSON` string without clobbering unrelated channel settings keys.
  */
 export function MergeUntrustedSendersIntoSettingsJSON(
     existingSettingsJson: string | null | undefined,
     policy: UntrustedSendersPolicy,
+    replyIdentityUpdate?: {
+        sync: boolean;
+        value: CommunicationChannelPolicySettings['replyIdentity'] | null;
+    },
 ): string {
     let parsed: Record<string, unknown> = {};
     const trimmed = existingSettingsJson?.trim() ?? '';
@@ -110,6 +125,13 @@ export function MergeUntrustedSendersIntoSettingsJSON(
             }
         } catch {
             parsed = {};
+        }
+    }
+    if (replyIdentityUpdate?.sync) {
+        if (replyIdentityUpdate.value) {
+            parsed['replyIdentity'] = replyIdentityUpdate.value;
+        } else {
+            delete parsed['replyIdentity'];
         }
     }
     parsed['untrustedSenders'] = policy;
@@ -140,19 +162,21 @@ export async function LoadPolicyChannelRowsForPolicy(
     }
 }
 
-function resolveChannelModeForKey(
-    key: InboundUntrustedChannelKey,
+function resolveLegacyChannelPolicy(
+    baseMessageTypeId: string,
     draftPolicy: Pick<GovernancePolicyDraft, 'EmailChannelMode' | 'PhoneChannelMode'>,
-): NormalizedCommunicationChannelMode {
-    if (key === 'Email') {
-        return LEGACY_EMAIL_CHANNEL_MODE_MAP[draftPolicy.EmailChannelMode] ?? 'Disabled';
-    }
-    return LEGACY_PHONE_CHANNEL_MODE_MAP[draftPolicy.PhoneChannelMode] ?? 'Disabled';
+): ResolvedCommunicationChannelPolicy {
+    // Delegates directly to AgentUserPolicyEngine's single-source legacy resolver:
+    // - Email preserves Mode + Settings.replyIdentity ('Agent' | 'User')
+    // - Phone maps PhoneChannelMode
+    // - SMS has no legacy column and safely resolves to { Mode: 'Disabled', Settings: null }
+    return ResolveEffectiveCommunicationChannelPolicy(draftPolicy, [], baseMessageTypeId);
 }
 
 /**
- * Upserts base-type default `MJ: AI Agent User Policy Communication Channels` rows for every
- * channel whose R7 `untrustedSenders` setting changed in the My Agents UI.
+ * Upserts base-type default `MJ: AI Agent User Policy Communication Channels` rows and aligns
+ * any existing provider-specific rows for every channel whose R7 `untrustedSenders` setting or
+ * legacy `EmailChannelMode`/`PhoneChannelMode` changed in the My Agents UI.
  */
 export async function PersistUntrustedSenderChannelPolicies(params: {
     provider: IMetadataProvider;
@@ -160,48 +184,93 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
     existingRows: readonly MJAIAgentUserPolicyCommunicationChannelEntity[];
     desiredDraft: UntrustedSendersPolicyDraft;
     policyDraft: Pick<GovernancePolicyDraft, 'EmailChannelMode' | 'PhoneChannelMode'>;
+    priorPolicyDraft?: Pick<GovernancePolicyDraft, 'EmailChannelMode' | 'PhoneChannelMode'> | null;
 }): Promise<MJAIAgentUserPolicyCommunicationChannelEntity[]> {
     const priorDraft = BuildUntrustedSendersDraftFromChannelRows(params.existingRows);
     const updatedRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [...params.existingRows];
     const defaultRowsByBaseType = new UUIDMap<MJAIAgentUserPolicyCommunicationChannelEntity>();
+    const allRowsByBaseType = new UUIDMap<MJAIAgentUserPolicyCommunicationChannelEntity[]>();
+
     for (const r of updatedRows) {
         if (!r.CommunicationProviderID && !defaultRowsByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
             defaultRowsByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
         }
+        const bucket = allRowsByBaseType.Get(r.CommunicationBaseMessageTypeID) ?? [];
+        bucket.push(r);
+        allRowsByBaseType.Set(r.CommunicationBaseMessageTypeID, bucket);
     }
 
     for (const ch of INBOUND_UNTRUSTED_CHANNELS) {
         const desired = params.desiredDraft[ch.Key];
-        const existing = defaultRowsByBaseType.Get(ch.BaseMessageTypeID);
-        if (!existing && desired === priorDraft[ch.Key] && desired === DEFAULT_UNTRUSTED_SENDERS_POLICY) {
+        const untrustedChanged = desired !== priorDraft[ch.Key];
+        const existingDefault = defaultRowsByBaseType.Get(ch.BaseMessageTypeID);
+        const existingChannelRows = allRowsByBaseType.Get(ch.BaseMessageTypeID) ?? [];
+
+        const legacyEffective = resolveLegacyChannelPolicy(ch.BaseMessageTypeID, params.policyDraft);
+        const priorLegacyEffective = params.priorPolicyDraft
+            ? resolveLegacyChannelPolicy(ch.BaseMessageTypeID, params.priorPolicyDraft)
+            : null;
+        const legacyChanged =
+            ch.HasLegacyChannelDropdown &&
+            priorLegacyEffective != null &&
+            (priorLegacyEffective.Mode !== legacyEffective.Mode ||
+                priorLegacyEffective.Settings?.replyIdentity !== legacyEffective.Settings?.replyIdentity);
+
+        const shouldCreateDefault =
+            !existingDefault &&
+            existingChannelRows.length === 0 &&
+            desired !== DEFAULT_UNTRUSTED_SENDERS_POLICY;
+
+        if (!shouldCreateDefault && !untrustedChanged && !legacyChanged) {
             continue;
         }
-        if (existing && desired === priorDraft[ch.Key]) {
-            continue;
-        }
-        const target =
-            existing ??
-            (await params.provider.GetEntityObject<MJAIAgentUserPolicyCommunicationChannelEntity>(
+
+        if (shouldCreateDefault) {
+            const target = await params.provider.GetEntityObject<MJAIAgentUserPolicyCommunicationChannelEntity>(
                 'MJ: AI Agent User Policy Communication Channels',
                 params.provider.CurrentUser,
-            ));
-        if (!existing) {
+            );
             target.NewRecord();
             target.AgentUserPolicyID = params.policyId;
             target.CommunicationBaseMessageTypeID = ch.BaseMessageTypeID;
             target.CommunicationProviderID = null;
-            target.Mode = resolveChannelModeForKey(ch.Key, params.policyDraft);
-        }
-        target.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(target.SettingsJSON, desired);
-        const ok = await target.Save();
-        if (!ok) {
-            throw new Error(
-                target.LatestResult?.CompleteMessage ||
-                    `Failed to save ${ch.Key} non-owner inbound message policy.`,
-            );
-        }
-        if (!existing) {
+            target.Mode = legacyEffective.Mode;
+            target.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(null, desired, {
+                sync: Boolean(legacyEffective.Settings?.replyIdentity),
+                value: legacyEffective.Settings?.replyIdentity,
+            });
+            const ok = await target.Save();
+            if (!ok) {
+                throw new Error(
+                    target.LatestResult?.CompleteMessage ||
+                        `Failed to save ${ch.Key} non-owner inbound message policy.`,
+                );
+            }
             updatedRows.push(target);
+            continue;
+        }
+
+        // Update all existing rows for this base type (both base-type default and any provider-specific rows)
+        // so legacy Mode/replyIdentity changes and R7 untrustedSenders edits stay aligned without hidden overrides.
+        for (const row of existingChannelRows) {
+            const rowUntrustedNeedsUpdate = ResolveUntrustedSendersPolicy(row.SettingsJSON) !== desired;
+            if (!rowUntrustedNeedsUpdate && !legacyChanged) {
+                continue;
+            }
+            if (legacyChanged) {
+                row.Mode = legacyEffective.Mode;
+            }
+            row.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(row.SettingsJSON, desired, {
+                sync: legacyChanged && ch.Key === 'Email',
+                value: legacyEffective.Settings?.replyIdentity,
+            });
+            const ok = await row.Save();
+            if (!ok) {
+                throw new Error(
+                    row.LatestResult?.CompleteMessage ||
+                        `Failed to save ${ch.Key} non-owner inbound message policy.`,
+                );
+            }
         }
     }
     return updatedRows;

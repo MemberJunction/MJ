@@ -115,6 +115,45 @@ describe('Code-enforced UntrustedExternalSender action gate, withholding & propa
                 makeActionEntity('Reply To Inbound Message')
             )
         ).toBeNull();
+
+        // R7 DraftForApproval untrusted wake allows ONLY Reply To Inbound Message without ApprovedRequestID
+        // (to create a bound pending approval request — ReplyToInboundMessageAction never sends without approval),
+        // while continuing to block Send Single Message, Web Search, Summarize Content, and all other actions.
+        const draftForApprovalParams = makeParams({
+            UntrustedExternalSender: true,
+            payload: {
+                _wakeContext: {
+                    resumeState: {
+                        senderTrustLevel: 'untrusted_external',
+                        untrustedSendersPolicy: 'DraftForApproval',
+                    },
+                },
+            },
+        });
+        expect(
+            policy.CheckUntrustedSenderActionGate(
+                ctx,
+                draftForApprovalParams,
+                { name: 'Reply To Inbound Message', params: { CommunicationLogID: 'log-1', Body: 'Draft reply' } },
+                makeActionEntity('Reply To Inbound Message', true)
+            )
+        ).toBeNull();
+        expect(
+            policy.CheckUntrustedSenderActionGate(
+                ctx,
+                draftForApprovalParams,
+                { name: 'Send Single Message', params: {} },
+                makeActionEntity('Send Single Message', true)
+            )?.ResultCode
+        ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+        expect(
+            policy.CheckUntrustedSenderActionGate(
+                ctx,
+                draftForApprovalParams,
+                { name: 'Web Search', params: {} },
+                makeActionEntity('Web Search')
+            )?.ResultCode
+        ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
     });
 
     it('stamps UntrustedExternalSender on action context and propagates it to child sub-agents', () => {

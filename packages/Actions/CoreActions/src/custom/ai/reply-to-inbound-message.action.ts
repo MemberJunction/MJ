@@ -28,6 +28,7 @@ import {
     AgentUserPolicyEngine,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     LoadAndResolveEffectiveChannelPolicy,
+    ResolveUntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
 import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import {
@@ -199,15 +200,16 @@ export class ReplyToInboundMessageAction extends BaseAction {
         const approvedRequestId = getStringParam(params, 'ApprovedRequestID');
         const isUntrustedContext = isUntrustedExternalSenderContext(params.Context);
 
-        // Code-enforced gate: a turn originating from an unverified external sender
-        // cannot trigger an outbound reply without an explicit, server-verified owner approval
-        // (valid UUID ApprovedRequestID verified + single-use consumed below), whatever the channel mode.
-        if (isUntrustedContext && (!approvedRequestId || !IsValidUUID(approvedRequestId))) {
+        // Code-enforced gate: if an untrusted turn supplies a malformed ApprovedRequestID, refuse
+        // immediately before touching channel state. When ApprovedRequestID is omitted on an
+        // untrusted turn, step 7 below permits ONLY creating a bound pending approval request when
+        // the channel's authoritative R7 `untrustedSenders` setting is `'DraftForApproval'` (never sending).
+        if (isUntrustedContext && approvedRequestId && !IsValidUUID(approvedRequestId)) {
             return {
                 Success: false,
                 ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
                 Message:
-                    'Reply To Inbound Message refused: turns originating from an unverified external sender cannot trigger outbound replies without explicit owner approval.',
+                    'Reply To Inbound Message refused: invalid ApprovedRequestID supplied during an unverified external sender turn.',
             };
         }
 
@@ -409,6 +411,8 @@ export class ReplyToInboundMessageAction extends BaseAction {
             bodySha256: sha256Hex(body),
         };
 
+        const untrustedSendersPolicy = ResolveUntrustedSendersPolicy(channelPolicy.Settings);
+
         if (channelPolicy.Mode === 'Reply Autonomous') {
             const senderVerifiedAsOwner = !isUntrustedContext && (await this.verifyInboundSenderIsTrustedOwner(
                 md,
@@ -420,6 +424,21 @@ export class ReplyToInboundMessageAction extends BaseAction {
             ));
             if (!senderVerifiedAsOwner) {
                 if (!approvedRequestId) {
+                    if (isUntrustedContext && untrustedSendersPolicy === 'DraftForApproval') {
+                        return this.createUntrustedDraftApprovalResponse(
+                            params,
+                            md,
+                            resolvedAgent.ID,
+                            contextUser,
+                            expectedBinding,
+                            inboundLog.ID,
+                            channel,
+                            channelPolicy.Mode,
+                            replyToRaw,
+                            effectiveSubject ?? null,
+                            body
+                        );
+                    }
                     return {
                         Success: false,
                         ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
@@ -483,6 +502,21 @@ export class ReplyToInboundMessageAction extends BaseAction {
             }
             if (approvalVerification !== 'approved_and_consumed') {
                 if (isUntrustedContext) {
+                    if (!approvedRequestId && untrustedSendersPolicy === 'DraftForApproval') {
+                        return this.createUntrustedDraftApprovalResponse(
+                            params,
+                            md,
+                            resolvedAgent.ID,
+                            contextUser,
+                            expectedBinding,
+                            inboundLog.ID,
+                            channel,
+                            channelPolicy.Mode,
+                            replyToRaw,
+                            effectiveSubject ?? null,
+                            body
+                        );
+                    }
                     return {
                         Success: false,
                         ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
@@ -728,6 +762,58 @@ export class ReplyToInboundMessageAction extends BaseAction {
             // Fall back to baseAgentId
         }
         return { ID: baseAgentId, Name: null };
+    }
+
+    private async createUntrustedDraftApprovalResponse(
+        params: RunActionParams,
+        md: IMetadataProvider,
+        agentId: string,
+        contextUser: UserInfo,
+        binding: ReplyApprovalBinding,
+        communicationLogId: string,
+        channel: InboundCommsChannel,
+        mode: string,
+        recipient: string,
+        subject: string | null,
+        body: string
+    ): Promise<ActionResultSimple> {
+        const pendingRequest = await this.createPendingApprovalRequest(
+            md,
+            agentId,
+            contextUser,
+            binding,
+            recipient,
+            subject,
+            body
+        );
+        if (!pendingRequest) {
+            return {
+                Success: false,
+                ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                Message: 'Failed to create pending MJ: AI Agent Request for reply approval.',
+            };
+        }
+        upsertOutputParam(params, 'ApprovalRequestID', pendingRequest.ID);
+        upsertOutputParam(
+            params,
+            'ResultJSON',
+            JSON.stringify({
+                mode,
+                untrustedSendersPolicy: 'DraftForApproval',
+                sent: false,
+                approvalRequired: true,
+                approvalRequestID: pendingRequest.ID,
+                communicationLogID: communicationLogId,
+                channel,
+                to: recipient,
+            })
+        );
+        return {
+            Success: true,
+            ResultCode: 'APPROVAL_REQUIRED',
+            Message:
+                'Untrusted-sender channel policy "DraftForApproval" requires owner approval before sending. Pending bound MJ: AI Agent Request created.',
+        };
     }
 
     private async verifyAndConsumeBoundApprovalRequest(

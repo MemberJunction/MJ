@@ -725,4 +725,55 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(replayRes.ResultCode).toBe('APPROVAL_ALREADY_CONSUMED');
         expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
     });
+
+    it('creates a cryptographically bound pending approval request (never sending) during an untrusted DraftForApproval turn even under Reply Autonomous', async () => {
+        const createdRequests = setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'SMS',
+            From: '+15550009999',
+            To: '+15551230000',
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: null });
+        setChannelMode('Reply Autonomous');
+        loadChannelPolicyMock.mockResolvedValue({
+            Mode: 'Reply Autonomous',
+            Settings: { untrustedSenders: 'DraftForApproval' },
+        });
+
+        const draftBody = 'Thanks for reaching out — I will check with Alice and follow up.';
+        const expectedBinding = {
+            action: 'Reply To Inbound Message' as const,
+            communicationLogID: LOG_ID,
+            channel: 'SMS' as const,
+            recipientNormalized: '+15550009999',
+            subjectSha256: crypto.createHash('sha256').update('').digest('hex'),
+            bodySha256: crypto.createHash('sha256').update(draftBody).digest('hex'),
+        };
+        const expectedDigest = crypto
+            .createHash('sha256')
+            .update(
+                JSON.stringify({
+                    ...expectedBinding,
+                    communicationLogID: expectedBinding.communicationLogID.toLowerCase(),
+                })
+            )
+            .digest('hex');
+
+        const draftParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: draftBody },
+        ]);
+        draftParams.Context = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+        };
+
+        const res = await action.Run(draftParams);
+
+        expect(res.Success).toBe(true);
+        expect(res.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+        expect(createdRequests).toHaveLength(1);
+        expect(String(createdRequests[0].Request)).toContain(`[reply-binding:${expectedDigest}]`);
+    });
 });

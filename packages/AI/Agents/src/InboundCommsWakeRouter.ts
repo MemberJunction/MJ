@@ -66,17 +66,6 @@ export interface InboundCommsMessageWakeInput {
     providerID?: string;
     workstreamKey?: string;
     /**
-     * When explicitly `false` (e.g. strict internal-only utility mailbox routing), unverified
-     * senders are immediately rejected with `UNVERIFIED_EXTERNAL_SENDER` without evaluating the
-     * channel's R7 `Settings.untrustedSenders` policy.
-     * When omitted or `true`, unverified senders on user-owned bridge identities are governed
-     * strictly by the channel's `Settings.untrustedSenders` policy (`'Ignore'` [default],
-     * `'NotifyOnly'`, or `'DraftForApproval'`).
-     */
-    allowUntrustedRouting?: boolean;
-    /** Optional home conversation ID override (primarily for unit testing `NotifyOnly` persistence). */
-    homeConversationID?: string | null;
-    /**
      * When true (public webhook ingress), Email senders require provider SPF/DKIM/DMARC pass
      * (`senderAuthVerified === true`) to receive `verified_owner` trust.
      */
@@ -113,9 +102,17 @@ export interface InboundCommsWakeRouterDeps {
         metadataProvider: IMetadataProvider;
         now: Date;
     }) => Promise<AgentWakeTriggerResult>;
+    /** Internal/test resolver seam for the owner's primary/home conversation ID (never caller-supplied). */
+    resolveHomeConversationId?: (params: {
+        agentId: string;
+        userId: string;
+        contextUser: UserInfo;
+        provider: IMetadataProvider;
+    }) => Promise<string | null>;
     notTriggered: (code: AgentWakeTriggerResultCode, reason: string) => AgentWakeTriggerResult;
 }
 
+const MAX_NOTIFY_ONLY_PRE_SANITIZE_CHARS = 2048; // Bounds pre-sanitization input size before linear tag stripping
 const MAX_NOTIFY_ONLY_SENDER_CHARS = 160; // Bounds sender display length in NotifyOnly notices
 const MAX_NOTIFY_ONLY_SUBJECT_CHARS = 240; // Bounds subject display length in NotifyOnly notices
 const UNTRUSTED_DATA_TAG_NAME = 'untrusted_external_data';
@@ -169,7 +166,11 @@ function sanitizeNotifyOnlyField(raw: string | null | undefined, maxChars: numbe
     if (!raw) {
         return '';
     }
-    return stripUntrustedExternalDataTags(raw)
+    const bounded =
+        raw.length > MAX_NOTIFY_ONLY_PRE_SANITIZE_CHARS
+            ? raw.slice(0, MAX_NOTIFY_ONLY_PRE_SANITIZE_CHARS)
+            : raw;
+    return stripUntrustedExternalDataTags(bounded)
         .replace(/[<>]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -362,7 +363,7 @@ export async function RouteInboundCommsMessageWakeImpl(
     let senderTrustLevel: 'verified_owner' | 'untrusted_external' = 'verified_owner';
 
     if (!targetUser) {
-        if (input.allowUntrustedRouting !== false && identity.UserID) {
+        if (identity.UserID) {
             const ownerPool = input.users ?? UserCache.Instance?.Users ?? [];
             const ownerUser = ownerPool.find(
                 (u) => UUIDsEqual(u.ID, identity.UserID) && u.IsActive !== false
@@ -472,9 +473,21 @@ export async function RouteInboundCommsMessageWakeImpl(
         );
     }
 
-    // 5. Resolve home conversation best-effort & stamp ConversationDetail provenance metadata
-    let homeConversationID: string | null = input.homeConversationID ?? null;
-    if (!homeConversationID && md.ProviderType === 'Database') {
+    // 5. Resolve owner's primary/home conversation strictly via trusted internal resolver
+    //    (never accepted from public caller input) & stamp ConversationDetail provenance metadata
+    let homeConversationID: string | null = null;
+    if (deps.resolveHomeConversationId) {
+        try {
+            homeConversationID = await deps.resolveHomeConversationId({
+                agentId: resolvedTarget.ID,
+                userId: targetUser.ID,
+                contextUser: targetUser,
+                provider: md,
+            });
+        } catch {
+            // Non-fatal: UserRoutineDispatcherDriver also resolves home conversation at dispatch time
+        }
+    } else if (md.ProviderType === 'Database') {
         try {
             const home = await ResolveOrCreateHomeConversation({
                 agentId: resolvedTarget.ID,
@@ -551,6 +564,7 @@ export async function RouteInboundCommsMessageWakeImpl(
         triggerType: channel === 'Email' ? 'InboundUtilityMailboxEmail' : 'InboundCommsMessage',
         channel,
         senderTrustLevel,
+        ...(senderTrustLevel === 'untrusted_external' ? { untrustedSendersPolicy: untrustedPolicy } : {}),
         identityID: identity.ID,
         utilityMailboxAddress: identity.IdentityValue,
         senderUserID: senderTrustLevel === 'verified_owner' ? targetUser.ID : null,

@@ -1,10 +1,13 @@
 import type { ChatMessage } from '@memberjunction/ai';
+import { LogError, RunView, type UserInfo } from '@memberjunction/core';
 import {
     ConversationEngine,
     GetBuiltInConversationDetailSourceTypeMeta,
+    IsUntrustedExternalConversationDetailRow,
     UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
     type MJConversationDetailEntity,
 } from '@memberjunction/core-entities';
+import { EscapeSQLString, IsValidUUID, UUIDSet } from '@memberjunction/global';
 
 /** Optional provenance tuple stamped onto `MJ: Conversation Details` rows for non-chat turns. */
 export interface TurnSourceProvenance {
@@ -106,4 +109,101 @@ export function ApplyTurnSourceProvenanceToRun(
         dataFields['turnSourceRecordId'] = provenance.sourceRecordId;
     }
     return { messages, dataFields };
+}
+
+const UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE = 100; // Bounds SQL IN-list size per lookup batch
+
+/**
+ * Strips persisted untrusted external `MJ: Conversation Details` rows (`ExternalID` prefixed
+ * with `untrusted_external:` or carrying untrusted provenance/envelope) from loaded Memory
+ * Manager conversations in-place so untrusted inbound content is never extracted into agent
+ * memory notes or examples (P1a-2). Drops conversations whose remaining messages are empty.
+ */
+export async function ExcludeUntrustedMessagesForMemoryExtraction<
+    TMessage extends {
+        id: string;
+        message: string;
+        externalId?: string | null;
+        sourceTypeId?: string | null;
+    },
+    TConversation extends {
+        conversationId: string;
+        messages: TMessage[];
+    },
+>(conversations: TConversation[], contextUser: UserInfo): Promise<void> {
+    if (conversations.length === 0) {
+        return;
+    }
+
+    // 1. In-memory filter using ExternalID, SourceTypeID, and untrusted envelope detection
+    for (const conv of conversations) {
+        conv.messages = conv.messages.filter(
+            (m) =>
+                !IsUntrustedExternalConversationDetailRow({
+                    ExternalID: m.externalId ?? null,
+                    SourceTypeID: m.sourceTypeId ?? null,
+                    Message: m.message,
+                })
+        );
+    }
+
+    // 2. DB-backed ExternalID safety net for deployments where GetConversationsForMemoryManager
+    //    has not yet been updated to project ExternalID into MessagesJSON.
+    const validConvIds = Array.from(
+        new Set(conversations.map((c) => c.conversationId).filter((id) => IsValidUUID(id)))
+    );
+    if (validConvIds.length > 0) {
+        const untrustedDetailIds = new UUIDSet();
+        try {
+            const rv = new RunView();
+            const prefix = EscapeSQLString(UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX);
+            for (let i = 0; i < validConvIds.length; i += UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE) {
+                const chunk = validConvIds.slice(i, i + UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE);
+                const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                const res = await rv.RunView<{
+                    ID: string;
+                    ExternalID: string | null;
+                    SourceTypeID: string | null;
+                }>(
+                    {
+                        EntityName: 'MJ: Conversation Details',
+                        ExtraFilter: `ConversationID IN (${inList}) AND ExternalID LIKE '${prefix}%'`,
+                        Fields: ['ID', 'ExternalID', 'SourceTypeID'],
+                        ResultType: 'simple',
+                        IgnoreMaxRows: true,
+                    },
+                    contextUser
+                );
+                if (res.Success && Array.isArray(res.Results)) {
+                    for (const row of res.Results) {
+                        if (
+                            row.ID &&
+                            IsUntrustedExternalConversationDetailRow({
+                                ExternalID: row.ExternalID,
+                                SourceTypeID: row.SourceTypeID,
+                                Message: null,
+                            })
+                        ) {
+                            untrustedDetailIds.Add(row.ID);
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            LogError('Memory Manager: Failed to verify untrusted ExternalID rows:', error);
+        }
+
+        if (untrustedDetailIds.Size > 0) {
+            for (const conv of conversations) {
+                conv.messages = conv.messages.filter((m) => !m.id || !untrustedDetailIds.Has(m.id));
+            }
+        }
+    }
+
+    // Remove conversations that contain no remaining trusted messages
+    for (let i = conversations.length - 1; i >= 0; i--) {
+        if (conversations[i].messages.length === 0) {
+            conversations.splice(i, 1);
+        }
+    }
 }

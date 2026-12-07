@@ -6,6 +6,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    LogError,
     Metadata,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -40,6 +41,7 @@ const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
 // Process-scoped CSPRNG fallback when no explicit server verification secret env var is configured.
 // Never uses a static hardcoded literal.
 const EPHEMERAL_VERIFICATION_HMAC_KEY: Buffer = crypto.randomBytes(32); // 256-bit HMAC key
+let warnedEphemeralVerificationHmacKey = false;
 
 function resolveEndpointVerificationHmacKey(secretOverride?: string): Buffer {
     const raw =
@@ -50,6 +52,12 @@ function resolveEndpointVerificationHmacKey(secretOverride?: string): Buffer {
         process.env.MJ_INGRESS_HMAC_SECRET?.trim();
     if (raw) {
         return Buffer.from(raw, 'utf8');
+    }
+    if (!warnedEphemeralVerificationHmacKey) {
+        warnedEphemeralVerificationHmacKey = true;
+        LogError(
+            '[MJCommunicationEndpointPrincipalEntityServer] No MJ_COMMS_VERIFICATION_SECRET (or fallback MJ_COMMS_ATTESTATION_SECRET / MJ_COMMS_HMAC_SECRET / MJ_INGRESS_HMAC_SECRET) configured; using an ephemeral per-process verification HMAC key. Pending verification codes will not verify across restarts or multiple instances until a persistent secret is configured.'
+        );
     }
     return EPHEMERAL_VERIFICATION_HMAC_KEY;
 }

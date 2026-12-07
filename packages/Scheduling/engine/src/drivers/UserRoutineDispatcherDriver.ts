@@ -1506,6 +1506,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             'sourceChannel',
             'sourceTypeID',
             'senderTrustLevel',
+            'untrustedSendersPolicy',
             'identityID',
             'communicationLogID',
             'receivedAt',

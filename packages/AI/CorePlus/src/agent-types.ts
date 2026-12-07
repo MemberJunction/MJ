@@ -2958,6 +2958,8 @@ export type AgentChatMessageMetadata = {
     isUntrustedExternal?: boolean;
     /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
     senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

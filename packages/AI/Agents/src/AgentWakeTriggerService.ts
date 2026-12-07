@@ -40,6 +40,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { ResolveOrCreateHomeConversation } from './HomeConversationService';
 import {
     type InboundCommsMessageWakeInput,
     RouteInboundCommsMessageWakeImpl,
@@ -547,13 +548,30 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             receivedAtISO: input.receivedAtISO,
             providerID: input.providerID,
             workstreamKey: input.workstreamKey,
-            allowUntrustedRouting: false,
             systemContextUser: input.systemContextUser,
             metadataProvider: input.metadataProvider,
             identities: input.identities,
             users: input.users,
             now: input.now,
         });
+    }
+
+    /**
+     * Resolves the target owner's primary/home conversation ID for inbound comms notices and wakes.
+     * Protected so unit tests can mock the resolver seam without exposing an arbitrary conversation
+     * ID parameter on public {@link InboundCommsMessageWakeInput}.
+     */
+    protected async resolveHomeConversationIdForWake(params: {
+        agentId: string;
+        userId: string;
+        contextUser: UserInfo;
+        provider: IMetadataProvider;
+    }): Promise<string | null> {
+        if (params.provider.ProviderType !== 'Database') {
+            return null;
+        }
+        const home = await ResolveOrCreateHomeConversation(params);
+        return home?.conversationId ?? null;
     }
 
     /**
@@ -568,6 +586,7 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         return RouteInboundCommsMessageWakeImpl(input, {
             resolvePrimaryUserAgentForTarget: (baseAgentId, targetUserId, saveUser, md) =>
                 this.resolvePrimaryUserAgentForTarget(baseAgentId, targetUserId, saveUser, md),
+            resolveHomeConversationId: (params) => this.resolveHomeConversationIdForWake(params),
             upsertImmediateWakeRoutine: (params) => this.upsertImmediateWakeRoutine(params),
             notTriggered: (code, reason) => this.notTriggered(code, reason),
         });
@@ -1757,11 +1776,15 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
                 const hasUntrustedExternalEvent =
                     params.resumeState['senderTrustLevel'] === 'untrusted_external' ||
                     mergeResult.PendingEvents.some((e) => e['senderTrustLevel'] === 'untrusted_external');
+                const draftForApprovalPolicy =
+                    params.resumeState['untrustedSendersPolicy'] === 'DraftForApproval' ||
+                    mergeResult.PendingEvents.some((e) => e['untrustedSendersPolicy'] === 'DraftForApproval');
                 const coalescedResumeState: AgentWakeResumeState = {
                     ...params.resumeState,
                     ...(hasUntrustedExternalEvent
                         ? {
                               senderTrustLevel: 'untrusted_external',
+                              ...(draftForApprovalPolicy ? { untrustedSendersPolicy: 'DraftForApproval' } : {}),
                               untrustedSenderBoundaryWarning:
                                   (typeof params.resumeState['untrustedSenderBoundaryWarning'] === 'string' &&
                                   params.resumeState['untrustedSenderBoundaryWarning'].trim().length > 0

@@ -65,10 +65,15 @@ import { AgentRunScopeAndAudienceHelper } from './AgentRunScopeAndAudienceHelper
 import { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
 
 /**
- * Strictly local, read-only, non-mutating action names with ZERO outbound network/URL reach
- * permitted during an untrusted-sender turn provided they do not set `Config.disallowWhenTainted = true`.
- * Actions with external network/URL reach (`Web Search`, `Summarize Content`) and all mutating,
- * outbound, suggestion-apply, approval, or workflow actions are refused fail-closed in code (P1).
+ * Strictly local, read-only, non-mutating action names with ZERO direct outbound HTTP/URL fetch
+ * reach permitted during an untrusted-sender turn provided they do not set
+ * `Config.disallowWhenTainted = true`. Actions with direct external network/URL fetch reach
+ * (`Web Search`, `Summarize Content`) and all mutating, outbound, suggestion-apply, approval,
+ * or workflow actions are refused fail-closed in code (P1).
+ *
+ * Note: matching uses normalized action names (operators should avoid reusing these built-in
+ * names for custom actions with external side effects), and `'search'` / `'scoped search'` may
+ * transmit query terms to configured search/embedding services.
  */
 const UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST: ReadonlySet<string> = new Set<string>([
     'get record',
@@ -174,6 +179,40 @@ function hasExplicitReplyApprovalRequestId(
         }
     }
     return false;
+}
+
+/**
+ * Returns `true` ONLY when `action` invokes `Reply To Inbound Message` during a server-stamped
+ * R7 `DraftForApproval` untrusted wake WITHOUT an `ApprovedRequestID`, allowing
+ * `ReplyToInboundMessageAction` to run strictly in draft/pending-approval creation mode
+ * (it re-verifies the channel's DB `untrustedSenders === 'DraftForApproval'` setting and NEVER
+ * sends without a verified single-use bound owner approval).
+ */
+function isDraftForApprovalUntrustedReplyAction(
+    params: ExecuteAgentParams,
+    actionEntity: MJActionEntityExtended,
+    action: AgentAction
+): boolean {
+    const normalizedName = (actionEntity.Name || action.name || '').trim().toLowerCase();
+    if (normalizedName !== 'reply to inbound message') {
+        return false;
+    }
+    const payload = params.payload as
+        | { _wakeContext?: { resumeState?: { untrustedSendersPolicy?: string } } }
+        | null
+        | undefined;
+    if (payload?._wakeContext?.resumeState?.untrustedSendersPolicy !== 'DraftForApproval') {
+        return false;
+    }
+    const rawParams = action.params;
+    if (rawParams && typeof rawParams === 'object') {
+        for (const [key, value] of Object.entries(rawParams)) {
+            if (key.trim().toLowerCase() === 'approvedrequestid' && value != null && String(value).trim().length > 0) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /**
@@ -298,7 +337,10 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (untrustedRefusal) {
             return untrustedRefusal;
         }
-        if (hasExplicitReplyApprovalRequestId(actionEntity, action)) {
+        if (
+            hasExplicitReplyApprovalRequestId(actionEntity, action) ||
+            isDraftForApprovalUntrustedReplyAction(params, actionEntity, action)
+        ) {
             return null;
         }
         if (!params.SecurityEnvelope || !ctx.IsRunTainted || actionEntity.Config_Object?.disallowWhenTainted !== true) {
@@ -333,7 +375,10 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (IsActionAllowedDuringUntrustedSenderTurn(actionEntity, action.name)) {
             return null;
         }
-        if (hasExplicitReplyApprovalRequestId(actionEntity, action)) {
+        if (
+            hasExplicitReplyApprovalRequestId(actionEntity, action) ||
+            isDraftForApprovalUntrustedReplyAction(params, actionEntity, action)
+        ) {
             return null;
         }
         return {

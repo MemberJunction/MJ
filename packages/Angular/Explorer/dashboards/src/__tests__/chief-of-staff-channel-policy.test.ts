@@ -93,6 +93,121 @@ describe('R7 My Agents non-owner inbound message channel settings helpers', () =
         expect(createdRows).toHaveLength(1);
         expect(createdRows[0].CommunicationBaseMessageTypeID).toBe(COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL);
         expect(createdRows[0].Mode).toBe('Reply Autonomous');
-        expect(JSON.parse(String(createdRows[0].SettingsJSON))).toEqual({ untrustedSenders: 'NotifyOnly' });
+        expect(JSON.parse(String(createdRows[0].SettingsJSON))).toEqual({
+            replyIdentity: 'Agent',
+            untrustedSenders: 'NotifyOnly',
+        });
+    });
+
+    it('keeps SMS Mode Disabled when Phone is enabled, preserves Email SendAsUser replyIdentity, syncs legacy Mode changes onto existing rows, and aligns provider-specific rows', async () => {
+        const createdRows: Array<Record<string, unknown>> = [];
+        const provider = {
+            CurrentUser: { ID: 'user-1' },
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    AgentUserPolicyID: '',
+                    CommunicationBaseMessageTypeID: '',
+                    CommunicationProviderID: null,
+                    Mode: 'Disabled',
+                    SettingsJSON: null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        createdRows.push({ ...row });
+                        return true;
+                    }),
+                };
+                return row as unknown as MJAIAgentUserPolicyCommunicationChannelEntity;
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. SMS row creation MUST default Mode to Disabled (never borrow PhoneChannelMode)
+        //    and Email SendAsUser MUST preserve replyIdentity: 'User'.
+        const step1 = await PersistUntrustedSenderChannelPolicies({
+            provider,
+            policyId: 'policy-1',
+            existingRows: [],
+            desiredDraft: {
+                Email: 'NotifyOnly',
+                SMS: 'DraftForApproval',
+                Phone: 'Ignore',
+            },
+            policyDraft: {
+                EmailChannelMode: 'SendAsUser',
+                PhoneChannelMode: 'OutboundAutonomous',
+            },
+        });
+        expect(step1).toHaveLength(2);
+        const emailCreated = createdRows.find(
+            (r) => r.CommunicationBaseMessageTypeID === COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+        );
+        const smsCreated = createdRows.find(
+            (r) => r.CommunicationBaseMessageTypeID === COMMUNICATION_BASE_MESSAGE_TYPE_IDS.SMS,
+        );
+        expect(emailCreated?.Mode).toBe('Reply Autonomous');
+        expect(JSON.parse(String(emailCreated?.SettingsJSON))).toEqual({
+            replyIdentity: 'User',
+            untrustedSenders: 'NotifyOnly',
+        });
+        expect(smsCreated?.Mode).toBe('Disabled');
+        expect(JSON.parse(String(smsCreated?.SettingsJSON))).toEqual({
+            untrustedSenders: 'DraftForApproval',
+        });
+
+        // 2. Later legacy EmailChannelMode change (SendAsUser -> DraftOnly) updates existing row's Mode
+        //    and clears stale replyIdentity even when untrustedSenders did not change.
+        const existingEmailRow = {
+            AgentUserPolicyID: 'policy-1',
+            CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+            CommunicationProviderID: null,
+            Mode: 'Reply Autonomous',
+            SettingsJSON: JSON.stringify({ replyIdentity: 'User', untrustedSenders: 'NotifyOnly' }),
+            Save: vi.fn(async () => true),
+        } as unknown as MJAIAgentUserPolicyCommunicationChannelEntity;
+        const providerSpecificEmailRow = {
+            AgentUserPolicyID: 'policy-1',
+            CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+            CommunicationProviderID: 'prov-sendgrid-1',
+            Mode: 'Reply Autonomous',
+            SettingsJSON: JSON.stringify({ replyIdentity: 'User', untrustedSenders: 'DraftForApproval' }),
+            Save: vi.fn(async () => true),
+        } as unknown as MJAIAgentUserPolicyCommunicationChannelEntity;
+
+        // UI draft must NOT hide a more permissive provider-specific row behind the base-type row
+        expect(
+            BuildUntrustedSendersDraftFromChannelRows([existingEmailRow, providerSpecificEmailRow]),
+        ).toEqual({
+            Email: 'DraftForApproval',
+            SMS: 'Ignore',
+            Phone: 'Ignore',
+        });
+
+        await PersistUntrustedSenderChannelPolicies({
+            provider,
+            policyId: 'policy-1',
+            existingRows: [existingEmailRow, providerSpecificEmailRow],
+            desiredDraft: {
+                Email: 'Ignore',
+                SMS: 'Ignore',
+                Phone: 'Ignore',
+            },
+            priorPolicyDraft: {
+                EmailChannelMode: 'SendAsUser',
+                PhoneChannelMode: 'Disabled',
+            },
+            policyDraft: {
+                EmailChannelMode: 'DraftOnly',
+                PhoneChannelMode: 'Disabled',
+            },
+        });
+
+        expect(existingEmailRow.Mode).toBe('Draft Only');
+        expect(JSON.parse(String(existingEmailRow.SettingsJSON))).toEqual({ untrustedSenders: 'Ignore' });
+        expect(existingEmailRow.Save).toHaveBeenCalledTimes(1);
+
+        expect(providerSpecificEmailRow.Mode).toBe('Draft Only');
+        expect(JSON.parse(String(providerSpecificEmailRow.SettingsJSON))).toEqual({
+            untrustedSenders: 'Ignore',
+        });
+        expect(providerSpecificEmailRow.Save).toHaveBeenCalledTimes(1);
     });
 });

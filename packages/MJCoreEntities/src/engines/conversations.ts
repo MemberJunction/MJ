@@ -757,12 +757,15 @@ export type ConversationContextMetadata = {
     isUntrustedExternal?: boolean;
     /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
     senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
 };
 
 type SpeakerAttributionState = {
     attributeUsers: boolean;
     attributeAgents: boolean;
     attributeSource: boolean;
+    withholdUntrustedExternalContent: boolean;
     labelsById: UUIDMap<string>;
     rowsById: UUIDMap<ConversationWindowSourceRow>;
 };
@@ -5125,6 +5128,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
              * Defaults to `'auto'` (enabled whenever a user-role row has a non-null `SourceTypeID`).
              */
             sourceAttribution?: 'off' | 'auto';
+            /**
+             * When `true`, retains wrapped `<untrusted_external_data>` content even when the latest
+             * user turn is trusted. Defaults to `false` so subsequent trusted owner turns withhold
+             * raw untrusted external content from LLM prompt history (P1b-2).
+             */
+            includeUntrustedExternalContent?: boolean;
         }
     ): ConversationContextMessage[] {
         const excluded = new Set((options?.excludeDetailIds || []).map(id => NormalizeUUID(id)));
@@ -5789,11 +5798,18 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const raw = detail.Message || '';
         const sourceName = ConversationEngine.resolveSourceDisplayName(detail);
         const isUntrustedExternal = IsUntrustedExternalConversationDetailRow(detail);
+        const isObservedWorkActivity =
+            Boolean(detail.SourceTypeID) &&
+            UUIDsEqual(detail.SourceTypeID, OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID);
+        const contentWithheld =
+            isUntrustedExternal &&
+            !isObservedWorkActivity &&
+            (attribution?.withholdUntrustedExternalContent ?? false);
         const content = ConversationEngine.formatAttributedMessageContent(detail, role, attribution, sourceName);
         const metadata: ConversationContextMetadata = {
             sequence: detail.Sequence,
             conversationDetailId: detail.ID,
-            ...(content !== raw ? { rawContent: raw } : {}),
+            ...(content !== raw && !contentWithheld ? { rawContent: raw } : {}),
             ...(detail.UserID !== undefined ? { userId: detail.UserID } : {}),
             ...(detail.User !== undefined ? { userName: detail.User } : {}),
             ...(detail.AgentID !== undefined ? { agentId: detail.AgentID } : {}),
@@ -5806,6 +5822,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             ...(isUntrustedExternal
                 ? { isUntrustedExternal: true, senderTrustLevel: 'untrusted_external' as const }
                 : {}),
+            ...(contentWithheld ? { contentWithheld: true } : {}),
         };
         return { role, content, metadata };
     }
@@ -5829,6 +5846,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             speakerAttribution?: 'off' | 'auto' | 'always';
             speakerLabels?: ReadonlyMap<string, string>;
             sourceAttribution?: 'off' | 'auto';
+            includeUntrustedExternalContent?: boolean;
         }
     ): SpeakerAttributionState {
         const mode = options?.speakerAttribution ?? 'auto';
@@ -5840,20 +5858,34 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
         const distinctUsers = new UUIDSet();
         const distinctAgents = new UUIDSet();
+        let latestUserRow: ConversationWindowSourceRow | undefined;
         for (const d of ordered) {
             const role = ConversationEngine.mapDetailRoleToChatRole(d.Role);
-            if (role === 'user' && d.UserID) {
-                distinctUsers.Add(d.UserID);
+            if (role === 'user') {
+                latestUserRow = d;
+                if (d.UserID) {
+                    distinctUsers.Add(d.UserID);
+                }
             } else if (role === 'assistant' && d.AgentID) {
                 distinctAgents.Add(d.AgentID);
             }
         }
+        const latestUserIsUntrustedExternal =
+            latestUserRow != null &&
+            IsUntrustedExternalConversationDetailRow(latestUserRow) &&
+            !(
+                Boolean(latestUserRow.SourceTypeID) &&
+                UUIDsEqual(latestUserRow.SourceTypeID, OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID)
+            );
+        const withholdUntrustedExternalContent =
+            options?.includeUntrustedExternalContent === true ? false : !latestUserIsUntrustedExternal;
         const rowsById = IndexByUUID(ordered);
         const hasMultipleHumans = distinctUsers.Size > 1 || labelsById.Size > 0;
         return {
             attributeUsers: mode === 'always' || (mode === 'auto' && hasMultipleHumans),
             attributeAgents: mode === 'always' || (mode === 'auto' && hasMultipleHumans && distinctAgents.Size > 1),
             attributeSource: (options?.sourceAttribution ?? 'auto') !== 'off',
+            withholdUntrustedExternalContent,
             labelsById,
             rowsById,
         };
@@ -5874,6 +5906,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             return ConversationEngine.wrapObservedWorkActivityUntrusted(raw);
         }
         if (IsUntrustedExternalConversationDetailRow(detail)) {
+            if (attribution?.withholdUntrustedExternalContent) {
+                const recordRef = detail.SourceRecordID?.trim()
+                    ? ` (CommunicationLogID: ${detail.SourceRecordID.trim()})`
+                    : '';
+                return `[External inbound notice logged${recordRef} — content withheld from trusted turn LLM context; open the communication log to inspect.]`;
+            }
             const label = sourceName ? `Inbound ${sourceName} (Untrusted External)` : 'Untrusted External Message';
             return ConversationEngine.wrapUntrustedExternalHistoryContent(
                 raw,

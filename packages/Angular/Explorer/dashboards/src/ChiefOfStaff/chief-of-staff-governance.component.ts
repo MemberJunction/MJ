@@ -1017,6 +1017,9 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     `Loaded policy record belongs to a different agent than "${this.SelectedAgentName}". Reload the page and try again.`,
                 );
             }
+            const priorPolicyDraft = entity
+                ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName)
+                : null;
             if (!entity) {
                 entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
                     'MJ: AI Agent User Policies',
@@ -1063,6 +1066,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     existingRows: this.PolicyChannelRows,
                     desiredDraft: this.DraftUntrustedSenders,
                     policyDraft: this.DraftPolicy,
+                    priorPolicyDraft,
                 });
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
                 this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
