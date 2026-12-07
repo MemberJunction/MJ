@@ -13,7 +13,7 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -931,29 +931,31 @@ export function CreateSessionToolRegistrar(
                 inputSchema: config.parametersForUser ? config.parametersForUser(sessionContext.user) : config.parameters
             },
             async (params: Record<string, unknown>) => {
-                // Check authorization if scopeInfo is provided
-                if (config.scopeInfo) {
-                    const scopeInfo = typeof config.scopeInfo === 'function'
-                        ? config.scopeInfo(params)
-                        : config.scopeInfo;
+                return RLSSessionContext.Instance.RunWithUser(sessionContext.user ?? null, async () => {
+                    // Check authorization if scopeInfo is provided
+                    if (config.scopeInfo) {
+                        const scopeInfo = typeof config.scopeInfo === 'function'
+                            ? config.scopeInfo(params)
+                            : config.scopeInfo;
 
-                    const authResult = await authorizeToolCall(sessionContext, scopeInfo);
-                    if (!authResult.allowed) {
-                        return {
-                            content: [{ type: "text" as const, text: JSON.stringify({
-                                error: 'Authorization denied',
-                                reason: authResult.error,
-                                scope: scopeInfo.scopePath,
-                                resource: scopeInfo.resource
-                            }) }]
-                        };
+                        const authResult = await authorizeToolCall(sessionContext, scopeInfo);
+                        if (!authResult.allowed) {
+                            return {
+                                content: [{ type: "text" as const, text: JSON.stringify({
+                                    error: 'Authorization denied',
+                                    reason: authResult.error,
+                                    scope: scopeInfo.scopePath,
+                                    resource: scopeInfo.resource
+                                }) }]
+                            };
+                        }
                     }
-                }
 
-                const result = await config.execute(params, sessionContext);
-                return {
-                    content: [{ type: "text" as const, text: result }]
-                };
+                    const result = await config.execute(params, sessionContext);
+                    return {
+                        content: [{ type: "text" as const, text: result }]
+                    };
+                });
             }
         );
     };

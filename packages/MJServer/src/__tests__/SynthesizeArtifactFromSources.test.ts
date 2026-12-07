@@ -25,6 +25,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
             return agentRunSpy(params);
         }
     },
+    LoadNotetakerRemoteOperations: vi.fn(),
 }));
 
 import { BaseLLM, ChatResult } from '@memberjunction/ai';

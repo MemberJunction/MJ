@@ -42,9 +42,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public AllowedEmailDomainListObject: unknown = null;
         public BlockedEmailAddressList: string | null = null;
         public BlockedEmailAddressListObject: unknown = null;
+        public HomeConversationID: string | null = null;
         public ID = 'PPPPPPPP-0000-0000-0000-00000000000P';
         public IsSaved = false;
         public ContextCurrentUser: { ID: string; Type: string | null } | null = null;
+        public ProviderToUse: unknown = null;
         public SuperSaveCalled = false;
         private fieldState: Record<string, FieldState> = {};
         public SetFieldState(name: string, state: FieldState): void {
@@ -57,6 +59,9 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
             const r = new ValidationResult();
             r.Success = true;
             return r;
+        }
+        public async ValidateAsync(): Promise<ValidationResult> {
+            return this.Validate();
         }
         public async Save(): Promise<boolean> {
             this.SuperSaveCalled = true;
@@ -73,6 +78,7 @@ import { MJAIAgentUserPolicyEntityServer } from '../custom/MJAIAgentUserPolicyEn
 interface MockHooks {
     IsSaved: boolean;
     ContextCurrentUser: { ID: string; Type: string | null } | null;
+    ProviderToUse: unknown;
     SuperSaveCalled: boolean;
     SetFieldState(name: string, state: FieldState): void;
 }
@@ -275,5 +281,103 @@ describe('MJAIAgentUserPolicyEntityServer.Validate — agent context non-widenin
         expect(widenedResult.Errors.some((err) => /cannot widen privileges/i.test(err.Message))).toBe(true);
 
         Reflect.set(AIEngineBase.Instance, '_agents', []);
+    });
+});
+
+describe('MJAIAgentUserPolicyEntityServer.ValidateAsync — HomeConversationID ownership', () => {
+    const CONV_OWNED = '11111111-1111-4111-8111-111111111111';
+    const CONV_OTHER = '22222222-2222-4222-8222-222222222222';
+    const CONV_ARCHIVED = '33333333-3333-4333-8333-333333333333';
+    const CONV_MISSING = '44444444-4444-4444-8444-444444444444';
+
+    function makeProvider(rows: Record<string, { UserID: string; IsArchived: boolean }>) {
+        return {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => {
+                const state = { ID: '', UserID: '', IsArchived: false };
+                return {
+                    get ID() { return state.ID; },
+                    get UserID() { return state.UserID; },
+                    get IsArchived() { return state.IsArchived; },
+                    Load: vi.fn(async (id: string) => {
+                        const row = rows[id];
+                        if (!row) return false;
+                        state.ID = id;
+                        state.UserID = row.UserID;
+                        state.IsArchived = row.IsArchived;
+                        return true;
+                    }),
+                };
+            }),
+        };
+    }
+
+    it('accepts an active conversation owned by the policy user', async () => {
+        const e = makeEntity();
+        e.UserID = OWNER;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.HomeConversationID = CONV_OWNED;
+        e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: null });
+        e.ProviderToUse = makeProvider({ [CONV_OWNED]: { UserID: OWNER, IsArchived: false } });
+
+        const r = await e.ValidateAsync();
+        expect(r.Success).toBe(true);
+    });
+
+    it('rejects pointing HomeConversationID at another user conversation', async () => {
+        const e = makeEntity();
+        e.UserID = OWNER;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.HomeConversationID = CONV_OTHER;
+        e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: null });
+        e.ProviderToUse = makeProvider({ [CONV_OTHER]: { UserID: OTHER, IsArchived: false } });
+
+        const r = await e.ValidateAsync();
+        expect(r.Success).toBe(false);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /Primary conversation must belong/i.test(err.Message))).toBe(true);
+    });
+
+    it('rejects pointing HomeConversationID at an archived conversation', async () => {
+        const e = makeEntity();
+        e.UserID = OWNER;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.HomeConversationID = CONV_ARCHIVED;
+        e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: null });
+        e.ProviderToUse = makeProvider({ [CONV_ARCHIVED]: { UserID: OWNER, IsArchived: true } });
+
+        const r = await e.ValidateAsync();
+        expect(r.Success).toBe(false);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /archived.*primary conversation/i.test(err.Message))).toBe(true);
+    });
+
+    it('rejects pointing HomeConversationID at a missing or unreadable conversation', async () => {
+        const e = makeEntity();
+        e.UserID = OWNER;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.HomeConversationID = CONV_MISSING;
+        e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: null });
+        e.ProviderToUse = makeProvider({});
+
+        const r = await e.ValidateAsync();
+        expect(r.Success).toBe(false);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /Primary conversation.*was not found/i.test(err.Message))).toBe(true);
+    });
+
+    it('permits clearing HomeConversationID to null and skips DB probe when unchanged on an existing row', async () => {
+        const provider = makeProvider({});
+        const e = makeEntity();
+        e.IsSaved = true;
+        e.UserID = OWNER;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.HomeConversationID = CONV_OWNED;
+        e.SetFieldState('HomeConversationID', { Dirty: false, OldValue: CONV_OWNED });
+        e.ProviderToUse = provider;
+
+        expect((await e.ValidateAsync()).Success).toBe(true);
+        expect(provider.GetEntityObject).not.toHaveBeenCalled();
+
+        e.HomeConversationID = null;
+        e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: CONV_OWNED });
+        expect((await e.ValidateAsync()).Success).toBe(true);
     });
 });

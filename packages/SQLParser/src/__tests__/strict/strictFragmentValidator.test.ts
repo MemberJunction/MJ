@@ -236,6 +236,44 @@ describe('StrictFragmentValidator.ValidateReadOnlyStatement', () => {
         expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|orders||table', 'public|users||table']);
     });
 
+    it.each([
+        ['on SQL Server', ss, 'dbo.vwUsers', 'dbo.vwOrders', ['dbo|vwOrders||table', 'dbo|vwUsers||table']],
+        ['on PostgreSQL', pg, 'public.users', 'public.orders', ['public|orders||table', 'public|users||table']],
+    ])('accepts GROUPING SETS with an empty set %s and reads a subquery in a set', (_case, dialect, users, orders, expected) => {
+        const sql = `SELECT Region, Stage, COUNT(*) AS n FROM ${users} GROUP BY GROUPING SETS ((Region, Stage), (Region, (SELECT MAX(ID) FROM ${orders})), ())`;
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, StatementKind: 'select', ParsedSQL: sql });
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(expected);
+        expect(result.Reads?.SelectCount).toBe(2);
+    });
+
+    it('accepts GROUPING SETS in the outer query of a CTE on SQL Server', () => {
+        const sql = 'WITH c AS (SELECT Region, Stage FROM dbo.vwUsers) SELECT Region, COUNT(*) AS n FROM c GROUP BY GROUPING SETS ((Region, Stage), (Region), ())';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.Relations.filter(r => !r.IsCTEReference).map(describeRelation)).toEqual(['dbo|vwUsers||table']);
+    });
+
+    it.each([
+        ['a MATERIALIZED CTE', 'WITH x AS MATERIALIZED (SELECT id FROM public.users) SELECT id, (SELECT MAX(id) FROM public.orders) AS m FROM x'],
+        ['a NOT MATERIALIZED CTE', 'WITH x AS NOT MATERIALIZED (SELECT id FROM public.users) SELECT id FROM x WHERE id IN (SELECT user_id FROM public.orders)'],
+        ['FILTER … OVER', 'SELECT id, COUNT(*) FILTER (WHERE id IN (SELECT user_id FROM public.orders)) OVER (PARTITION BY region) AS n FROM public.users'],
+        ['an expression in PARTITION BY', 'SELECT id, ROW_NUMBER() OVER (PARTITION BY CASE WHEN id > (SELECT MAX(id) FROM public.orders) THEN 1 ELSE 0 END ORDER BY id) AS r FROM public.users'],
+        ['an expression in a WINDOW clause PARTITION BY', 'SELECT id, ROW_NUMBER() OVER w AS r FROM public.users WINDOW w AS (PARTITION BY id > (SELECT MAX(id) FROM public.orders) ORDER BY id)'],
+        ['FILTER … OVER a named window refined in OVER (…)', 'SELECT id, COUNT(*) FILTER (WHERE id IN (SELECT user_id FROM public.orders)) OVER w AS n, ROW_NUMBER() OVER (w ORDER BY id) AS r FROM public.users WINDOW w AS (PARTITION BY id % 2)'],
+        ['FILTER, PARTITION BY an expression and a RANGE frame together', 'SELECT id, SUM(id) FILTER (WHERE id > 0) OVER (PARTITION BY id % 2 ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s, (SELECT MAX(id) FROM public.orders) AS m FROM public.users'],
+    ])('accepts %s on PostgreSQL and reads every relation', (_case, sql) => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        const tables = result.Reads?.Relations.filter(r => !r.IsCTEReference).map(describeRelation).sort();
+        expect(tables).toEqual(['public|orders||table', 'public|users||table']);
+    });
+
+    it('still refuses a write inside a MATERIALIZED CTE on PostgreSQL', () => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement('WITH x AS MATERIALIZED (DELETE FROM public.users RETURNING id) SELECT id FROM x', pg);
+        expect(result.IsValid).toBe(false);
+    });
+
     it('reports the same facts with and without the fallback parse for text that parses directly', () => {
         const sql = 'SELECT ID FROM dbo.vwUsers WHERE Name IN (SELECT Name FROM dbo.vwPeople)';
         const withFallback = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });

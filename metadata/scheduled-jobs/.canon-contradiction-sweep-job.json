@@ -1,0 +1,25 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Contradiction Sweep",
+      "Description": "Runs the Sweep Canon Contradictions action on a daily schedule (D37 / D63 / Findings 586, 1212, 1217) to retrieve nearest vector neighbors across Approved Canon concepts, judge overlapping pairs at the configured AI tier, propose Contradicts edges with human review requests, and persist an MJ: Audit Logs run record per graph. Bounded by per-graph (canon.contradictionSweep.maxCostUSD, default $2.00) and run-level (canon.contradictionSweep.maxTotalCostUSD, default $10.00) spend caps. Shipped Disabled until an administrator enables it (optionally setting OwnerUserID to scope execution; when unset, executes as the scheduler system user).",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 0 3 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Sweep Canon Contradictions",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=AIConfigurationName&Action=Sweep Canon Contradictions",
+            "ValueType": "Static",
+            "Value": "Canon Extraction Strong"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "B24E9B05-3540-4490-B4DA-AE15937F5277"
+    }
+  }
+]

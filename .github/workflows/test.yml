@@ -158,6 +158,7 @@ jobs:
             # is exactly the shape that can introduce a leak, and neither path is under packages/**
             # in a way the affected-package filter would select.
             .github/scripts/check-browser-manifest-leakage.mjs
+            .github/scripts/check-isomorphic-node-imports.mjs
             packages/Angular/Bootstrap/src/generated/mj-class-registrations.ts
             packages/Angular/BootstrapLite/src/generated/mj-class-registrations.ts
             # The DOM-spec guards/gates run in this workflow too.
@@ -497,6 +498,14 @@ jobs:
         # defers the leak hunt to the next push.
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-browser-manifest-leakage.mjs
+
+      # Isomorphic & browser Node-import guard. Auto-discovers browser-reachable and core
+      # isomorphic packages transitively and fails on any production runtime import/export/require
+      # of a Node built-in or a server-only @memberjunction/* package. Source text + TypeScript
+      # compiler from node_modules only, no build.
+      - name: Isomorphic/browser Node-import guard
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-isomorphic-node-imports.mjs
 
       # Entity class-registration manifest completeness gate (#6027). A `@RegisterClass(BaseEntity, …)`
       # subclass missing from the committed manifests compiles, tests green and merges — then the app

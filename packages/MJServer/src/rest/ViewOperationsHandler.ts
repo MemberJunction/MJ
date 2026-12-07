@@ -306,11 +306,13 @@ export class ViewOperationsHandler {
             params.ResultType = 'simple';
         }
 
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
         ClientClauseScreen.ScreenViewClauses(
             { ExtraFilter: params.ExtraFilter, OrderBy: params.OrderBy, OverrideExcludeFilter: params.OverrideExcludeFilter },
             md.Entities,
             ClientClauseScreen.DialectFor(provider),
             user,
+            protectedBaseTables,
         );
     }
 }

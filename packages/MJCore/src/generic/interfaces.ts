@@ -1426,6 +1426,12 @@ export type RunViewResult<T = any> = {
      */
     TotalRowCount?: number;
     /**
+     * When `true`, `TotalRowCount` is a guaranteed lower bound (never above the true count) rather
+     * than an exact total — for example when a bounded keyset security scan hit its page ceiling
+     * or encountered a mid-scan page error.
+     */
+    TotalRowCountIsLowerBound?: boolean;
+    /**
      * Time elapsed in executing the view (in milliseconds)
      */
     ExecutionTime: number;

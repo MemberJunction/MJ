@@ -52,6 +52,7 @@
     "@memberjunction/ai-betty": "6.3.0-edge.3",
     "@memberjunction/ai-betty-bot": "6.3.0-edge.3",
     "@memberjunction/ai-blackforestlabs": "6.3.0-edge.3",
+    "@memberjunction/ai-bridge-server": "6.3.0-edge.3",
     "@memberjunction/ai-cerebras": "6.3.0-edge.3",
     "@memberjunction/ai-cloudflare": "6.3.0-edge.3",
     "@memberjunction/ai-cohere": "6.3.0-edge.3",

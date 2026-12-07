@@ -377,6 +377,27 @@ describe('typed_query_codegen', () => {
     });
 });
 
+describe('typed_query_codegen — a parameter passed straight to a composed query', () => {
+    const makeQuery = (storedRequired: boolean): TypedQueryCodeGenQuery => ({
+        ID: '7C0E52A1-3D4B-4F0E-9A51-2B7D7F1C0D11',
+        Name: 'Members On Date',
+        Status: 'Approved',
+        Reusable: true,
+        CategoryPath: '/Membership/',
+        SQL: 'SELECT m.ID FROM {{query:"Membership/Terms(Division=Division)"}} m',
+        Parameters: [{ Name: 'Division', Type: 'string', IsRequired: storedRequired, DefaultValue: null, DetectionMethod: 'Parser' }],
+        Fields: [{ Name: 'ID', SQLBaseType: 'uniqueidentifier', InAllBranchVariants: true }],
+    });
+
+    it('takes its optionality from the stored row, which extraction resolved against the composed query', () => {
+        const optional = GenerateTypedQueriesFileContent([makeQuery(false)], sampleEntities, { platform: 'sqlserver' });
+        const required = GenerateTypedQueriesFileContent([makeQuery(true)], sampleEntities, { platform: 'sqlserver' });
+
+        expect(optional).toContain('Division?: ');
+        expect(required).toMatch(/\bDivision: /);
+    });
+});
+
 describe('typed_query_codegen — QueryEngine input and the DefineTypedQuery import', () => {
     const approved: TypedQueryCodeGenQuery = {
         ID: 'dddddddd-0000-0000-0000-000000000001',

@@ -2291,6 +2291,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const instance = ref.instance;
     const previousMessage = instance.message;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     // Streaming ends with the message. It is deliberately NOT cleared on an in-progress full
     // render (an artifact landing mid-stream): that would snap the status cap back on for a frame.
@@ -2423,6 +2424,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const componentRef = this.MessageContainerRef.createComponent(MessageItemComponent, { index: timelineIndex });
     const instance = componentRef.instance;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     instance.conversation = this.Conversation;
     instance.currentUser = this.CurrentUser;

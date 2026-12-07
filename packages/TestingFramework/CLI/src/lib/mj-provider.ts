@@ -149,7 +149,8 @@ For security, use environment variables:
         180000
       );
 
-      await setupSQLServerClient(providerConfig);
+      const startupOptions = process.env.MJ_INTEGRATION_TEST === '1' ? { awaitDeferred: true } : undefined;
+      await setupSQLServerClient(providerConfig, startupOptions);
       activeProvider = Metadata.Provider; // global-provider-ok: CLI just installed this single provider
     }
 
@@ -265,7 +266,8 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
  */
 async function runStartupEngines(provider: IMetadataProvider): Promise<void> {
   const systemUser = GetServerPrincipal() ?? undefined;
-  await StartupManager.Instance.Startup(false, systemUser, provider);
+  const startupOptions = process.env.MJ_INTEGRATION_TEST === '1' ? { awaitDeferred: true } : undefined;
+  await StartupManager.Instance.Startup(false, systemUser, provider, startupOptions);
 }
 
 /**

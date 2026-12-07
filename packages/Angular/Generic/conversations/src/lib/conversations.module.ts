@@ -53,6 +53,7 @@ import { LoadComposerPlugins } from './composer-plugins/load-composer-plugins';
 // Components
 import { MessageItemComponent } from './components/message/message-item.component';
 import { CitedSourcesBarComponent } from './components/message/cited-sources-bar.component';
+import { AgentApprovalCardComponent } from './components/message/agent-approval-card.component';
 import { AgentHandoffCardComponent } from './components/message/agent-handoff-card.component';
 import { MessageListComponent } from './components/message/message-list.component';
 import { MessageInputComponent } from './components/message/message-input.component';
@@ -293,6 +294,7 @@ const COMPONENTS = [
     RealtimeInteractiveComponentSurfaceComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ],
@@ -319,6 +321,7 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ]
