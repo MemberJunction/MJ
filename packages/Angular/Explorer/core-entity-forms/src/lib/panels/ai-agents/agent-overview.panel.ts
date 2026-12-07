@@ -173,6 +173,11 @@ export class AgentOverviewPanel extends BaseFormPanel<MJAIAgentEntity> implement
             .subscribe(() => {
                 this.cdr.markForCheck();
             });
+        this.HostForm?.PermissionStateChanged$
+            .pipe(takeUntil(this.destroy$))
+            .subscribe(() => {
+                this.cdr.markForCheck();
+            });
         await this.loadOverviewData();
     }
 

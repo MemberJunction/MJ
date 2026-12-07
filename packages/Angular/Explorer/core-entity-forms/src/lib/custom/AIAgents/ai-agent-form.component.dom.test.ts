@@ -110,9 +110,12 @@ describe('MJAIAgentFormComponentExtended', () => {
         expect(form.ShowPermissionsDialog).toBe(false);
         expect(notifySpy).toHaveBeenCalled();
 
+        const signalled = vi.fn();
+        form.PermissionStateChanged$.subscribe(signalled);
         form.record = { ID: 'agent-1' } as unknown as MJAIAgentEntityExtended;
         form.OpenPermissionsDialog();
         expect(form.ShowPermissionsDialog).toBe(true);
+        expect(signalled).toHaveBeenCalledTimes(1);
     });
 
     describe('RefreshPermissionState (access badge)', () => {

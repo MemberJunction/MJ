@@ -60,6 +60,12 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
     /** Emits whenever `AgentType` finishes loading or changes (panels subscribe to re-evaluate gating). */
     public readonly AgentTypeChanged$ = new Subject<MJAIAgentTypeEntity | null>();
 
+    /**
+     * Emits when `ShowPermissionsDialog` or `AccessBadgeState` changes. The OnPush Overview panel
+     * renders both from this host, so it re-renders on this signal rather than on its own inputs.
+     */
+    public readonly PermissionStateChanged$ = new Subject<void>();
+
     /** Controls visibility of `<mj-agent-permissions-dialog>` rendered by `AgentOverviewPanel`. */
     public ShowPermissionsDialog = false;
 
@@ -135,6 +141,7 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
     public override ngOnDestroy(): void {
         this.agentTypeSection = null;
         this.AgentTypeChanged$.complete();
+        this.PermissionStateChanged$.complete();
         super.ngOnDestroy();
     }
 
@@ -213,6 +220,11 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
      * is derived (`BaseAgentID`). A failed count sets `unknown` rather than guessing.
      */
     public async RefreshPermissionState(): Promise<void> {
+        await this.classifyPermissionState();
+        this.PermissionStateChanged$.next();
+    }
+
+    private async classifyPermissionState(): Promise<void> {
         const record = this.record;
         if (!record?.ID) {
             this.AccessBadgeState = AccessBadgeStateFor(ClassifyAgentDefaultAccess(record ?? { BaseAgentID: null }, 0));
@@ -266,12 +278,14 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
             return;
         }
         this.ShowPermissionsDialog = true;
+        this.PermissionStateChanged$.next();
         this.cdr.markForCheck();
     }
 
     /** Closes the permissions dialog and refreshes the access status badge. */
     public async OnPermissionsDialogClosed(): Promise<void> {
         this.ShowPermissionsDialog = false;
+        this.PermissionStateChanged$.next();
         await this.RefreshPermissionState();
         this.cdr.markForCheck();
     }
