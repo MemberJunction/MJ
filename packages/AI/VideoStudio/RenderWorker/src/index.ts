@@ -214,6 +214,7 @@ export {
 } from './audio/mixer.js';
 
 export {
+    ApplyPeakLimitingGain,
     BuildLoudnormFilter,
     CreateFfmpegRunner,
     DecodeAudioToPcm,

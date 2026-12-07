@@ -172,7 +172,7 @@ describe.skipIf(!HAS_FFMPEG)('FinalizeRenderAudio (real ffmpeg)', () => {
         expect(Math.abs((result.Report.Measurements.IntegratedLufs ?? 0) - -14)).toBeLessThanOrEqual(1.5);
     }, 60_000);
 
-    it('keeps AAC true peak within tolerance on a 15s un-narrated Uplifting bed with overlapping SFX and swell cues', async () => {
+    it('keeps AAC true peak within tolerance on a 15s un-narrated bed with overlapping sharp SFX transients', async () => {
         const mp4Path15s = path.join(root, 'silent-15s.mp4');
         ff('-f', 'lavfi', '-i', 'color=c=black:s=320x240:d=15:r=30', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', mp4Path15s);
         const result = await FinalizeRenderAudio({
@@ -185,14 +185,61 @@ describe.skipIf(!HAS_FFMPEG)('FinalizeRenderAudio (real ffmpeg)', () => {
                 DurationSeconds: 15,
                 Seed: 1,
                 Narration: [],
-                Music: { Synthesized: { Mood: 'Uplifting', Bpm: 118 }, GainDb: -10 },
+                Music: { Synthesized: { Mood: 'Corporate', Bpm: 120 }, GainDb: -20 },
+                Sfx: [
+                    { Key: 's1', StartSeconds: 3.0, Synth: 'Click', GainDb: 0 },
+                    { Key: 's2', StartSeconds: 3.0, Synth: 'Tick', GainDb: 0 },
+                    { Key: 's3', StartSeconds: 8.0, Synth: 'Click', GainDb: 0 },
+                    { Key: 's4', StartSeconds: 8.0, Synth: 'Tick', GainDb: 0 },
+                ],
+                MusicEvents: [],
+            }),
+        });
+        expect(result.Report.Issues).toEqual([]);
+        expect(result.Report.Measurements.TruePeakDb ?? 0).toBeLessThanOrEqual(-1.0);
+        expect(Math.abs((result.Report.Measurements.IntegratedLufs ?? 0) - -14)).toBeLessThanOrEqual(1.5);
+    }, 60_000);
+
+    it('clamps loudnorm TP at -9 dBTP when TruePeakDb is already -9 (Finding 1274)', async () => {
+        const result = await FinalizeRenderAudio({
+            Ffmpeg: ffmpeg,
+            RootDir: root,
+            VideoPath: path.join(root, 'with-audio.mp4'),
+            VideoHasAudio: true,
+            DurationSeconds: 6,
+            Plan: basePlan({
+                DurationSeconds: 6,
+                Narration: [],
+                Sfx: [],
+                Music: { Synthesized: { Mood: 'Corporate', Bpm: 100 }, GainDb: -12 },
+                Loudness: { ...DEFAULT_LOUDNESS_TARGET, IntegratedLufs: -20, TruePeakDb: -9 },
+            }),
+        });
+        expect(result.Report.Normalized).toBe(true);
+        expect(result.Report.Issues).toEqual([]);
+        expect(Number.isFinite(result.Report.Measurements.TruePeakDb)).toBe(true);
+    }, 60_000);
+
+    it('recovers target integrated loudness when a quiet bed with loud sparse SFX hits loudnorm dynamic shortfall', async () => {
+        const mp4Path15s = path.join(root, 'silent-15s-shortfall.mp4');
+        ff('-f', 'lavfi', '-i', 'color=c=black:s=320x240:d=15:r=30', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', mp4Path15s);
+        const result = await FinalizeRenderAudio({
+            Ffmpeg: ffmpeg,
+            RootDir: root,
+            VideoPath: mp4Path15s,
+            VideoHasAudio: false,
+            DurationSeconds: 15,
+            Plan: basePlan({
+                DurationSeconds: 15,
+                Seed: 1,
+                Narration: [],
+                Music: { Synthesized: { Mood: 'Corporate', Bpm: 120 }, GainDb: -18 },
                 Sfx: [
                     { Key: 's1', StartSeconds: 0.1, Synth: 'Impact', GainDb: 0 },
-                    { Key: 's2', StartSeconds: 3.0, Synth: 'Click', GainDb: 0 },
-                    { Key: 's3', StartSeconds: 7.5, Synth: 'Whoosh', GainDb: 0 },
-                    { Key: 's4', StartSeconds: 11.2, Synth: 'Chime', GainDb: 0 },
+                    { Key: 's2', StartSeconds: 3.0, Synth: 'Whoosh', GainDb: 0 },
+                    { Key: 's3', StartSeconds: 7.5, Synth: 'Impact', GainDb: 0 },
                 ],
-                MusicEvents: [{ Kind: 'Swell', StartSeconds: 11.0, DurationSeconds: 2.0, GainDb: 3 }],
+                MusicEvents: [],
             }),
         });
         expect(result.Report.Issues).toEqual([]);

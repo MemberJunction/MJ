@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import {
     DEFAULT_AUDIO_CHECK_THRESHOLDS,
     DEFAULT_LOUDNESS_TARGET,
+    type RenderAudioCheckThresholds,
     type RenderAudioMeasurements,
     type RenderAudioMixPlan,
     type RenderAudioReport,
@@ -17,11 +18,13 @@ import {
 import {
     EvaluateAudioChecks,
     FindUnexpectedLinePauses,
+    SILENT_MIX_LUFS,
     type LineMaskingMeasurement,
     type UnexpectedLinePause,
 } from '../checks/audio-checks.js';
 import { ResolveInsideBundleRoot } from '../bundle.js';
 import {
+    ApplyPeakLimitingGain,
     BuildLoudnormFilter,
     DecodeAudioToPcm,
     DetectSilences,
@@ -39,11 +42,23 @@ import { MIX_SAMPLE_RATE } from './synth.js';
 export const MIX_TAIL_PAD_SECONDS = 0.25;
 
 /**
- * Safety margin (in dB) subtracted from `target.TruePeakDb` before lossy 192 kbps AAC encoding
- * (`-c:a aac`) so MDCT transform coding overshoot (~0.5–0.9 dB on synthesized transients) keeps
- * the delivered MP4's measured `TruePeakDb` comfortably within `Target.TruePeakDb + TruePeakToleranceDb`.
+ * Lower TP bound (in dBTP) accepted by ffmpeg's `loudnorm` filter (`TP` in `[-9, 0]`).
  */
-export const AAC_TRUE_PEAK_HEADROOM_DB = 1.0; // Prevents AAC inter-sample overshoot from exceeding -1.0 dBTP limit
+export const LOUDNORM_MIN_TRUE_PEAK_DB = -9; // ffmpeg loudnorm TP lower bound [-9, 0] dBTP
+
+/**
+ * Safety margin (in dB) subtracted from `target.TruePeakDb` before lossy 192 kbps AAC encoding
+ * (`-c:a aac`), clamped at {@link LOUDNORM_MIN_TRUE_PEAK_DB}, so MDCT transform coding overshoot
+ * (~0.5–0.9 dB on synthesized transients) keeps the delivered MP4's measured `TruePeakDb` below
+ * `Target.TruePeakDb + TruePeakToleranceDb` (default `-1.5` targets `-2.5 dBTP` during loudnorm).
+ */
+export const AAC_TRUE_PEAK_HEADROOM_DB = 1.0; // Headroom subtracted from target.TruePeakDb before loudnorm to keep encoded AAC below ceiling
+/** Guard band below `LoudnessToleranceLu` so borderline mixes recover before failing `MJ_AUDIO_LOUDNESS`. */
+const LOUDNESS_RECOVERY_GUARD_LU = 0.25;
+/** Gain multiplier applied per LU of shortfall when taming high-crest mixes via lookahead peak limiting. */
+const PEAK_LIMIT_SHORTFALL_MULTIPLIER = 2.5;
+/** Extra pre-limiter drive (dB) so quiet bed + sparse SFX reaches target LUFS without clipping AAC headroom. */
+const PEAK_LIMIT_EXTRA_DRIVE_DB = 1.5;
 
 /** Input to {@link FinalizeRenderAudio}. */
 export interface FinalizeRenderAudioParams {
@@ -176,15 +191,35 @@ async function findLinePauses(
     return FindUnexpectedLinePauses(plan.Narration, silences, plan.Checks.MinLinePauseSeconds);
 }
 
-async function normalizeAndMux(
+function needsLoudnessShortfallRecovery(
+    deliveredLufs: number | undefined,
+    targetLufs: number,
+    toleranceLu: number,
+): deliveredLufs is number {
+    if (typeof deliveredLufs !== 'number' || !Number.isFinite(deliveredLufs) || deliveredLufs < SILENT_MIX_LUFS) {
+        return false;
+    }
+    const recoveryFloor = targetLufs - Math.max(0, toleranceLu - LOUDNESS_RECOVERY_GUARD_LU);
+    return deliveredLufs < recoveryFloor;
+}
+
+async function normalizeMuxAndMeasure(
     params: FinalizeRenderAudioParams,
     audioPath: string,
     target: RenderAudioMixPlan['Loudness'],
+    thresholds: RenderAudioCheckThresholds,
     signal?: AbortSignal,
-): Promise<{ OutputPath: string; Normalized: boolean }> {
-    const outputPath = path.join(params.WorkDir ?? params.RootDir, 'mj-final-audio.mp4');
+): Promise<{ OutputPath: string; Normalized: boolean; Delivered: DeliveredAudioMeasurement }> {
+    const workDir = params.WorkDir ?? params.RootDir;
+    const outputPath = path.join(workDir, 'mj-final-audio.mp4');
     const loudnormTarget: RenderAudioMixPlan['Loudness'] = target.Enabled
-        ? { ...target, TruePeakDb: target.TruePeakDb - AAC_TRUE_PEAK_HEADROOM_DB }
+        ? {
+              ...target,
+              TruePeakDb: Math.max(
+                  LOUDNORM_MIN_TRUE_PEAK_DB,
+                  target.TruePeakDb - AAC_TRUE_PEAK_HEADROOM_DB,
+              ),
+          }
         : target;
     const measured = target.Enabled ? await MeasureLoudnorm(params.Ffmpeg, audioPath, loudnormTarget, signal) : null;
     await MuxFinalAudio(
@@ -197,7 +232,50 @@ async function normalizeAndMux(
         },
         signal,
     );
-    return { OutputPath: outputPath, Normalized: target.Enabled };
+    let delivered = await MeasureDeliveredAudio(params.Ffmpeg, outputPath, signal);
+
+    // When a quiet bed + loud sparse SFX produces InputLra/crest too wide for loudnorm linear mode,
+    // loudnorm falls back to dynamic mode and still lands several LU below target; gently peak-tame
+    // the mix and re-run two-pass linear normalization so both LUFS and true peak land on target.
+    if (
+        target.Enabled &&
+        measured !== null &&
+        needsLoudnessShortfallRecovery(delivered.Loudness.IntegratedLufs, target.IntegratedLufs, thresholds.LoudnessToleranceLu)
+    ) {
+        const shortfallDb = target.IntegratedLufs - delivered.Loudness.IntegratedLufs;
+        const preGainDb =
+            target.IntegratedLufs -
+            measured.InputI +
+            shortfallDb * PEAK_LIMIT_SHORTFALL_MULTIPLIER +
+            PEAK_LIMIT_EXTRA_DRIVE_DB;
+        const tamedPath = path.join(workDir, 'mj-loudnorm-tamed.wav');
+        try {
+            await ApplyPeakLimitingGain(
+                params.Ffmpeg,
+                audioPath,
+                tamedPath,
+                preGainDb,
+                loudnormTarget.TruePeakDb,
+                signal,
+            );
+            const tamedMeasured = await MeasureLoudnorm(params.Ffmpeg, tamedPath, loudnormTarget, signal);
+            await MuxFinalAudio(
+                params.Ffmpeg,
+                {
+                    VideoPath: params.VideoPath,
+                    AudioPath: tamedPath,
+                    OutputPath: outputPath,
+                    AudioFilter: BuildLoudnormFilter(loudnormTarget, tamedMeasured),
+                },
+                signal,
+            );
+            delivered = await MeasureDeliveredAudio(params.Ffmpeg, outputPath, signal);
+        } finally {
+            await fs.rm(tamedPath, { force: true }).catch(() => undefined);
+        }
+    }
+
+    return { OutputPath: outputPath, Normalized: target.Enabled, Delivered: delivered };
 }
 
 async function finalizeWithPlan(params: FinalizeRenderAudioParams, plan: RenderAudioMixPlan, signal?: AbortSignal): Promise<FinalizeRenderAudioResult> {
@@ -212,8 +290,8 @@ async function finalizeWithPlan(params: FinalizeRenderAudioParams, plan: RenderA
 
     const pauses = await findLinePauses(params, plan, stems, workDir, signal);
     const masking: LineMaskingMeasurement[] = MeasureLineMasking(plan.Narration, stems);
-    const muxed = await normalizeAndMux(params, mixPath, plan.Loudness, signal);
-    const delivered = await MeasureDeliveredAudio(params.Ffmpeg, muxed.OutputPath, signal);
+    const muxed = await normalizeMuxAndMeasure(params, mixPath, plan.Loudness, plan.Checks, signal);
+    const delivered = muxed.Delivered;
 
     const issues = EvaluateAudioChecks({
         AudioExpected: planExpectsAudio(plan),
@@ -246,8 +324,14 @@ async function finalizeWithoutPlan(params: FinalizeRenderAudioParams, signal?: A
     if (!params.VideoHasAudio) {
         return { OutputPath: params.VideoPath, Report: { Mixed: false, Normalized: false, Measurements: {}, Issues: [], Synthesized: [] } };
     }
-    const muxed = await normalizeAndMux(params, params.VideoPath, DEFAULT_LOUDNESS_TARGET, signal);
-    const delivered = await MeasureDeliveredAudio(params.Ffmpeg, muxed.OutputPath, signal);
+    const muxed = await normalizeMuxAndMeasure(
+        params,
+        params.VideoPath,
+        DEFAULT_LOUDNESS_TARGET,
+        DEFAULT_AUDIO_CHECK_THRESHOLDS,
+        signal,
+    );
+    const delivered = muxed.Delivered;
     const issues = EvaluateAudioChecks({
         AudioExpected: false,
         HasAudioStream: true,

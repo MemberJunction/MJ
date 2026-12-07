@@ -58,7 +58,11 @@ import {
     type VideoStudioSettings,
 } from '../settings.js';
 import { INLINE_EPHEMERAL_FILE_PREFIX, StoreFile } from '../storage.js';
-import { FrameSizeFor, ResolveDeliverableFormats } from '../render/bundle.js';
+import {
+    FormatRootCompositionAttributes,
+    ResolveDeliverableFormats,
+    ResolveRenderParameters,
+} from '../render/bundle.js';
 import { ValidateVideoGenerationSpecAsync } from '../validate-spec-async.js';
 
 export { VIDEO_STUDIO_STAGES, type VideoStudioStageName };
@@ -958,13 +962,11 @@ export class VideoStudioAgent extends BaseAgent {
             ...(seeded.Assets?.Generate !== undefined ? { Generate: seeded.Assets.Generate } : {}),
         };
 
+        const initialRenderParams = ResolveRenderParameters(seeded, settings);
         seeded.Render = {
             Renderer: 'HyperFrames',
-            Fps:
-                typeof seeded.Render?.Fps === 'number' && seeded.Render.Fps > 0
-                    ? seeded.Render.Fps
-                    : settings.Fps,
-            Quality: seeded.Render?.Quality ?? settings.RenderQuality,
+            Fps: initialRenderParams.Fps,
+            Quality: initialRenderParams.Quality,
             Seed: typeof seeded.Render?.Seed === 'number' ? seeded.Render.Seed : 1,
             RendererVersion: seeded.Render?.RendererVersion ?? '',
         };
@@ -1560,26 +1562,13 @@ export class VideoStudioAgent extends BaseAgent {
         }
 
         if (normalizedStage === 'Motion Engineer') {
-            const quality = spec.Render?.Quality ?? this._currentSettings.RenderQuality;
-            const fps =
-                typeof spec.Render?.Fps === 'number' && spec.Render.Fps > 0
-                    ? spec.Render.Fps
-                    : this._currentSettings.Fps;
-            const beats = Array.isArray(spec.Beats) ? spec.Beats : [];
-            const durationSeconds =
-                beats.length > 0
-                    ? beats[beats.length - 1].EndSeconds
-                    : spec.Film?.DurationSeconds;
+            const { Quality, Fps, DurationSeconds } = ResolveRenderParameters(
+                spec,
+                this._currentSettings,
+            );
             const formats = ResolveDeliverableFormats(spec);
             const targetFormatSpecs = formats
-                .map((fmt) => {
-                    const { Width, Height } = FrameSizeFor(fmt, quality);
-                    const durationAttr =
-                        typeof durationSeconds === 'number' && durationSeconds > 0
-                            ? ` data-duration="${durationSeconds}"`
-                            : '';
-                    return `- \`${fmt}\` (${quality}): \`data-composition-id="root" data-width="${Width}" data-height="${Height}" data-fps="${fps}"${durationAttr}\``;
-                })
+                .map((fmt) => `- \`${fmt}\` (${Quality}): \`${FormatRootCompositionAttributes(fmt, Quality, Fps, DurationSeconds)}\``)
                 .join('\n');
             const repairBrief = BuildRepairBrief(spec);
             return {

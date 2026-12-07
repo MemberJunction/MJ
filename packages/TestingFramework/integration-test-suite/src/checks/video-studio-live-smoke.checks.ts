@@ -37,6 +37,7 @@ import { FileStorageEngine } from '@memberjunction/storage';
 import { UserTurn } from './agent-live-shared';
 import { CollectRunTree, DeepDeleteRunTrees, DeleteMatching } from './_it-live-agent-harness';
 import {
+    DeleteTrackedFixtureFiles,
     RegisterFakeImageGenerator,
     RegisterFakeVideoGenerator,
     UseMemoryStorage,
@@ -138,6 +139,11 @@ export const VideoStudioLiveSmokeChecks: NamedCheck[] = [
             const promptText = allowLiveGen
                 ? 'Create a 15-second Draft Social Short (9:16) highlighting 42 percent faster onboarding. Keep narration brief.'
                 : 'Create a 15-second Draft Social Short (9:16) highlighting 42 percent faster onboarding using motion graphics only (0 generative video clips, no TTS narration).';
+
+            const storageMode = liveSmokeFixture.Storage
+                ? `UseMemoryStorage fallback (ProviderID=${liveSmokeFixture.Storage.Provider.ID}, AccountID=${liveSmokeFixture.Storage.AccountID})`
+                : `configured FileStorageEngine (${FileStorageEngine.Instance.Accounts.length} active account(s))`;
+            console.log(`      → VSLS1 storage: ${storageMode}`);
 
             const videoFake = allowLiveGen ? undefined : RegisterFakeVideoGenerator();
             const imageFake = allowLiveGen ? undefined : RegisterFakeImageGenerator();
@@ -261,7 +267,14 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
                     `${BUNDLE} Setup: no file storage accounts are configured and UseMemoryStorage failed (${storage})`,
                 );
             }
+            console.warn(
+                `[${BUNDLE}] No active MJ: File Storage Accounts found; using UseMemoryStorage fallback (ProviderID=${storage.Provider.ID}, AccountID=${storage.AccountID}).`,
+            );
             fixture.Storage = storage;
+        } else {
+            console.log(
+                `[${BUNDLE}] Using configured FileStorageEngine storage account(s) (${FileStorageEngine.Instance.Accounts.length} active).`,
+            );
         }
         liveSmokeFixture = fixture;
     },
@@ -272,49 +285,38 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             return;
         }
 
-        const allRunIds = new Set<string>();
-        for (const rootId of f.RootRunIDs) {
-            try {
-                for (const id of await CollectRunTree(ctx.Provider, ctx.User, rootId)) {
-                    allRunIds.add(id);
+        try {
+            const allRunIds = new Set<string>();
+            for (const rootId of f.RootRunIDs) {
+                try {
+                    for (const id of await CollectRunTree(ctx.Provider, ctx.User, rootId)) {
+                        allRunIds.add(id);
+                    }
+                } catch {
+                    allRunIds.add(rootId);
                 }
-            } catch {
-                allRunIds.add(rootId);
             }
-        }
-        if (allRunIds.size > 0) {
-            const quoted = [...allRunIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            await DeleteMatching(
-                ctx.Provider,
-                ctx.User,
-                'MJ: AI Agent Requests',
-                `OriginatingAgentRunID IN (${quoted}) OR ResumingAgentRunID IN (${quoted})`,
-            );
-        }
+            if (allRunIds.size > 0) {
+                const quoted = [...allRunIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                await DeleteMatching(
+                    ctx.Provider,
+                    ctx.User,
+                    'MJ: AI Agent Requests',
+                    `OriginatingAgentRunID IN (${quoted}) OR ResumingAgentRunID IN (${quoted})`,
+                );
+            }
 
-        await DeepDeleteRunTrees(ctx.Provider, ctx.User, f.RootRunIDs);
+            await DeepDeleteRunTrees(ctx.Provider, ctx.User, f.RootRunIDs);
 
-        const uniquePromptRuns = [...new Set(f.ExtraPromptRunIDs)];
-        if (uniquePromptRuns.length > 0) {
-            const quotedPr = uniquePromptRuns.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: AI Prompt Runs', `ID IN (${quotedPr})`);
-        }
+            const uniquePromptRuns = [...new Set(f.ExtraPromptRunIDs)];
+            if (uniquePromptRuns.length > 0) {
+                const quotedPr = uniquePromptRuns.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                await DeleteMatching(ctx.Provider, ctx.User, 'MJ: AI Prompt Runs', `ID IN (${quotedPr})`);
+            }
 
-        const fileFilters: string[] = [];
-        const uniqueFiles = [...new Set(f.FileIDs)];
-        if (uniqueFiles.length > 0) {
-            const quotedFiles = uniqueFiles.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            fileFilters.push(`ID IN (${quotedFiles})`);
+            await DeleteTrackedFixtureFiles(ctx, f.FileIDs, f.Storage);
+        } finally {
+            await f.Storage?.restore();
         }
-        const storageKeys = f.Storage?.Driver.Keys ?? [];
-        if (storageKeys.length > 0) {
-            const quotedKeys = storageKeys.map((k) => `'${EscapeSQLString(k)}'`).join(',');
-            fileFilters.push(`ProviderKey IN (${quotedKeys})`);
-        }
-        if (fileFilters.length > 0) {
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', fileFilters.join(' OR '));
-        }
-
-        await f.Storage?.restore();
     },
 });
