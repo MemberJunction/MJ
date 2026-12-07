@@ -53,5 +53,16 @@
     "primaryKey": {
       "ID": "9E4A6B12-7C3F-48D1-A5E2-3F8C1D9A4B76"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.concurrency",
+      "Value": "8",
+      "Comments": "D37 / D63 contradiction sweep: maximum concurrent candidate pair judge calls executed in parallel per graph sweep run."
+    },
+    "primaryKey": {
+      "ID": "D4C7239D-3465-46AD-BE11-0BECAA5BCBB8"
+    }
   }
 ]

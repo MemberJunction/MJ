@@ -2011,7 +2011,10 @@ export class RunAIAgentResolver extends ResolverBase {
         for (const windowMessage of window) {
             const detailId = windowMessage.metadata?.conversationDetailId;
             const baseText = typeof windowMessage.content === 'string' ? windowMessage.content : '';
-            const inputArtifacts = detailId ? (inputArtifactsByDetailId.get(detailId) || []) : [];
+            const inputArtifacts =
+                detailId && !windowMessage.metadata?.contentWithheld
+                    ? (inputArtifactsByDetailId.get(detailId) || [])
+                    : [];
             const validAttachments = await this.buildAttachmentsForArtifacts(inputArtifacts, contextUser, provider);
 
             // Build message content (with or without attachments)

@@ -47,7 +47,7 @@ const CORE_METADATA_BOOLEAN_COLUMNS: Record<string, string[]> = {
   ActionParam: ['IsArray', 'IsRequired'],
   ActionResultCode: ['IsSuccess'],
   AIAction: ['IsActive'],
-  AIAgent: ['ExposeAsAction', 'EnableContextCompression', 'InjectNotes', 'InjectExamples', 'IsRestricted', 'AutoArchiveEnabled', 'AllowEphemeralClientTools', 'AcceptUnregisteredFiles', 'AllowMemoryWrite', 'SupportsPlanMode', 'RequirePlanMode'],
+  AIAgent: ['ExposeAsAction', 'EnableContextCompression', 'InjectNotes', 'InjectExamples', 'IsRestricted', 'AutoArchiveEnabled', 'AllowEphemeralClientTools', 'AcceptUnregisteredFiles', 'AllowMemoryWrite', 'SupportsPlanMode', 'RequirePlanMode', 'IsPrimaryInstance'],
   AIAgentChannel: ['IsActive', 'IsHeadless'],
   AIAgentClientTool: ['IsRequired'],
   AIAgentCoAgent: ['IsDefault'],

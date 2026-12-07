@@ -7,7 +7,6 @@
  */
 
 import {
-    ParseAgentConfiguration,
     WithoutHostOnlyAgentRunDataKeys,
     type AgentChatMessage,
     type AgentChatMessageMetadata,
@@ -32,6 +31,7 @@ import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
+import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
 
 /**
  * Collaborator handling sub-agent message preparation, runner invocation, and child sub-agent steps.
@@ -488,44 +488,7 @@ export class AgentSubAgentExecutionHelper {
         subAgentEntity: MJAIAgentEntityExtended,
         subAgentRequest: AgentSubAgentRequest<SC>
     ): { downstreamPaths: string[]; upstreamPaths: string[] } {
-        let downstreamPaths: string[] = ['*'];
-        let upstreamPaths: string[] = ['*'];
-
-        const effectivePayload = SafeResolveEffectiveAgentProperties(subAgentEntity);
-        try {
-            // Preserve legacy single-node malformed-JSON fail-open contract (PG9):
-            const subCfg = !subAgentEntity.BaseAgentID ? ParseAgentConfiguration(subAgentEntity.Configuration) : null;
-            if (!subAgentEntity.BaseAgentID && subCfg?.payload?.downstreamPaths === undefined && subAgentEntity.PayloadDownstreamPaths) {
-                JSON.parse(subAgentEntity.PayloadDownstreamPaths);
-            }
-            if (effectivePayload?.PayloadDownstreamPaths) {
-                downstreamPaths = effectivePayload.PayloadDownstreamPaths;
-            } else if (subAgentEntity.PayloadDownstreamPaths) {
-                downstreamPaths = JSON.parse(subAgentEntity.PayloadDownstreamPaths);
-            }
-            if (!subAgentEntity.BaseAgentID && subCfg?.payload?.upstreamPaths === undefined && subAgentEntity.PayloadUpstreamPaths) {
-                JSON.parse(subAgentEntity.PayloadUpstreamPaths);
-            }
-            if (effectivePayload?.PayloadUpstreamPaths) {
-                upstreamPaths = effectivePayload.PayloadUpstreamPaths;
-            } else if (subAgentEntity.PayloadUpstreamPaths) {
-                upstreamPaths = JSON.parse(subAgentEntity.PayloadUpstreamPaths);
-            }
-        } catch (parseError) {
-            const errMsg = parseError instanceof Error ? parseError.message : String(parseError);
-            ctx.Hooks.LogError(`Failed to parse payload paths for sub-agent ${subAgentRequest.name}: ${errMsg}`, {
-                category: 'SubAgentExecution',
-                metadata: {
-                    agentName: params.agent.Name,
-                    subAgentName: subAgentRequest.name,
-                    subAgentId: subAgentEntity.ID,
-                    downstreamPaths: subAgentEntity.PayloadDownstreamPaths,
-                    upstreamPaths: subAgentEntity.PayloadUpstreamPaths,
-                },
-            });
-        }
-
-        return { downstreamPaths, upstreamPaths };
+        return ComputeSubAgentUpstreamDownstreamPaths(ctx, params, subAgentEntity, subAgentRequest);
     }
 
     public async ComputeChildSubAgentPayload<SC = unknown, SR = unknown>(
