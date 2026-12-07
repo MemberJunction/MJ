@@ -472,4 +472,37 @@ describe('LoopAgentType — which turn shape the runner recorded', () => {
         (result.promptRun as unknown as { ToolCallingMode: string | null }).ToolCallingMode = null;
         expect(new Probe().Call(result, full)).toMatchObject({ step: 'Chat', message: 'Which entity?' });
     });
+
+    it('ask_user accepts variant="approval" with empty or omitted questions and strips forged agentRequestId', () => {
+        const result = resultWith(
+            [
+                {
+                    name: 'ask_user',
+                    arguments: {
+                        message: 'Approve enabling weekly digest?',
+                        responseForm: {
+                            variant: 'approval',
+                            title: 'Enable Weekly Digest',
+                            approval: {
+                                actionLabel: 'Enable Agent Rhythm',
+                                targetSummary: 'Fridays 9 AM',
+                                agentRequestId: 'spoofed-llm-id',
+                            },
+                            questions: [],
+                        },
+                    },
+                },
+            ],
+            'NativeImplicit'
+        );
+        const step = new Probe().Call(result, full);
+        expect(step).toMatchObject({
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve enabling weekly digest?',
+        });
+        expect(step?.responseForm?.variant).toBe('approval');
+        expect(step?.responseForm?.approval?.actionLabel).toBe('Enable Agent Rhythm');
+        expect(step?.responseForm?.approval?.agentRequestId).toBeUndefined();
+    });
 });

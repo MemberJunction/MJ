@@ -24,7 +24,7 @@ import { GetToolCallingDecision } from '@memberjunction/ai-prompts';
 
 import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, ExecuteAgentParams, AgentConfiguration, AgentAction, AgentClientToolInvocation, AgentPayloadChangeRequest,
          FormatValidationErrors, GetMaxTasksPerAgentGraph, ValidateTaskGraphSpec, type TaskGraphSpec,
-    ConfigOf, AgentResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
+    ConfigOf, SanitizeUntrustedResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatusEx } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, type AgentToolCallRequest } from '@memberjunction/ai-core-plus';
 import { LoopAgentResponse, LOOP_NEXT_STEP_TYPES } from './loop-agent-response-type';
@@ -37,6 +37,7 @@ import {
 } from './loop-inline-tools';
 import { IsValidFinishIf } from '../finish-if-state';
 import { AgentStepTypeRegistry } from '../helpers/steps/AgentStepTypeRegistry';
+import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
 import { ConversationMessageResolver } from '../utils/ConversationMessageResolver'; 
 /** A native tool call paired with the binding it resolved to. */
 interface ResolvedNativeCall<B extends NativeToolBinding = NativeToolBinding> {
@@ -611,11 +612,11 @@ export class LoopAgentType extends BaseAgentType {
         // An optional structured form rides along exactly as `responseForm` does on the envelope's Chat.
         const form = ask.call.arguments?.responseForm;
         if (form !== undefined && form !== null) {
-            const candidate = form as Partial<AgentResponseForm>;
-            if (typeof candidate !== 'object' || !Array.isArray(candidate.questions) || candidate.questions.length === 0) {
-                return this.createRetryStep('ask_user.responseForm must be an object with a non-empty questions array (see the Response Forms section), or be omitted.');
+            const { form: sanitizedForm, retryError } = ValidateAndSanitizeAskUserResponseForm(form);
+            if (retryError) {
+                return this.createRetryStep(retryError);
             }
-            return this.createNextStep('Chat', { message, terminate: true, responseForm: candidate as AgentResponseForm });
+            return this.createNextStep('Chat', { message, terminate: true, responseForm: sanitizedForm });
         }
         return this.createNextStep('Chat', { message, terminate: true });
     }
@@ -960,7 +961,7 @@ export class LoopAgentType extends BaseAgentType {
                     ...ExtractLoopInlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands,
                     reasoning: response.reasoning,
@@ -989,7 +990,7 @@ export class LoopAgentType extends BaseAgentType {
                     ...ExtractLoopInlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands
                 });
@@ -1006,7 +1007,7 @@ export class LoopAgentType extends BaseAgentType {
                 payloadChangeRequest: response.payloadChangeRequest,
                 artifactDirective: response.artifactDirective,
                 terminate: hasFinishIfStep ? false : response.taskComplete,
-                responseForm: response.responseForm,
+                responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                 actionableCommands: response.actionableCommands,
                 automaticCommands: response.automaticCommands
             }
