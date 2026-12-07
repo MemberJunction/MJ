@@ -10,12 +10,17 @@ import {
 import {
     DEFAULT_ATTENTION_PASS_MAX_USERS,
     RunWorkActivityAttentionPass,
+    SanitizeWorkSurfaceErrorMessage,
 } from '@memberjunction/ai-agents';
+
+/** Maximum characters retained for the combined job run ErrorMessage summary (F13). */
+const MAX_JOB_ERROR_SUMMARY_CHARS = 500;
 
 export interface WorkActivityAttentionPassJobConfiguration extends ScheduledJobConfiguration {
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
+    MaxDailyCostPerUserUSD?: number;
     AgentID?: string;
 }
 
@@ -35,23 +40,34 @@ export class WorkActivityAttentionPassDriver extends BaseScheduledJob {
                 MaxUsersPerRun: config.MaxUsersPerRun ?? DEFAULT_ATTENTION_PASS_MAX_USERS,
                 MaxItemsPerSurface: config.MaxItemsPerSurface,
                 MaxPendingActivitiesPerUser: config.MaxPendingActivitiesPerUser,
+                MaxDailyCostPerUserUSD: config.MaxDailyCostPerUserUSD,
                 AgentID: config.AgentID,
+                Provider: context.Provider,
             });
+            // F13: sanitize and trim job failure details so user IDs and raw upstream bodies never land in ScheduledJobRun
+            const safeFailures = pass.Failures.map((f) => SanitizeWorkSurfaceErrorMessage(f));
+            const errorSummary =
+                safeFailures.length > 0
+                    ? SanitizeWorkSurfaceErrorMessage(safeFailures.join('; '), MAX_JOB_ERROR_SUMMARY_CHARS)
+                    : undefined;
             return {
-                Success: pass.Failures.length === 0,
-                ErrorMessage: pass.Failures.length > 0 ? pass.Failures.join('; ') : undefined,
+                Success: safeFailures.length === 0,
+                ErrorMessage: errorSummary,
                 Details: {
                     UsersProcessed: pass.UsersProcessed,
                     SurfacesSynced: pass.SurfacesSynced,
                     ActivitiesEvaluated: pass.ActivitiesEvaluated,
                     ActivitiesSurfaced: pass.ActivitiesSurfaced,
                     ActivitiesSkippedCap: pass.ActivitiesSkippedCap,
-                    Failures: pass.Failures,
+                    Failures: safeFailures,
                 },
             };
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            return { Success: false, ErrorMessage: msg };
+            const safeMsg = SanitizeWorkSurfaceErrorMessage(
+                err instanceof Error ? err.message : String(err),
+                MAX_JOB_ERROR_SUMMARY_CHARS
+            );
+            return { Success: false, ErrorMessage: safeMsg };
         }
     }
 

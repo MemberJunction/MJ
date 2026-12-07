@@ -1,7 +1,8 @@
 import { LogError, type UserInfo } from '@memberjunction/core';
-import type {
-    MJUserWorkSurfacePreferenceEntity,
-    WorkActivityParticipant,
+import {
+    IsDirectMessageChannelId,
+    type MJUserWorkSurfacePreferenceEntity,
+    type WorkActivityParticipant,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
@@ -336,8 +337,12 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             isDirectMessage: boolean;
         }> = [];
         for (const ch of selectedChannels) {
+            // F13: refuse direct-message/group-chat IDs placed in SelectedChannelsJSON fail-closed
+            if (IsDirectMessageChannelId(ch.id)) {
+                continue;
+            }
             const ref = ParseTeamsChannelRef(ch.id);
-            if (!ref) {
+            if (!ref || IsDirectMessageChannelId(ref.ChannelID)) {
                 continue;
             }
             const canonicalKey = `${ref.TeamID}::${ref.ChannelID}`;
