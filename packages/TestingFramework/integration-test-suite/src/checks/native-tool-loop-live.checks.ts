@@ -293,11 +293,34 @@ class GeminiWire extends GeminiLLM {
         });
         return this.withCacheAnchor(this.geminiMessageSpacing(converted, volatileStateIndices));
     }
+
+    /**
+     * Whether the formatted wire request ends cleanly inside an open tool loop (no model turn after
+     * the latest `functionResponse`). Agent loops append a per-turn volatile-state user message
+     * (`<mj-runtime-state>`) after tool results, which `geminiMessageSpacing` keeps as its own
+     * adjacent `user` turn right after the `functionResponse` `user` turn for Vertex AI compatibility.
+     */
+    public ContinuesToolLoop(messages: ChatMessage[], formatted: ReturnType<GeminiWire['Format']>): boolean {
+        const last = formatted[formatted.length - 1];
+        if (last?.role !== 'user') return false;
+        if ((last.parts ?? []).some((p) => Boolean(p.functionResponse))) return true;
+        const lastNonSystem = [...messages].reverse().find((m) => m.role !== ChatMessageRole.system);
+        const prev = formatted[formatted.length - 2];
+        return Boolean(
+            lastNonSystem
+            && this.isVolatileStateMessage(lastNonSystem)
+            && prev?.role === 'user'
+            && (prev.parts ?? []).some((p) => Boolean(p.functionResponse)),
+        );
+    }
 }
 
 /**
  * Wire problems that break Gemini tool loops or drop signatures across turns:
- * - inserting an `'OK'` model filler directly after a `functionResponse` user turn, or
+ * - inserting an `'OK'` model filler directly after a `functionResponse` user turn,
+ * - a later turn that thought on a request whose history does not end inside an open tool loop
+ *   (a fresh user turn, where the model thinks anyway — so thinking there proves nothing about
+ *   thinking inside the loop), or
  * - replaying a `functionCall` without its real model-minted `thoughtSignature`.
  */
 function geminiLoopProblems(modelName: string): string[] {
@@ -315,6 +338,9 @@ function geminiLoopProblems(modelName: string): string[] {
         );
         if (closesLoop) {
             problems.push(`request ${i + 1} puts a model "${GEMINI_USER_TURN_SEPARATOR_TEXT}" filler after tool results`);
+        }
+        if (i > 0 && (RecordingState.Replies[i]?.Reasoning.length ?? 0) > 0 && !wire.ContinuesToolLoop(req.Messages, formatted)) {
+            problems.push(`turn ${i + 1} thought, but its request did not continue a tool loop`);
         }
         for (const content of formatted) {
             const functionCallParts = (content.parts ?? []).filter(
@@ -406,7 +432,9 @@ export const NativeToolLoopLiveChecks: NamedCheck[] = [
                     if (JSON.stringify(replayed?.reasoning ?? []) !== JSON.stringify(reply.Reasoning)) problems.push(`turn ${i + 1}'s reasoning was not replayed unchanged`);
                 });
                 if (!replies.some((r) => r.Reasoning.length > 0)) problems.push('no turn produced reasoning blocks at all');
-                const laterThinking = replies.slice(1).some((r) => r.Reasoning.length > 0 || r.Thinking.length > 0);
+                // Non-streaming GeminiLLM populates `Reasoning` via `extractReasoning` for every
+                // `thought` part as well as signed text parts, making `Thinking` redundant here.
+                const laterThinking = replies.slice(1).some((r) => r.Reasoning.length > 0);
                 if (!laterThinking) problems.push('no subsequent turn inside the loop produced thinking/reasoning');
                 problems.push(...geminiLoopProblems(t.RealRow.APIName ?? t.Model.Name));
                 return problems;
