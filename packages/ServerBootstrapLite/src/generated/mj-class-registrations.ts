@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (604 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -777,8 +777,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1200,7 +1202,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (67 classes)
+// @memberjunction/ai-agents (73 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1250,6 +1252,12 @@ import {
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -1349,7 +1357,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (143 classes)
+// @memberjunction/core-entities-server (150 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1402,7 +1410,9 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1482,8 +1492,10 @@ import {
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -1494,6 +1506,9 @@ import {
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
 // @memberjunction/core-actions (230 classes)
@@ -2465,8 +2480,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -2647,12 +2664,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramSchedulePostAction,
     InstagramSearchPostsAction,
     LinkedInCreateArticleAction,
-    LinkedInCreatePostAction,
-    LinkedInGetFollowersAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInCreatePostAction,
+    LinkedInGetFollowersAction,
     LinkedInGetOrganizationPostsAction,
     LinkedInGetPersonalPostsAction,
     LinkedInGetPostAnalyticsAction,
@@ -2810,6 +2827,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -2845,6 +2868,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentBuilderAgent,
     PlanningDesignerAgent,
     WorkflowAgentWriter,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     FormBuilderAgent,
     FormBuilderBuilderAgent,
     FormBuilderDesignerAgent,
@@ -2853,10 +2880,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
@@ -2938,7 +2961,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3018,8 +3043,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -3030,6 +3057,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -3042,6 +3072,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -3057,10 +3091,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     CopyObjectAction,
     CreateDirectoryAction,
     CreateDocumentAction,
@@ -3246,6 +3276,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestRuntimeActionAction,
     TextAnalyzerAction,
     TriggerAgentWakeAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
@@ -3261,10 +3295,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     XMLParserAction,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3356,7 +3386,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1473;
+export const CLASS_REGISTRATIONS_COUNT = 1488;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

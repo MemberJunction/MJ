@@ -4245,25 +4245,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- User Work Surface Preferences Section -->
+    <!-- User Work Surface Preferences (User ID) Section -->
     <mj-collapsible-panel
-        SectionKey="mJUserWorkSurfacePreferences"
-        SectionName="User Work Surface Preferences"
+        SectionKey="mJUserWorkSurfacePreferencesUserID"
+        SectionName="User Work Surface Preferences (User ID)"
         Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferences')"
+        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesUserID')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','UserID')"
                 [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','UserID')"
-                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferences')"
+                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesUserID')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferences', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -4289,6 +4289,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJWorkActivities', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Connected Account Bindings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserConnectedAccountBindings"
+        SectionName="User Connected Account Bindings"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserConnectedAccountBindings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Connected Account Bindings','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Connected Account Bindings','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserConnectedAccountBindings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccountBindings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Work Surface Preferences (Admin Opted In By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserWorkSurfacePreferencesAdminOptedInByUserID"
+        SectionName="User Work Surface Preferences (Admin Opted In By User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

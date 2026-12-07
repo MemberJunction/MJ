@@ -109,6 +109,8 @@ export interface SuiteFlags extends CommonFlags {
     transport?: 'server' | 'client' | 'all';
     /** Run only these suite tests, by exact name. */
     test?: string[];
+    /** Exclude these suite tests from execution, by exact name. */
+    excludeTest?: string[];
 }
 
 /**

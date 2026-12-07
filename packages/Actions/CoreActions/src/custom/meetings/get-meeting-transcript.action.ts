@@ -70,9 +70,20 @@ export class GetMeetingTranscriptAction extends BaseAction {
             LanguageCode: languageCode,
         };
 
+        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
+        const trustedAgentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
+        const trustedAppId =
+            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
+                ? ctx.ApplicationID.trim()
+                : null;
+
         try {
             const result = await RetrieveMeetingTranscript(request, params.ContextUser, {
                 Retry: maxRetryAttempts !== undefined ? { MaxAttempts: maxRetryAttempts } : undefined,
+                AgentId: trustedAgentId,
+                ApplicationId: trustedAppId,
+                RequireExplicitBinding: true,
+                MetadataProvider: params.Provider,
             });
             return this.mapResultToActionResponse(result);
         } catch (error) {

@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, O
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfo, Metadata, LogStatusEx } from '@memberjunction/core';
-import { MJConversationDetailEntity, ConversationEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJConversationDetailEntity, ConversationEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, AppContextSnapshot } from "@memberjunction/ai-core-plus";
 import { DialogService } from '../../services/dialog.service';
 import { ToastService } from '../../services/toast.service';
@@ -130,7 +130,37 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   @Input() StatusText: string | null = null;
   /** Elapsed time after the status text, kept out of the live region and dropped on narrow screens. */
   @Input() StatusElapsed: string | null = null;
-  @Input() Placeholder: string = 'Type a message... (Ctrl+Enter to send)';
+  private static readonly defaultPlaceholder = 'Type a message... (Ctrl+Enter to send)';
+  private _placeholder: string = MessageInputComponent.defaultPlaceholder;
+  private hasCustomPlaceholder: boolean = false;
+
+  @Input()
+  set Placeholder(value: string) {
+    const normalized = value ?? '';
+    this._placeholder = normalized;
+    this.hasCustomPlaceholder =
+      normalized.trim().length > 0 &&
+      normalized !== MessageInputComponent.defaultPlaceholder;
+  }
+  get Placeholder(): string {
+    return this._placeholder;
+  }
+
+  /**
+   * Placeholder rendered by `<mj-ai-composer>`: respects any explicit custom
+   * `Placeholder` input, and otherwise defaults cleanly to `Message <AgentName>…`
+   * when a target agent is known.
+   */
+  public get EffectivePlaceholder(): string {
+    if (this.hasCustomPlaceholder) {
+      return this._placeholder;
+    }
+    const agentName = this.CurrentRouteAgent?.Name?.trim();
+    if (agentName) {
+      return `Message ${agentName}…`;
+    }
+    return this._placeholder || MessageInputComponent.defaultPlaceholder;
+  }
 
   /** @deprecated Use {@link Placeholder}. */
   @Input() set placeholder(value: string) {
@@ -407,6 +437,39 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * happens next."
    */
   @Input() AgentConfigurationPresetId: string | null = null;
+
+  /** Active conversation entity (bound for the composer-docked agent picker). */
+  @Input() Conversation: MJConversationEntity | null = null;
+
+  /** Whether to render the per-conversation agent picker in the composer bottom-left toolbar. */
+  @Input() ShowAgentPicker: boolean = false;
+
+  /** Whether to render the per-agent mode/preset picker in the composer bottom-left toolbar. */
+  @Input() ShowAgentModePicker: boolean = false;
+
+  /** Optional explicit agent ID for the composer-docked mode picker; falls back to {@link PickerTargetAgentId}. */
+  @Input() ModePickerTargetAgentId: string | null = null;
+
+  /** Emitted when the user picks a new mode/configuration preset from the composer-docked mode picker. */
+  @Output() AgentModePresetChanged = new EventEmitter<string | null>();
+
+  /** Emitted after the composer-docked agent picker saves a new default agent on the conversation. */
+  @Output() ConversationAgentChanged = new EventEmitter<string | null>();
+
+  /** True when the composer bottom-left agent picker should render. */
+  public get ShowComposerAgentPicker(): boolean {
+    return Boolean(this.ShowAgentPicker && this.Conversation);
+  }
+
+  /** Agent ID targeted by the composer-docked mode picker. */
+  public get EffectiveModePickerTargetAgentId(): string | null {
+    return this.ModePickerTargetAgentId ?? this.PickerTargetAgentId ?? null;
+  }
+
+  /** True when the composer bottom-left mode picker should render. */
+  public get ShowComposerModePicker(): boolean {
+    return Boolean(this.ShowAgentModePicker && this.EffectiveModePickerTargetAgentId && !this.ReadOnly);
+  }
 
   /** @deprecated Use {@link AgentConfigurationPresetId}. */
   @Input() set agentConfigurationPresetId(value: string | null) {
@@ -1397,7 +1460,34 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
   public get ShowReturnToSage(): boolean {
     const route = this.CurrentRouteAgent;
-    return Boolean(!this.EmptyStateMode && route && !route.IsConversationManager && this.ConverationManagerAgent);
+    if (this.EmptyStateMode || !route || route.IsConversationManager || !this.ConverationManagerAgent) {
+      return false;
+    }
+    const pinnedDefaultId = this.ConversationDefaultAgentId ?? this.DefaultAgentId;
+    if (pinnedDefaultId && UUIDsEqual(route.ID, pinnedDefaultId)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * True when the `• Replying to <Agent>` strip above the composer should render.
+   * Hidden whenever the active route matches the conversation's default/primary agent
+   * (avoiding redundant identity chrome); shown only when routing diverges via a
+   * mid-thread handoff, explicit `@mention` override, or active `ShowReturnToSage`.
+   */
+  public get ShowComposerRouteBanner(): boolean {
+    if (this.EmptyStateMode || !this.CurrentRouteAgent) {
+      return false;
+    }
+    const baselineDefaultId =
+      this.ConversationDefaultAgentId ??
+      this.DefaultAgentId ??
+      this.ConverationManagerAgent?.ID ??
+      null;
+    const divergesFromDefault =
+      baselineDefaultId != null && !UUIDsEqual(this.CurrentRouteAgent.ID, baselineDefaultId);
+    return divergesFromDefault || this.ShowReturnToSage;
   }
 
   /**
