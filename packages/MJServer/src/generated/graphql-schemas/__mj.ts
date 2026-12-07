@@ -52472,6 +52472,9 @@ export class MJConversation_ {
     @MaxLength(36)
     ParentID?: string;
         
+    @Field({nullable: true, description: "UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore."}) 
+    _mj__DeletedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
