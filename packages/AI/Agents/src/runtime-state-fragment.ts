@@ -52,7 +52,7 @@ export interface RuntimeStateScratchpad {
 }
 
 /**
- * Per-turn runtime meter readout (Freehand / Lean Loop #7227).
+ * Per-turn runtime meter readout (Freehand / Lean Loop).
  *
  * State-only readout appended to the trailing `<mj-runtime-state>` fragment so the model can see
  * context usage, run spend, remaining tree budget, and elapsed time without invalidating the

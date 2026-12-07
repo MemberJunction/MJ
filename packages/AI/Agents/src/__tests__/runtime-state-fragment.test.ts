@@ -242,7 +242,7 @@ describe('EscapeRuntimeStateTagsInMessage', () => {
     });
 });
 
-describe('RuntimeStateFragmentBuilder Meter (Lean Loop #7227)', () => {
+describe('RuntimeStateFragmentBuilder Meter', () => {
     it('omits the meter section when Meter is undefined (off by default)', () => {
         const builder = new RuntimeStateFragmentBuilder();
         const out = builder.Build({ DateTime: FROZEN.DateTime });
