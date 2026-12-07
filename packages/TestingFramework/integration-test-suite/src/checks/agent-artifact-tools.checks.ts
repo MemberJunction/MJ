@@ -144,6 +144,8 @@ interface ToolStepResult {
     tool: string;
     artifactId: string;
     result: { success: boolean; data: JsonValue | undefined; errorMessage?: string };
+    /** Underlying `MJ: Artifacts.ID` bound to the winning agent run, if recorded. */
+    resolvedArtifactId?: string;
 }
 
 /** Module-level fixture (no IntegrationCheckContext slot — the framework package is not modified). */
@@ -158,6 +160,8 @@ interface ArtifactToolsFixture {
     ArtifactIds: string[];
     ArtifactVersionIds: string[];
     JunctionIds: string[];
+    ArtifactByDetailId: Map<string, string>;
+    ArtifactByRunId: Map<string, string>;
     Skip?: string;
 }
 
@@ -205,6 +209,7 @@ async function attachArtifact(
     if (fx.EnvironmentID) artifact.EnvironmentID = fx.EnvironmentID;
     Assert(await artifact.Save(), `artifact save: ${artifact.LatestResult?.CompleteMessage}`);
     fx.ArtifactIds.push(artifact.ID);
+    fx.ArtifactByDetailId.set(detail.ID, artifact.ID);
 
     const version = await ctx.Provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
     version.ArtifactID = artifact.ID;
@@ -238,7 +243,13 @@ async function runReader(fx: ArtifactToolsFixture, conversationDetailId: string,
     const result: ExecuteAgentResult = await fx.Client.RunAIAgent(params);
     await Settle(2500); // let the fire-and-forget Tool/prompt step saves flush
     const runId = result.agentRun?.ID;
-    if (runId) fx.CreatedRootRunIds.push(runId);
+    if (runId) {
+        fx.CreatedRootRunIds.push(runId);
+        const mappedArtifactId = fx.ArtifactByDetailId.get(conversationDetailId);
+        if (mappedArtifactId) {
+            fx.ArtifactByRunId.set(runId, mappedArtifactId);
+        }
+    }
     return runId;
 }
 
@@ -292,7 +303,8 @@ async function interrogate(
     );
     const tr = await readToolResult(ctx, runId);
     Assert(!!tr && tr.tool === tool, `${label}: the instructed tool '${tool}' was invoked (P-artifact)`);
-    return tr!;
+    const resolvedArtifactId = fx.ArtifactByRunId.get(runId);
+    return resolvedArtifactId ? { ...tr!, resolvedArtifactId } : tr!;
 }
 
 function asRecord(v: JsonValue | undefined): JsonRecord {
@@ -315,24 +327,22 @@ function asRecordArray(v: JsonValue | undefined): JsonRecord[] {
  *
  * `ArtifactToolManager` persists edited content as a new `MJ: Artifact Versions` record
  * (`VersionNumber >= 2`) and strips raw `updatedContent` from the sanitized step output
- * (retaining `persisted: true` and `versionNumber`). Fall back to inline `updatedContent` if
- * present, otherwise query the persisted `MJ: Artifact Versions` row fresh via `ctx.Provider`.
+ * (retaining `persisted: true` and `versionNumber`). Queries the persisted `MJ: Artifact Versions`
+ * row fresh via `ctx.Provider`.
  */
 async function readPersistedMutationContent(
     ctx: IntegrationCheckContext,
-    fx: ArtifactToolsFixture,
+    _fx: ArtifactToolsFixture,
     tr: ToolStepResult,
     label: string
 ): Promise<string> {
     const data = asRecord(tr.result.data);
-    if (typeof data.updatedContent === 'string') {
-        return data.updatedContent;
-    }
-    Assert(data.persisted === true, `${label}: expected persisted=true when updatedContent is stripped from step output`);
+    Assert(data.persisted === true, `${label}: expected persisted=true on persisted mutation result`);
     const versionNumber = typeof data.versionNumber === 'number' ? data.versionNumber : 0;
     Assert(versionNumber >= 2, `${label}: expected persisted versionNumber >= 2, got ${String(data.versionNumber)}`);
-    const artifactId = fx.ArtifactIds[fx.ArtifactIds.length - 1];
-    Assert(!!artifactId, `${label}: missing owning ArtifactID in fixture`);
+    const dataArtifactId = typeof data.artifactId === 'string' && data.artifactId.length > 0 ? data.artifactId : undefined;
+    const artifactId = dataArtifactId ?? tr.resolvedArtifactId;
+    Assert(!!artifactId, `${label}: could not resolve owning ArtifactID from tool result or run mapping`);
     const versionRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; VersionNumber: number; Content: string | null }>({
         EntityName: 'MJ: Artifact Versions',
         ExtraFilter: `ArtifactID='${artifactId}' AND VersionNumber=${versionNumber}`,
@@ -470,7 +480,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
             const fx = guardOrSkip();
             const runId = await RunWithCompliance(
                 async () => {
-                    const instruction = `${toolInstruction('json_path', { path: '$.truncated' })} Call the tool only once — if it returns an error, report that failure and set taskComplete=true immediately without retrying.`;
+                    const instruction = toolInstruction('json_path', { path: '$.truncated' });
                     const detailId = await attachArtifact(ctx, fx, 'JSON', 'application/json', '{ "truncated": ', false, instruction);
                     return runReader(fx, detailId, instruction);
                 },
@@ -717,7 +727,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-artifact-tools', {
     Setup: async (ctx: IntegrationCheckContext) => {
         fixture = {
             ReaderID: '', TypeIds: {}, CreatedRootRunIds: [],
-            ConversationIds: [], ArtifactIds: [], ArtifactVersionIds: [], JunctionIds: []
+            ConversationIds: [], ArtifactIds: [], ArtifactVersionIds: [], JunctionIds: [],
+            ArtifactByDetailId: new Map(), ArtifactByRunId: new Map()
         };
         const client = ResolveClient(ctx.Provider, ctx.User);
         const readerRow = await LoadAgentByName(ctx.Provider, ctx.User, 'IT: Artifact Reader');
