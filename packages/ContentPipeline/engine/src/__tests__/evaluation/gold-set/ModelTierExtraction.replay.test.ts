@@ -581,6 +581,70 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
         expect(active).toBe(0);
     });
 
+    it('CreateAsyncSemaphore(1) blocks a synchronous mid-handoff caller from running alongside a woken waiter (SF3)', async () => {
+        const sem = CreateAsyncSemaphore(1);
+        let active = 0;
+        let peakActive = 0;
+
+        let releaseGate1!: () => void;
+        const gate1 = new Promise<void>((resolve) => {
+            releaseGate1 = resolve;
+        });
+        let signalTask1Started!: () => void;
+        const task1Started = new Promise<void>((resolve) => {
+            signalTask1Started = resolve;
+        });
+
+        const task1 = sem(async () => {
+            active++;
+            peakActive = Math.max(peakActive, active);
+            signalTask1Started();
+            try {
+                await gate1;
+            } finally {
+                active--;
+            }
+        });
+        await task1Started;
+
+        // Task 2 blocks in the waiters FIFO queue.
+        const order: string[] = [];
+        const task2 = sem(async () => {
+            active++;
+            peakActive = Math.max(peakActive, active);
+            order.push('task2');
+            try {
+                await Promise.resolve();
+            } finally {
+                active--;
+            }
+        });
+        await Promise.resolve();
+
+        // Schedule task3 to acquire synchronously right after task1's finally wakes task2,
+        // before task2's post-await continuation microtask executes.
+        const task3 = gate1.then(() =>
+            Promise.resolve().then(() =>
+                sem(async () => {
+                    active++;
+                    peakActive = Math.max(peakActive, active);
+                    order.push('task3');
+                    try {
+                        await Promise.resolve();
+                    } finally {
+                        active--;
+                    }
+                }),
+            ),
+        );
+
+        releaseGate1();
+        await Promise.all([task1, task2, task3]);
+        expect(peakActive).toBe(1);
+        expect(active).toBe(0);
+        expect(order).toEqual(['task2', 'task3']);
+    });
+
     it('RunRealPipelineExtraction rejects invalid document, section, and model call concurrency bounds (SF3, SF5)', async () => {
         const tinyCorpus: RealPipelineGoldCorpus = {
             CorpusName: 'TinyValidationCorpus',

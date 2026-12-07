@@ -64,7 +64,7 @@ const DEFAULT_TARGET_CONCEPT_RECALL = 0.70; // D50/D59 strong-tier gold-set conc
 const DEFAULT_TARGET_EDGE_RECALL = 0.50; // D50/D59 strong-tier gold-set semantic edge recall floor if setting not yet synced
 const DEFAULT_TARGET_JUDGED_PRECISION = 0.80; // D49 cross-vendor judged precision floor if setting not yet synced
 const DEFAULT_DRAFT_TARGET_CONCEPT_RECALL = 0.40; // D59 / 7 Dec ruling draft-tier gold-set concept recall floor if setting not yet synced
-const DEFAULT_DRAFT_TARGET_EDGE_RECALL = 0.30; // D59 / 7 Dec ruling draft-tier gold-set semantic edge recall floor if setting not yet synced
+const DEFAULT_DRAFT_TARGET_EDGE_RECALL = 0.28; // D59 / 7 Dec ruling draft-tier gold-set semantic edge recall floor (< 0.2917 variance min) if setting not yet synced
 
 /** Fallback D50/D59/D49 target floors used only when `MJ: Application Settings` has not been synced yet. */
 export const DEFAULT_CANON_EVAL_TARGETS: CanonEvalTargets = {

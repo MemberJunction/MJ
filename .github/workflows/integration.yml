@@ -1653,9 +1653,9 @@ jobs:
           for PAIR in "${IT202_RC}:/tmp/live-model-it202.log" "${IT223_RC}:/tmp/live-model-it223.log"; do
             PAIR_RC="${PAIR%%:*}"
             PAIR_LOG="${PAIR#*:}"
-            if [ "${PAIR_RC}" -eq 0 ] && grep -q '\[TEST_PASS\]' "${PAIR_LOG}"; then
+            if [ "${PAIR_RC}" -eq 0 ] && grep -q '\[TEST_PASS\]' "${PAIR_LOG}" && ! grep -q '\[TEST_SKIP\]' "${PAIR_LOG}"; then
               IT_PARALLEL_PASSED=$((IT_PARALLEL_PASSED + 1))
-            elif [ "${PAIR_RC}" -eq 0 ] && grep -q '\[TEST_SKIP\]' "${PAIR_LOG}"; then
+            elif grep -q '\[TEST_SKIP\]' "${PAIR_LOG}"; then
               IT_PARALLEL_SKIPPED=$((IT_PARALLEL_SKIPPED + 1))
             else
               IT_PARALLEL_FAILED=$((IT_PARALLEL_FAILED + 1))
@@ -1673,7 +1673,8 @@ jobs:
               echo "[FAILURES] ${IT_PARALLEL_FAILED} parallel test(s) failed (IT202 exit=${IT202_RC}, IT223 exit=${IT223_RC})"
             fi
             if [ "${IT_PARALLEL_SKIPPED}" -gt 0 ]; then
-              echo "[SKIPPED] ${IT_PARALLEL_SKIPPED} parallel test(s) skipped"
+              echo "::error::Standalone parallel run skipped (${IT_PARALLEL_SKIPPED} skipped) — failing Live Model gate (IT202 exit=${IT202_RC}, IT223 exit=${IT223_RC})"
+              echo "[SKIPPED] ${IT_PARALLEL_SKIPPED} parallel test(s) skipped (failing gate)"
             fi
           } | tee /tmp/live-model.log
 
@@ -1683,7 +1684,7 @@ jobs:
             --format=console \
             2>&1 | tee -a /tmp/live-model.log || SUITE_RC=$?
 
-          [ "${IT202_RC}" -eq 0 ] && [ "${IT223_RC}" -eq 0 ] && [ "${SUITE_RC}" -eq 0 ]
+          [ "${IT202_RC}" -eq 0 ] && [ "${IT223_RC}" -eq 0 ] && [ "${IT_PARALLEL_SKIPPED}" -eq 0 ] && [ "${IT_PARALLEL_PASSED}" -eq 2 ] && [ "${SUITE_RC}" -eq 0 ]
 
       - name: Publish suite summary
         if: always() && steps.prereq.outputs.READY == 'true'

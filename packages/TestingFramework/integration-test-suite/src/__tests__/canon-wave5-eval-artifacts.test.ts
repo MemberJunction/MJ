@@ -230,15 +230,24 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
         ).not.toThrow();
     });
 
-    it('1375: FormatContradictionSweepSummaryLine includes Tier and Config name in [W5CL1] output', () => {
+    it('1375: FormatContradictionSweepSummaryLine prints resolved report.Tier and Config name directly without guessing', () => {
         const strongReport = JSON.parse(readFileSync(REPORT_PATH, 'utf8')) as Slice56LiveContradictionReport;
-        const strongLine = FormatContradictionSweepSummaryLine(strongReport);
+        const strongLine = FormatContradictionSweepSummaryLine({
+            ...strongReport,
+            Tier: 'STRONG',
+        });
         expect(strongLine).toContain('[W5CL1] Tier=STRONG Config=Canon Extraction Strong ');
 
-        const draftLine = FormatContradictionSweepSummaryLine({
+        // Explicit report.Tier overrides any naming convention on AIConfigurationName
+        const customDraftLine = FormatContradictionSweepSummaryLine({
             ...strongReport,
-            AIConfigurationName: 'Canon Extraction Draft',
+            Tier: 'DRAFT',
+            AIConfigurationName: 'Custom Strong-Named Config',
         });
-        expect(draftLine).toContain('[W5CL1] Tier=DRAFT Config=Canon Extraction Draft ');
+        expect(customDraftLine).toContain('[W5CL1] Tier=DRAFT Config=Custom Strong-Named Config ');
+
+        // Legacy frozen artifacts without Tier do not infer from config name
+        const legacyLine = FormatContradictionSweepSummaryLine(strongReport);
+        expect(legacyLine).toContain('[W5CL1] Tier=UNKNOWN Config=Canon Extraction Strong ');
     });
 });

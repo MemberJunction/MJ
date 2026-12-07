@@ -164,7 +164,7 @@ function selectGoldDocWithEdges(): RealPipelineGoldDocument {
 /**
  * Asserts the configured gold-set micro concept and edge recall floors for the active extraction tier:
  *   - `'STRONG'` asserts `canon.eval.targetConceptRecall` (`0.70`) and `canon.eval.targetEdgeRecall` (`0.50`)
- *   - `'DRAFT'` asserts `canon.eval.draftTargetConceptRecall` (`0.40`) and `canon.eval.draftTargetEdgeRecall` (`0.30`)
+ *   - `'DRAFT'` asserts `canon.eval.draftTargetConceptRecall` (`0.40`) and `canon.eval.draftTargetEdgeRecall` (`0.28`)
  */
 export function AssertGoldSetRecallFloors(params: {
     readonly Tier: ExtractionModelTier;

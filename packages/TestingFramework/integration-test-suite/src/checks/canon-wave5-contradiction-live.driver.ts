@@ -198,6 +198,7 @@ export interface Slice56LiveContradictionReport {
     readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
+    readonly Tier?: 'DRAFT' | 'STRONG';
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
     readonly EmbeddingModelID: string;
@@ -648,6 +649,7 @@ function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibl
 }
 
 function buildSlice56LiveReport(input: {
+    readonly Tier: 'DRAFT' | 'STRONG';
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
     readonly EmbeddingModelID: string;
@@ -739,6 +741,7 @@ function buildSlice56LiveReport(input: {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'metadata-optional/canon-eval-demo/documents',
+        Tier: input.Tier,
         AIConfigurationName: input.AIConfigurationName,
         EmbeddingModelName: input.EmbeddingModelName,
         EmbeddingModelID: input.EmbeddingModelID,
@@ -938,6 +941,7 @@ export async function RunSlice44ContradictionSweepLive(
             resolvedVec.ModelID;
 
         return buildSlice56LiveReport({
+            Tier: requestedTier === 'draft' ? 'DRAFT' : 'STRONG',
             AIConfigurationName: extractionConfig.Name,
             EmbeddingModelName: embeddingModelName,
             EmbeddingModelID: resolvedVec.ModelID,

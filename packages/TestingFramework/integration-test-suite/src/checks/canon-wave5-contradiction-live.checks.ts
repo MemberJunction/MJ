@@ -31,10 +31,10 @@ import {
 
 const BUNDLE = 'canon-wave5-contradiction-live';
 
-/** Formats the concise `[W5CL1]` summary line including the active extraction tier and configuration name. */
+/** Formats the concise `[W5CL1]` summary line including the resolved extraction tier and configuration name. */
 export function FormatContradictionSweepSummaryLine(report: Slice56LiveContradictionReport): string {
     const configName = report.AIConfigurationName;
-    const tier = configName.toLowerCase().includes('draft') ? 'DRAFT' : 'STRONG';
+    const tier = report.Tier ?? 'UNKNOWN';
     return (
         `[W5CL1] Tier=${tier} Config=${configName} CWRS 7 docs: ` +
         `concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +

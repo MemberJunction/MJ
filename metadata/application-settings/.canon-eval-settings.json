@@ -59,8 +59,8 @@
     "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
       "Name": "canon.eval.draftTargetEdgeRecall",
-      "Value": "0.30",
-      "Comments": "D59 / 7 Dec ruling: Minimum DRAFT-tier gold-set micro semantic edge recall floor asserted by IT202 when CANON_EVAL_TIER=DRAFT. Set below measured DRAFT baselines (wave1b-model-baseline-draft.json: 0.2917-0.3750, mean 0.3417) and dual-DB IT202 DRAFT runs (SQL Server: 0.4583; PostgreSQL: 0.3333). D50 STRONG target (canon.eval.targetEdgeRecall = 0.50) remains unchanged."
+      "Value": "0.28",
+      "Comments": "D59 / 7 Dec ruling: Minimum DRAFT-tier gold-set micro semantic edge recall floor asserted by IT202 when CANON_EVAL_TIER=DRAFT. Set strictly below the 5-run DRAFT baseline minimum (wave1b-draft-tier-variance.json: 0.2917-0.3750, mean 0.3417) and measured dual-DB IT202 DRAFT runs (SQL Server: 0.4583; PostgreSQL: 0.3333 / 0.4167). D50 STRONG target (canon.eval.targetEdgeRecall = 0.50) remains unchanged."
     },
     "primaryKey": {
       "ID": "D9F76311-8354-493B-B1ED-EB8033E1D74D"

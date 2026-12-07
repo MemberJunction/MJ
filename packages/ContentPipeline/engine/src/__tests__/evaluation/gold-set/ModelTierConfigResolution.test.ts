@@ -426,6 +426,12 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         expect(withOverride.DraftTargetEdgeRecall).toBe(0.31);
 
         // Out-of-range or missing settings fall back cleanly to documented defaults
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetConceptRecall).toBe(0.40);
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetEdgeRecall).toBe(0.28);
+        const evalSettingsFile = readJsonArray('metadata/application-settings/.canon-eval-settings.json');
+        const bySettingName = new Map(evalSettingsFile.map((entry) => [String(entry.fields['Name']), String(entry.fields['Value'])]));
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall)).toBe('0.40');
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall)).toBe('0.28');
         const missingSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
             GetSetting: () => undefined,
