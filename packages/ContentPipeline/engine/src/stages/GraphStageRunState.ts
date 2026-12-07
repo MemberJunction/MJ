@@ -30,6 +30,8 @@ export interface ExtractionRunState {
     /** Sections skipped because their current content/config hash previously hit a non-transient fatal model error (finding 116). */
     FatalSkippedSectionCount: number;
     ModelCallCount: number;
+    /** Concurrent in-flight model calls whose extraction settled after an early stop/error and were discarded. */
+    DiscardedInFlightModelCallCount?: number;
     RejectedEntryCount: number;
     RejectionReasons: string[];
     FailedSections: Array<{ SectionID: string; Reasons: string[] }>;
@@ -51,6 +53,8 @@ export interface ExtractionRunState {
      */
     ReadableByConceptID: UUIDMap<ExistingGraphConceptSeed | null>;
     ReadabilityMemo: ConceptReadabilityMemo;
+    /** Optional per-run async mutex serializing readability cache updates during bounded-concurrent section execution. */
+    RunReadabilityLocked?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 /** A fresh run state that starts from the hashes already saved for the item. */
@@ -65,6 +69,7 @@ export function NewExtractionRunState(cachedHashes: Readonly<Record<string, stri
         CachedSectionCount: 0,
         FatalSkippedSectionCount: 0,
         ModelCallCount: 0,
+        DiscardedInFlightModelCallCount: 0,
         RejectedEntryCount: 0,
         RejectionReasons: [],
         FailedSections: [],
@@ -103,6 +108,7 @@ export function BuildExecutionSummary(
         ProcessedSectionCount: sectionCount - run.CachedSectionCount - run.FatalSkippedSectionCount,
         CachedSectionCount: run.CachedSectionCount,
         ModelCallCount: run.ModelCallCount,
+        DiscardedInFlightModelCallCount: run.DiscardedInFlightModelCallCount ?? 0,
         AccumulatedCostUSD: accumulatedCostUSD,
         CostCapUSD: overlayConfig.MaxCostPerRunUSD,
         CostCapOvershootUSD: ComputeCostCapOvershootUSD(accumulatedCostUSD, overlayConfig.MaxCostPerRunUSD),
@@ -128,7 +134,12 @@ export function FinalGraphOutcome(
     targetGraphID: string,
     context: StageContext,
 ): StageOutcome {
-    const counts = `${run.ModelCallCount} model call(s) (${run.PersistedConceptCount} concept(s), ${run.PersistedEdgeCount} edge(s))`;
+    const discardedCount = run.DiscardedInFlightModelCallCount ?? 0;
+    const discardedNote = discardedCount > 0 ? `, including ${discardedCount} discarded in-flight` : '';
+    const counts = `${run.ModelCallCount} model call(s)${discardedNote} (${run.PersistedConceptCount} concept(s), ${run.PersistedEdgeCount} edge(s))`;
+    const overshootUSD = ComputeCostCapOvershootUSD(accumulatedCostUSD, overlayConfig.MaxCostPerRunUSD);
+    const overshootSuffix = overshootUSD > 0 ? `; overshoot: $${overshootUSD.toFixed(4)} USD` : '';
+    const overshootStandaloneNote = overshootUSD > 0 ? ` (overshoot: $${overshootUSD.toFixed(4)} USD)` : '';
     const unknownCostNote = run.CostUnknown
         ? ` A model call's cost was unknown, so the cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD) could not be enforced; extraction stopped after that call.`
         : '';
@@ -139,25 +150,25 @@ export function FinalGraphOutcome(
         return msg;
     };
     if (run.UnavailableReason) {
-        return Outcome.Retry(report(`GraphStage incomplete: model became unavailable after ${counts}: ${run.UnavailableReason}.${unknownCostNote}`));
+        return Outcome.Retry(report(`GraphStage incomplete: model became unavailable after ${counts}${overshootStandaloneNote}: ${run.UnavailableReason}.${unknownCostNote}`));
     }
     if (run.FailedSections.length > 0) {
         const first = run.FailedSections[0];
         return Outcome.Retry(
             report(
                 `GraphStage incomplete: extraction failed for ${run.FailedSections.length} section(s), which will be extracted again ` +
-                    `(first: '${first.SectionID}': ${first.Reasons.slice(0, 3).join('; ')}) after ${counts}.${unknownCostNote}`,
+                    `(first: '${first.SectionID}': ${first.Reasons.slice(0, 3).join('; ')}) after ${counts}${overshootStandaloneNote}.${unknownCostNote}`,
             ),
         );
     }
     if (run.CostUnknown) {
-        const msg = report(`Cost cap could not be enforced after ${counts}.${unknownCostNote}${leftNote}`);
+        const msg = report(`Cost cap could not be enforced after ${counts}${overshootStandaloneNote}.${unknownCostNote}${leftNote}`);
         return run.SectionsLeft ? Outcome.Retry(msg) : Outcome.Complete(msg);
     }
     if (run.StoppedAtCostCap) {
         return Outcome.Retry(
             report(
-                `Stopped at per-source cost cap ($${accumulatedCostUSD.toFixed(4)} / $${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD) after ${counts}.${leftNote}`,
+                `Stopped at per-source cost cap ($${accumulatedCostUSD.toFixed(4)} / $${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD${overshootSuffix}) after ${counts}.${leftNote}`,
             ),
         );
     }
@@ -169,7 +180,7 @@ export function FinalGraphOutcome(
         );
     }
     context.ReportProgress(
-        `extracted ${run.SynthesizedResults.length} concept(s) into graph '${targetGraphID}' (${run.ModelCallCount} model call(s), ${run.CachedSectionCount} cached)`,
+        `extracted ${run.SynthesizedResults.length} concept(s) into graph '${targetGraphID}' (${run.ModelCallCount} model call(s)${discardedNote}, ${run.CachedSectionCount} cached)`,
     );
     return Outcome.Complete(
         `extracted ${run.SynthesizedResults.length} concept(s) (${run.PersistedConceptCount} persisted, ${run.PersistedEdgeCount} edge(s), ${run.CachedSectionCount} cached section(s))`,

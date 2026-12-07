@@ -47,6 +47,8 @@ export const CANON_EVAL_TARGET_SETTING_KEYS = {
     TargetConceptRecall: 'canon.eval.targetConceptRecall',
     TargetEdgeRecall: 'canon.eval.targetEdgeRecall',
     TargetJudgedPrecision: 'canon.eval.targetJudgedPrecision',
+    DraftTargetConceptRecall: 'canon.eval.draftTargetConceptRecall',
+    DraftTargetEdgeRecall: 'canon.eval.draftTargetEdgeRecall',
 } as const;
 
 /** Resolved D50/D59/D49 evaluation target floors read from `MJ: Application Settings`. */
@@ -54,17 +56,23 @@ export interface CanonEvalTargets {
     readonly TargetConceptRecall: number;
     readonly TargetEdgeRecall: number;
     readonly TargetJudgedPrecision: number;
+    readonly DraftTargetConceptRecall: number;
+    readonly DraftTargetEdgeRecall: number;
 }
 
 const DEFAULT_TARGET_CONCEPT_RECALL = 0.70; // D50/D59 strong-tier gold-set concept recall floor if setting not yet synced
 const DEFAULT_TARGET_EDGE_RECALL = 0.50; // D50/D59 strong-tier gold-set semantic edge recall floor if setting not yet synced
 const DEFAULT_TARGET_JUDGED_PRECISION = 0.80; // D49 cross-vendor judged precision floor if setting not yet synced
+const DEFAULT_DRAFT_TARGET_CONCEPT_RECALL = 0.40; // D59 / 7 Dec ruling draft-tier gold-set concept recall floor if setting not yet synced
+const DEFAULT_DRAFT_TARGET_EDGE_RECALL = 0.30; // D59 / 7 Dec ruling draft-tier gold-set semantic edge recall floor if setting not yet synced
 
 /** Fallback D50/D59/D49 target floors used only when `MJ: Application Settings` has not been synced yet. */
 export const DEFAULT_CANON_EVAL_TARGETS: CanonEvalTargets = {
     TargetConceptRecall: DEFAULT_TARGET_CONCEPT_RECALL,
     TargetEdgeRecall: DEFAULT_TARGET_EDGE_RECALL,
     TargetJudgedPrecision: DEFAULT_TARGET_JUDGED_PRECISION,
+    DraftTargetConceptRecall: DEFAULT_DRAFT_TARGET_CONCEPT_RECALL,
+    DraftTargetEdgeRecall: DEFAULT_DRAFT_TARGET_EDGE_RECALL,
 };
 
 /** Minimal structural subset of `ApplicationSettingEngine` for deterministic unit testing of target resolution. */
@@ -468,6 +476,14 @@ export async function ResolveCanonEvalTargets(
         TargetJudgedPrecision: readRateTarget(
             CANON_EVAL_TARGET_SETTING_KEYS.TargetJudgedPrecision,
             DEFAULT_CANON_EVAL_TARGETS.TargetJudgedPrecision,
+        ),
+        DraftTargetConceptRecall: readRateTarget(
+            CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall,
+            DEFAULT_CANON_EVAL_TARGETS.DraftTargetConceptRecall,
+        ),
+        DraftTargetEdgeRecall: readRateTarget(
+            CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall,
+            DEFAULT_CANON_EVAL_TARGETS.DraftTargetEdgeRecall,
         ),
     };
 }

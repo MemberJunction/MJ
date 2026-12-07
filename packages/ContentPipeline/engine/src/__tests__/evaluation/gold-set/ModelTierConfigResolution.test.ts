@@ -393,6 +393,8 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetConceptRecall, '0.77'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall, '0.58'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetJudgedPrecision, '0.86'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall, '0.42'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall, '0.31'],
         ]);
         const mockSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
@@ -404,17 +406,24 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             TargetConceptRecall: 0.77,
             TargetEdgeRecall: 0.58,
             TargetJudgedPrecision: 0.86,
+            DraftTargetConceptRecall: 0.42,
+            DraftTargetEdgeRecall: 0.31,
         });
 
         const withOverride = await ResolveCanonEvalTargets(
             user,
             provider,
-            { [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62 },
+            {
+                [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62,
+                [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall]: 0.44,
+            },
             mockSettings,
         );
         expect(withOverride.TargetConceptRecall).toBe(0.77);
         expect(withOverride.TargetEdgeRecall).toBe(0.62);
         expect(withOverride.TargetJudgedPrecision).toBe(0.86);
+        expect(withOverride.DraftTargetConceptRecall).toBe(0.44);
+        expect(withOverride.DraftTargetEdgeRecall).toBe(0.31);
 
         // Out-of-range or missing settings fall back cleanly to documented defaults
         const missingSettings: CanonEvalSettingSource = {

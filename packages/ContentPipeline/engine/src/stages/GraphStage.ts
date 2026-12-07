@@ -224,6 +224,11 @@ export interface GraphStageExecutionSummary {
     ProcessedSectionCount: number;
     CachedSectionCount: number;
     ModelCallCount: number;
+    /**
+     * Number of paid/resolved concurrent in-flight section model calls that completed after the
+     * ordered commit loop stopped or skipped early and could not be committed (`0` when none).
+     */
+    DiscardedInFlightModelCallCount?: number;
     AccumulatedCostUSD: number;
     CostCapUSD: number;
     /** Non-negative USD amount by which accumulated spend exceeded `CostCapUSD` (`0` when within budget). */

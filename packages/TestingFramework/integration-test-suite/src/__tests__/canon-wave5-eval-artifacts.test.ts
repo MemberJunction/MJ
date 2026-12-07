@@ -11,7 +11,9 @@ import {
     SLICE44_PLANTED_CONTRADICTIONS,
     type Slice56LiveContradictionReport,
 } from '../checks/canon-wave5-contradiction-live.driver.js';
-import { ResolveLiveEvalTier } from '../checks/canon-wave1b-extraction-live.checks.js';
+import { DEFAULT_CANON_EVAL_TARGETS } from '@memberjunction/content-pipeline';
+import { AssertGoldSetRecallFloors, ResolveLiveEvalTier } from '../checks/canon-wave1b-extraction-live.checks.js';
+import { FormatContradictionSweepSummaryLine } from '../checks/canon-wave5-contradiction-live.checks.js';
 
 const __dirname = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const WAVE5_FIXTURE_DIR = resolve(__dirname, '../../fixtures/canon-wave5-eval');
@@ -168,5 +170,75 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
         expect(ResolveContradictionSweepTier('DRAFT')).toBe('draft');
         expect(ResolveContradictionSweepTier('strong')).toBe('strong');
         expect(() => ResolveContradictionSweepTier('unknown')).toThrow("Invalid CANON_CONTRADICTION_SWEEP_TIER");
+    });
+
+    it('1373: AssertGoldSetRecallFloors enforces Draft recall floors under DRAFT and D50 Strong floors under STRONG', () => {
+        const targets = DEFAULT_CANON_EVAL_TARGETS;
+        // Draft below concept floor fails
+        expect(() =>
+            AssertGoldSetRecallFloors({
+                Tier: 'DRAFT',
+                ConceptRecall: targets.DraftTargetConceptRecall - 0.01,
+                EdgeRecall: targets.DraftTargetEdgeRecall + 0.05,
+                Targets: targets,
+                ArtifactPath: 'draft-fail-concept.json',
+            }),
+        ).toThrow('canon.eval.draftTargetConceptRecall');
+
+        // Draft below edge floor fails
+        expect(() =>
+            AssertGoldSetRecallFloors({
+                Tier: 'DRAFT',
+                ConceptRecall: targets.DraftTargetConceptRecall + 0.08,
+                EdgeRecall: targets.DraftTargetEdgeRecall - 0.01,
+                Targets: targets,
+                ArtifactPath: 'draft-fail-edge.json',
+            }),
+        ).toThrow('canon.eval.draftTargetEdgeRecall');
+
+        // Draft meeting/exceeding Draft floors (while still below D50 Strong floors) passes
+        expect(() =>
+            AssertGoldSetRecallFloors({
+                Tier: 'DRAFT',
+                ConceptRecall: 0.4783,
+                EdgeRecall: 0.3333,
+                Targets: targets,
+                ArtifactPath: 'draft-pass.json',
+            }),
+        ).not.toThrow();
+
+        // Strong above Draft floors but below D50 Strong floors still fails
+        expect(() =>
+            AssertGoldSetRecallFloors({
+                Tier: 'STRONG',
+                ConceptRecall: 0.5435,
+                EdgeRecall: 0.4583,
+                Targets: targets,
+                ArtifactPath: 'strong-fail.json',
+            }),
+        ).toThrow('canon.eval.targetConceptRecall');
+
+        // Strong meeting/exceeding D50 Strong floors passes
+        expect(() =>
+            AssertGoldSetRecallFloors({
+                Tier: 'STRONG',
+                ConceptRecall: targets.TargetConceptRecall,
+                EdgeRecall: targets.TargetEdgeRecall,
+                Targets: targets,
+                ArtifactPath: 'strong-pass.json',
+            }),
+        ).not.toThrow();
+    });
+
+    it('1375: FormatContradictionSweepSummaryLine includes Tier and Config name in [W5CL1] output', () => {
+        const strongReport = JSON.parse(readFileSync(REPORT_PATH, 'utf8')) as Slice56LiveContradictionReport;
+        const strongLine = FormatContradictionSweepSummaryLine(strongReport);
+        expect(strongLine).toContain('[W5CL1] Tier=STRONG Config=Canon Extraction Strong ');
+
+        const draftLine = FormatContradictionSweepSummaryLine({
+            ...strongReport,
+            AIConfigurationName: 'Canon Extraction Draft',
+        });
+        expect(draftLine).toContain('[W5CL1] Tier=DRAFT Config=Canon Extraction Draft ');
     });
 });

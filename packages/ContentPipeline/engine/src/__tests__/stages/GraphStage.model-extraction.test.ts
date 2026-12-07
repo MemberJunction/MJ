@@ -29,6 +29,13 @@ import {
     GraphStageExecutionSummary,
     IGraphOverlayStore,
 } from '../../stages/GraphStage.js';
+import {
+    ExecuteSectionExtractionLoop,
+    MAX_GRAPH_SECTION_CONCURRENCY,
+    type SectionLoopInputs,
+} from '../../stages/GraphStageSectionExecutor.js';
+import { NewExtractionRunState } from '../../stages/GraphStageRunState.js';
+import { SectionCacheKey } from '../../stages/GraphStageMultiTargetHelpers.js';
 import { LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER, MANAGED_PROMPT_CONCEPT_SYNTHESIZER } from '../../ManagedPromptConceptSynthesizer.js';
 import { ValidateModelExtractionOutput } from '../../graph/ModelExtractionOutputValidator.js';
 import { REAL_DOCS_GOLD_CORPUS } from '../../evaluation/gold-set/RealDocsGoldCorpus.js';
@@ -999,5 +1006,321 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
             'Concept 3',
             'Concept 4',
         ]);
+    });
+
+    it('enforces ConcurrentSpendBudget under GraphMaxSectionConcurrency > 1 to prevent parallel cost-cap bursts (1374)', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/conc-cap', 'item-conc-cap'));
+        rec.Propose('Title', 'Concurrent Cost Cap Test');
+        for (let i = 1; i <= 4; i++) {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `cap-${i}`, `cap-${i}`));
+            c.Propose('Text', `Section ${i} text.`);
+            rec.AddChild(c);
+        }
+
+        let modelCalls = 0;
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                modelCalls++;
+                await new Promise((r) => setTimeout(r, 25));
+                const idx = req.Section.Sequence + 1;
+                return {
+                    Concepts: [
+                        {
+                            Name: `Cap Concept ${idx}`,
+                            ConceptType: 'Term',
+                            Description: `Desc ${idx}`,
+                            Specification: `Spec ${idx}`,
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                    PromptRunID: `pr-cap-${idx}`,
+                    ModelResolved: true,
+                    CostUSD: 0.02,
+                };
+            },
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                GraphMaxSectionConcurrency: 4,
+                GraphCostTracker: CreateGraphExtractionCostTracker(),
+                GraphOverlay: {
+                    Enabled: true,
+                    GraphID: 'graph-wave1b',
+                    MaxCostPerRunUSD: 0.05,
+                },
+                ModelExtractor: extractor,
+            }),
+        );
+
+        // Call 0 probes ($0.02), then only Call 1 fits within $0.05 ($0.02 + $0.02 <= $0.05); Calls 2 & 3 stay blocked.
+        expect(modelCalls).toBe(2);
+        expect(outcome.Status).toBe('Retry');
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.ModelCallCount).toBe(2);
+        expect(summary.DiscardedInFlightModelCallCount).toBe(0);
+        expect(summary.AccumulatedCostUSD).toBeCloseTo(0.04, 6);
+        expect(summary.CostCapOvershootUSD).toBe(0);
+        expect(summary.StoppedAtCostCap).toBe(true);
+    });
+
+    it('accounts for paid in-flight concurrent calls completing after stop and surfaces overshoot on summary and outcome (1374, SF1)', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/inflight-stop', 'item-inflight-stop'));
+        rec.Propose('Title', 'In-Flight Accounting Test');
+        for (let i = 1; i <= 4; i++) {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `inf-${i}`, `inf-${i}`));
+            c.Propose('Text', `Section ${i} content.`);
+            rec.AddChild(c);
+        }
+
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                const idx = req.Section.Sequence + 1;
+                if (idx === 1) {
+                    // Section 1 settles first with $0.06 >= $0.05 cap, triggering stop at commit while Section 2 is already in flight.
+                    await new Promise((r) => setTimeout(r, 10));
+                } else {
+                    await new Promise((r) => setTimeout(r, 45));
+                }
+                return {
+                    Concepts: [
+                        {
+                            Name: `InFlight Concept ${idx}`,
+                            ConceptType: 'Term',
+                            Description: `Desc ${idx}`,
+                            Specification: `Spec ${idx}`,
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                    PromptRunID: `pr-inf-${idx}`,
+                    ModelResolved: true,
+                    CostUSD: idx === 1 ? 0.06 : 0.02,
+                };
+            },
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                GraphMaxSectionConcurrency: 3,
+                GraphEstimatedSectionCostUSD: 0.02, // Admits Sections 1 and 2 concurrently ($0.02+$0.02 <= $0.05) while blocking Section 3
+                GraphCostTracker: CreateGraphExtractionCostTracker(),
+                GraphOverlay: {
+                    Enabled: true,
+                    GraphID: 'graph-wave1b',
+                    MaxCostPerRunUSD: 0.05,
+                },
+                ModelExtractor: extractor,
+            }),
+        );
+
+        expect(outcome.Status).toBe('Retry');
+        expect(outcome.Message).toContain('overshoot: $0.0300 USD');
+        expect(outcome.Message).toContain('1 discarded in-flight');
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.PersistedConceptCount).toBe(1);
+        expect(summary.ModelCallCount).toBe(2);
+        expect(summary.DiscardedInFlightModelCallCount).toBe(1);
+        expect(summary.AccumulatedCostUSD).toBeCloseTo(0.08, 6);
+        expect(summary.CostCapOvershootUSD).toBeCloseTo(0.03, 6);
+        expect(summary.StoppedAtCostCap).toBe(true);
+        // Only Section 1 was persisted and cached; Section 2 must remain uncached so a later run retries it cleanly.
+        const savedHashes = store.HashesByItemAndGraph.get('item-inflight-stop::graph-wave1b');
+        expect(Object.keys(savedHashes ?? {})).toHaveLength(1);
+    });
+
+    it('defers pre-skip counters until ordered commit so early concurrent stops never count trailing cached/oversized/fatal sections (SF4)', async () => {
+        const ctx = makeStageContext(store, {
+            GraphMaxSectionConcurrency: 4,
+            GraphCostTracker: CreateGraphExtractionCostTracker(),
+            GraphOverlay: { Enabled: true, GraphID: 'graph-wave1b', MaxCostPerRunUSD: 0.05 },
+            ModelExtractor: {
+                CanResolveModel: async () => ({ Resolved: true }),
+                ExtractSection: async (req) => ({
+                    Concepts: [
+                        {
+                            Name: `Ordered Stop Concept ${req.Section.Sequence}`,
+                            ConceptType: 'Term',
+                            Description: 'Desc',
+                            Specification: 'Spec',
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                    ModelResolved: true,
+                    CostUSD: 0.06,
+                }),
+            },
+        });
+        const makeSec = (id: string, seq: number, text: string, extra?: { MediaSkippedOverLimit?: boolean; SkipReason?: string }) => ({
+            SectionID: id,
+            ContentItemID: 'item-sf4',
+            ContentSourceID: 'src-sf4',
+            Sequence: seq,
+            Text: text,
+            ContentHash: `hash-${id}`,
+            Hints: { Title: 'SF4 Doc', HeadingPath: null, Tags: [], AuthorityTier: 'Executive SOP', URL: null, FileType: null },
+            ...extra,
+        });
+        const s0 = makeSec('sf4-0', 0, 'Uncached first section hitting cost cap');
+        const s1 = makeSec('sf4-1', 1, 'Trailing cached section');
+        const s2 = makeSec('sf4-2', 2, 'Trailing oversized media section', { MediaSkippedOverLimit: true, SkipReason: 'Too large' });
+        const s3 = makeSec('sf4-3', 3, 'Trailing fatal section');
+        const s4 = makeSec('sf4-4', 4, 'Trailing uncached section ensuring stop triggers');
+
+        const cachedHashes = { [SectionCacheKey(s1)]: s1.ContentHash };
+        const run = NewExtractionRunState(cachedHashes);
+        const loop: SectionLoopInputs = {
+            Sections: [s0, s1, s2, s3, s4],
+            CachedHashes: cachedHashes,
+            Shared: {
+                ConceptTypes: store.ConceptTypes,
+                EdgeTypeRules: store.EdgeTypeRules,
+                AuthorityTiers: store.AuthorityTiers,
+            },
+            OverlayConfig: {
+                Enabled: true,
+                GraphID: 'graph-wave1b',
+                IsCanon: false,
+                ConceptTaxonomyMode: 'auto-grow',
+                AuthorityTier: 'Executive SOP',
+                AuthorityTierID: 'tier-sop',
+                GroundingMode: 'full-canon',
+                MaxNewConceptsPerRun: 50,
+                MaxCostPerRunUSD: 0.05,
+                SynthesizerKey: MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
+                ExtractionPromptName: 'Graph Concept Extraction',
+                AIConfigurationID: null,
+            },
+            Extractor: ctx.Configuration['ModelExtractor'] as IGraphModelExtractor,
+            CostTracker: CreateGraphExtractionCostTracker(),
+            SpendKey: 'src-sf4',
+            Store: store,
+            VectorAdapter: null,
+            StoredChunkVectors: new Map(),
+            LegacyInMemoryConcepts: [],
+            ItemState: {
+                State: null,
+                RetryCount: 0,
+                FatalHashes: new Map([[s3.SectionID.toLowerCase(), s3.ContentHash]]),
+            },
+            NewSkippedSectionHashes: new Map(),
+            PromptFingerprint: 'fp-sf4',
+            SectionsAttempted: 0,
+            ItemTriggeredUnknownCost: false,
+            SkippedOverLimitCount: 0,
+            LastSkipReason: null,
+        };
+
+        const loopResult = await ExecuteSectionExtractionLoop(loop, run, ctx);
+        expect(loopResult.LastIndex).toBe(0);
+        expect(run.StoppedAtCostCap).toBe(true);
+        expect(run.CachedSectionCount).toBe(0);
+        expect(run.FatalSkippedSectionCount).toBe(0);
+        expect(loop.SkippedOverLimitCount).toBe(0);
+        expect(loop.NewSkippedSectionHashes.size).toBe(0);
+    });
+
+    it('rejects out-of-range, non-integer, and non-finite GraphMaxSectionConcurrency values (SF5)', async () => {
+        const baseRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/conc-bounds', 'item-conc-bounds'));
+        baseRec.Propose('Title', 'Concurrency Validation');
+        const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'b-1', 'b-1'));
+        c.Propose('Text', 'Some section text.');
+        baseRec.AddChild(c);
+        const noopExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async () => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0 }),
+        };
+
+        for (const invalidValue of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_GRAPH_SECTION_CONCURRENCY + 1]) {
+            await expect(
+                new GraphStage().Run(
+                    baseRec,
+                    makeStageContext(store, {
+                        GraphMaxSectionConcurrency: invalidValue,
+                        ModelExtractor: noopExtractor,
+                    }),
+                ),
+            ).rejects.toThrow(/Invalid GraphMaxSectionConcurrency/);
+        }
+    });
+
+    it('uses point-in-time snapshots and serializes readability checks when GraphMaxSectionConcurrency > 1 (SF2)', async () => {
+        store.ExistingConcepts = [
+            { ConceptID: 'seed-concept-1', Name: 'Existing Seed', ConceptType: 'Term', Status: 'Approved', Synonyms: [] },
+        ];
+        let readabilityCalls = 0;
+        const origFilter = store.FilterConceptsReadableByItemReaders.bind(store);
+        store.FilterConceptsReadableByItemReaders = async (g, canon, itemID, concepts) => {
+            readabilityCalls++;
+            await new Promise((r) => setTimeout(r, 15));
+            return origFilter(g, canon, itemID, concepts);
+        };
+
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/sf2-snapshot', 'item-sf2-snapshot'));
+        rec.Propose('Title', 'SF2 Snapshot Test');
+        for (let i = 1; i <= 4; i++) {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `sf2-${i}`, `sf2-${i}`));
+            c.Propose('Text', `Section ${i} text.`);
+            rec.AddChild(c);
+        }
+
+        const offeredPerSection: Array<{ SectionID: string; CandidateNames: string[] }> = [];
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                offeredPerSection.push({
+                    SectionID: req.Section.SectionID,
+                    CandidateNames: req.ExistingConcepts.map((c) => c.Name),
+                });
+                await new Promise((r) => setTimeout(r, 25));
+                return {
+                    Concepts: [
+                        {
+                            Name: `SF2 Concept ${req.Section.Sequence + 1}`,
+                            ConceptType: 'Term',
+                            Description: 'Desc',
+                            Specification: 'Spec',
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                    ModelResolved: true,
+                    CostUSD: 0.001,
+                };
+            },
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                GraphMaxSectionConcurrency: 4,
+                ModelExtractor: extractor,
+            }),
+        );
+        expect(outcome.Status).toBe('Complete');
+        // Concurrent readability locking ensures seed-concept-1 is only queried once rather than 4 parallel redundant calls.
+        expect(readabilityCalls).toBe(1);
+        expect(offeredPerSection).toHaveLength(4);
+        for (const entry of offeredPerSection) {
+            expect(entry.CandidateNames).toEqual(['Existing Seed']);
+        }
     });
 });

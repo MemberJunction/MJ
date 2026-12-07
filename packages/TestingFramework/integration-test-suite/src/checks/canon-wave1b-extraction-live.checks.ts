@@ -15,8 +15,8 @@
  *   - `STRONG_GOLD_SET_LIVE` runs all 10 real gold-set guides through `RunRealPipelineExtraction`,
  *     scores with `ScoreGoldSetExtraction`, persists full predictions + raw outputs + report JSON
  *     to `CANON_LIVE_EVAL_OUTPUT_DIR`, asserts `10/10` Complete runs with non-zero concepts & edges,
- *     logs recall telemetry, and strictly asserts configured D50 recall floors when running `STRONG`
- *     (non-gating on recall thresholds under `DRAFT` per D59).
+ *     and enforces configured recall floors (`canon.eval.target*` under `STRONG`;
+ *     `canon.eval.draftTarget*` under `DRAFT` per the 7 Dec ruling).
  *   - `DRAFT_REPORTING_LIVE` runs (or reuses cached single-doc `DRAFT` extraction) on a real gold guide
  *     with gold edges for non-gating D59 telemetry.
  *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on a 10-item single-doc sample of live predictions for the
@@ -39,6 +39,7 @@ import {
     ScoreGoldSetExtraction,
     VerifyJudgedPrecisionSnapshot,
     type CandidateExtractionSet,
+    type CanonEvalTargets,
     type ExtractionModelTier,
     type RealPipelineGoldCorpus,
     type RealPipelineGoldDocument,
@@ -160,6 +161,35 @@ function selectGoldDocWithEdges(): RealPipelineGoldDocument {
     return selected!;
 }
 
+/**
+ * Asserts the configured gold-set micro concept and edge recall floors for the active extraction tier:
+ *   - `'STRONG'` asserts `canon.eval.targetConceptRecall` (`0.70`) and `canon.eval.targetEdgeRecall` (`0.50`)
+ *   - `'DRAFT'` asserts `canon.eval.draftTargetConceptRecall` (`0.40`) and `canon.eval.draftTargetEdgeRecall` (`0.30`)
+ */
+export function AssertGoldSetRecallFloors(params: {
+    readonly Tier: ExtractionModelTier;
+    readonly ConceptRecall: number;
+    readonly EdgeRecall: number;
+    readonly Targets: CanonEvalTargets;
+    readonly ArtifactPath: string;
+}): void {
+    const { Tier: tier, ConceptRecall: conceptRecall, EdgeRecall: edgeRecall, Targets: targets, ArtifactPath: artifactPath } = params;
+    const isStrong = tier === 'STRONG';
+    const conceptFloor = isStrong ? targets.TargetConceptRecall : targets.DraftTargetConceptRecall;
+    const edgeFloor = isStrong ? targets.TargetEdgeRecall : targets.DraftTargetEdgeRecall;
+    const conceptSetting = isStrong ? 'canon.eval.targetConceptRecall' : 'canon.eval.draftTargetConceptRecall';
+    const edgeSetting = isStrong ? 'canon.eval.targetEdgeRecall' : 'canon.eval.draftTargetEdgeRecall';
+
+    Assert(
+        conceptRecall >= conceptFloor,
+        `STRONG_GOLD_SET_LIVE (${tier}) concept recall ${conceptRecall} is below configured ${tier} floor ${conceptFloor} (${conceptSetting}). Artifact: ${artifactPath}`,
+    );
+    Assert(
+        edgeRecall >= edgeFloor,
+        `STRONG_GOLD_SET_LIVE (${tier}) edge recall ${edgeRecall} is below configured ${tier} floor ${edgeFloor} (${edgeSetting}). Artifact: ${artifactPath}`,
+    );
+}
+
 async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): Promise<void> {
     const repoRoot = locateRepoRoot();
     const tier = ResolveLiveEvalTier();
@@ -218,33 +248,25 @@ async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): P
         RawModelOutputs: extracted.RawModelOutputs ?? [],
     });
 
+    const activeConceptFloor = tier === 'STRONG' ? targets.TargetConceptRecall : targets.DraftTargetConceptRecall;
+    const activeEdgeFloor = tier === 'STRONG' ? targets.TargetEdgeRecall : targets.DraftTargetEdgeRecall;
+
     LogStatus(
         `[IT202 STRONG_GOLD_SET_LIVE] Tier=${tier} Model=${resolvedTier.PrimaryBinding.ModelName} ` +
             `Calls=${spend.ModelCallCount} CostUSD=${spend.TotalCostUSD} ` +
             `Concepts=${totalConcepts} Edges=${totalEdges} ` +
-            `ConceptRecall=${report.MicroConceptMetrics.Recall} (target>=${targets.TargetConceptRecall}) ` +
-            `EdgeRecall=${report.MicroEdgeMetrics.Recall} (target>=${targets.TargetEdgeRecall}) ` +
+            `ConceptRecall=${report.MicroConceptMetrics.Recall} (${tier.toLowerCase()}Floor>=${activeConceptFloor}, strongRef>=${targets.TargetConceptRecall}) ` +
+            `EdgeRecall=${report.MicroEdgeMetrics.Recall} (${tier.toLowerCase()}Floor>=${activeEdgeFloor}, strongRef>=${targets.TargetEdgeRecall}) ` +
             `Artifact=${artifactPath}`,
     );
 
-    if (tier === 'STRONG') {
-        Assert(
-            report.MicroConceptMetrics.Recall >= targets.TargetConceptRecall,
-            `STRONG_GOLD_SET_LIVE concept recall ${report.MicroConceptMetrics.Recall} is below configured target ${targets.TargetConceptRecall} (canon.eval.targetConceptRecall). Artifact: ${artifactPath}`,
-        );
-        Assert(
-            report.MicroEdgeMetrics.Recall >= targets.TargetEdgeRecall,
-            `STRONG_GOLD_SET_LIVE edge recall ${report.MicroEdgeMetrics.Recall} is below configured target ${targets.TargetEdgeRecall} (canon.eval.targetEdgeRecall). Artifact: ${artifactPath}`,
-        );
-    } else {
-        // Per D59 and the 7 Dec ruling (STRONG exceeds the 600,000 ms ceiling), DRAFT tier validates full 10-doc
-        // completion and logs recall telemetry without gating on the D50 STRONG recall floors.
-        LogStatus(
-            `[IT202 STRONG_GOLD_SET_LIVE] DRAFT tier active (non-gating on D50 STRONG recall floors per D59); ` +
-                `ConceptRecall=${report.MicroConceptMetrics.Recall} vs reference target ${targets.TargetConceptRecall}, ` +
-                `EdgeRecall=${report.MicroEdgeMetrics.Recall} vs reference target ${targets.TargetEdgeRecall}`,
-        );
-    }
+    AssertGoldSetRecallFloors({
+        Tier: tier,
+        ConceptRecall: report.MicroConceptMetrics.Recall,
+        EdgeRecall: report.MicroEdgeMetrics.Recall,
+        Targets: targets,
+        ArtifactPath: artifactPath,
+    });
 }
 
 async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): Promise<void> {
@@ -375,7 +397,7 @@ async function checkD49CrossVendorJudgeLive(ctx: IntegrationCheckContext): Promi
 export const CanonWave1bExtractionLiveChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.STRONG_GOLD_SET_LIVE`,
-        Name: 'STRONG_GOLD_SET_LIVE: Live gold-set extraction over all 10 guides (DRAFT default per 7 Dec ruling; STRONG gates D50 recall floors)',
+        Name: 'STRONG_GOLD_SET_LIVE: Live gold-set extraction over all 10 guides asserts configured recall floors (DRAFT default via draftTarget*; STRONG opt-in via target*)',
         RequiresLiveModel: true,
         Fn: checkStrongGoldSetLiveExtraction,
     },

@@ -53,7 +53,8 @@ import {
     GraphStageUpsertStatus,
     IGraphOverlayStore,
 } from '../../stages/GraphStage.js';
-import { RunWithBoundedConcurrency } from '../../BoundedConcurrency.js';
+import { MAX_GRAPH_SECTION_CONCURRENCY } from '../../stages/GraphStageSectionExecutor.js';
+import { MAX_GRAPH_DOC_CONCURRENCY, RunWithBoundedConcurrency } from '../../BoundedConcurrency.js';
 import { SegmentStage } from '../../stages/SegmentStage.js';
 import { TagStage } from '../../stages/TagStage.js';
 import type {
@@ -88,29 +89,64 @@ const DEFAULT_EVAL_SECTION_CONCURRENCY = 8;
 // ResourceGuard: Caps concurrent ExtractSection LLM calls across all documents to prevent vendor throttling.
 const DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS = 16;
 
-type AsyncSlotRunner = <T>(work: () => Promise<T>) => Promise<T>;
+// ResourceGuard: Caps concurrent model calls across evaluation documents when configured higher than defaults.
+export const MAX_EVAL_CONCURRENT_MODEL_CALLS = 64; // Bounds simultaneous vendor calls during gold-set eval
 
-function createAsyncSemaphore(maxConcurrent: number): AsyncSlotRunner {
-    const limit = Math.max(1, Math.floor(maxConcurrent));
+export type AsyncSlotRunner = <T>(work: () => Promise<T>) => Promise<T>;
+
+/**
+ * Creates a FIFO bounded-concurrency semaphore that transfers active slot ownership directly on
+ * waiter handoff so concurrent bursts never overshoot `maxConcurrent`.
+ */
+export function CreateAsyncSemaphore(maxConcurrent: number): AsyncSlotRunner {
+    if (
+        typeof maxConcurrent !== 'number' ||
+        !Number.isFinite(maxConcurrent) ||
+        !Number.isInteger(maxConcurrent) ||
+        maxConcurrent < 1
+    ) {
+        throw new Error(`Invalid MaxConcurrentModelCalls '${String(maxConcurrent)}': must be an integer >= 1.`);
+    }
+    const limit = maxConcurrent;
     let active = 0;
     const waiters: Array<() => void> = [];
     return async <T>(work: () => Promise<T>): Promise<T> => {
-        if (active >= limit) {
+        if (active < limit) {
+            active++;
+        } else {
             await new Promise<void>((resolve) => {
                 waiters.push(resolve);
             });
+            // Slot ownership is handed off directly by the departing caller with `active` unchanged.
         }
-        active++;
         try {
             return await work();
         } finally {
-            active--;
             const next = waiters.shift();
             if (next) {
                 next();
+            } else {
+                active--;
             }
         }
     };
+}
+
+function resolvePositiveIntOption(name: string, raw: number | undefined, fallback: number, max?: number): number {
+    if (raw === undefined) {
+        return fallback;
+    }
+    if (
+        typeof raw !== 'number' ||
+        !Number.isFinite(raw) ||
+        !Number.isInteger(raw) ||
+        raw < 1 ||
+        (max !== undefined && raw > max)
+    ) {
+        const bound = max !== undefined ? `between 1 and ${max}` : '>= 1';
+        throw new Error(`Invalid ${name} '${String(raw)}': must be an integer ${bound}.`);
+    }
+    return raw;
 }
 
 /** Broad domain topic keywords used by {@link DeterministicMarkdownKeywordClassifier} to assign document-level tags. */
@@ -396,17 +432,25 @@ export async function RunRealPipelineExtraction(
         ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
         : options;
     const hasCostCap = typeof effectiveOptions.MaxCostPerRunUSD === 'number';
-    const docConcurrency = Math.max(
-        1,
-        Math.floor(effectiveOptions.MaxDocumentConcurrency ?? (hasCostCap ? 1 : DEFAULT_EVAL_DOCUMENT_CONCURRENCY)),
+    const docConcurrency = resolvePositiveIntOption(
+        'MaxDocumentConcurrency',
+        effectiveOptions.MaxDocumentConcurrency,
+        hasCostCap ? 1 : DEFAULT_EVAL_DOCUMENT_CONCURRENCY,
+        MAX_GRAPH_DOC_CONCURRENCY,
     );
-    const sectionConcurrency = Math.max(
-        1,
-        Math.floor(effectiveOptions.MaxSectionConcurrency ?? (hasCostCap ? 1 : DEFAULT_EVAL_SECTION_CONCURRENCY)),
+    const sectionConcurrency = resolvePositiveIntOption(
+        'MaxSectionConcurrency',
+        effectiveOptions.MaxSectionConcurrency,
+        hasCostCap ? 1 : DEFAULT_EVAL_SECTION_CONCURRENCY,
+        MAX_GRAPH_SECTION_CONCURRENCY,
     );
-    const runWithSlot = createAsyncSemaphore(
-        effectiveOptions.MaxConcurrentModelCalls ?? DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS,
+    const maxConcurrentModelCalls = resolvePositiveIntOption(
+        'MaxConcurrentModelCalls',
+        effectiveOptions.MaxConcurrentModelCalls,
+        DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS,
+        MAX_EVAL_CONCURRENT_MODEL_CALLS,
     );
+    const runWithSlot = CreateAsyncSemaphore(maxConcurrentModelCalls);
     const sharedModelExtractor: IGraphModelExtractor =
         effectiveOptions.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
 

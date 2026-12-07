@@ -26,9 +26,28 @@ import {
     LocateSlice44FixtureDir,
     RunSlice44ContradictionSweepLive,
     SLICE44_CWRS_CORPUS_FILES,
+    type Slice56LiveContradictionReport,
 } from './canon-wave5-contradiction-live.driver';
 
 const BUNDLE = 'canon-wave5-contradiction-live';
+
+/** Formats the concise `[W5CL1]` summary line including the active extraction tier and configuration name. */
+export function FormatContradictionSweepSummaryLine(report: Slice56LiveContradictionReport): string {
+    const configName = report.AIConfigurationName;
+    const tier = configName.toLowerCase().includes('draft') ? 'DRAFT' : 'STRONG';
+    return (
+        `[W5CL1] Tier=${tier} Config=${configName} CWRS 7 docs: ` +
+        `concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +
+        `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
+        `judged=${report.CandidatePairsEvaluated}, droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
+        `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
+        `plantedSweep=${report.PlantedDetectedBySweepCount}/${report.PlantedContradictionsTotal}, ` +
+        `plantedExtraction=${report.PlantedDetectedByExtractionCount}/${report.PlantedContradictionsTotal}, ` +
+        `sweepMeetsTarget=${report.SweepMeetsPlantedTarget}, stop=${report.StopReason}, ` +
+        `extractionCost=$${report.ExtractionTotalCostUSD.toFixed(6)} (${report.ExtractionDurationMs}ms), ` +
+        `sweepCost=$${report.TotalSweepCostUSD.toFixed(6)} (${report.SweepDurationMs}ms), audit=${report.RunAuditLogID}`
+    );
+}
 
 async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promise<void> {
     const prereq = await CheckSlice56LivePrerequisites(ctx.User, ctx.Provider);
@@ -56,17 +75,7 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     );
     Assert(Boolean(report.RunAuditLogID), 'W5CL1 (F603): sweep must persist an MJ: Audit Logs run record');
 
-    console.log(
-        `[W5CL1] CWRS 7 docs: concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +
-            `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
-            `judged=${report.CandidatePairsEvaluated}, droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
-            `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
-            `plantedSweep=${report.PlantedDetectedBySweepCount}/${report.PlantedContradictionsTotal}, ` +
-            `plantedExtraction=${report.PlantedDetectedByExtractionCount}/${report.PlantedContradictionsTotal}, ` +
-            `sweepMeetsTarget=${report.SweepMeetsPlantedTarget}, stop=${report.StopReason}, ` +
-            `extractionCost=$${report.ExtractionTotalCostUSD.toFixed(6)} (${report.ExtractionDurationMs}ms), ` +
-            `sweepCost=$${report.TotalSweepCostUSD.toFixed(6)} (${report.SweepDurationMs}ms), audit=${report.RunAuditLogID}`,
-    );
+    console.log(FormatContradictionSweepSummaryLine(report));
 
     if (process.env['CANON_CONTRADICTION_SWEEP_WRITE_REPORT'] === '1') {
         const suiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');

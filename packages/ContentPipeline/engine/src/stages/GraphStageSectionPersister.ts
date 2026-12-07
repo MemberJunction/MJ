@@ -204,23 +204,26 @@ export async function FilterReadableConcepts(
     if (concepts.length === 0 || !store?.FilterConceptsReadableByItemReaders) {
         return [];
     }
-    const undecided = concepts.filter((c) => !run.ReadableByConceptID.Has(c.ConceptID));
-    if (undecided.length > 0) {
-        const readable = await store.FilterConceptsReadableByItemReaders(
-            overlayConfig.GraphID!,
-            overlayConfig.IsCanon,
-            section.ContentItemID,
-            undecided,
-            context.ContextUser,
-            context.Provider,
-            run.ReadabilityMemo,
-        );
-        const readableByID = new UUIDMap<ExistingGraphConceptSeed>(readable.map((c) => [c.ConceptID, c] as const));
-        for (const concept of undecided) {
-            run.ReadableByConceptID.Set(concept.ConceptID, readableByID.Get(concept.ConceptID) ?? null);
+    const runLocked = run.RunReadabilityLocked ?? (<T>(work: () => Promise<T>): Promise<T> => work());
+    return runLocked(async () => {
+        const undecided = concepts.filter((c) => !run.ReadableByConceptID.Has(c.ConceptID));
+        if (undecided.length > 0) {
+            const readable = await store.FilterConceptsReadableByItemReaders!(
+                overlayConfig.GraphID!,
+                overlayConfig.IsCanon,
+                section.ContentItemID,
+                undecided,
+                context.ContextUser,
+                context.Provider,
+                run.ReadabilityMemo,
+            );
+            const readableByID = new UUIDMap<ExistingGraphConceptSeed>(readable.map((c) => [c.ConceptID, c] as const));
+            for (const concept of undecided) {
+                run.ReadableByConceptID.Set(concept.ConceptID, readableByID.Get(concept.ConceptID) ?? null);
+            }
         }
-    }
-    return concepts.map((c) => run.ReadableByConceptID.Get(c.ConceptID) ?? null).filter((c): c is ExistingGraphConceptSeed => c !== null);
+        return concepts.map((c) => run.ReadableByConceptID.Get(c.ConceptID) ?? null).filter((c): c is ExistingGraphConceptSeed => c !== null);
+    });
 }
 
 /**

@@ -3,13 +3,17 @@
  * extracted from {@link GraphStage} to keep `GraphStage.ts` well-decomposed and concise.
  *
  * When `GraphMaxSectionConcurrency > 1`, vector candidate selection, grounding retrieval, and
- * model extraction execute in parallel across up to `concurrency` sections while validation,
- * in-run concept visibility, section hash updates, and overlay store commits remain strictly
- * sequential in ascending section order.
+ * model extraction execute in parallel across up to `concurrency` sections using a point-in-time
+ * snapshot of prior committed state (so concurrent candidate selection sees concepts persisted/committed
+ * before that section started preparing, not still-in-flight earlier sections — Draft's 10-guide recall
+ * baseline was measured under this mode), while pre-skip accounting, validation, ordered result assembly,
+ * `InRunConceptVectors` updates, section hash updates, and store commits remain strictly sequential in
+ * ascending section order under in-flight spend reservation ({@link ConcurrentSpendBudget}).
  *
  * @module @memberjunction/content-pipeline
  */
 
+import { UUIDSet } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     ExtractSectionConceptsRequest,
@@ -22,6 +26,7 @@ import {
     StageContext,
     StageOutcome,
 } from '@memberjunction/content-pipeline-base';
+import { ConcurrentSpendBudget } from '../BoundedConcurrency.js';
 import { LookupFetchedVector } from '../graph/CanonVectorStore.js';
 import { CostFromExtractionError, type GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
@@ -50,6 +55,8 @@ import {
 
 // ResourceGuard: Sequential by default so strict per-run cost caps and in-run concept visibility hold unless callers opt in.
 const DEFAULT_GRAPH_SECTION_CONCURRENCY = 1;
+/** Maximum allowed concurrent sections per item under `GraphMaxSectionConcurrency`. */
+export const MAX_GRAPH_SECTION_CONCURRENCY = 16; // Caps concurrent sections per item to bound simultaneous vector/LLM provider calls
 
 /** Shared inputs passed across sequential or concurrent section execution of one item. */
 export interface SectionLoopInputs {
@@ -86,16 +93,19 @@ type PreparedSectionOutcome =
           readonly SectionIdx: number;
           readonly Section: GraphExtractionSectionInput;
           readonly Reasons: string[];
+          readonly CandidateCostUnknown?: boolean;
       }
     | {
           readonly Kind: 'stop-before';
           readonly SectionIdx: number;
           readonly CostUnknown: boolean;
           readonly ItemTriggeredUnknownCost: boolean;
+          readonly CandidateCostUnknown?: boolean;
       }
     | {
           readonly Kind: 'aborted';
           readonly SectionIdx: number;
+          readonly CandidateCostUnknown?: boolean;
       }
     | {
           readonly Kind: 'thrown';
@@ -103,6 +113,7 @@ type PreparedSectionOutcome =
           readonly Section: GraphExtractionSectionInput;
           readonly Error: unknown;
           readonly HadRecordedCost: boolean;
+          readonly CandidateCostUnknown?: boolean;
       }
     | {
           readonly Kind: 'extracted';
@@ -111,14 +122,43 @@ type PreparedSectionOutcome =
           readonly Result: ExtractSectionConceptsResult;
           readonly Candidates: ExistingGraphConceptSeed[];
           readonly GroundingTargets: SchemaGroundingTarget[];
+          readonly CandidateCostUnknown?: boolean;
       };
+
+type SectionPreSkipClassification =
+    | { readonly Kind: 'fatal' }
+    | { readonly Kind: 'oversized'; readonly NeedsPersistTag: boolean; readonly SkipKey: string; readonly SkipTag: string }
+    | { readonly Kind: 'cached' }
+    | null;
 
 function resolveGraphSectionConcurrency(configuration: StageContext['Configuration']): number {
     const raw = configuration['GraphMaxSectionConcurrency'];
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
-        return Math.floor(raw);
+    if (raw === undefined) {
+        return DEFAULT_GRAPH_SECTION_CONCURRENCY;
     }
-    return DEFAULT_GRAPH_SECTION_CONCURRENCY;
+    if (
+        typeof raw !== 'number' ||
+        !Number.isFinite(raw) ||
+        !Number.isInteger(raw) ||
+        raw < 1 ||
+        raw > MAX_GRAPH_SECTION_CONCURRENCY
+    ) {
+        throw new Error(
+            `Invalid GraphMaxSectionConcurrency '${String(raw)}': must be an integer between 1 and ${MAX_GRAPH_SECTION_CONCURRENCY}.`,
+        );
+    }
+    return raw;
+}
+
+function resolveOptionalEstimatedSectionCostUSD(configuration: StageContext['Configuration']): number | undefined {
+    const raw = configuration['GraphEstimatedSectionCostUSD'];
+    if (raw === undefined) {
+        return undefined;
+    }
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+        throw new Error(`Invalid GraphEstimatedSectionCostUSD '${String(raw)}': must be a finite non-negative number.`);
+    }
+    return raw;
 }
 
 function recordExtractionSpend(
@@ -135,37 +175,79 @@ function recordExtractionSpend(
     costTracker.AddSpend(spendKey, cost);
 }
 
-/** Evaluates deterministic pre-skip checks (fatal, permanent media skip, cached hash) for one section. */
+function classifySectionPreSkip(section: GraphExtractionSectionInput, loop: SectionLoopInputs): SectionPreSkipClassification {
+    const fatalKey = NormalizeFatalSectionKey(section.SectionID);
+    if (loop.ItemState.FatalHashes.get(fatalKey) === section.ContentHash) {
+        return { Kind: 'fatal' };
+    }
+    // Finding 137 & 139: check MediaSkippedOverLimit & fingerprint-keyed GraphSkipped:* BEFORE MediaLoadError.
+    const skipKey = NormalizeSkippedSectionKey(section.SectionID);
+    const skipTag = ComputeSkippedSectionHash(section.ContentHash, loop.PromptFingerprint, section.MediaContentTag);
+    const alreadyRecordedSkip = loop.ItemState.SkippedHashes?.get(skipKey) === skipTag;
+    if (section.MediaSkippedOverLimit || alreadyRecordedSkip) {
+        return { Kind: 'oversized', NeedsPersistTag: !alreadyRecordedSkip, SkipKey: skipKey, SkipTag: skipTag };
+    }
+    const cacheKey = SectionCacheKey(section);
+    if (loop.CachedHashes[cacheKey] === section.ContentHash) {
+        return { Kind: 'cached' };
+    }
+    return null;
+}
+
+/** Evaluates deterministic pre-skip checks (fatal, permanent media skip, cached hash) and updates ordered loop counters. */
 function evaluateSectionPreSkip(
     section: GraphExtractionSectionInput,
     loop: SectionLoopInputs,
     run: ExtractionRunState,
     context: StageContext,
 ): boolean {
-    const { CachedHashes: cachedHashes, ItemState: itemState } = loop;
-    const fatalKey = NormalizeFatalSectionKey(section.SectionID);
-    if (itemState.FatalHashes.get(fatalKey) === section.ContentHash) {
+    const skip = classifySectionPreSkip(section, loop);
+    if (!skip) {
+        return false;
+    }
+    if (skip.Kind === 'fatal') {
         run.FatalSkippedSectionCount++;
         return true;
     }
-    // Finding 137 & 139: check MediaSkippedOverLimit & fingerprint-keyed GraphSkipped:* BEFORE MediaLoadError.
-    const skipKey = NormalizeSkippedSectionKey(section.SectionID);
-    const skipTag = ComputeSkippedSectionHash(section.ContentHash, loop.PromptFingerprint, section.MediaContentTag);
-    if (section.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === skipTag) {
+    if (skip.Kind === 'oversized') {
         loop.SkippedOverLimitCount++;
         loop.LastSkipReason = section.SkipReason ?? loop.LastSkipReason ?? 'Media payload exceeded configured size limit';
-        if (itemState.SkippedHashes?.get(skipKey) !== skipTag) {
-            loop.NewSkippedSectionHashes.set(skipKey, skipTag);
+        if (skip.NeedsPersistTag) {
+            loop.NewSkippedSectionHashes.set(skip.SkipKey, skip.SkipTag);
             context.Log.Warning(`GraphStage: permanently skipping oversized section '${section.SectionID}': ${loop.LastSkipReason}`);
         }
         return true;
     }
-    const cacheKey = SectionCacheKey(section);
-    if (cachedHashes[cacheKey] === section.ContentHash) {
-        run.CachedSectionCount++;
-        return true;
-    }
-    return false;
+    run.CachedSectionCount++;
+    return true;
+}
+
+function createCandidateRunSnapshot(run: ExtractionRunState, loop: SectionLoopInputs): ExtractionRunState {
+    const trackerUnknown = Boolean(loop.CostTracker.IsCostUnknown?.(loop.SpendKey));
+    return {
+        ...run,
+        PersistedConceptIDs: new UUIDSet(run.PersistedConceptIDs),
+        CreatedConceptIDs: new UUIDSet(run.CreatedConceptIDs),
+        InRunConceptVectors: new Map(run.InRunConceptVectors),
+        CostUnknown: Boolean(run.CostUnknown || trackerUnknown),
+    };
+}
+
+function createSerialAsyncQueue(): <T>(work: () => Promise<T>) => Promise<T> {
+    let tail: Promise<void> = Promise.resolve();
+    return async <T>(work: () => Promise<T>): Promise<T> => {
+        const previous = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await previous.catch(() => undefined);
+        try {
+            return await work();
+        } finally {
+            release();
+        }
+    };
 }
 
 /**
@@ -176,8 +258,9 @@ async function prepareSectionExtraction(
     section: GraphExtractionSectionInput,
     sectionIdx: number,
     loop: SectionLoopInputs,
-    run: ExtractionRunState,
+    candidateRun: ExtractionRunState,
     context: StageContext,
+    onCostObserved?: (observedCostUSD: number | undefined) => void,
 ): Promise<PreparedSectionOutcome> {
     const { OverlayConfig: overlayConfig, Store: store, Shared: shared, VectorAdapter: vectorAdapter } = loop;
     if (section.MediaLoadError) {
@@ -198,13 +281,14 @@ async function prepareSectionExtraction(
         }
 
         try {
-            candidates = await SelectVectorPromptCandidates(section, chunkVector, vectorAdapter, run, overlayConfig, store, context);
+            candidates = await SelectVectorPromptCandidates(section, chunkVector, vectorAdapter, candidateRun, overlayConfig, store, context);
         } catch (err) {
             return {
                 Kind: 'fail',
                 SectionIdx: sectionIdx,
                 Section: section,
                 Reasons: [`existing concepts could not be retrieved or checked for this section's readers: ${err instanceof Error ? err.message : String(err)}`],
+                CandidateCostUnknown: candidateRun.CostUnknown || undefined,
             };
         }
 
@@ -228,12 +312,13 @@ async function prepareSectionExtraction(
                 SectionIdx: sectionIdx,
                 Section: section,
                 Reasons: [`grounding targets could not be read for this section: ${err instanceof Error ? err.message : String(err)}`],
+                CandidateCostUnknown: candidateRun.CostUnknown || undefined,
             };
         }
     } else {
         // Injected non-DB in-memory test store with no vector adapter (zero lexical word matching).
         try {
-            candidates = await SelectLegacyInMemoryCandidates(section, loop.LegacyInMemoryConcepts ?? [], run, overlayConfig, store, context);
+            candidates = await SelectLegacyInMemoryCandidates(section, loop.LegacyInMemoryConcepts ?? [], candidateRun, overlayConfig, store, context);
         } catch (err) {
             return {
                 Kind: 'fail',
@@ -252,11 +337,23 @@ async function prepareSectionExtraction(
 
     // Finding 142 & 163: stop before calling the extractor if THIS item's own backfill/grounding embedding spend hit unknown cost or cap.
     const trackerUnknown = Boolean(loop.CostTracker.IsCostUnknown?.(loop.SpendKey));
-    if (run.CostUnknown || trackerUnknown) {
-        return { Kind: 'stop-before', SectionIdx: sectionIdx, CostUnknown: true, ItemTriggeredUnknownCost: true };
+    if (candidateRun.CostUnknown || trackerUnknown) {
+        return {
+            Kind: 'stop-before',
+            SectionIdx: sectionIdx,
+            CostUnknown: true,
+            ItemTriggeredUnknownCost: true,
+            CandidateCostUnknown: true,
+        };
     }
     if (loop.CostTracker.GetSpend(loop.SpendKey) >= overlayConfig.MaxCostPerRunUSD) {
-        return { Kind: 'stop-before', SectionIdx: sectionIdx, CostUnknown: false, ItemTriggeredUnknownCost: false };
+        return {
+            Kind: 'stop-before',
+            SectionIdx: sectionIdx,
+            CostUnknown: false,
+            ItemTriggeredUnknownCost: false,
+            CandidateCostUnknown: candidateRun.CostUnknown || undefined,
+        };
     }
 
     loop.SectionsAttempted++;
@@ -277,9 +374,11 @@ async function prepareSectionExtraction(
     try {
         const rawResult = await loop.Extractor.ExtractSection(request);
         if (rawResult.CostUSD !== undefined) {
-            recordExtractionSpend(rawResult.CostUSD, run, loop.CostTracker, loop.SpendKey);
+            recordExtractionSpend(rawResult.CostUSD, candidateRun, loop.CostTracker, loop.SpendKey);
+            onCostObserved?.(rawResult.CostUSD);
         } else if (rawResult.ModelResolved) {
-            recordExtractionSpend(null, run, loop.CostTracker, loop.SpendKey);
+            recordExtractionSpend(null, candidateRun, loop.CostTracker, loop.SpendKey);
+            onCostObserved?.(undefined);
         }
         return {
             Kind: 'extracted',
@@ -288,11 +387,13 @@ async function prepareSectionExtraction(
             Result: rawResult,
             Candidates: candidates,
             GroundingTargets: groundingSelected,
+            CandidateCostUnknown: candidateRun.CostUnknown || undefined,
         };
     } catch (err) {
         const cost = err instanceof Error ? CostFromExtractionError(err) : undefined;
         if (cost !== undefined) {
-            recordExtractionSpend(cost, run, loop.CostTracker, loop.SpendKey);
+            recordExtractionSpend(cost, candidateRun, loop.CostTracker, loop.SpendKey);
+            onCostObserved?.(cost);
         }
         return {
             Kind: 'thrown',
@@ -300,6 +401,7 @@ async function prepareSectionExtraction(
             Section: section,
             Error: err,
             HadRecordedCost: cost !== undefined,
+            CandidateCostUnknown: candidateRun.CostUnknown || undefined,
         };
     }
 }
@@ -311,6 +413,9 @@ async function commitPreparedSection(
     run: ExtractionRunState,
     context: StageContext,
 ): Promise<'next' | 'stop' | 'skip-item'> {
+    if (prepared.CandidateCostUnknown) {
+        run.CostUnknown = true;
+    }
     if (prepared.Kind === 'stop-before') {
         if (prepared.CostUnknown) {
             run.CostUnknown = true;
@@ -473,10 +578,160 @@ async function extractSectionsSequential(
     return { Interruption: null, LastIndex: sections.length - 1 };
 }
 
+function wasPaidOrResolvedModelCall(outcome: PreparedSectionOutcome): boolean {
+    if (outcome.Kind === 'thrown') {
+        return outcome.HadRecordedCost;
+    }
+    if (outcome.Kind === 'extracted') {
+        return !outcome.Result.MediaUnsupportedPermanent && (outcome.Result.ModelResolved || outcome.Result.CostUSD !== undefined);
+    }
+    return false;
+}
+
 /**
- * Runs candidate queries + model extraction across up to `concurrency` pending sections in parallel,
- * then validates and persists each completed slot in strict `sectionIdx` order so `SynthesizedResults`,
- * `InRunConceptVectors`, `NextHashes`, and store writes remain sequential and deterministic.
+ * Reconciles paid or resolved in-flight worker model calls that finished after the sequential
+ * commit loop already returned or threw, so `ModelCallCount` and `DiscardedInFlightModelCallCount`
+ * remain exact alongside `AccumulatedCostUSD`.
+ */
+async function reconcileUncommittedSectionCalls(
+    slots: readonly Promise<PreparedSectionOutcome>[],
+    committedWorkIndices: ReadonlySet<number>,
+    run: ExtractionRunState,
+): Promise<void> {
+    for (let w = 0; w < slots.length; w++) {
+        if (committedWorkIndices.has(w)) {
+            continue;
+        }
+        const settled = await slots[w];
+        if (settled.CandidateCostUnknown) {
+            run.CostUnknown = true;
+        }
+        if (wasPaidOrResolvedModelCall(settled)) {
+            run.ModelCallCount++;
+            run.DiscardedInFlightModelCallCount = (run.DiscardedInFlightModelCallCount ?? 0) + 1;
+            if (settled.Kind === 'extracted' && settled.Result.ModelResolved && settled.Result.CostUSD === undefined) {
+                run.CostUnknown = true;
+            }
+        }
+    }
+}
+
+async function acquireAndPrepareSection(params: {
+    readonly Section: GraphExtractionSectionInput;
+    readonly SectionIdx: number;
+    readonly Loop: SectionLoopInputs;
+    readonly Run: ExtractionRunState;
+    readonly Context: StageContext;
+    readonly SpendBudget: ConcurrentSpendBudget;
+    readonly MarkStopRequested: () => void;
+}): Promise<PreparedSectionOutcome> {
+    const { Section: section, SectionIdx: sectionIdx, Loop: loop, Run: run, Context: context, SpendBudget: spendBudget, MarkStopRequested: markStop } = params;
+    const acquisition = await spendBudget.AcquireReservation(context.Signal);
+    if (acquisition.Kind !== 'acquired') {
+        if (acquisition.Kind === 'aborted' && context.Signal.aborted) {
+            markStop();
+            return { Kind: 'aborted', SectionIdx: sectionIdx };
+        }
+        markStop();
+        const isUnknown = acquisition.Kind === 'unknown_cost' || Boolean(run.CostUnknown || loop.CostTracker.IsCostUnknown?.(loop.SpendKey));
+        return {
+            Kind: 'stop-before',
+            SectionIdx: sectionIdx,
+            CostUnknown: isUnknown,
+            ItemTriggeredUnknownCost: false,
+        };
+    }
+
+    let observedCostUSD: number | undefined;
+    try {
+        const candidateRun = createCandidateRunSnapshot(run, loop);
+        const prepared = await prepareSectionExtraction(
+            section,
+            sectionIdx,
+            loop,
+            candidateRun,
+            context,
+            (cost) => {
+                observedCostUSD = cost;
+            },
+        );
+        if (
+            prepared.Kind === 'stop-before' ||
+            prepared.Kind === 'aborted' ||
+            (prepared.Kind === 'extracted' && !prepared.Result.ModelResolved && !prepared.Result.MediaUnsupportedPermanent) ||
+            Boolean(loop.CostTracker.IsCostUnknown?.(loop.SpendKey)) ||
+            loop.CostTracker.GetSpend(loop.SpendKey) >= loop.OverlayConfig.MaxCostPerRunUSD
+        ) {
+            markStop();
+        }
+        return prepared;
+    } finally {
+        acquisition.Release(observedCostUSD);
+    }
+}
+
+async function runConcurrentSectionWorker(params: {
+    readonly PendingWork: ReadonlyArray<{ readonly Section: GraphExtractionSectionInput; readonly SectionIdx: number }>;
+    readonly Settle: ReadonlyArray<(val: PreparedSectionOutcome) => void>;
+    readonly NextWorkIndex: () => number;
+    readonly IsStopRequested: () => boolean;
+    readonly MarkStopRequested: () => void;
+    readonly Loop: SectionLoopInputs;
+    readonly Run: ExtractionRunState;
+    readonly Context: StageContext;
+    readonly SpendBudget: ConcurrentSpendBudget;
+}): Promise<void> {
+    const { PendingWork: pendingWork, Settle: settle, Loop: loop, Run: run, Context: context, SpendBudget: spendBudget } = params;
+    while (true) {
+        const workIdx = params.NextWorkIndex();
+        if (workIdx >= pendingWork.length) {
+            return;
+        }
+        const { Section: section, SectionIdx: sectionIdx } = pendingWork[workIdx];
+        if (context.Signal.aborted) {
+            params.MarkStopRequested();
+            settle[workIdx]({ Kind: 'aborted', SectionIdx: sectionIdx });
+            continue;
+        }
+        const trackerCostUnknown = Boolean(loop.CostTracker.IsCostUnknown?.(loop.SpendKey));
+        if (params.IsStopRequested() || trackerCostUnknown || loop.CostTracker.GetSpend(loop.SpendKey) >= loop.OverlayConfig.MaxCostPerRunUSD) {
+            params.MarkStopRequested();
+            settle[workIdx]({
+                Kind: 'stop-before',
+                SectionIdx: sectionIdx,
+                CostUnknown: trackerCostUnknown,
+                ItemTriggeredUnknownCost: false,
+            });
+            continue;
+        }
+        try {
+            const prepared = await acquireAndPrepareSection({
+                Section: section,
+                SectionIdx: sectionIdx,
+                Loop: loop,
+                Run: run,
+                Context: context,
+                SpendBudget: spendBudget,
+                MarkStopRequested: params.MarkStopRequested,
+            });
+            settle[workIdx](prepared);
+        } catch (unexpectedErr) {
+            params.MarkStopRequested();
+            settle[workIdx]({
+                Kind: 'thrown',
+                SectionIdx: sectionIdx,
+                Section: section,
+                Error: unexpectedErr,
+                HadRecordedCost: false,
+            });
+        }
+    }
+}
+
+/**
+ * Runs candidate queries + model extraction across up to `concurrency` pending sections in parallel
+ * under {@link ConcurrentSpendBudget}, while pre-skip accounting, validation, and commits advance
+ * strictly sequentially in `sectionIdx` order.
  */
 async function extractSectionsConcurrent(
     loop: SectionLoopInputs,
@@ -486,110 +741,104 @@ async function extractSectionsConcurrent(
 ): Promise<{ Interruption: StageOutcome | null; LastIndex: number }> {
     const { Sections: sections, CostTracker: costTracker, SpendKey: spendKey, OverlayConfig: overlayConfig } = loop;
     const pendingWork: Array<{ Section: GraphExtractionSectionInput; SectionIdx: number }> = [];
+    const workIdxBySectionIdx = new Map<number, number>();
 
     for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
         const section = sections[sectionIdx];
-        if (context.Signal.aborted) {
-            return { Interruption: Outcome.Retry('cancelled during graph concept extraction'), LastIndex: sectionIdx };
-        }
-        if (!evaluateSectionPreSkip(section, loop, run, context)) {
+        if (classifySectionPreSkip(section, loop) === null) {
+            workIdxBySectionIdx.set(sectionIdx, pendingWork.length);
             pendingWork.push({ Section: section, SectionIdx: sectionIdx });
         }
-    }
-    if (pendingWork.length === 0) {
-        return { Interruption: null, LastIndex: sections.length - 1 };
     }
 
     const slots: Array<Promise<PreparedSectionOutcome>> = [];
     const settle: Array<(val: PreparedSectionOutcome) => void> = [];
     for (let w = 0; w < pendingWork.length; w++) {
-        slots.push(
-            new Promise<PreparedSectionOutcome>((resolve) => {
-                settle.push(resolve);
-            }),
-        );
+        slots.push(new Promise<PreparedSectionOutcome>((resolve) => { settle.push(resolve); }));
     }
 
     let nextWorkIdx = 0;
     let stopRequested = false;
-
-    const runWorker = async (): Promise<void> => {
-        while (nextWorkIdx < pendingWork.length) {
-            const workIdx = nextWorkIdx++;
-            const { Section: section, SectionIdx: sectionIdx } = pendingWork[workIdx];
-            if (context.Signal.aborted) {
-                stopRequested = true;
-                settle[workIdx]({ Kind: 'aborted', SectionIdx: sectionIdx });
-                continue;
-            }
-            const trackerCostUnknown = Boolean(costTracker.IsCostUnknown?.(spendKey));
-            if (stopRequested || trackerCostUnknown || costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
-                stopRequested = true;
-                settle[workIdx]({
-                    Kind: 'stop-before',
-                    SectionIdx: sectionIdx,
-                    CostUnknown: trackerCostUnknown,
-                    ItemTriggeredUnknownCost: false,
-                });
-                continue;
-            }
-            try {
-                const prepared = await prepareSectionExtraction(section, sectionIdx, loop, run, context);
-                if (
-                    prepared.Kind === 'stop-before' ||
-                    prepared.Kind === 'aborted' ||
-                    (prepared.Kind === 'extracted' && !prepared.Result.ModelResolved && !prepared.Result.MediaUnsupportedPermanent) ||
-                    Boolean(costTracker.IsCostUnknown?.(spendKey)) ||
-                    costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD
-                ) {
-                    stopRequested = true;
-                }
-                settle[workIdx](prepared);
-            } catch (unexpectedErr) {
-                stopRequested = true;
-                settle[workIdx]({
-                    Kind: 'thrown',
-                    SectionIdx: sectionIdx,
-                    Section: section,
-                    Error: unexpectedErr,
-                    HadRecordedCost: false,
-                });
-            }
-        }
+    const spendBudget = new ConcurrentSpendBudget({
+        MaxCostUSD: overlayConfig.MaxCostPerRunUSD,
+        GetActualSpend: () => costTracker.GetSpend(spendKey),
+        IsCostUnknown: () => Boolean(run.CostUnknown || costTracker.IsCostUnknown?.(spendKey)),
+        EstimatedCallCostUSD: resolveOptionalEstimatedSectionCostUSD(context.Configuration),
+        ShouldAbortWait: () => Boolean(stopRequested || context.Signal.aborted),
+    });
+    const markStopRequested = (): void => {
+        stopRequested = true;
+        spendBudget.NotifyChange();
     };
 
+    const priorReadabilityLock = run.RunReadabilityLocked;
+    if (!priorReadabilityLock) {
+        run.RunReadabilityLocked = createSerialAsyncQueue();
+    }
+
     const workerCount = Math.min(concurrency, pendingWork.length);
-    const workersPromise = Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    const workersPromise = Promise.all(
+        Array.from({ length: workerCount }, () =>
+            runConcurrentSectionWorker({
+                PendingWork: pendingWork,
+                Settle: settle,
+                NextWorkIndex: () => nextWorkIdx++,
+                IsStopRequested: () => stopRequested,
+                MarkStopRequested: markStopRequested,
+                Loop: loop,
+                Run: run,
+                Context: context,
+                SpendBudget: spendBudget,
+            }),
+        ),
+    );
+    const committedWorkIndices = new Set<number>();
 
     try {
-        for (let w = 0; w < pendingWork.length; w++) {
-            const outcome = await slots[w];
+        for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
+            if (context.Signal.aborted) {
+                markStopRequested();
+                return { Interruption: Outcome.Retry('cancelled during graph concept extraction'), LastIndex: sectionIdx };
+            }
+            if (evaluateSectionPreSkip(sections[sectionIdx], loop, run, context)) {
+                continue;
+            }
+            const workIdx = workIdxBySectionIdx.get(sectionIdx);
+            if (workIdx === undefined) {
+                continue;
+            }
+            const outcome = await slots[workIdx];
             if (outcome.Kind === 'aborted') {
-                stopRequested = true;
+                markStopRequested();
                 return { Interruption: Outcome.Retry('cancelled during graph concept extraction'), LastIndex: outcome.SectionIdx };
             }
+            committedWorkIndices.add(workIdx);
             const step = await commitPreparedSection(outcome, loop, run, context);
             if (step === 'skip-item') {
-                stopRequested = true;
+                markStopRequested();
                 return {
                     Interruption: Outcome.Skipped(`GraphStage skipped: ${run.UnavailableReason ?? 'no runnable AI model resolved'}`),
                     LastIndex: outcome.SectionIdx,
                 };
             }
             if (step === 'stop') {
-                stopRequested = true;
+                markStopRequested();
                 return { Interruption: null, LastIndex: outcome.SectionIdx };
             }
             const budgetStop = checkPostCommitBudgetStop(outcome.SectionIdx, loop, run);
             if (budgetStop) {
-                stopRequested = true;
+                markStopRequested();
                 return budgetStop;
             }
         }
         return { Interruption: null, LastIndex: sections.length - 1 };
     } finally {
-        stopRequested = true;
+        markStopRequested();
         await workersPromise;
+        await reconcileUncommittedSectionCalls(slots, committedWorkIndices, run);
+        if (!priorReadabilityLock) {
+            run.RunReadabilityLocked = undefined;
+        }
     }
 }
 
