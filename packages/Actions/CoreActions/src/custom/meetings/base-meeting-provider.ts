@@ -1,9 +1,10 @@
-import { LogError, RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import {
     MEETING_PROVIDER_ENTITY_NAME,
     MJMeetingProviderEntity,
+    ResolveRequiredScopesForMeetingProvider,
 } from '@memberjunction/core-entities';
-import { MJGlobal } from '@memberjunction/global';
+import { EscapeSQLString, MJGlobal, SafeJSONParse } from '@memberjunction/global';
 import {
     DefaultMeetingCredentialResolver,
     type IMeetingCredentialResolver,
@@ -25,6 +26,8 @@ const HARD_MAX_DELAY_MS = 30000;
 const DEFAULT_BACKOFF_MULTIPLIER = 2;
 /** Default timezone applied when caller does not supply an IANA timezone string. */
 const DEFAULT_MEETING_TIMEZONE = 'UTC';
+/** Upper bound on upstream provider error text written to server-side logs (never returned to callers). */
+const MAX_SERVER_LOG_ERROR_CHARS = 500;
 
 /** Machine-readable error categories returned by {@link MeetingProviderOperationError}. */
 export type MeetingProviderErrorCode =
@@ -153,6 +156,16 @@ export interface PlatformMeetingOperationOptions {
     CredentialResolver?: IMeetingCredentialResolver;
     /** Optional retry tuning for transient provider errors. */
     Retry?: PlatformMeetingRetryOptions;
+    /** Optional trusted AI Agent ID for polymorphic connected-account binding checks. */
+    AgentId?: string | null;
+    /** Optional trusted Application ID for polymorphic connected-account binding checks. */
+    ApplicationId?: string | null;
+    /** Optional OAuth scopes required for this meeting operation. */
+    RequiredScopes?: readonly string[];
+    /** When true, require an explicit enabled `MJ: User Connected Account Bindings` row (fail-closed on 0 bindings). */
+    RequireExplicitBinding?: boolean;
+    /** Optional per-request metadata provider (avoids global provider fallback). */
+    MetadataProvider?: IMetadataProvider;
 }
 
 /** Selector identifying which `MJ: Meeting Providers` row to invoke. */
@@ -161,10 +174,6 @@ export interface MeetingProviderSelector {
     MeetingProviderID?: string | null;
     /** Explicit `MJ: Meeting Providers.Code` (for example `'Zoom'`). */
     MeetingProviderCode?: string | null;
-}
-
-function escapeSqlStringLiteral(value: string): string {
-    return value.replace(/'/g, "''");
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -257,7 +266,18 @@ export abstract class BaseMeetingProvider {
             return false;
         }
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
-        const credential = await resolver.ResolveForProvider(provider, contextUser);
+        const credential = await resolver.ResolveForProvider(provider, contextUser, {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes:
+                options?.RequiredScopes ??
+                ResolveRequiredScopesForMeetingProvider(
+                    provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                    'CreateMeeting'
+                ),
+            RequireExplicitBinding: options?.RequireExplicitBinding,
+            Provider: options?.MetadataProvider,
+        });
         if (!credential) {
             return false;
         }
@@ -294,14 +314,22 @@ export abstract class BaseMeetingProvider {
             );
         }
 
+        const effectiveHostEmail = created.HostEmail?.trim() || hostEmail;
+        const verifiedCallerEmails = this.collectVerifiedCallerEmails(contextUser, credential);
+        const effectiveHostLower = normalizeEmail(effectiveHostEmail);
+        // F26: Never return host-start secret StartURL when an Owner creates a meeting for another host.
+        const isCallerTheHost =
+            credential.Mode === 'UserOAuth' ||
+            (effectiveHostLower !== null && verifiedCallerEmails.has(effectiveHostLower));
+
         return {
             JoinURL: joinUrl,
             ProviderMeetingID: providerMeetingId,
             DialInDetails: created.DialInDetails?.trim() || null,
-            StartURL: created.StartURL?.trim() || null,
+            StartURL: isCallerTheHost ? (created.StartURL?.trim() || null) : null,
             MeetingProviderID: provider.ID,
             CredentialMode: credential.Mode,
-            HostEmail: created.HostEmail?.trim() || hostEmail,
+            HostEmail: effectiveHostEmail,
         };
     }
 
@@ -364,6 +392,158 @@ export abstract class BaseMeetingProvider {
             () => this.DoDeleteMeeting(provider, cleanId, credential, contextUser),
             options?.Retry
         );
+    }
+
+    /**
+     * Parses `provider.DefaultConfiguration` JSON safely into a typed config object (F26 consolidation).
+     */
+    protected ParseProviderConfig<TConfig extends object>(provider: MJMeetingProviderEntity): TConfig {
+        const raw = provider.DefaultConfiguration;
+        if (!raw || !raw.trim()) {
+            return {} as TConfig;
+        }
+        const parsed = SafeJSONParse<TConfig>(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+        }
+        return {} as TConfig;
+    }
+
+    /**
+     * Reads the first non-empty key from an org-credential values map (F26 consolidation).
+     */
+    protected ReadOrgCredentialValue(
+        values: Readonly<Record<string, string>> | undefined,
+        ...keys: string[]
+    ): string {
+        if (!values) {
+            return '';
+        }
+        for (const key of keys) {
+            const candidate = values[key];
+            if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                return candidate.trim();
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Parses HTTP `Retry-After` (delta seconds or HTTP-date) into milliseconds (F26 consolidation).
+     */
+    protected ParseRetryAfterMs(response: Response): number | undefined {
+        const raw = response.headers?.get('Retry-After')?.trim();
+        if (!raw) {
+            return undefined;
+        }
+        const asSeconds = Number(raw);
+        if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+            return Math.round(asSeconds * 1000);
+        }
+        const asDateMs = Date.parse(raw);
+        if (Number.isFinite(asDateMs)) {
+            return Math.max(0, asDateMs - Date.now());
+        }
+        return undefined;
+    }
+
+    /**
+     * Classifies whether an upstream HTTP error status is safe to retry (F26 consolidation).
+     * Non-idempotent creates retry `429` or `503` with explicit `Retry-After` only.
+     */
+    protected IsRetryableHttpStatus(
+        status: number,
+        isIdempotent: boolean,
+        hasRetryAfter: boolean
+    ): boolean {
+        if (status === 429) {
+            return true;
+        }
+        if (!isIdempotent) {
+            return status === 503 && hasRetryAfter;
+        }
+        return status === 500 || status === 502 || status === 503 || status === 504;
+    }
+
+    /**
+     * Logs sanitized upstream provider error text server-side and returns a caller-safe
+     * {@link MeetingProviderOperationError} with no raw upstream body leakage (F26).
+     */
+    protected BuildSanitizedHttpError(
+        actionLabel: string,
+        response: Response,
+        rawDetail: string,
+        isIdempotent: boolean
+    ): MeetingProviderOperationError {
+        const retryAfterMs = this.ParseRetryAfterMs(response);
+        const retryable = this.IsRetryableHttpStatus(response.status, isIdempotent, retryAfterMs !== undefined);
+        const code =
+            response.status === 401 || response.status === 403
+                ? 'NOT_AUTHORIZED'
+                : retryable
+                  ? 'TRANSIENT_FAILURE'
+                  : 'PROVIDER_ERROR';
+
+        const sanitizedLogDetail = rawDetail
+            .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+            .slice(0, MAX_SERVER_LOG_ERROR_CHARS);
+        LogError(
+            `${this.ProviderDisplayName} ${actionLabel} failed (HTTP ${response.status}): ${sanitizedLogDetail}`
+        );
+
+        return new MeetingProviderOperationError(
+            code,
+            `${this.ProviderDisplayName} ${actionLabel} failed (HTTP ${response.status}).`,
+            {
+                StatusCode: response.status,
+                Retryable: retryable,
+                RetryAfterMs: retryable ? retryAfterMs : undefined,
+            }
+        );
+    }
+
+    /**
+     * Executes a provider `fetch` call and translates network errors into a classified
+     * {@link MeetingProviderOperationError} (F26 consolidation).
+     */
+    protected async PerformProviderFetch(
+        url: string,
+        init: RequestInit,
+        actionLabel: string,
+        isIdempotent: boolean
+    ): Promise<Response> {
+        try {
+            return await fetch(url, init);
+        } catch (error) {
+            LogError(
+                `${this.ProviderDisplayName} ${actionLabel} network failure: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            throw new MeetingProviderOperationError(
+                isIdempotent ? 'TRANSIENT_FAILURE' : 'PROVIDER_ERROR',
+                `${this.ProviderDisplayName} ${actionLabel} failed due to a network error.`,
+                { Retryable: isIdempotent }
+            );
+        }
+    }
+
+    private collectVerifiedCallerEmails(
+        contextUser: UserInfo,
+        credential: ResolvedMeetingCredential
+    ): Set<string> {
+        const emails = new Set<string>();
+        const callerEmail = normalizeEmail(contextUser.Email);
+        if (callerEmail) {
+            emails.add(callerEmail);
+        }
+        for (const extEmail of credential.VerifiedExternalEmails ?? []) {
+            const normalized = normalizeEmail(extEmail);
+            if (normalized) {
+                emails.add(normalized);
+            }
+        }
+        return emails;
     }
 
     private assertAuthenticatedUser(contextUser: UserInfo): void {
@@ -449,7 +629,18 @@ export abstract class BaseMeetingProvider {
         options?: PlatformMeetingOperationOptions
     ): Promise<ResolvedMeetingCredential> {
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
-        const credential = await resolver.ResolveForProvider(provider, contextUser);
+        const credential = await resolver.ResolveForProvider(provider, contextUser, {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes:
+                options?.RequiredScopes ??
+                ResolveRequiredScopesForMeetingProvider(
+                    provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                    'CreateMeeting'
+                ),
+            RequireExplicitBinding: options?.RequireExplicitBinding,
+            Provider: options?.MetadataProvider,
+        });
         if (!credential || !this.ValidateCredential(provider, credential)) {
             throw new MeetingProviderOperationError(
                 'NOT_CONFIGURED',
@@ -483,7 +674,7 @@ export abstract class BaseMeetingProvider {
         operation: 'update' | 'delete',
         retryOptions?: PlatformMeetingRetryOptions
     ): Promise<boolean> {
-        if (credential.Mode !== 'OrgCredential' || contextUser.Type === 'Owner') {
+        if (credential.Mode !== 'OrgCredential' || contextUser.Type?.trim() === 'Owner') {
             return true;
         }
 
@@ -537,7 +728,7 @@ export abstract class BaseMeetingProvider {
             return callerEmail ?? requestedHost;
         }
 
-        if (contextUser.Type === 'Owner') {
+        if (contextUser.Type?.trim() === 'Owner') {
             return requestedHost ?? callerEmail;
         }
 
@@ -650,8 +841,8 @@ export async function LoadMeetingProviderForScheduling(
     }
 
     const filter = id
-        ? `ID = '${escapeSqlStringLiteral(id)}' AND IsActive = 1`
-        : `Code = '${escapeSqlStringLiteral(code)}' AND IsActive = 1`;
+        ? `ID = '${EscapeSQLString(id)}' AND IsActive = 1`
+        : `Code = '${EscapeSQLString(code)}' AND IsActive = 1`;
 
     const rv = new RunView();
     const result = await rv.RunView<MJMeetingProviderEntity>(

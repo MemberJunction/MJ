@@ -494,7 +494,9 @@ import type {
   MJTranscriptEntityType,
   MJUserApplicationEntityEntityType,
   MJUserApplicationEntityType,
+  MJUserConnectedAccountBindingEntityType,
   MJUserConnectedAccountTokenEntityType,
+  MJUserConnectedAccountTypeEntityType,
   MJUserConnectedAccountEntityType,
   MJUserFavoriteEntityType,
   MJUserNotificationPreferenceEntityType,
@@ -138526,6 +138528,171 @@ export class MJUserApplicationEntity extends BaseEntity<MJUserApplicationEntityT
 
 
 /**
+ * MJ: User Connected Account Bindings - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountBinding
+ * * Base View: vwUserConnectedAccountBindings
+ * * @description Polymorphic per-user bindings granting specific AI Agents, Applications, or other MJ records scoped access to a user's connected account. Protected by owner-only Native DB RLS.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Bindings')
+export class MJUserConnectedAccountBindingEntity extends BaseEntity<MJUserConnectedAccountBindingEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Bindings record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Bindings record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountBindingEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Connected account being bound (ON DELETE CASCADE when the connected account is deleted).
+    */
+    get UserConnectedAccountID(): string {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Denormalized owner UserID matching the parent UserConnectedAccount for owner-only Native DB RLS.
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: TargetEntityID
+    * * Display Name: Target Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Polymorphic target entity ID (for example MJ: AI Agents or MJ: Applications) that this binding applies to.
+    */
+    get TargetEntityID(): string {
+        return this.Get('TargetEntityID');
+    }
+    set TargetEntityID(value: string) {
+        this.Set('TargetEntityID', value);
+    }
+
+    /**
+    * * Field Name: TargetRecordID
+    * * Display Name: Target Record ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Primary key of the target record in TargetEntityID granted access to the connected account.
+    */
+    get TargetRecordID(): string {
+        return this.Get('TargetRecordID');
+    }
+    set TargetRecordID(value: string) {
+        this.Set('TargetRecordID', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this binding is currently active and permits the target record to use the connected account.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: AllowedScopesJSON
+    * * Display Name: Allowed Scopes JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON array of scope strings narrowing the granted scopes that the target record may exercise on this connected account.
+    */
+    get AllowedScopesJSON(): string | null {
+        return this.Get('AllowedScopesJSON');
+    }
+    set AllowedScopesJSON(value: string | null) {
+        this.Set('AllowedScopesJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: TargetEntity
+    * * Display Name: Target Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get TargetEntity(): string | null {
+        return this.Get('TargetEntity');
+    }
+}
+
+
+/**
  * MJ: User Connected Account Tokens - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccountToken
@@ -138553,30 +138720,6 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    */
-    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
-        throw new Error('Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.
-    */
-    public override async Delete(): Promise<boolean> {
-        throw new Error('Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.');
     }
 
     /**
@@ -138683,11 +138826,292 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
 
 
 /**
+ * MJ: User Connected Account Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountType
+ * * Base View: vwUserConnectedAccountTypes
+ * * @description Metadata-driven registry of supported external connected account types (OAuth2 PKCE, OAuth2, API Key, Personal Access Token) governing org enablement, auth flow configuration, and multi-account support.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Types')
+export class MJUserConnectedAccountTypeEntity extends BaseEntity<MJUserConnectedAccountTypeEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Types record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Human-readable display name of the connected account type (for example Microsoft 365, Google, Slack, Zoom).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Unique URL-safe code used in OAuth routes and lookups (for example microsoft365, google, slack, zoom).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CRM
+    *   * Communication
+    *   * Developer Tools
+    *   * Meetings
+    *   * Other
+    *   * Productivity
+    *   * Project Management
+    * * Description: Logical grouping category shown in the Connected Accounts UI (Productivity, Communication, Meetings, CRM, Developer Tools, Project Management, or Other).
+    */
+    get Category(): 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management' {
+        return this.Get('Category');
+    }
+    set Category(value: 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Plain-English description of what connecting this account type enables for the user.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Font Awesome icon class displayed on connected account cards.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: LogoURL
+    * * Display Name: Logo URL
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional brand logo image URL for this connected account type.
+    */
+    get LogoURL(): string | null {
+        return this.Get('LogoURL');
+    }
+    set LogoURL(value: string | null) {
+        this.Set('LogoURL', value);
+    }
+
+    /**
+    * * Field Name: AuthFlow
+    * * Display Name: Auth Flow
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: OAuth2 PKCE
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API Key
+    *   * OAuth2
+    *   * OAuth2 PKCE
+    *   * Personal Access Token
+    * * Description: Authentication mechanism used when a user connects an account of this type (OAuth2 PKCE, OAuth2, API Key, or Personal Access Token).
+    */
+    get AuthFlow(): 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token' {
+        return this.Get('AuthFlow');
+    }
+    set AuthFlow(value: 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token') {
+        this.Set('AuthFlow', value);
+    }
+
+    /**
+    * * Field Name: OAuthConfigJSON
+    * * Display Name: O Auth Config JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON configuration defining OAuth endpoints, default scopes, extra authorize parameters, token auth method, and profile field mappings.
+    */
+    get OAuthConfigJSON(): string | null {
+        return this.Get('OAuthConfigJSON');
+    }
+    set OAuthConfigJSON(value: string | null) {
+        this.Set('OAuthConfigJSON', value);
+    }
+
+    /**
+    * * Field Name: FieldSchemaJSON
+    * * Display Name: Field Schema JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON field schema describing user-supplied secret/identity form inputs for API Key and Personal Access Token account types.
+    */
+    get FieldSchemaJSON(): string | null {
+        return this.Get('FieldSchemaJSON');
+    }
+    set FieldSchemaJSON(value: string | null) {
+        this.Set('FieldSchemaJSON', value);
+    }
+
+    /**
+    * * Field Name: OrgAppCredentialID
+    * * Display Name: Org App Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional MJ: Credentials record supplying the organization-level OAuth client ID, client secret, and tenant ID for this account type.
+    */
+    get OrgAppCredentialID(): string | null {
+        return this.Get('OrgAppCredentialID');
+    }
+    set OrgAppCredentialID(value: string | null) {
+        this.Set('OrgAppCredentialID', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional ClassFactory driver key for custom connection verification or token refresh logic.
+    */
+    get DriverClass(): string | null {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string | null) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: IsEnabledForOrg
+    * * Display Name: Is Enabled For Org
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Administrator toggle controlling whether users in this organization may connect accounts of this type (defaults to 0 / disabled).
+    */
+    get IsEnabledForOrg(): boolean {
+        return this.Get('IsEnabledForOrg');
+    }
+    set IsEnabledForOrg(value: boolean) {
+        this.Set('IsEnabledForOrg', value);
+    }
+
+    /**
+    * * Field Name: AllowMultiplePerUser
+    * * Display Name: Allow Multiple Per User
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether a single user may connect multiple distinct external accounts of this type simultaneously.
+    */
+    get AllowMultiplePerUser(): boolean {
+        return this.Get('AllowMultiplePerUser');
+    }
+    set AllowMultiplePerUser(value: boolean) {
+        this.Set('AllowMultiplePerUser', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+    * * Description: Lifecycle status of this connected account type (Active, Deprecated, or Disabled).
+    */
+    get Status(): 'Active' | 'Deprecated' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Deprecated' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OrgAppCredential
+    * * Display Name: Org App Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get OrgAppCredential(): string | null {
+        return this.Get('OrgAppCredential');
+    }
+}
+
+
+/**
  * MJ: User Connected Accounts - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccount
  * * Base View: vwUserConnectedAccounts
- * * @description Per-user connected external account metadata (one connection per user and provider: Microsoft 365, Google, Slack, Zoom). Protected by owner-only Native DB RLS; secret OAuth tokens live strictly in UserConnectedAccountToken with zero API read grants.
+ * * @description Per-user connected external account metadata typed via UserConnectedAccountType. Protected by owner-only Native DB RLS; secret OAuth tokens and API keys live strictly in UserConnectedAccountToken with zero API read grants.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -138737,25 +139161,6 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
     set UserID(value: string) {
         this.Set('UserID', value);
-    }
-
-    /**
-    * * Field Name: Provider
-    * * Display Name: Provider
-    * * SQL Data Type: nvarchar(50)
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Google
-    *   * Microsoft 365
-    *   * Slack
-    *   * Zoom
-    * * Description: External identity and collaboration provider (Microsoft 365, Google, Slack, or Zoom).
-    */
-    get Provider(): 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' {
-        return this.Get('Provider');
-    }
-    set Provider(value: 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom') {
-        this.Set('Provider', value);
     }
 
     /**
@@ -138931,12 +139336,48 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
 
     /**
+    * * Field Name: TypeID
+    * * Display Name: Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+    * * Description: Connected account type defining the external service and authentication flow for this connection.
+    */
+    get TypeID(): string {
+        return this.Get('TypeID');
+    }
+    set TypeID(value: string) {
+        this.Set('TypeID', value);
+    }
+
+    /**
+    * * Field Name: Label
+    * * Display Name: Label
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional user-friendly label distinguishing multiple connected accounts of the same type (for example Work Gmail vs Personal Gmail).
+    */
+    get Label(): string | null {
+        return this.Get('Label');
+    }
+    set Label(value: string | null) {
+        this.Set('Label', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
     */
     get User(): string | null {
         return this.Get('User');
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Type(): string | null {
+        return this.Get('Type');
     }
 }
 

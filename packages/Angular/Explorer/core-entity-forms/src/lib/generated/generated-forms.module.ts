@@ -506,8 +506,10 @@ import { MJTranscriptSegmentFormComponent } from "./Entities/MJTranscriptSegment
 import { MJTranscriptionRunFormComponent } from "./Entities/MJTranscriptionRun/mjtranscriptionrun.form.component";
 import { MJUserApplicationEntityFormComponent } from "./Entities/MJUserApplicationEntity/mjuserapplicationentity.form.component";
 import { MJUserApplicationFormComponent } from "./Entities/MJUserApplication/mjuserapplication.form.component";
+import { MJUserConnectedAccountBindingFormComponent } from "./Entities/MJUserConnectedAccountBinding/mjuserconnectedaccountbinding.form.component";
 import { MJUserConnectedAccountFormComponent } from "./Entities/MJUserConnectedAccount/mjuserconnectedaccount.form.component";
 import { MJUserConnectedAccountTokenFormComponent } from "./Entities/MJUserConnectedAccountToken/mjuserconnectedaccounttoken.form.component";
+import { MJUserConnectedAccountTypeFormComponent } from "./Entities/MJUserConnectedAccountType/mjuserconnectedaccounttype.form.component";
 import { MJUserFavoriteFormComponent } from "./Entities/MJUserFavorite/mjuserfavorite.form.component";
 import { MJUserFormComponent } from "./Entities/MJUser/mjuser.form.component";
 import { MJUserNotificationFormComponent } from "./Entities/MJUserNotification/mjusernotification.form.component";
@@ -591,7 +593,8 @@ declarations: [
     MJMagicLinkInviteFormComponent,
     MJMaterializedResultFormComponent,
     MJMeetingParticipantFormComponent,
-    MJNotetakerSessionParticipantFormComponent
+    MJNotetakerSessionParticipantFormComponent,
+    MJUserConnectedAccountBindingFormComponent
 ],
 imports: [
     CommonModule,
@@ -1513,7 +1516,8 @@ declarations: [
     MJRubricCategoryFormComponent,
     MJSearchProviderFormComponent,
     MJSignatureAccountFormComponent,
-    MJTaskTypeFormComponent
+    MJTaskTypeFormComponent,
+    MJUserConnectedAccountTypeFormComponent
 ],
 imports: [
     CommonModule,

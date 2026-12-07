@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (603 classes)
+// @memberjunction/core-entities (605 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -778,8 +778,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1201,7 +1203,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (67 classes)
+// @memberjunction/ai-agents (73 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1251,6 +1253,12 @@ import {
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -1350,7 +1358,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (147 classes)
+// @memberjunction/core-entities-server (149 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1484,8 +1492,10 @@ import {
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -2471,8 +2481,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -2652,12 +2664,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramGetPostInsightsAction,
     InstagramSchedulePostAction,
     InstagramSearchPostsAction,
-    LinkedInCreateArticleAction,
-    LinkedInCreatePostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInCreateArticleAction,
+    LinkedInCreatePostAction,
     LinkedInGetFollowersAction,
     LinkedInGetOrganizationPostsAction,
     LinkedInGetPersonalPostsAction,
@@ -2816,6 +2828,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -2850,6 +2868,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentArchitectAgent,
     AgentBuilderAgent,
     PlanningDesignerAgent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowAgentWriter,
     FormBuilderAgent,
     FormBuilderBuilderAgent,
@@ -2858,10 +2880,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessRunNowServerOperation,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -3025,8 +3043,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -3052,6 +3072,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -3062,10 +3086,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CensusDataLookupAction,
     CheckUserPermissionAction,
     CloneRecordAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
@@ -3256,6 +3276,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestRuntimeActionAction,
     TextAnalyzerAction,
     TriggerAgentWakeAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
@@ -3266,10 +3290,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
     WebPageContentAction,
@@ -3366,7 +3386,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1478;
+export const CLASS_REGISTRATIONS_COUNT = 1488;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

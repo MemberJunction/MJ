@@ -1,13 +1,16 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentUserPolicyEntity,
     MJAIBridgeAgentIdentityEntity,
     MJCommunicationProviderEntity,
+    ResolveRequiredScopesForCommunicationChannel,
+    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
@@ -26,13 +29,20 @@ import {
     BuildDelegatedProviderCredentials,
     DefaultUserDelegatedOAuthTokenResolver,
     type DelegatedCommunicationProviderCredentials,
+    type DelegatedOAuthResolutionDecision,
     IsDelegatedEmailDomainAllowed,
     type IUserDelegatedOAuthTokenResolver,
+    MapCommunicationProviderToConnectedAccountProvider,
     RedactOAuthSecrets,
     type UserDelegatedOAuthToken,
 } from './user-delegated-oauth-resolver';
 import { ReadProviderUserOAuthGates } from './communication-oauth-service';
-import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
+import {
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
+    VerifyApprovedAgentRequest,
+} from './chief-of-staff-approval-helper';
 
 
 /**
@@ -191,25 +201,58 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         }
     }
 
+    /**
+     * Extracts trusted runtime caller identity (`AgentID` / `ApplicationID`) exclusively from
+     * server-stamped `params.Context` — NEVER from LLM-supplied `params.Params`.
+     */
+    protected resolveTrustedCallerIdentity(params: RunActionParams): {
+        AgentId: string | null;
+        ApplicationId: string | null;
+    } {
+        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
+        const ctxAgentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
+        const activeEngineAgentId = GetSafeActiveExecutingAgentID();
+        const appId =
+            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
+                ? ctx.ApplicationID.trim()
+                : null;
+        return { AgentId: ctxAgentId ?? activeEngineAgentId, ApplicationId: appId };
+    }
+
     protected async resolveAgentAndUserPolicy(
         params: RunActionParams,
         contextUser: UserInfo
-    ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null }> {
+    ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null; errorResult?: ActionResultSimple }> {
         await AIEngine.Instance.Config(false, contextUser);
-        const rawAgentId = this.getStringParam(params, 'AgentID');
-        const rawAgentName = this.getStringParam(params, 'AgentName') ?? 'Chief of Staff';
+        const callingAgentId = this.resolveCallingAgentId(params);
         const allAgents = AIEngine.Instance.Agents ?? [];
-
-        const agent = rawAgentId
-            ? allAgents.find((a) => UUIDsEqual(a.ID, rawAgentId))
-            : (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
-                  ? AIEngine.Instance.ResolveAgentForUser(rawAgentName, contextUser)
-                  : undefined) ??
-              allAgents.find((a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase());
-
-        if (!agent) {
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: allAgents,
+            CallingAgentId: callingAgentId,
+            ExplicitAgentId: this.getStringParam(params, 'AgentID'),
+            ExplicitAgentName: this.getStringParam(params, 'AgentName'),
+            DefaultAgentName: 'Chief of Staff',
+            ResolveByName:
+                typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? (name) => AIEngine.Instance.ResolveAgentForUser(name, contextUser)
+                    : undefined,
+        });
+        if (resolution.Status === 'denied') {
+            return {
+                agentId: null,
+                policy: null,
+                errorResult: {
+                    Success: false,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
+                    Params: params.Params,
+                },
+            };
+        }
+        if (resolution.Status !== 'resolved') {
             return { agentId: null, policy: null };
         }
+        const agent = resolution.Agent;
 
         // Resolve the full BaseAgentID prototype inheritance chain (root -> ... -> leaf) so derived
         // instances like Pepper, Jarvis, and Cato enforce ancestor policy ceilings AND their own policy.
@@ -321,21 +364,121 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     public static DelegatedOAuthResolver: IUserDelegatedOAuthTokenResolver | null = null;
 
     protected resolveCallingAgentId(params: RunActionParams): string | null {
-        return (
-            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-            AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()
-        );
+        return this.resolveTrustedCallerIdentity(params).AgentId;
     }
 
     protected async resolveDelegatedOAuthToken(
         providerName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        channel: 'Mail' | 'Calendar',
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
     ): Promise<UserDelegatedOAuthToken | null> {
+        const decision = await this.resolveDelegatedOAuthDecision(
+            providerName,
+            contextUser,
+            channel,
+            metadataProvider,
+            trustedCaller
+        );
+        return decision.Status === 'resolved' ? decision.Token : null;
+    }
+
+    protected async resolveDelegatedOAuthDecision(
+        providerName: string,
+        contextUser: UserInfo,
+        channel: 'Mail' | 'Calendar',
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
+    ): Promise<DelegatedOAuthResolutionDecision> {
+        const trustedAgentId = trustedCaller?.AgentId?.trim() || null;
+        const trustedAppId = trustedCaller?.ApplicationId?.trim() || null;
+        // Fail closed when no server-stamped caller identity is present: LLM tool inputs cannot choose a binding.
+        if (!trustedAgentId && !trustedAppId) {
+            const hasAccount = await this.hasNonDisconnectedPersonalAccount(
+                providerName,
+                contextUser,
+                metadataProvider
+            );
+            return hasAccount
+                ? { Status: 'denied', Reason: 'missing_caller_identity' }
+                : { Status: 'no_account' };
+        }
         const resolver =
             BaseUserScopedCommunicationAction.DelegatedOAuthResolver ??
             new DefaultUserDelegatedOAuthTokenResolver();
-        return resolver.ResolveTokenForCommunicationProvider(providerName, contextUser, metadataProvider);
+        const opts = {
+            AgentId: trustedAgentId,
+            ApplicationId: trustedAppId,
+            RequiredScopes: ResolveRequiredScopesForCommunicationChannel(providerName, channel),
+            RequireExplicitBinding: true,
+        };
+        if (typeof resolver.ResolveTokenDecisionForCommunicationProvider === 'function') {
+            return resolver.ResolveTokenDecisionForCommunicationProvider(
+                providerName,
+                contextUser,
+                metadataProvider,
+                opts
+            );
+        }
+        const token = await resolver.ResolveTokenForCommunicationProvider(
+            providerName,
+            contextUser,
+            metadataProvider,
+            opts
+        );
+        if (token) {
+            return { Status: 'resolved', Token: token };
+        }
+        const hasAccount = await this.hasNonDisconnectedPersonalAccount(
+            providerName,
+            contextUser,
+            metadataProvider
+        );
+        return hasAccount
+            ? { Status: 'denied', Reason: 'delegated_oauth_denied' }
+            : { Status: 'no_account' };
+    }
+
+    private async hasNonDisconnectedPersonalAccount(
+        providerName: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<boolean> {
+        const connectedType = MapCommunicationProviderToConnectedAccountProvider(providerName);
+        if (!connectedType || !contextUser?.ID?.trim()) {
+            return false;
+        }
+        try {
+            const systemUser =
+                (metadataProvider ? await WellKnownUserSource.Instance.GetSystemUser(metadataProvider) : null) ??
+                UserCache.Instance.GetSystemUser() ??
+                null;
+            if (!systemUser) {
+                return false;
+            }
+            const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+            const res = await rv.RunView<{ ID: string; Status?: string }>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Type='${EscapeSQLString(connectedType)}' AND Status<>'Disconnected'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            return Boolean(
+                res.Success &&
+                    res.Results.some(
+                        (acct) =>
+                            typeof acct.Status === 'string' &&
+                            acct.Status.trim().length > 0 &&
+                            acct.Status !== 'Disconnected'
+                    )
+            );
+        } catch {
+            return false;
+        }
     }
 
     protected async inspectBrokenDelegatedConnection(
@@ -374,24 +517,27 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         channel: 'Mail' | 'Calendar',
         preferUtilityMailbox: boolean,
         agentId: string | null,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        trustedCaller?: { AgentId?: string | null; ApplicationId?: string | null }
     ): Promise<MailboxGateDecision> {
         const scopeMode: MJCommunicationProviderEntity['EnterpriseScopeMode'] =
             providerEntity.EnterpriseScopeMode ?? 'UtilityMailboxesOnly';
         const userEmail = contextUser.Email?.trim().toLowerCase() ?? '';
 
         // User-token-first: ONLY active when EnterpriseScopeMode permits personal mailboxes AND
-        // AllowUserDelegatedOAuth === true, enforcing AllowedEmailDomains & AllowedOAuthTenantIDs
-        // BEFORE granting delegated access. Refuses silent org fallback if the user's connected
-        // account refresh failed / became Revoked or Expired (SF2).
+        // AllowUserDelegatedOAuth === true, enforcing server-stamped caller bindings, AllowedEmailDomains,
+        // and AllowedOAuthTenantIDs BEFORE granting delegated access. Refuses silent org fallback if the
+        // user's connected account is denied, revoked, expired, or blocked (SF-1 / SF2).
         const oauthGates = ReadProviderUserOAuthGates(providerEntity);
         if (!preferUtilityMailbox && scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
-            const delegated = await this.resolveDelegatedOAuthToken(
+            const delegatedDecision = await this.resolveDelegatedOAuthDecision(
                 providerEntity.Name,
                 contextUser,
-                metadataProvider
+                channel,
+                metadataProvider,
+                trustedCaller
             );
-            if (!delegated) {
+            if (delegatedDecision.Status !== 'resolved') {
                 const broken = await this.inspectBrokenDelegatedConnection(
                     providerEntity.Name,
                     contextUser,
@@ -400,12 +546,12 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 if (broken) {
                     const brokenMessage =
                         broken.FailureDetail?.trim() ||
-                        `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in What Is Followed.`;
+                        `Your personal '${providerEntity.Name}' OAuth connection is in '${broken.Status}' state and could not be refreshed${broken.LastError ? ` (${broken.LastError})` : ''}. Please reconnect your account in My Connected Accounts.`;
                     return {
                         Allowed: false,
                         TargetMailbox: userEmail,
                         UsingUtilityMailbox: false,
-                        UsingDelegatedOAuth: false,
+                        UsingDelegatedOAuth: delegatedDecision.Status === 'denied',
                         ScopeMode: scopeMode,
                         ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
                         Message: brokenMessage,
@@ -413,7 +559,21 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                         CanReadCalendar: false,
                     };
                 }
+                if (delegatedDecision.Status === 'denied') {
+                    return {
+                        Allowed: false,
+                        TargetMailbox: userEmail,
+                        UsingUtilityMailbox: false,
+                        UsingDelegatedOAuth: true,
+                        ScopeMode: scopeMode,
+                        ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                        Message: `Personal delegated OAuth connection for '${providerEntity.Name}' was denied (${delegatedDecision.Reason}); enterprise credential fallback is blocked.`,
+                        CanReadMail: false,
+                        CanReadCalendar: false,
+                    };
+                }
             } else {
+                const delegated = delegatedDecision.Token;
                 const delegatedEmail = delegated.ExternalEmail?.trim().toLowerCase() ?? '';
                 if (
                     oauthGates.AllowedEmailDomains &&
@@ -503,6 +663,25 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                     CanReadMail: true,
                     CanReadCalendar: Boolean(providerEntity.SupportsCalendar),
                     DelegatedCredentials: delegatedCredentials,
+                };
+            }
+        } else if (!preferUtilityMailbox) {
+            const hasAccount = await this.hasNonDisconnectedPersonalAccount(
+                providerEntity.Name,
+                contextUser,
+                metadataProvider
+            );
+            if (hasAccount) {
+                return {
+                    Allowed: false,
+                    TargetMailbox: userEmail,
+                    UsingUtilityMailbox: false,
+                    UsingDelegatedOAuth: false,
+                    ScopeMode: scopeMode,
+                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                    Message: `Personal delegated OAuth connection exists for '${providerEntity.Name}', but delegated OAuth or enterprise scope forbids access; enterprise credential fallback is blocked.`,
+                    CanReadMail: false,
+                    CanReadCalendar: false,
                 };
             }
         }
@@ -733,6 +912,51 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         return `No active communication provider is configured.${note}`;
     }
 
+    /**
+     * Returns an `APPROVAL_REQUIRED` result. When executing inside an active agent turn (`callingAgentId`
+     * is set), skips creating a standalone `MJ: AI Agent Requests` row so the Loop Agent's inline
+     * approval card (`responseForm` with `variant: 'approval'`) creates the single canonical row linked
+     * to `OriginatingAgentRunID` without leaving an orphaned duplicate in the Approvals queue.
+     */
+    protected async buildApprovalRequiredResult(
+        params: RunActionParams,
+        contextUser: UserInfo,
+        agentId: string | null,
+        callingAgentId: string | null,
+        summary: string,
+        payloadDetails: Record<string, unknown>,
+        buildLegacyMessage: (reqId: string | null) => string,
+        agentTurnMessage: string,
+        extraOutputs?: Array<{ Name: string; Value: unknown }>
+    ): Promise<ActionResultSimple> {
+        for (const extra of extraOutputs ?? []) {
+            this.setOutputParam(params, extra.Name, extra.Value);
+        }
+        if (callingAgentId) {
+            this.setOutputParam(params, 'ApprovalRequestID', null);
+            return {
+                Success: true,
+                ResultCode: 'APPROVAL_REQUIRED',
+                Message: agentTurnMessage,
+                Params: params.Params,
+            };
+        }
+        const reqId = await this.createApprovalRequest(
+            contextUser,
+            agentId,
+            summary,
+            payloadDetails,
+            params.Provider
+        );
+        this.setOutputParam(params, 'ApprovalRequestID', reqId);
+        return {
+            Success: true,
+            ResultCode: 'APPROVAL_REQUIRED',
+            Message: buildLegacyMessage(reqId),
+            Params: params.Params,
+        };
+    }
+
     protected async createApprovalRequest(
         contextUser: UserInfo,
         agentId: string | null,
@@ -796,7 +1020,11 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
 
         try {
             await CommunicationEngine.Instance.Config(false, contextUser);
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
+            const trustedCaller = this.resolveTrustedCallerIdentity(params);
             const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, params.Provider);
 
             const providerReports: Array<{
@@ -831,7 +1059,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     'Mail',
                     policy?.EmailChannelMode === 'SendAsAgent',
                     agentId,
-                    params.Provider
+                    params.Provider,
+                    trustedCaller
                 );
 
                 const calendarGate = prov.SupportsCalendar
@@ -842,7 +1071,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                           'Calendar',
                           false,
                           agentId,
-                          params.Provider
+                          params.Provider,
+                          trustedCaller
                       )
                     : null;
 
@@ -935,7 +1165,10 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const calPolicy = AgentUserPolicyEngine.Instance.EvaluateCalendarOperation(policy, false);
             if (calPolicy.verdict === 'Deny') {
                 return {
@@ -980,7 +1213,8 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 'Calendar',
                 false,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {
@@ -1351,7 +1585,10 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const calEval = AgentUserPolicyEngine.Instance.EvaluateCalendarOperation(policy, true);
             if (calEval.verdict === 'Deny') {
                 return {
@@ -1392,7 +1629,8 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 'Calendar',
                 false,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {
@@ -1407,16 +1645,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
             let approvalVerified = false;
             if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
-                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                 const approvalMd =
                     params.Provider ??
                     (contextUser.OwningProvider as IMetadataProvider | undefined) ??
                     Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
-                approvalVerified = expectedAgentId
+                approvalVerified = allowedAgentIds.length > 0
                     ? await VerifyApprovedAgentRequest(
                           confirmedApprovalId,
                           contextUser.ID,
-                          expectedAgentId,
+                          allowedAgentIds,
                           contextUser,
                           approvalMd
                       )
@@ -1474,9 +1712,11 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 }
 
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve calendar invite: "${subject}" (${startIso} - ${endIso})`,
                         {
                             Operation: 'CreateCalendarEvent',
@@ -1484,16 +1724,13 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                             EventPreview: res.Event,
                             AttendeeEmails: attendeeEmails,
                         },
-                        params.Provider
+                        (reqId) =>
+                            `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
+                        `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}'. ` +
+                            `Present an inline approval card (responseForm with variant: "approval") summarizing the event title, time, and attendees; ` +
+                            `once approved, re-invoke with ConfirmedApprovalRequestID.`,
+                        [{ Name: 'EventPreview', Value: res.Event }]
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    this.setOutputParam(params, 'EventPreview', res.Event);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
-                        Params: params.Params,
-                    };
                 }
 
                 this.setOutputParam(params, 'Event', res.Event);
@@ -1547,20 +1784,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     };
                 }
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve calendar update for event ${eventId}`,
                         { Operation: 'UpdateCalendarEvent', EventID: eventId, Updates: updateParams },
-                        params.Provider
+                        (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
+                        `Approval is required before updating calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
-                        Params: params.Params,
-                    };
                 }
                 this.setOutputParam(params, 'Event', res.Event);
                 return {
@@ -1596,20 +1829,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     };
                 }
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve RSVP '${responseType}' for event ${eventId}`,
                         { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType, Comment: comment ?? null },
-                        params.Provider
+                        (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
+                        `Approval is required before responding '${responseType}' to calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
-                        Params: params.Params,
-                    };
                 }
                 return {
                     Success: true,
@@ -1639,20 +1868,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
             if (requiresApproval) {
-                const reqId = await this.createApprovalRequest(
+                return await this.buildApprovalRequiredResult(
+                    params,
                     contextUser,
                     agentId,
+                    callingAgentId,
                     `Approve cancellation of calendar event ${eventId}`,
                     { Operation: 'CancelCalendarEvent', EventID: eventId, Comment: cancelComment ?? null },
-                    params.Provider
+                    (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
+                    `Approval is required before cancelling calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                 );
-                this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                return {
-                    Success: true,
-                    ResultCode: 'APPROVAL_REQUIRED',
-                    Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
-                    Params: params.Params,
-                };
             }
             return {
                 Success: true,
@@ -1748,7 +1973,10 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const rawOperation = this.getStringParam(params, 'Operation');
             const operation = this.normalizeEmailOperation(rawOperation);
             if (!operation) {
@@ -1798,9 +2026,11 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             if (emailEval.verdict === 'RequireApproval') {
                 if (!confirmedApprovalId) {
                     const fromLabel = this.describeIntendedSender(policy, contextUser);
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
                         {
                             Operation: operation,
@@ -1811,25 +2041,21 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                             Body: body,
                             MessageID: messageId || null,
                         },
-                        params.Provider
-                    );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message:
+                        (reqId) =>
                             `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
                             `Nothing has been sent. When it is approved, call this action again with the same ` +
                             `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
-                        Params: params.Params,
-                    };
+                        `Approval is required for ${operation} to ${to}. Nothing has been sent. ` +
+                            `Present an inline approval card (responseForm with variant: "approval") summarizing the recipient, subject, and message; ` +
+                            `once approved, re-invoke this action with the same parameters plus ConfirmedApprovalRequestID.`
+                    );
                 }
                 if (callingAgentId) {
-                    const expectedAgentId = agentId ?? callingAgentId;
+                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                     approvalVerified = await VerifyApprovedAgentRequest(
                         confirmedApprovalId,
                         contextUser.ID,
-                        expectedAgentId,
+                        allowedAgentIds,
                         contextUser,
                         approvalMd
                     );
@@ -1862,7 +2088,8 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 'Mail',
                 preferUtility,
                 agentId,
-                params.Provider
+                params.Provider,
+                this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
                 return {
@@ -1874,13 +2101,13 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             }
 
             if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !approvalVerified) {
-                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                 const delegatedApproved =
-                    confirmedApprovalId && expectedAgentId
+                    confirmedApprovalId && allowedAgentIds.length > 0
                         ? await VerifyApprovedAgentRequest(
                               confirmedApprovalId,
                               contextUser.ID,
-                              expectedAgentId,
+                              allowedAgentIds,
                               contextUser,
                               approvalMd
                           )

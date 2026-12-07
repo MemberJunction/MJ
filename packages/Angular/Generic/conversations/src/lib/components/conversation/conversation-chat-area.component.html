@@ -458,6 +458,7 @@
           }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">
             <mj-conversation-message-list
+              [Provider]="Provider"
               [showEmptyFill]="showEmptyFill"
               [showDateNavigation]="showDateNavigation"
               [showAgentRunDetails]="showAgentRunDetails"

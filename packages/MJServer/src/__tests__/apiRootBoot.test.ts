@@ -40,6 +40,7 @@ vi.mock('../rest/OAuthCallbackHandler.js', () => ({
 }));
 vi.mock('../oauth/UserConnectedAccountOAuthRoutes.js', () => ({
     CreateUserConnectedAccountOAuthRouters: () => ({ PublicRouter: stubRouter(), AuthenticatedRouter: stubRouter() }),
+    CreateOAuthCredentialedCorsMiddleware: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 vi.mock('../rest/SignatureWebhookHandler.js', () => ({ CreateSignatureWebhookHandler: stubRouter }));
 vi.mock('../rest/CommsWebhookHandler.js', () => ({ CreateCommsWebhookHandler: stubRouter }));

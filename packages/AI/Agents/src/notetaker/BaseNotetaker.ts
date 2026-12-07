@@ -6,7 +6,6 @@ import {
     MJNotetakerSessionEntity,
     MJNotetakerSessionEntity_INotetakerScratchpadAnchor,
     MJNotetakerSessionParticipantEntity,
-    MJNotetakerTemplateEntity,
     MJTranscriptEntity,
     MJTranscriptionRunEntity,
     MJTranscriptSegmentEntity,
@@ -47,6 +46,18 @@ import {
     RestoreNotetakerEmails,
 } from './notetaker-helpers';
 import {
+    LoadOwnedNotetakerSession,
+    LoadReadableNotetakerTemplate,
+    MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
+    MAX_NOTETAKER_SHARD_PAST_AGE_MS,
+    PersistInitialNotetakerParticipants,
+    ValidateAndBoundNotetakerTimestamp,
+    ValidateInitialNotetakerParticipants,
+    ValidateNotetakerAudioDeleteAfterAt,
+    VerifyNotetakerCallerCanReadCalendarEventLink,
+    VerifyNotetakerCallerCanReadHostRecord,
+} from './notetaker-validation';
+import {
     AppendScratchpadAnchorInput,
     FinalizeNotetakerSessionResult,
     GenerateNotetakerNotesInput,
@@ -58,15 +69,12 @@ import {
     NOTETAKER_PARTICIPANT_ENTITY,
     NOTETAKER_SESSION_ENTITY,
     NOTETAKER_SHARD_ENTITY,
-    NOTETAKER_TEMPLATE_ENTITY,
     NOTETAKER_TRANSCRIPTION_RUN_ENTITY,
     NOTETAKER_TRANSCRIPT_ENTITY,
     NOTETAKER_TRANSCRIPT_SEGMENT_ENTITY,
     NOTETAKER_TYPE_ENTITY,
     NotetakerDomainContext,
     NotetakerLoadedSegment,
-    NotetakerLoadedTemplate,
-    NotetakerLoadedType,
     NotetakerPolicyError,
     PublishNotetakerNoteResult,
     StartNotetakerSessionInput,
@@ -159,10 +167,17 @@ export abstract class BaseNotetaker {
                 'A valid UTC DisclosurePostedAt timestamp is required before starting capture.'
             );
         }
+        const serverNow = this.now();
+        const boundedDisclosurePostedAt = ValidateAndBoundNotetakerTimestamp(
+            input.DisclosurePostedAt,
+            serverNow,
+            MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
+            'DisclosurePostedAt'
+        );
 
         const provider = this.provider;
         const systemUser = await this.resolveSystemUser(provider, contextUser);
-        const notetakerType = await this.loadNotetakerType(provider, input.NotetakerTypeID, input.NotetakerTypeCode, systemUser);
+        const notetakerType = await LoadNotetakerTypeRecord(provider, input.NotetakerTypeID, input.NotetakerTypeCode, systemUser);
 
         // Enforce org-level allowedDisclosureMethods from server-owned NotetakerType.DefaultConfiguration
         const allowedMethods = notetakerType.DefaultConfigurationObject?.allowedDisclosureMethods;
@@ -175,16 +190,24 @@ export abstract class BaseNotetaker {
 
         const retentionPolicy = input.AudioRetentionPolicy ?? 'Delete After Transcription';
         let audioDeleteAfterAt: Date | null = input.AudioDeleteAfterAt ?? null;
-        if (retentionPolicy === 'Retain Temporarily' && !audioDeleteAfterAt) {
-            const now = this.now();
-            audioDeleteAfterAt = new Date(now.getTime() + DEFAULT_TEMP_AUDIO_RETENTION_DAYS * 24 * 60 * 60 * 1000);
-        } else if (retentionPolicy !== 'Retain Temporarily') {
+        if (retentionPolicy === 'Retain Temporarily') {
+            audioDeleteAfterAt = audioDeleteAfterAt
+                ? ValidateNotetakerAudioDeleteAfterAt(audioDeleteAfterAt, serverNow)
+                : new Date(serverNow.getTime() + DEFAULT_TEMP_AUDIO_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+        } else {
             audioDeleteAfterAt = null;
         }
 
-        const template = input.TemplateID
-            ? await this.loadTemplate(provider, input.TemplateID, contextUser)
+        const requestedTemplateId = input.TemplateID?.trim() || null;
+        const template = requestedTemplateId
+            ? await LoadReadableNotetakerTemplate(provider, requestedTemplateId, contextUser)
             : null;
+        if (requestedTemplateId && !template) {
+            throw new NotetakerPolicyError(
+                'UNAUTHORIZED',
+                'Specified notetaker template was not found or is not accessible to the caller.'
+            );
+        }
 
         const session = await provider.GetEntityObject<MJNotetakerSessionEntity>(NOTETAKER_SESSION_ENTITY, systemUser);
         if (input.SessionID) {
@@ -201,14 +224,28 @@ export abstract class BaseNotetaker {
                     `Cannot start session '${session.ID}' from status '${session.Status}'.`
                 );
             }
+            // F25: Re-verify caller Read access on any host record or calendar event link already on a Preparing session.
+            await VerifyNotetakerCallerCanReadHostRecord(
+                provider,
+                session.HostEntityID ?? null,
+                session.HostRecordID ?? null,
+                contextUser
+            );
+            await VerifyNotetakerCallerCanReadCalendarEventLink(provider, session.CalendarEventLinkID, contextUser);
         } else {
+            const hostEntityId = input.HostEntityID?.trim() || null;
+            const hostRecordId = input.HostRecordID?.trim() || null;
+            // F25: Verify caller Read permission on any host record or calendar event link before writing under System.
+            await VerifyNotetakerCallerCanReadHostRecord(provider, hostEntityId, hostRecordId, contextUser);
+            await VerifyNotetakerCallerCanReadCalendarEventLink(provider, input.CalendarEventLinkID, contextUser);
+
             session.OwnerUserID = contextUser.ID;
             session.NotetakerTypeID = notetakerType.ID;
-            session.TemplateID = template?.ID ?? input.TemplateID ?? null;
+            session.TemplateID = template?.ID ?? null;
             session.CaptureSurface = input.CaptureSurface ?? 'Desktop';
-            session.HostEntityID = input.HostEntityID ?? null;
-            session.HostRecordID = input.HostRecordID ?? null;
-            session.CalendarEventLinkID = input.CalendarEventLinkID ?? null;
+            session.HostEntityID = hostEntityId;
+            session.HostRecordID = hostRecordId;
+            session.CalendarEventLinkID = input.CalendarEventLinkID?.trim() || null;
             session.Title = (input.Title ?? '').trim() || 'Untitled Meeting Notes';
             session.VisibilityScope = input.VisibilityScope ?? 'Private';
             if (template?.ScratchpadPlaceholderMarkdown) {
@@ -216,38 +253,24 @@ export abstract class BaseNotetaker {
             }
         }
 
+        if (input.Participants && input.Participants.length > 0) {
+            await ValidateInitialNotetakerParticipants(provider, input.Participants, contextUser);
+        }
+
         session.DisclosureMethod = input.DisclosureMethod;
         session.DisclosureNoticeText = noticeText;
-        session.DisclosurePostedAt = input.DisclosurePostedAt;
+        session.DisclosurePostedAt = boundedDisclosurePostedAt;
         session.AudioRetentionPolicy = retentionPolicy;
         session.AudioDeleteAfterAt = audioDeleteAfterAt;
         session.Status = 'Recording';
-        session.StartedAt = this.now();
+        session.StartedAt = serverNow;
 
         if (!(await session.Save())) {
-            throw new Error(`Failed to start NotetakerSession: ${session.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to start NotetakerSession: ${session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'}`);
         }
 
         if (input.Participants && input.Participants.length > 0) {
-            for (const participant of input.Participants) {
-                const row = await provider.GetEntityObject<MJNotetakerSessionParticipantEntity>(
-                    NOTETAKER_PARTICIPANT_ENTITY,
-                    systemUser
-                );
-                row.NotetakerSessionID = session.ID;
-                row.DisplayName = participant.DisplayName.trim() || 'Participant';
-                row.Email = participant.Email ?? null;
-                row.UserID = participant.UserID ?? null;
-                row.ParticipantEntityID = participant.ParticipantEntityID ?? null;
-                row.ParticipantRecordID = participant.ParticipantRecordID ?? null;
-                row.Role = participant.Role ?? 'Attendee';
-                row.CanRead = Boolean(participant.CanRead);
-                if (!(await row.Save())) {
-                    throw new Error(
-                        `Failed to save participant '${row.DisplayName}': ${row.LatestResult?.Message ?? 'Save returned false'}`
-                    );
-                }
-            }
+            await PersistInitialNotetakerParticipants(provider, session.ID, input.Participants, contextUser, systemUser);
         }
 
         return session;
@@ -276,7 +299,19 @@ export abstract class BaseNotetaker {
                 'Cannot ingest recording shard without recorded disclosure.'
             );
         }
-        if (input.RecordedAt.getTime() < new Date(session.DisclosurePostedAt).getTime()) {
+        if (!(input.RecordedAt instanceof Date) || Number.isNaN(input.RecordedAt.getTime())) {
+            throw new NotetakerPolicyError(
+                'DISCLOSURE_REQUIRED',
+                'A valid UTC RecordedAt timestamp is required to ingest a recording shard.'
+            );
+        }
+        const boundedRecordedAt = ValidateAndBoundNotetakerTimestamp(
+            input.RecordedAt,
+            this.now(),
+            MAX_NOTETAKER_SHARD_PAST_AGE_MS,
+            'RecordedAt'
+        );
+        if (boundedRecordedAt.getTime() < new Date(session.DisclosurePostedAt).getTime()) {
             throw new NotetakerPolicyError(
                 'DISCLOSURE_REQUIRED',
                 'Recording shard RecordedAt precedes session DisclosurePostedAt.'
@@ -326,10 +361,10 @@ export abstract class BaseNotetaker {
         shard.Bytes = input.ShardBytes.byteLength;
         shard.Sha256 = sha256;
         shard.Data = BytesToBase64(input.ShardBytes);
-        shard.RecordedAt = input.RecordedAt;
+        shard.RecordedAt = boundedRecordedAt;
 
         if (!(await shard.Save())) {
-            throw new Error(`Failed to save NotetakerRecordingShard: ${shard.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to save NotetakerRecordingShard: ${shard.LatestResult?.CompleteMessage || shard.LatestResult?.Message || 'Save returned false'}`);
         }
 
         return {
@@ -360,10 +395,14 @@ export abstract class BaseNotetaker {
             throw new Error('Scratchpad note line cannot be empty.');
         }
 
+        if (typeof input.RecordingOffsetMs !== 'number' || !Number.isFinite(input.RecordingOffsetMs) || input.RecordingOffsetMs < 0) {
+            throw new NotetakerPolicyError('INVALID_STATE', 'RecordingOffsetMs must be a finite non-negative number.');
+        }
+
         const anchor: MJNotetakerSessionEntity_INotetakerScratchpadAnchor = {
             anchorId: randomUUID(),
             charOffset,
-            timestampMs: Math.max(0, Math.floor(input.RecordingOffsetMs)),
+            timestampMs: Math.floor(input.RecordingOffsetMs),
         };
 
         const anchors: MJNotetakerSessionEntity_INotetakerScratchpadAnchor[] = [
@@ -374,7 +413,7 @@ export abstract class BaseNotetaker {
         session.ScratchpadMarkdown = `${existingMarkdown}${prefix}${line}`;
         session.ScratchpadAnchorsJSON = JSON.stringify(anchors);
         if (!(await session.Save())) {
-            throw new Error(`Failed to append scratchpad anchor: ${session.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to append scratchpad anchor: ${session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'}`);
         }
         return anchor;
     }
@@ -593,6 +632,7 @@ export abstract class BaseNotetaker {
                 Provider: provider,
                 Session: session,
                 SystemUser: systemUser,
+                ContextUser: contextUser,
                 Segments: assembledSegments,
                 DurationMs: maxDurationMs,
                 ExecutionLocation: lastExecutionLocation,
@@ -641,7 +681,7 @@ export abstract class BaseNotetaker {
             if (!(await session.Save(commitOpts))) {
                 throw new Error(
                     `Failed to transition NotetakerSession '${session.ID}' to Enhancing: ${
-                        session.LatestResult?.Message ?? 'Save returned false'
+                        session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
                     }`
                 );
             }
@@ -800,9 +840,13 @@ export abstract class BaseNotetaker {
         );
         const participants = participantsRes.Success ? (participantsRes.Results ?? []) : [];
 
-        const templateId = input.TemplateID ?? session.TemplateID;
-        const template = templateId ? await this.loadTemplate(provider, templateId, contextUser) : null;
-        const notetakerType = await this.loadNotetakerType(provider, session.NotetakerTypeID, undefined, systemUser);
+        const explicitTemplateId = input.TemplateID?.trim() || null;
+        const templateId = explicitTemplateId ?? session.TemplateID;
+        const template = templateId ? await LoadReadableNotetakerTemplate(provider, templateId, contextUser) : null;
+        if (explicitTemplateId && !template) {
+            throw new NotetakerPolicyError('UNAUTHORIZED', 'Specified notetaker template was not found or is not accessible to the caller.');
+        }
+        const notetakerType = await LoadNotetakerTypeRecord(provider, session.NotetakerTypeID, undefined, systemUser);
         const domainContext = await this.resolveDomainContext(session, contextUser);
 
         // Global email redaction across transcript + scratchpad prior to LLM prompt
@@ -873,7 +917,7 @@ export abstract class BaseNotetaker {
         if (!(await session.Save(completeOpts))) {
             throw new Error(
                 `Failed to transition NotetakerSession '${session.ID}' to Completed: ${
-                    session.LatestResult?.Message ?? 'Save returned false'
+                    session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
                 }`
             );
         }
@@ -900,6 +944,9 @@ export abstract class BaseNotetaker {
         noteId: string,
         contextUser: UserInfo
     ): Promise<PublishNotetakerNoteResult> {
+        if (!IsValidUUID(noteId)) {
+            throw new NotetakerPolicyError('INVALID_STATE', `Invalid NotetakerNote ID '${noteId}'.`);
+        }
         const provider = this.provider;
         const systemUser = await this.resolveSystemUser(provider, contextUser);
 
@@ -918,9 +965,7 @@ export abstract class BaseNotetaker {
     }
 
     // ── Narrow virtual domain hooks for subclasses ────────────────────────────────────────────
-    protected async resolveDomainContext(_session: MJNotetakerSessionEntity, _contextUser: UserInfo): Promise<NotetakerDomainContext> {
-        return {};
-    }
+    protected async resolveDomainContext(_session: MJNotetakerSessionEntity, _contextUser: UserInfo): Promise<NotetakerDomainContext> { return {}; }
     protected async afterSessionTranscribed(_session: MJNotetakerSessionEntity, _transcriptId: string, _contextUser: UserInfo): Promise<void> {}
     protected async afterNotesGenerated(_session: MJNotetakerSessionEntity, _note: MJNotetakerNoteEntity, _contextUser: UserInfo): Promise<void> {}
     protected async afterSessionCompleted(_session: MJNotetakerSessionEntity, _note: MJNotetakerNoteEntity, _contextUser: UserInfo): Promise<void> {}
@@ -931,51 +976,12 @@ export abstract class BaseNotetaker {
     protected async resolveSystemUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
         return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallback;
     }
-
-    protected async loadOwnedSession(
-        provider: IMetadataProvider,
-        sessionId: string,
-        contextUser: UserInfo,
-        systemUser: UserInfo
-    ): Promise<MJNotetakerSessionEntity> {
-        if (!IsValidUUID(sessionId)) {
-            throw new NotetakerPolicyError('INVALID_STATE', `Invalid NotetakerSession ID '${sessionId}'.`);
-        }
-        const session = await provider.GetEntityObject<MJNotetakerSessionEntity>(NOTETAKER_SESSION_ENTITY, systemUser);
-        if (!(await session.Load(sessionId))) {
-            throw new NotetakerPolicyError('INVALID_STATE', `NotetakerSession '${sessionId}' not found.`);
-        }
-        const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
-        if (!isSystem && !UUIDsEqual(session.OwnerUserID, contextUser.ID)) {
-            throw new NotetakerPolicyError('UNAUTHORIZED', 'Caller is not the owner of this NotetakerSession.');
-        }
-        return session;
+    protected loadOwnedSession(provider: IMetadataProvider, sessionId: string, contextUser: UserInfo, systemUser: UserInfo): Promise<MJNotetakerSessionEntity> {
+        return LoadOwnedNotetakerSession(provider, sessionId, contextUser, systemUser);
     }
-
-    private loadNotetakerType(p: IMetadataProvider, id: string | undefined, code: string | undefined, u: UserInfo): Promise<NotetakerLoadedType> {
-        return LoadNotetakerTypeRecord(p, id, code, u);
-    }
-
-    private async loadTemplate(
-        provider: IMetadataProvider,
-        templateId: string,
-        contextUser: UserInfo
-    ): Promise<NotetakerLoadedTemplate | null> {
-        if (!IsValidUUID(templateId)) return null;
-        const tpl = await provider.GetEntityObject<MJNotetakerTemplateEntity>(NOTETAKER_TEMPLATE_ENTITY, contextUser);
-        return (await tpl.Load(templateId)) ? tpl : null;
-    }
-
-    private async decodeChannelShards(
-        shards: ReadonlyArray<MJNotetakerRecordingShardEntity>
-    ): Promise<{ Wav: Buffer; DurationMs: number }> {
-        if (this.deps.DecodeChannelShards) {
-            return this.deps.DecodeChannelShards(shards);
-        }
-        const parsedShards = shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data)));
-        const decoder = CreateLibopusDecoder();
-        const assembled = AssembleOpusRecordingPcm(parsedShards, null, null, decoder);
-        const durationMs = Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000);
-        return { Wav: assembled.Wav, DurationMs: durationMs };
+    private async decodeChannelShards(shards: ReadonlyArray<MJNotetakerRecordingShardEntity>): Promise<{ Wav: Buffer; DurationMs: number }> {
+        if (this.deps.DecodeChannelShards) return this.deps.DecodeChannelShards(shards);
+        const assembled = AssembleOpusRecordingPcm(shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data))), null, null, CreateLibopusDecoder());
+        return { Wav: assembled.Wav, DurationMs: Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000) };
     }
 }
