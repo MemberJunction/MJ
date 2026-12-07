@@ -1437,16 +1437,25 @@ export class HarnessAgentBase extends BaseAgent {
                     // inject generically.
                     continue;
                 }
-                const secret = await this.loadCredentialValue(
+                const credOutcome = await this.loadCredentialValueWithStatus(
                     grant.CredentialID,
                     contextUser,
                     grant.EnvVariableName,
                 );
-                if (secret) {
-                    environment[grant.EnvVariableName] = secret;
+                if (credOutcome.status === 'resolved') {
+                    environment[grant.EnvVariableName] = credOutcome.value;
                     if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
                         hasExplicitApiKeyGrant = true;
                     }
+                    continue;
+                }
+                if (credOutcome.status === 'rejected') {
+                    // Fail closed: an inactive or expired credential grant MUST NOT silently fall
+                    // back to MJAPI's server environment variable of the same name.
+                    LogStatus(
+                        `Harness credential '${grant.EnvVariableName}' (${grant.CredentialID}) was rejected ` +
+                            `(${credOutcome.reason}); skipping without falling back to the server environment.`,
+                    );
                     continue;
                 }
                 const fromEnv = process.env[grant.EnvVariableName];
@@ -1641,32 +1650,37 @@ export class HarnessAgentBase extends BaseAgent {
      * Custody stays in `MJ: Credentials` — this only reads what the agent was granted, and does not
      * cache it beyond the session.
      */
-    private async loadCredentialValue(
+    private async loadCredentialValueWithStatus(
         credentialId: string,
         contextUser?: UserInfo,
         envVariableName?: string,
-    ): Promise<string | null> {
+    ): Promise<
+        | { status: 'resolved'; value: string }
+        | { status: 'rejected'; reason: 'inactive' | 'expired' }
+        | { status: 'missing' }
+    > {
         try {
             const md = this.ProviderToUse;
             const credential = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
             if (!(await credential.Load(credentialId))) {
-                return null;
+                return { status: 'missing' };
             }
             if (credential.IsActive === false) {
                 LogStatus(`Harness credential ${credentialId} is inactive; skipping.`);
-                return null;
+                return { status: 'rejected', reason: 'inactive' };
             }
             if (credential.ExpiresAt && new Date(credential.ExpiresAt).getTime() <= Date.now()) {
                 LogStatus(`Harness credential ${credentialId} has expired; skipping.`);
-                return null;
+                return { status: 'rejected', reason: 'expired' };
             }
-            return await ExtractHarnessCredentialSecret(credential.Values, {
+            const secret = await ExtractHarnessCredentialSecret(credential.Values, {
                 EnvVariableName: envVariableName,
                 ContextUserId: contextUser?.ID,
             });
+            return secret ? { status: 'resolved', value: secret } : { status: 'missing' };
         } catch (e) {
             LogError(`Failed to load credential ${credentialId}: ${describeError(e)}`);
-            return null;
+            return { status: 'missing' };
         }
     }
 
@@ -1716,16 +1730,21 @@ export class HarnessAgentBase extends BaseAgent {
         return instance;
     }
 
-    /** Chooses a sandbox provider from the agent's configuration. */
+    /** Chooses a sandbox provider from the agent's configuration. Fails loudly on unknown providers. */
     protected createSandboxProvider(config: HarnessAgentConfig): ISandboxProvider {
-        switch (config.sandbox?.provider) {
+        const provider = config.sandbox?.provider;
+        switch (provider) {
             case 'cloud':
-                return new CloudSandboxProvider(config.sandbox.cloud);
+                return new CloudSandboxProvider(config.sandbox?.cloud);
             case 'docker':
                 return new DockerSandboxProvider({ defaultImage: config.sandbox?.image });
             case 'local':
-            default:
+            case undefined:
                 return new LocalDirectorySandboxProvider();
+            default:
+                throw new Error(
+                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud'.`,
+                );
         }
     }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { WorkerPool, WorkerPoolOptions } from '../WorkerPool';
+import { WorkerPool, WorkerPoolOptions, BuildWorkerEnvironment, WORKER_ENV_ALLOWLIST } from '../WorkerPool';
 import { CodeExecutionParams } from '../types';
 import { EventEmitter } from 'events';
 
@@ -443,6 +443,48 @@ describe('WorkerPool', () => {
 
       // Should have tried to create a new worker
       expect(mockedFork.mock.calls.length).toBeGreaterThan(initialForkCount);
+    });
+  });
+
+  describe('worker environment isolation', () => {
+    it('strips secrets and non-allowlisted variables in BuildWorkerEnvironment', () => {
+      const parentEnv: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin:/bin',
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+        DB_PASSWORD: 'super-secret-db-password',
+        AI_VENDOR_API_KEY__ANTHROPIC: 'sk-ant-secret',
+        AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      };
+
+      const filtered = BuildWorkerEnvironment(parentEnv);
+      expect(filtered).toEqual({
+        PATH: '/usr/bin:/bin',
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+      });
+      expect(filtered.DB_PASSWORD).toBeUndefined();
+      expect(filtered.AI_VENDOR_API_KEY__ANTHROPIC).toBeUndefined();
+      expect(filtered.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    });
+
+    it('passes only allowlisted env vars to child_process.fork (never planted secrets)', async () => {
+      const secretKey = 'MJ_PLANTED_SECRET_WORKER_TEST';
+      process.env[secretKey] = 'do-not-leak-me';
+      try {
+        pool = new WorkerPool({ poolSize: 1 });
+        await pool.initialize();
+
+        expect(mockedFork).toHaveBeenCalledTimes(1);
+        const forkOptions = mockedFork.mock.calls[0][2] as { env?: NodeJS.ProcessEnv } | undefined;
+        expect(forkOptions?.env).toBeDefined();
+        expect(forkOptions?.env?.[secretKey]).toBeUndefined();
+        for (const key of Object.keys(forkOptions?.env ?? {})) {
+          expect(WORKER_ENV_ALLOWLIST).toContain(key);
+        }
+      } finally {
+        delete process.env[secretKey];
+      }
     });
   });
 });

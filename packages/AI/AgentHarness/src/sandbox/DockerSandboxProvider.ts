@@ -6,10 +6,48 @@ import { LogError, LogStatus } from '@memberjunction/core';
 import { ISandboxProvider, SandboxConfig, SandboxHandle, WorkspaceKey } from './ISandboxProvider.js';
 import { HarnessProcess, HarnessProcessSpec, SandboxExecutor } from './SandboxExecutor.js';
 import { WrapChildProcess } from './ChildProcessExecutor.js';
+import { BuildHostEnvironment, DOCKER_CLI_ENV_ALLOWLIST, IsValidEnvName } from './HostEnvironment.js';
 import { HarnessNetworkPolicy } from '../types.js';
 
 /** Path the host workspace is mounted at inside the container. */
 const CONTAINER_WORKSPACE = '/workspace';
+
+/**
+ * Conservative default container ceilings applied when `SandboxConfig` omits a field.
+ * Sized for one harness CLI plus child tools while preventing runaway or fork-bombing workloads
+ * from starving the host.
+ */
+export const DEFAULT_DOCKER_LIMITS = {
+    Cpus: 2,
+    MemoryMb: 4096,
+    PidsLimit: 512,
+} as const;
+
+/** Characters Docker accepts in a container name. */
+const CONTAINER_NAME_UNSAFE = /[^A-Za-z0-9_.-]/g;
+
+/** Builds a Docker-safe container name for `runId`. */
+export function BuildContainerName(runId: string): string {
+    const safe = runId.replace(CONTAINER_NAME_UNSAFE, '-');
+    return `mj-harness-${safe.length > 0 ? safe : 'run'}`;
+}
+
+/**
+ * Resolves the `--user` value for a container, defaulting to the host process's `uid:gid` on POSIX
+ * when non-root so bind-mounted files keep host ownership without running containers as root.
+ */
+export function ResolveDockerUser(
+    override: string | undefined,
+    identity: { Uid?: number; Gid?: number } = { Uid: process.getuid?.(), Gid: process.getgid?.() },
+): string | undefined {
+    if (override !== undefined && override.length > 0) {
+        return override;
+    }
+    if (identity.Uid === undefined || identity.Gid === undefined || identity.Uid === 0) {
+        return undefined;
+    }
+    return `${identity.Uid}:${identity.Gid}`;
+}
 
 /**
  * Runs each harness turn inside a per-run container.
@@ -46,6 +84,7 @@ export class DockerSandboxProvider implements ISandboxProvider {
     private readonly defaultImage: string;
     private readonly dockerRunner?: (args: string[]) => Promise<string>;
     private readonly executorFactory?: (containerName: string, hostPath: string) => SandboxExecutor;
+    private readonly hostIdentity: () => { Uid?: number; Gid?: number };
     private readonly containers = new Map<string, string>();
 
     public constructor(options?: {
@@ -55,11 +94,14 @@ export class DockerSandboxProvider implements ISandboxProvider {
         dockerRunner?: (args: string[]) => Promise<string>;
         /** Test seam overriding the per-container executor; runs commands outside the container. */
         executorFactory?: (containerName: string, hostPath: string) => SandboxExecutor;
+        /** Test seam overriding `process.getuid()`/`process.getgid()`. */
+        hostIdentity?: () => { Uid?: number; Gid?: number };
     }) {
         this.hostRootPath = options?.hostRootPath ?? join(tmpdir(), 'mj-agent-harness');
         this.defaultImage = options?.defaultImage ?? 'ghcr.io/memberjunction/harness-sandbox:latest';
         this.dockerRunner = options?.dockerRunner;
         this.executorFactory = options?.executorFactory;
+        this.hostIdentity = options?.hostIdentity ?? (() => ({ Uid: process.getuid?.(), Gid: process.getgid?.() }));
     }
 
     /** @inheritdoc */
@@ -67,19 +109,28 @@ export class DockerSandboxProvider implements ISandboxProvider {
         const hostPath = join(this.hostRootPath, this.buildRelativePath(key));
         await mkdir(hostPath, { recursive: true });
 
+        const effectiveNetworkPolicy = config.NetworkPolicy ?? 'mcp-only';
+        if (effectiveNetworkPolicy === 'mcp-only' || effectiveNetworkPolicy === 'allowlist') {
+            LogStatus(
+                `DockerSandboxProvider: NetworkPolicy='${effectiveNetworkPolicy}' is NOT enforced at the packet level under Docker ` +
+                    `(falls back to default bridge networking). Use provider='substrate' for enforced L7 egress filtering.`,
+            );
+        }
+
         const image = config.Image ?? this.defaultImage;
-        const containerName = `mj-harness-${key.RunId}`;
+        const containerName = BuildContainerName(key.RunId);
         const args = [
             'run',
             '--detach',
             '--rm',
+            '--init',
             '--name',
             containerName,
             '--volume',
             `${hostPath}:${CONTAINER_WORKSPACE}`,
             '--workdir',
             CONTAINER_WORKSPACE,
-            ...this.buildNetworkArgs(config.NetworkPolicy ?? 'mcp-only'),
+            ...this.buildNetworkArgs(effectiveNetworkPolicy),
             ...this.buildContainerConstraintArgs(config),
             image,
             // Keep the container alive so turns can exec into it; the harness itself is never this
@@ -113,7 +164,7 @@ export class DockerSandboxProvider implements ISandboxProvider {
      * host directories while a container process might still be alive.
      */
     public async IsContainerRunning(handle: SandboxHandle): Promise<boolean> {
-        const containerName = `mj-harness-${handle.Key.RunId}`;
+        const containerName = BuildContainerName(handle.Key.RunId);
         try {
             const output = await this.runDockerCommand([
                 'container',
@@ -134,7 +185,7 @@ export class DockerSandboxProvider implements ISandboxProvider {
 
     /** @inheritdoc */
     public async Finalize(handle: SandboxHandle, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
-        const containerName = `mj-harness-${handle.Key.RunId}`;
+        const containerName = BuildContainerName(handle.Key.RunId);
         const hostPath = join(this.hostRootPath, this.buildRelativePath(handle.Key));
         let stopError: unknown;
         try {
@@ -193,40 +244,42 @@ export class DockerSandboxProvider implements ISandboxProvider {
         }
     }
 
-    /** Maps optional resource-limit and hardening flags onto `docker run` arguments before the image. */
+    /** Maps resource-limit and hardening flags (with hardened defaults) onto `docker run` arguments before the image. */
     private buildContainerConstraintArgs(config: SandboxConfig): string[] {
         const flags: string[] = [];
-        if (config.Cpus !== undefined) {
-            flags.push('--cpus', String(config.Cpus));
-        }
-        if (config.MemoryMb !== undefined) {
-            flags.push('--memory', `${config.MemoryMb}m`);
-        }
-        if (config.PidsLimit !== undefined) {
-            flags.push('--pids-limit', String(config.PidsLimit));
-        }
+        const cpus = config.Cpus ?? DEFAULT_DOCKER_LIMITS.Cpus;
+        const memoryMb = config.MemoryMb ?? DEFAULT_DOCKER_LIMITS.MemoryMb;
+        const pidsLimit = config.PidsLimit ?? DEFAULT_DOCKER_LIMITS.PidsLimit;
+        const dropCapabilities = config.DropCapabilities ?? true;
+        const user = ResolveDockerUser(config.User, this.hostIdentity());
+
+        flags.push('--cpus', String(cpus));
+        flags.push('--memory', `${memoryMb}m`, '--memory-swap', `${memoryMb}m`);
+        flags.push('--pids-limit', String(pidsLimit));
         if (config.ShmSizeMb !== undefined) {
             flags.push('--shm-size', `${config.ShmSizeMb}m`);
         }
         if (config.ReadOnlyRoot === true) {
             flags.push('--read-only', '--tmpfs', '/tmp:rw,size=256m');
         }
-        if (config.User !== undefined && config.User.length > 0) {
-            flags.push('--user', config.User);
+        if (user !== undefined) {
+            flags.push('--user', user);
         }
-        if (config.DropCapabilities === true) {
+        if (dropCapabilities) {
             flags.push('--cap-drop', 'ALL', '--security-opt', 'no-new-privileges');
         }
         return flags;
     }
 
-    /** Runs a docker CLI command and resolves with its trimmed stdout. */
+    /** Runs a docker CLI command with an allowlisted host environment and resolves with its trimmed stdout. */
     private runDockerCommand(args: string[]): Promise<string> {
         if (this.dockerRunner) {
             return this.dockerRunner(args);
         }
         return new Promise<string>((resolve, reject) => {
-            const child = spawn('docker', args);
+            const child = spawn('docker', args, {
+                env: BuildHostEnvironment(DOCKER_CLI_ENV_ALLOWLIST),
+            });
             const out: string[] = [];
             const err: string[] = [];
             child.stdout.on('data', (c: Buffer) => out.push(c.toString()));
@@ -268,15 +321,26 @@ export class DockerExecExecutor implements SandboxExecutor {
     /** @inheritdoc */
     public Run(spec: HarnessProcessSpec): HarnessProcess {
         const args = ['exec', '--interactive'];
+        const childEnv: Record<string, string> = BuildHostEnvironment(DOCKER_CLI_ENV_ALLOWLIST);
         for (const [key, value] of Object.entries(spec.Environment)) {
-            args.push('--env', `${key}=${value}`);
+            if (!IsValidEnvName(key)) {
+                LogError(`DockerExecExecutor: skipping invalid environment variable name '${key}'.`);
+                continue;
+            }
+            // Pass by name ONLY (`--env KEY`) so secret values travel via the docker CLI's own
+            // environment rather than appearing in argv / `ps` output on the host.
+            args.push('--env', key);
+            childEnv[key] = value;
         }
         if (spec.WorkingDirectory) {
             args.push('--workdir', spec.WorkingDirectory);
         }
         args.push(this.containerName, spec.Command, ...spec.Args);
 
-        const child = spawn('docker', args, { signal: spec.CancellationToken });
+        const child = spawn('docker', args, {
+            env: childEnv,
+            signal: spec.CancellationToken,
+        });
         return WrapChildProcess(child);
     }
 }
