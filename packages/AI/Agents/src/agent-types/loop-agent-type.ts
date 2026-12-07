@@ -128,11 +128,14 @@ export class LoopAgentType extends BaseAgentType {
         };
     }
 
+    private hasInlineReadTools(response: LoopAgentResponse): boolean {
+        return (response.artifactToolCalls?.length || 0) + (response.conversationToolCalls?.length || 0) + (response.memoryToolCalls?.length || 0) + (response.decisions?.length || 0) > 0;
+    }
+
     private buildReadToolPreemptionStep<P>(response: LoopAgentResponse, hasClientTools: boolean): BaseAgentNextStep<P> | null {
-        const hasInlineReadTools = (response.artifactToolCalls?.length || 0) + (response.conversationToolCalls?.length || 0) + (response.memoryToolCalls?.length || 0) + (response.decisions?.length || 0) > 0;
         const wantsTerminalStep = response.nextStep?.type === 'Chat' || (response.taskComplete === true && !hasClientTools);
 
-        if (!(hasInlineReadTools && wantsTerminalStep)) {
+        if (!(this.hasInlineReadTools(response) && wantsTerminalStep)) {
             this.consecutiveReadToolPreemptions = 0;
             return null;
         }
@@ -1335,7 +1338,9 @@ export class LoopAgentType extends BaseAgentType {
                 response.message = 'taskComplete set to true automatically due to payloadChangeRequest and no nextStep provided by AI';
                 response.taskComplete = true;
             }
-            else {
+            else if (this.hasInlineReadTools(response)) {
+                response.nextStep = { type: 'Retry' }; // inline read/decision tools require another turn for results
+            } else {
                 LogError('LoopAgentResponse requires nextStep when taskComplete is false');
                 return {
                         success: false,
@@ -1387,6 +1392,9 @@ export class LoopAgentType extends BaseAgentType {
             } else if (!lcaseType && response.nextStep.handoff) {
                 response.nextStep.type = 'Handoff'; // update the data structure to have the correct type
                 lcaseType = 'handoff';
+            } else if (!lcaseType && this.hasInlineReadTools(response)) {
+                response.nextStep.type = 'Retry';
+                lcaseType = 'retry';
             }
 
             if (!validStepTypes.includes(lcaseType)) {
