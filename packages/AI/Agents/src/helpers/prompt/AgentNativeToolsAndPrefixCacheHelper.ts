@@ -278,7 +278,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
         }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
-        const failed = result.disposition === 'error' || result.disposition === 'rejected-type';
+        const failed =
+            result.disposition === 'error' ||
+            result.disposition === 'rejected-type' ||
+            result.disposition === 'rejected-untrusted';
         return { Content: `${result.disposition}${result.reason ? `: ${result.reason}` : ''}`, IsError: failed };
     }
 

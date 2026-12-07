@@ -1445,6 +1445,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             sourceTypeId,
             sourceEntityId,
             sourceRecordId,
+            ...(isUntrustedWake ? { isUntrustedExternal: true } : {}),
             ...(routine.RoutineType === 'AgentWake' ? { createArtifacts: false } : {}),
         };
         const result = conversationId

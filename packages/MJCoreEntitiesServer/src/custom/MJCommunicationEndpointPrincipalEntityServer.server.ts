@@ -35,8 +35,24 @@ const OTP_CODE_MIN = 100000;
 const OTP_CODE_MAX_EXCLUSIVE = 1000000;
 // Lockout ceiling for 6-digit one-time verification challenges.
 export const MAX_ENDPOINT_VERIFICATION_ATTEMPTS = 5;
-const VERSIONED_HASH_PREFIX = 'v1:';
+const VERSIONED_HASH_PREFIX = 'v2:';
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
+// Process-scoped CSPRNG fallback when no explicit server verification secret env var is configured.
+// Never uses a static hardcoded literal.
+const EPHEMERAL_VERIFICATION_HMAC_KEY: Buffer = crypto.randomBytes(32); // 256-bit HMAC key
+
+function resolveEndpointVerificationHmacKey(secretOverride?: string): Buffer {
+    const raw =
+        secretOverride?.trim() ||
+        process.env.MJ_COMMS_VERIFICATION_SECRET?.trim() ||
+        process.env.MJ_COMMS_ATTESTATION_SECRET?.trim() ||
+        process.env.MJ_COMMS_HMAC_SECRET?.trim() ||
+        process.env.MJ_INGRESS_HMAC_SECRET?.trim();
+    if (raw) {
+        return Buffer.from(raw, 'utf8');
+    }
+    return EPHEMERAL_VERIFICATION_HMAC_KEY;
+}
 
 /** Per-principal in-process mutex map serializing concurrent OTP verification attempts. */
 const PRINCIPAL_VERIFICATION_LOCKS = new Map<string, Promise<void>>();
@@ -101,9 +117,6 @@ function parseStoredChallengeHash(stored: string): { attempts: number; hashHex: 
         }
         return { attempts, hashHex };
     }
-    if (SHA256_HEX_REGEX.test(trimmed)) {
-        return { attempts: 0, hashHex: trimmed };
-    }
     return null;
 }
 
@@ -121,11 +134,22 @@ export function RunWithTrustedEndpointVerification<T>(
 }
 
 /**
- * Computes a salted SHA-256 hex digest for an endpoint verification OTP bound to `principalId`.
+ * Computes a server-keyed HMAC-SHA256 hex digest for an endpoint verification OTP bound to
+ * `principalId` (P1c). Uses `MJ_COMMS_VERIFICATION_SECRET` (falling back to
+ * `MJ_COMMS_ATTESTATION_SECRET`, `MJ_COMMS_HMAC_SECRET`, `MJ_INGRESS_HMAC_SECRET`, or an
+ * ephemeral 256-bit process CSPRNG key — never a hardcoded secret).
  */
-export function HashEndpointVerificationCode(principalId: string, code: string): string {
+export function HashEndpointVerificationCode(
+    principalId: string,
+    code: string,
+    secretOverride?: string
+): string {
+    const key = resolveEndpointVerificationHmacKey(secretOverride);
     const salt = NormalizeUUID(principalId);
-    return crypto.createHash('sha256').update(`${salt}:${code.trim()}`).digest('hex');
+    return crypto
+        .createHmac('sha256', key)
+        .update(`mj-endpoint-verification-v2:${salt}:${code.trim()}`)
+        .digest('hex');
 }
 
 /**

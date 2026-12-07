@@ -18,7 +18,7 @@
 import crypto from 'node:crypto';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { EntitySaveOptions, IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIBridgeAgentIdentityEntity,
@@ -69,6 +69,32 @@ interface ApprovalConsumptionRecord {
     consumedByReplyAction?: boolean;
     consumedAtISO?: string;
     communicationLogID?: string;
+}
+
+/** Per-request in-process mutex map serializing concurrent approval consumption attempts. */
+const APPROVAL_CONSUMPTION_LOCKS = new Map<string, Promise<void>>();
+
+async function withApprovalConsumptionLock<T>(
+    requestId: string,
+    fn: () => Promise<T>
+): Promise<T> {
+    const key = requestId.trim().toLowerCase();
+    const prior = APPROVAL_CONSUMPTION_LOCKS.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const tail = prior.then(() => current);
+    APPROVAL_CONSUMPTION_LOCKS.set(key, tail);
+    await prior;
+    try {
+        return await fn();
+    } finally {
+        release();
+        if (APPROVAL_CONSUMPTION_LOCKS.get(key) === tail) {
+            APPROVAL_CONSUMPTION_LOCKS.delete(key);
+        }
+    }
 }
 
 function computeReplyBindingDigest(binding: ReplyApprovalBinding): string {
@@ -716,67 +742,74 @@ export class ReplyToInboundMessageAction extends BaseAction {
         if (!trimmed) {
             return 'not_approved';
         }
-        const rv = RunView.FromMetadataProvider(md);
-        const res = await rv.RunView<MJAIAgentRequestEntity>(
-            {
-                EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `ID='${EscapeSQLString(trimmed)}' AND RequestForUserID='${EscapeSQLString(
-                    ownerUserId
-                )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'entity_object',
-            },
-            contextUser
-        );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-            return 'not_approved';
-        }
-        const row = res.Results[0];
-        if (
-            row.Status !== 'Approved' ||
-            !UUIDsEqual(row.RequestForUserID, ownerUserId) ||
-            !UUIDsEqual(row.AgentID, targetAgentId)
-        ) {
-            return 'not_approved';
-        }
+        return withApprovalConsumptionLock(trimmed, async () => {
+            const rv = RunView.FromMetadataProvider(md);
+            const res = await rv.RunView<MJAIAgentRequestEntity>(
+                {
+                    EntityName: 'MJ: AI Agent Requests',
+                    ExtraFilter: `ID='${EscapeSQLString(trimmed)}' AND RequestForUserID='${EscapeSQLString(
+                        ownerUserId
+                    )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'entity_object',
+                },
+                contextUser
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return 'not_approved';
+            }
+            const row = res.Results[0];
+            if (
+                row.Status !== 'Approved' ||
+                !UUIDsEqual(row.RequestForUserID, ownerUserId) ||
+                !UUIDsEqual(row.AgentID, targetAgentId)
+            ) {
+                return 'not_approved';
+            }
 
-        // Single-use check: reject if this approval request was already consumed by a prior send.
-        const priorResponseData = row.ResponseData
-            ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(row.ResponseData)
-            : null;
-        if (priorResponseData?.consumedByReplyAction === true) {
-            return 'already_consumed';
-        }
+            // Single-use check: reject if this approval request was already consumed by a prior send.
+            const priorRawResponseData = row.ResponseData ?? null;
+            const priorResponseData = priorRawResponseData
+                ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(priorRawResponseData)
+                : null;
+            if (priorResponseData?.consumedByReplyAction === true) {
+                return 'already_consumed';
+            }
 
-        // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
-        const expectedDigest = computeReplyBindingDigest(expected);
-        if (typeof row.Request !== 'string' || !row.Request.includes(`[reply-binding:${expectedDigest}]`)) {
-            return 'not_approved';
-        }
-        const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
-        if (
-            !parsed ||
-            parsed.action !== expected.action ||
-            typeof parsed.communicationLogID !== 'string' ||
-            !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
-            parsed.channel !== expected.channel ||
-            parsed.recipientNormalized !== expected.recipientNormalized ||
-            parsed.subjectSha256 !== expected.subjectSha256 ||
-            parsed.bodySha256 !== expected.bodySha256
-        ) {
-            return 'not_approved';
-        }
+            // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
+            const expectedDigest = computeReplyBindingDigest(expected);
+            if (typeof row.Request !== 'string' || !row.Request.includes(`[reply-binding:${expectedDigest}]`)) {
+                return 'not_approved';
+            }
+            const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
+            if (
+                !parsed ||
+                parsed.action !== expected.action ||
+                typeof parsed.communicationLogID !== 'string' ||
+                !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
+                parsed.channel !== expected.channel ||
+                parsed.recipientNormalized !== expected.recipientNormalized ||
+                parsed.subjectSha256 !== expected.subjectSha256 ||
+                parsed.bodySha256 !== expected.bodySha256
+            ) {
+                return 'not_approved';
+            }
 
-        // Atomically mark approval consumed BEFORE sending so retries cannot double-send.
-        row.ResponseData = JSON.stringify({
-            ...(priorResponseData ?? {}),
-            consumedByReplyAction: true,
-            consumedAtISO: new Date().toISOString(),
-            communicationLogID: expected.communicationLogID,
+            // Atomically mark approval consumed BEFORE sending using optimistic concurrency enforcement
+            // on ResponseData so concurrent callers across nodes cannot double-send.
+            row.ResponseData = JSON.stringify({
+                ...(priorResponseData ?? {}),
+                consumedByReplyAction: true,
+                consumedAtISO: new Date().toISOString(),
+                communicationLogID: expected.communicationLogID,
+            });
+            const saveOptions = new EntitySaveOptions();
+            saveOptions.ConcurrencyCheck = 'enforce';
+            saveOptions.ConcurrencyBaseline = { ResponseData: priorRawResponseData };
+            const consumed = typeof row.Save === 'function' ? await row.Save(saveOptions) : false;
+            return consumed ? 'approved_and_consumed' : 'consume_save_failed';
         });
-        const consumed = typeof row.Save === 'function' ? await row.Save() : false;
-        return consumed ? 'approved_and_consumed' : 'consume_save_failed';
     }
 
     private async createPendingApprovalRequest(

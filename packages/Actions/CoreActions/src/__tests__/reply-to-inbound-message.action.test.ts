@@ -710,6 +710,14 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(okRes.ResultCode).toBe('SUCCESS');
         expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
         expect(String(approvedRow.ResponseData)).toContain('"consumedByReplyAction":true');
+        const saveMock = approvedRow.Save as ReturnType<typeof vi.fn>;
+        expect(saveMock).toHaveBeenCalledTimes(1);
+        const saveOpts = saveMock.mock.calls[0]?.[0] as {
+            ConcurrencyCheck?: string;
+            ConcurrencyBaseline?: Record<string, unknown>;
+        } | undefined;
+        expect(saveOpts?.ConcurrencyCheck).toBe('enforce');
+        expect(saveOpts?.ConcurrencyBaseline).toEqual({ ResponseData: null });
 
         // 4. Replaying the same consumed ApprovedRequestID on a resumed untrusted turn -> refused
         const replayRes = await action.Run(validApprovalParams);

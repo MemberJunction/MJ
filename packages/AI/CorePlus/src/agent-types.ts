@@ -2954,6 +2954,10 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

@@ -39,7 +39,6 @@ const ALLOWED_TAINTED_PROACTIVE_SUB_AGENTS: ReadonlySet<string> = new Set<string
  */
 const ALLOWED_TAINTED_PROACTIVE_ACTIONS: ReadonlySet<string> = new Set<string>([
     'web search',
-    'summarize content',
 ]);
 
 /** Bounded invocation request handed to an {@link IProactiveSubAgentRunner}. */

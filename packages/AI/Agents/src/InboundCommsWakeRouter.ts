@@ -14,15 +14,20 @@ import { IMetadataProvider, LogStatus, Metadata, RunView, UserInfo } from '@memb
 import {
     BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     MJAIBridgeAgentIdentityEntity,
+    MJConversationDetailEntityExtended,
+    UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
 } from '@memberjunction/core-entities';
 import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     CommunicationChannelPolicyRow,
     LoadAndResolveEffectiveChannelPolicy,
+    ResolveUntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { WrapUntrustedExternalData } from './client-tool-results';
 import { ResolveOrCreateHomeConversation } from './HomeConversationService';
+import { StampConversationDetailSourceProvenance } from './turn-source-provenance';
 import {
     IInboundSenderResolver,
     InboundSenderChannel,
@@ -61,12 +66,16 @@ export interface InboundCommsMessageWakeInput {
     providerID?: string;
     workstreamKey?: string;
     /**
-     * When `true` and the matched agent identity is dedicated to an owner (`identity.UserID`),
-     * an unverified sender is still delivered to the owner's home thread strictly marked as
-     * `senderTrustLevel: 'untrusted_external'` (NEVER as the owner's instruction).
-     * Defaults to `false` (returns `UNVERIFIED_EXTERNAL_SENDER`).
+     * When explicitly `false` (e.g. strict internal-only utility mailbox routing), unverified
+     * senders are immediately rejected with `UNVERIFIED_EXTERNAL_SENDER` without evaluating the
+     * channel's R7 `Settings.untrustedSenders` policy.
+     * When omitted or `true`, unverified senders on user-owned bridge identities are governed
+     * strictly by the channel's `Settings.untrustedSenders` policy (`'Ignore'` [default],
+     * `'NotifyOnly'`, or `'DraftForApproval'`).
      */
     allowUntrustedRouting?: boolean;
+    /** Optional home conversation ID override (primarily for unit testing `NotifyOnly` persistence). */
+    homeConversationID?: string | null;
     /**
      * When true (public webhook ingress), Email senders require provider SPF/DKIM/DMARC pass
      * (`senderAuthVerified === true`) to receive `verified_owner` trust.
@@ -105,6 +114,75 @@ export interface InboundCommsWakeRouterDeps {
         now: Date;
     }) => Promise<AgentWakeTriggerResult>;
     notTriggered: (code: AgentWakeTriggerResultCode, reason: string) => AgentWakeTriggerResult;
+}
+
+const MAX_NOTIFY_ONLY_SENDER_CHARS = 160; // Bounds sender display length in NotifyOnly notices
+const MAX_NOTIFY_ONLY_SUBJECT_CHARS = 240; // Bounds subject display length in NotifyOnly notices
+
+function sanitizeNotifyOnlyField(raw: string | null | undefined, maxChars: number): string {
+    if (!raw) {
+        return '';
+    }
+    return raw
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/<\s*\/?\s*untrusted_external_data[^>]*>/gi, '')
+        .replace(/[<>]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxChars);
+}
+
+async function postUntrustedNotifyOnlyHomeThreadNotice(params: {
+    homeConversationID: string;
+    agentID: string;
+    ownerUser: UserInfo;
+    channel: InboundSenderChannel;
+    fromAddress: string;
+    subject: string;
+    communicationLogID: string | null;
+    sourceTypeID: string;
+    sourceEntityID: string | null;
+    provider: IMetadataProvider;
+}): Promise<boolean> {
+    const safeSender = sanitizeNotifyOnlyField(params.fromAddress, MAX_NOTIFY_ONLY_SENDER_CHARS) || '(unknown sender)';
+    const safeSubject = sanitizeNotifyOnlyField(params.subject, MAX_NOTIFY_ONLY_SUBJECT_CHARS);
+    const lines = [
+        `Inbound ${params.channel} received from unverified external sender (Notify Only — no agent run, tools, or draft triggered).`,
+        `From: ${safeSender}`,
+        ...(safeSubject ? [`Subject: ${safeSubject}`] : []),
+        `CommunicationLogID: ${params.communicationLogID ?? '(unlinked)'}`,
+    ];
+    const wrappedNotice = WrapUntrustedExternalData(
+        lines.join('\n'),
+        `Inbound ${params.channel} Notice (Notify Only)`,
+        'Untrusted'
+    );
+    const detail = await params.provider.GetEntityObject<MJConversationDetailEntityExtended>(
+        'MJ: Conversation Details',
+        params.ownerUser
+    );
+    if (typeof detail.NewRecord === 'function') {
+        detail.NewRecord();
+    }
+    if (typeof detail.MarkServerAuthoredReply === 'function') {
+        detail.MarkServerAuthoredReply();
+    }
+    detail.ConversationID = params.homeConversationID;
+    detail.Role = 'AI';
+    detail.AgentID = params.agentID;
+    detail.Status = 'Complete';
+    detail.HiddenToUser = false;
+    detail.Message = wrappedNotice;
+    StampConversationDetailSourceProvenance(detail, {
+        sourceTypeId: params.sourceTypeID,
+        sourceEntityId: params.sourceEntityID,
+        sourceRecordId: params.communicationLogID,
+        isUntrustedExternal: true,
+    });
+    if (!detail.ExternalID) {
+        detail.ExternalID = `${UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX}${params.communicationLogID ?? 'inbound'}`;
+    }
+    return detail.Save();
 }
 
 function normalizeRecipientForChannel(channel: InboundSenderChannel, raw: string | null | undefined): string {
@@ -240,7 +318,7 @@ export async function RouteInboundCommsMessageWakeImpl(
     let senderTrustLevel: 'verified_owner' | 'untrusted_external' = 'verified_owner';
 
     if (!targetUser) {
-        if (input.allowUntrustedRouting === true && identity.UserID) {
+        if (input.allowUntrustedRouting !== false && identity.UserID) {
             const ownerPool = input.users ?? UserCache.Instance?.Users ?? [];
             const ownerUser = ownerPool.find(
                 (u) => UUIDsEqual(u.ID, identity.UserID) && u.IsActive !== false
@@ -333,9 +411,26 @@ export async function RouteInboundCommsMessageWakeImpl(
         );
     }
 
+    // 4b. Sponsor Ruling R7: enforce per-channel untrustedSenders setting (default: 'Ignore').
+    //     - 'Ignore': log only — do NOT wake the agent and do NOT post to the owner's home thread.
+    //     - 'NotifyOnly': post a sanitized notice (sender, subject, CommunicationLogID) to the
+    //       owner's home thread with ZERO agent wake, ZERO tools, ZERO drafts, and ZERO sends.
+    //     - 'DraftForApproval': proceed to isolated untrusted wake; autonomous replies remain
+    //       blocked in code regardless of channel Mode (even Reply Autonomous).
+    const untrustedPolicy = ResolveUntrustedSendersPolicy(channelPolicy.Settings);
+    if (senderTrustLevel === 'untrusted_external' && untrustedPolicy === 'Ignore') {
+        LogStatus(
+            `[AgentWakeTriggerService] Ignoring unverified inbound ${channel} message (log ${input.communicationLogID ?? 'unlinked'}) per channel untrustedSenders="Ignore".`
+        );
+        return deps.notTriggered(
+            'UNTRUSTED_SENDER_IGNORED',
+            `Inbound ${channel} from unverified external sender logged only (channel untrustedSenders policy is "Ignore").`
+        );
+    }
+
     // 5. Resolve home conversation best-effort & stamp ConversationDetail provenance metadata
-    let homeConversationID: string | null = null;
-    if (md.ProviderType === 'Database') {
+    let homeConversationID: string | null = input.homeConversationID ?? null;
+    if (!homeConversationID && md.ProviderType === 'Database') {
         try {
             const home = await ResolveOrCreateHomeConversation({
                 agentId: resolvedTarget.ID,
@@ -357,6 +452,43 @@ export async function RouteInboundCommsMessageWakeImpl(
         (typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Communication Logs') : undefined) ??
         md.Entities?.find((e) => e.Name.toLowerCase() === 'mj: communication logs') ??
         null;
+
+    if (senderTrustLevel === 'untrusted_external' && untrustedPolicy === 'NotifyOnly') {
+        if (!homeConversationID) {
+            return deps.notTriggered(
+                'SAVE_FAILED',
+                `Channel untrustedSenders="NotifyOnly" could not resolve owner home conversation for ${channel} notice (log ${input.communicationLogID ?? 'unlinked'}).`
+            );
+        }
+        const noticeSaved = await postUntrustedNotifyOnlyHomeThreadNotice({
+            homeConversationID,
+            agentID: resolvedTarget.ID,
+            ownerUser: targetUser,
+            channel,
+            fromAddress: input.fromAddress,
+            subject: input.subject?.trim() || '',
+            communicationLogID: input.communicationLogID ?? null,
+            sourceTypeID,
+            sourceEntityID: commLogEntity?.ID ?? null,
+            provider: md,
+        });
+        if (!noticeSaved) {
+            return deps.notTriggered(
+                'SAVE_FAILED',
+                `Failed to post NotifyOnly notice to home conversation ${homeConversationID} for log ${input.communicationLogID ?? 'unlinked'}.`
+            );
+        }
+        return {
+            triggered: false,
+            resultCode: 'UNTRUSTED_SENDER_NOTIFIED',
+            routineID: null,
+            workstreamKey: null,
+            nextRunAtISO: null,
+            targetUserID: targetUser.ID,
+            targetAgentID: resolvedTarget.ID,
+            reason: `Posted sanitized NotifyOnly notice to owner home thread ${homeConversationID} (log ${input.communicationLogID ?? 'unlinked'}) without waking agent.`,
+        };
+    }
 
     const workstreamKey =
         input.workstreamKey?.trim() ||

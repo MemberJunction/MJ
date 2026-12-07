@@ -65,13 +65,12 @@ import { AgentRunScopeAndAudienceHelper } from './AgentRunScopeAndAudienceHelper
 import { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
 
 /**
- * Strictly read-only, non-mutating action names permitted during an untrusted-sender turn
- * provided they do not set `Config.disallowWhenTainted = true`. All other actions (outbound sends,
- * replies, suggestion applies, record writes, approvals, workflows) are refused fail-closed in code.
+ * Strictly local, read-only, non-mutating action names with ZERO outbound network/URL reach
+ * permitted during an untrusted-sender turn provided they do not set `Config.disallowWhenTainted = true`.
+ * Actions with external network/URL reach (`Web Search`, `Summarize Content`) and all mutating,
+ * outbound, suggestion-apply, approval, or workflow actions are refused fail-closed in code (P1).
  */
 const UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST: ReadonlySet<string> = new Set<string>([
-    'web search',
-    'summarize content',
     'get record',
     'run view',
     'find records',
@@ -82,8 +81,9 @@ const UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST: ReadonlySet<string> = new Set
 
 /**
  * Returns `true` when `params` indicates a run originating from an unverified external sender
- * (`UntrustedExternalSender === true`, `SecurityEnvelope.UntrustedExternalSender === true`, or
- * `_wakeContext.resumeState` carrying `untrusted_external`).
+ * (`UntrustedExternalSender === true`, `SecurityEnvelope.UntrustedExternalSender === true`,
+ * `_wakeContext.resumeState` carrying `untrusted_external`, or the triggering user message carrying
+ * persisted untrusted provenance metadata).
  */
 export function IsUntrustedExternalSenderRun(params: ExecuteAgentParams | null | undefined): boolean {
     if (!params) {
@@ -91,6 +91,21 @@ export function IsUntrustedExternalSenderRun(params: ExecuteAgentParams | null |
     }
     if (params.UntrustedExternalSender === true || params.SecurityEnvelope?.UntrustedExternalSender === true) {
         return true;
+    }
+    const msgs = params.conversationMessages;
+    if (Array.isArray(msgs) && msgs.length > 0) {
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const msg = msgs[i];
+            if (msg?.role === 'user') {
+                const meta = msg.metadata as
+                    | { isUntrustedExternal?: boolean; senderTrustLevel?: string }
+                    | undefined;
+                if (meta?.isUntrustedExternal === true || meta?.senderTrustLevel === 'untrusted_external') {
+                    return true;
+                }
+                break;
+            }
+        }
     }
     const payload = params.payload as
         | {

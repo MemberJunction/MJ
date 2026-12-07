@@ -2,6 +2,7 @@ import type { ChatMessage } from '@memberjunction/ai';
 import {
     ConversationEngine,
     GetBuiltInConversationDetailSourceTypeMeta,
+    UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
     type MJConversationDetailEntity,
 } from '@memberjunction/core-entities';
 
@@ -10,11 +11,15 @@ export interface TurnSourceProvenance {
     sourceTypeId?: string | null;
     sourceEntityId?: string | null;
     sourceRecordId?: string | null;
+    /** When true, stamps a durable untrusted-external provenance marker on `ExternalID` (P1b). */
+    isUntrustedExternal?: boolean;
 }
 
-/** Stamps optional `SourceTypeID`, `SourceEntityID`, and `SourceRecordID` onto a conversation detail row. */
+/** Stamps optional `SourceTypeID`, `SourceEntityID`, `SourceRecordID`, and untrusted `ExternalID` onto a conversation detail row. */
 export function StampConversationDetailSourceProvenance(
-    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'>,
+    detail: Pick<MJConversationDetailEntity, 'SourceTypeID' | 'SourceEntityID' | 'SourceRecordID'> & {
+        ExternalID?: string | null;
+    },
     provenance?: TurnSourceProvenance
 ): void {
     if (!provenance) {
@@ -28,6 +33,10 @@ export function StampConversationDetailSourceProvenance(
     }
     if (provenance.sourceRecordId) {
         detail.SourceRecordID = provenance.sourceRecordId;
+    }
+    if (provenance.isUntrustedExternal) {
+        const suffix = (provenance.sourceRecordId ?? 'inbound').trim() || 'inbound';
+        detail.ExternalID = `${UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX}${suffix}`;
     }
 }
 

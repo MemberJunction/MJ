@@ -28,6 +28,7 @@ import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
 import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
@@ -661,7 +662,7 @@ export class AgentRunner {
                 userMessageDetail.BranchID = params.ConversationBranchID ?? null;
 
                 if (options.testRunId) userMessageDetail.TestRunID = options.testRunId;
-                StampConversationDetailSourceProvenance(userMessageDetail, options);
+                StampConversationDetailSourceProvenance(userMessageDetail, { ...options, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)) });
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
