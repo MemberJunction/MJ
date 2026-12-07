@@ -574,6 +574,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT229 - Work Surfaces Security, RLS Isolation, Remote Ops and Record Changes Hygiene",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F8229000-8C28-4F29-9D29-000000000229"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
