@@ -15,6 +15,7 @@
 
 import { vi } from 'vitest';
 import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import type { WriteConstraintViolation } from '@memberjunction/core';
 
 /** Captured shape produced by the CompositeKey mock's FromObject. */
 export interface CapturedKeyValuePair {
@@ -43,6 +44,8 @@ export class FakeEntity {
     public deleteCallCount = 0;
     public loadedKey: CapturedCompositeKey | undefined;
     public latestCompleteMessage: string | undefined;
+    /** The typed constraint violation a failed write reports alongside its message, if any. */
+    public latestConstraintViolation: WriteConstraintViolation | null = null;
 
     constructor(fieldNames: string[] = [], initialValues: Record<string, unknown> = {}) {
         for (const fieldName of fieldNames) {
@@ -90,10 +93,10 @@ export class FakeEntity {
         return this.deleteResult;
     }
 
-    public get LatestResult(): { CompleteMessage: string | undefined } | undefined {
+    public get LatestResult(): { CompleteMessage: string | undefined; ConstraintViolation: WriteConstraintViolation | null } | undefined {
         return this.latestCompleteMessage === undefined
             ? undefined
-            : { CompleteMessage: this.latestCompleteMessage };
+            : { CompleteMessage: this.latestCompleteMessage, ConstraintViolation: this.latestConstraintViolation };
     }
 }
 
