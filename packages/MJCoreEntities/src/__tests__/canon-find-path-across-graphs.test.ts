@@ -291,7 +291,7 @@ describe('CanonGraphEngine.FindPathAcrossGraphs (Findings 66 & 67)', () => {
             rows['MJ: Graph Edges'].push(
                 StoredEdge(GRAPH_B_ID, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(QUERY_B_ID), NODE.Concept('77777777-7777-4777-8777-777777772188'), 0.9),
             );
-        });
+        }, { 'MJ: Graphs': { ReadRoles: 'all', RowFiltered: true } });
         // Caller can read Finance Canon but NOT Sales Canon (graph row hidden by RLS)
         provider.HiddenFor[analyst.ID] = [`MJ: Graphs|${GRAPH_B_ID}`];
 

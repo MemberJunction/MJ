@@ -322,6 +322,8 @@ describe('AgentRunStepSaveQueue', () => {
         const events: string[] = [];
         let releaseRun!: () => void;
         const runReady = new Promise<void>((resolve) => { releaseRun = resolve; });
+        let releaseParentSave!: () => void;
+        const parentSaveGate = new Promise<void>((resolve) => { releaseParentSave = resolve; });
 
         q.SetRunReady(runReady);
 
@@ -330,8 +332,10 @@ describe('AgentRunStepSaveQueue', () => {
             IsSaved: false,
             LatestResult: { CompleteMessage: '' },
             Save: vi.fn(async () => {
-                events.push('parent-step:save');
+                events.push('parent-step:save:start');
+                await parentSaveGate;
                 (parentStep as { IsSaved: boolean }).IsSaved = true;
+                events.push('parent-step:save:done');
                 return true;
             }),
         } as unknown as MJAIAgentRunStepEntity & { IsSaved: boolean };
@@ -355,12 +359,18 @@ describe('AgentRunStepSaveQueue', () => {
 
         events.push('run:inserted');
         releaseRun();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // Parent step INSERT has started, but beforeInsert MUST NOT fire while parentStep.Save() is still in flight
+        expect(events).toEqual(['run:inserted', 'parent-step:save:start']);
+
+        releaseParentSave();
         const result = await q.Flush();
 
         expect(result.failures).toBe(0);
         expect(events).toEqual([
             'run:inserted',
-            'parent-step:save',
+            'parent-step:save:start',
+            'parent-step:save:done',
             'beforeInsert:parentSaved=true',
             'child-step:save',
         ]);

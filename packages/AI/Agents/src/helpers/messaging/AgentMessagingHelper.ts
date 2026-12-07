@@ -26,6 +26,7 @@ import {
     type MJAIAgentRunStepEntityExtended,
     ResolvePromptRunUserID,
 } from '@memberjunction/ai-core-plus';
+import { CreateAndStampFeedbackRequest, SanitizeStepResponseFormInPlace } from '../AgentApprovalFormBridgeHelper';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogErrorEx, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { CopyScalarsAndArrays, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -868,6 +869,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             },
         });
 
+        SanitizeStepResponseFormInPlace(previousDecision);
         await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, previousDecision);
 
         return {
@@ -922,16 +924,14 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
         }
         await ctx.StepSaveQueue.Settled(stepEntity);
-        const requestId = await ctx.FeedbackCoordinator.CreateFeedbackRequest({
+        const requestId = await CreateAndStampFeedbackRequest(ctx.FeedbackCoordinator, {
             Params: params,
             StepEntity: stepEntity,
             Decision: previousDecision,
             AgentRun: ctx.AgentRun,
             Provider: params.provider || ctx.ActiveProvider,
         });
-        if (requestId) {
-            ctx.FeedbackRequestId = requestId;
-        }
+        if (requestId) ctx.FeedbackRequestId = requestId;
     }
 
     // --- Delegation to AgentStoppedRunContinuationHelper ---

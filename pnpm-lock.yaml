@@ -1528,6 +1528,9 @@ importers:
       '@memberjunction/storage':
         specifier: 6.3.0-edge.3
         version: link:../../../MJStorage
+      '@memberjunction/testing-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../../TestingFramework/Engine
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -3897,9 +3900,6 @@ importers:
 
   packages/Actions/Base:
     dependencies:
-      '@memberjunction/code-execution':
-        specifier: 6.3.0-edge.3
-        version: link:../CodeExecution
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4159,9 +4159,15 @@ importers:
       '@memberjunction/ai-vector-sync':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Vectors/Sync
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Engine
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.3
         version: link:../../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.3
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4211,6 +4217,9 @@ importers:
       '@memberjunction/ai-betty-bot':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Providers/BettyBot
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/RealtimeBridge/Server
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../../AI/CorePlus
@@ -7048,6 +7057,9 @@ importers:
       '@memberjunction/ng-file-storage':
         specifier: 6.3.0-edge.3
         version: link:../file-storage
+      '@memberjunction/ng-html-editor':
+        specifier: 6.3.0-edge.3
+        version: link:../html-editor
       '@memberjunction/ng-list-management':
         specifier: 6.3.0-edge.3
         version: link:../list-management
@@ -8844,6 +8856,52 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/Angular/Generic/html-editor:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.3
+        version: link:../ui-components
+      dompurify:
+        specifier: ^3.3.0
+        version: 3.3.1
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.3
+        version: link:../test-utils
+      '@playwright/test':
+        specifier: ^1.58.1
+        version: 1.58.1
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      tsx:
+        specifier: ^4.21.0
+        version: 4.21.0
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/Angular/Generic/join-grid:
     dependencies:
       '@angular/common':
@@ -9131,6 +9189,9 @@ importers:
       '@angular/forms':
         specifier: ^21.2.22
         version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../../../AI/BaseAIEngine
       '@memberjunction/ai-realtime-client':
         specifier: 6.3.0-edge.3
         version: link:../../../AI/RealtimeClient
@@ -15421,6 +15482,9 @@ importers:
       '@memberjunction/sql-parser':
         specifier: 6.3.0-edge.3
         version: link:../../SQLParser
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -16745,6 +16809,9 @@ importers:
       '@memberjunction/ai-blackforestlabs':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/BlackForestLabs
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/RealtimeBridge/Server
       '@memberjunction/ai-cerebras':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/Cerebras
@@ -17379,6 +17446,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.3
         version: link:../../Actions/Base
+      '@memberjunction/actions-content-autotag':
+        specifier: 6.3.0-edge.3
+        version: link:../../Actions/ContentAutotag
       '@memberjunction/ai':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Core

@@ -265,7 +265,12 @@ async function runGetGraphContextAction(
     runParams.Action = action!;
     runParams.ContextUser = user;
     runParams.Provider = provider;
-    runParams.Params = paramsList.map((p) => ({ Name: p.Name, Value: p.Value, Type: 'Input' as const }));
+    // W2E3 exercises Wave 2 lexical AsOfDate filtering without a semantic search provider;
+    // opt out of D64 semantic-only CanonContextResolver so W2E3 stays deterministic when the host flag is ON.
+    runParams.Params = [
+        ...paramsList.map((p) => ({ Name: p.Name, Value: p.Value, Type: 'Input' as const })),
+        { Name: 'UseCanonContextResolver', Value: false, Type: 'Input' as const },
+    ];
     const result = await ActionEngineServer.Instance.RunAction(runParams);
     if (result.LogEntry?.ID) {
         trackedExecutionLogIds.push(result.LogEntry.ID);
@@ -341,7 +346,8 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     cleanups,
                 );
 
-                // D16: expired concept remains Status = 'Approved' in DB (updated in place via BaseEntityEvent; Finding 316)
+                // D16: expired concept remains Status = 'Approved' in DB (D38: load graph concepts lazily on request)
+                await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, ctx.User, ctx.Provider);
                 const reloadedLegacy = GraphEngine.Instance.Concepts.find((c) => UUIDsEqual(c.ID, legacy.ID));
                 AssertEqual(reloadedLegacy?.Status, 'Approved', 'Expired concept must stay Status=Approved (D16)');
 

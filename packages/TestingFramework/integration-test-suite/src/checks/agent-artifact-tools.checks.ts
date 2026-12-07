@@ -144,6 +144,8 @@ interface ToolStepResult {
     tool: string;
     artifactId: string;
     result: { success: boolean; data: JsonValue | undefined; errorMessage?: string };
+    /** Underlying `MJ: Artifacts.ID` bound to the winning agent run, if recorded. */
+    resolvedArtifactId?: string;
 }
 
 /** Module-level fixture (no IntegrationCheckContext slot — the framework package is not modified). */
@@ -158,6 +160,8 @@ interface ArtifactToolsFixture {
     ArtifactIds: string[];
     ArtifactVersionIds: string[];
     JunctionIds: string[];
+    ArtifactByDetailId: Map<string, string>;
+    ArtifactByRunId: Map<string, string>;
     Skip?: string;
 }
 
@@ -205,6 +209,7 @@ async function attachArtifact(
     if (fx.EnvironmentID) artifact.EnvironmentID = fx.EnvironmentID;
     Assert(await artifact.Save(), `artifact save: ${artifact.LatestResult?.CompleteMessage}`);
     fx.ArtifactIds.push(artifact.ID);
+    fx.ArtifactByDetailId.set(detail.ID, artifact.ID);
 
     const version = await ctx.Provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
     version.ArtifactID = artifact.ID;
@@ -238,7 +243,13 @@ async function runReader(fx: ArtifactToolsFixture, conversationDetailId: string,
     const result: ExecuteAgentResult = await fx.Client.RunAIAgent(params);
     await Settle(2500); // let the fire-and-forget Tool/prompt step saves flush
     const runId = result.agentRun?.ID;
-    if (runId) fx.CreatedRootRunIds.push(runId);
+    if (runId) {
+        fx.CreatedRootRunIds.push(runId);
+        const mappedArtifactId = fx.ArtifactByDetailId.get(conversationDetailId);
+        if (mappedArtifactId) {
+            fx.ArtifactByRunId.set(runId, mappedArtifactId);
+        }
+    }
     return runId;
 }
 
@@ -292,7 +303,8 @@ async function interrogate(
     );
     const tr = await readToolResult(ctx, runId);
     Assert(!!tr && tr.tool === tool, `${label}: the instructed tool '${tool}' was invoked (P-artifact)`);
-    return tr!;
+    const resolvedArtifactId = fx.ArtifactByRunId.get(runId);
+    return resolvedArtifactId ? { ...tr!, resolvedArtifactId } : tr!;
 }
 
 function asRecord(v: JsonValue | undefined): JsonRecord {
@@ -308,6 +320,42 @@ function asRecordArray(v: JsonValue | undefined): JsonRecord[] {
         }
     }
     return out;
+}
+
+/**
+ * Read the mutated artifact content produced by a mutating artifact tool.
+ *
+ * `ArtifactToolManager` persists edited content as a new `MJ: Artifact Versions` record
+ * (`VersionNumber >= 2`) and strips raw `updatedContent` from the sanitized step output
+ * (retaining `persisted: true` and `versionNumber`). Queries the persisted `MJ: Artifact Versions`
+ * row fresh via `ctx.Provider`.
+ */
+async function readPersistedMutationContent(
+    ctx: IntegrationCheckContext,
+    _fx: ArtifactToolsFixture,
+    tr: ToolStepResult,
+    label: string
+): Promise<string> {
+    const data = asRecord(tr.result.data);
+    Assert(data.persisted === true, `${label}: expected persisted=true on persisted mutation result`);
+    const versionNumber = typeof data.versionNumber === 'number' ? data.versionNumber : 0;
+    Assert(versionNumber >= 2, `${label}: expected persisted versionNumber >= 2, got ${String(data.versionNumber)}`);
+    const dataArtifactId = typeof data.artifactId === 'string' && data.artifactId.length > 0 ? data.artifactId : undefined;
+    const artifactId = dataArtifactId ?? tr.resolvedArtifactId;
+    Assert(!!artifactId, `${label}: could not resolve owning ArtifactID from tool result or run mapping`);
+    const versionRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; VersionNumber: number; Content: string | null }>({
+        EntityName: 'MJ: Artifact Versions',
+        ExtraFilter: `ArtifactID='${artifactId}' AND VersionNumber=${versionNumber}`,
+        Fields: ['ID', 'VersionNumber', 'Content'],
+        ResultType: 'simple',
+        BypassCache: true,
+    }, ctx.User);
+    Assert(versionRes.Success, `${label}: failed to query persisted MJ: Artifact Versions row: ${versionRes.ErrorMessage}`);
+    Assert(
+        versionRes.Results.length === 1,
+        `${label}: expected 1 persisted MJ: Artifact Versions row for ArtifactID=${artifactId}, VersionNumber=${versionNumber}, found ${versionRes.Results.length}`
+    );
+    return versionRes.Results[0].Content ?? '';
 }
 
 export const ArtifactToolsChecks: NamedCheck[] = [
@@ -513,7 +561,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
             );
             Assert(insertRes.result.success, `AT10 insert_block_after failed: ${insertRes.result.errorMessage ?? ''}`);
             const insertData = asRecord(insertRes.result.data);
-            const updatedDoc = typeof insertData.updatedContent === 'string' ? insertData.updatedContent : '';
+            const updatedDoc = await readPersistedMutationContent(ctx, fx, insertRes, 'AT10 insert_block_after');
             Assert(updatedDoc.includes('IT-AT10-INSERTED-BLOCK'), 'AT10: updatedContent missing inserted markdown block');
             Assert(typeof insertData.revisionHash === 'string' && insertData.revisionHash.length > 0, 'AT10: revisionHash missing');
 
@@ -526,6 +574,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
                 false,
                 'propose_suggestion',
                 {
+                    anchor: { domain: 'document', heading: 'Section One', quote: 'quick brown fox' },
                     originalSlice: 'The quick brown fox jumps over the lazy dog.',
                     proposedReplacement: 'The agile silver fox leaps gracefully.',
                     rationale: 'Clearer phrasing for executive summary.',
@@ -578,9 +627,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
                 'AT11 Spreadsheet merge_cells',
             );
             Assert(mergeRes.result.success, `AT11 merge_cells failed: ${mergeRes.result.errorMessage ?? ''}`);
-            const mergeUpdated = typeof asRecord(mergeRes.result.data).updatedContent === 'string'
-                ? (asRecord(mergeRes.result.data).updatedContent as string)
-                : '';
+            const mergeUpdated = await readPersistedMutationContent(ctx, fx, mergeRes, 'AT11 merge_cells');
             Assert(mergeUpdated.includes('A1:B1'), 'AT11: merged range A1:B1 must persist in updatedContent');
         }
     },
@@ -609,9 +656,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
                 'AT12 SlideDeck add_slide',
             );
             Assert(addRes.result.success, `AT12 add_slide failed: ${addRes.result.errorMessage ?? ''}`);
-            const updatedDeck = typeof asRecord(addRes.result.data).updatedContent === 'string'
-                ? (asRecord(addRes.result.data).updatedContent as string)
-                : '';
+            const updatedDeck = await readPersistedMutationContent(ctx, fx, addRes, 'AT12 add_slide');
             Assert(updatedDeck.includes('IT-AT12 Mutated Slide'), 'AT12: new slide title must persist in updatedContent');
             Assert(updatedDeck.includes('IT-AT12-NOTE'), 'AT12: speaker notes must persist in updatedContent');
         }
@@ -623,7 +668,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
         Fn: async (ctx): Promise<void> => {
             const fx = guardOrSkip();
             const wbInit = JSON.stringify({
-                version: 1,
+                version: 2,
                 activePageId: 'page-1',
                 pages: [{ id: 'page-1', name: 'Page 1', items: [], author: 'user' }],
             });
@@ -644,9 +689,7 @@ export const ArtifactToolsChecks: NamedCheck[] = [
                 'AT13 Whiteboard upsert_nodes',
             );
             Assert(wbRes.result.success, `AT13 upsert_nodes failed: ${wbRes.result.errorMessage ?? ''}`);
-            const updatedWb = typeof asRecord(wbRes.result.data).updatedContent === 'string'
-                ? (asRecord(wbRes.result.data).updatedContent as string)
-                : '';
+            const updatedWb = await readPersistedMutationContent(ctx, fx, wbRes, 'AT13 upsert_nodes');
             Assert(updatedWb.includes('IT-AT13 Gateway') && updatedWb.includes('IT-AT13 SQL Store'), 'AT13: upserted whiteboard nodes must persist in updatedContent');
         }
     },
@@ -684,7 +727,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-artifact-tools', {
     Setup: async (ctx: IntegrationCheckContext) => {
         fixture = {
             ReaderID: '', TypeIds: {}, CreatedRootRunIds: [],
-            ConversationIds: [], ArtifactIds: [], ArtifactVersionIds: [], JunctionIds: []
+            ConversationIds: [], ArtifactIds: [], ArtifactVersionIds: [], JunctionIds: [],
+            ArtifactByDetailId: new Map(), ArtifactByRunId: new Map()
         };
         const client = ResolveClient(ctx.Provider, ctx.User);
         const readerRow = await LoadAgentByName(ctx.Provider, ctx.User, 'IT: Artifact Reader');

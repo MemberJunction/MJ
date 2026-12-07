@@ -7,6 +7,7 @@ export * from './contracts/index.js';
 export * from './main/local-asset-protocol.js';
 export * from './main/notifications-and-deeplinks.js';
 export * from './main/tray-and-pinned-widgets.js';
+export * from './main/notetaker-capture-controller.js';
 export * from './main/desktop-app-shell.js';
 export * from './main/ipc-router.js';
 export * from './main/electron-main.js';

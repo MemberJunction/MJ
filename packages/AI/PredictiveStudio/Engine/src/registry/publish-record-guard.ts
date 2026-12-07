@@ -41,7 +41,7 @@ export class PredictiveStudioPublishRecordGuard {
     registered = true;
     const save: PreSaveHook = (entity) => PredictiveStudioPublishRecordGuard.CheckSave(entity);
     const del: PreDeleteHook = (entity) => PredictiveStudioPublishRecordGuard.CheckDelete(entity);
-    PreSaveHookRegistration.RegisterOnce(PredictiveStudioPublishRecordGuard.HookMark, save);
+    PreSaveHookRegistration.RegisterOnce(PredictiveStudioPublishRecordGuard.HookMark, save, [PredictiveStudioPublishRecordGuard.EntityName]);
     PreSaveHookRegistration.RegisterPreDeleteOnce(PredictiveStudioPublishRecordGuard.DeleteHookMark, del);
   }
 

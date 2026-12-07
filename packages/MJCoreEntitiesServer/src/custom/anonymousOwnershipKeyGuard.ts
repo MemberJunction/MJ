@@ -17,6 +17,74 @@ export interface OwnershipKeyGuardTarget {
 }
 
 /**
+ * Minimal IS-A traversal shape used by {@link FindTransactionVariableFieldInISAChain} and
+ * {@link IsSetByTransactionVariableInISAChain} so every layer of an IS-A hierarchy sees
+ * `'Use'` variables attached to its parent, root, or child entity instance.
+ */
+export interface ISAChainTransactionTarget {
+    readonly TransactionGroup?: GuardedTransactionGroup | null;
+    readonly ISAParent?: ISAChainTransactionTarget | null;
+    readonly ISAChild?: ISAChainTransactionTarget | null;
+    readonly RootEntity?: ISAChainTransactionTarget | null;
+}
+
+function collectISAChainNodes(target: ISAChainTransactionTarget): ISAChainTransactionTarget[] {
+    const nodes: ISAChainTransactionTarget[] = [];
+    const visited = new Set<ISAChainTransactionTarget>();
+    const enqueue = (node: ISAChainTransactionTarget | null | undefined): void => {
+        if (!node || visited.has(node)) {
+            return;
+        }
+        visited.add(node);
+        nodes.push(node);
+    };
+
+    enqueue(target);
+    let parent = target.ISAParent;
+    while (parent && !visited.has(parent)) {
+        enqueue(parent);
+        parent = parent.ISAParent;
+    }
+    enqueue(target.RootEntity);
+    let child = target.ISAChild;
+    while (child && !visited.has(child)) {
+        enqueue(child);
+        child = child.ISAChild;
+    }
+    return nodes;
+}
+
+/**
+ * Returns the first field name in `fieldNames` targeted by a `'Use'` `TransactionVariable`
+ * on `target` or any ancestor/descendant in its IS-A chain, or `null` if none match.
+ */
+export function FindTransactionVariableFieldInISAChain(
+    target: ISAChainTransactionTarget,
+    fieldNames: readonly string[],
+): string | null {
+    const nodes = collectISAChainNodes(target);
+    for (const node of nodes) {
+        for (const fieldName of fieldNames) {
+            if (IsSetByTransactionVariable(node, [fieldName])) {
+                return fieldName;
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Whether any `'Use'` `TransactionVariable` targets one of `fieldNames` on `target` or any
+ * ancestor/descendant in its IS-A chain.
+ */
+export function IsSetByTransactionVariableInISAChain(
+    target: ISAChainTransactionTarget,
+    fieldNames: readonly string[],
+): boolean {
+    return FindTransactionVariableFieldInISAChain(target, fieldNames) !== null;
+}
+
+/**
  * Whether a `'Use'` transaction variable will set one of `fieldNames` on `target` (case-insensitive). Such a variable
  * sets its field at `Submit()`, after `Validate()` has passed, so a check that reads `Dirty` never sees the value
  * that is written. `ExecuteTransactionGroup` registers every variable before any item is saved, which is what lets a

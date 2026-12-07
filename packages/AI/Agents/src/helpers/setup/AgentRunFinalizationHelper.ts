@@ -7,6 +7,8 @@
  */
 
 import {
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
     ToAgentRunFinalStep,
     type BaseAgentNextStep,
     type ExecuteAgentResult,
@@ -15,6 +17,8 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { AttachCanonContextBudgetStatsToRunData } from '../../canon/CanonContextConfig';
+import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
@@ -135,23 +139,8 @@ export class AgentRunFinalizationHelper {
             return { Saved: true, StepFailures: 0 };
         }
 
-        // Root run with queued INSERT: flush everything in parallel on the coordinator.
-        if (ctx.TreePersistence && ctx.RunInsertQueued) {
-            ctx.TreePersistence.RegisterStepFlusher(() => ctx.StepSaveQueue.Flush());
-            ctx.TreePersistence.RegisterPromptFlusher(() => ctx.Hooks.FlushPromptRunnerSaves());
-            ctx.TreePersistence.QueueRunUpdate(run, applySnapshot);
-            const flushResult = await ctx.Hooks.TrackScopeFinalSave(scope, () => ctx.TreePersistence!.FlushAll());
-            let saved = flushResult.RunFailures === 0;
-            if (flushResult.StepFailures > 0) {
-                const note = `${flushResult.StepFailures} step record save(s) failed during this run; see logs for details.`;
-                run.ErrorMessage = run.ErrorMessage ? `${run.ErrorMessage}\n${note}` : note;
-                saved = (await run.Save({ SaveReturnMode: 'datestamps_only' })) && saved;
-            }
-            return { Saved: saved, StepFailures: flushResult.StepFailures };
-        }
-
-        // Synchronous-insert root/standalone run: overlap the run's final Save() with step,
-        // prompt-run, and any descendant tree flushes.
+        // Synchronous-insert root/standalone run (RunInsertQueued is only ever set on child runs,
+        // which return above): overlap the run's final Save() with step, prompt-run, and descendant tree flushes.
         const [stepResult, , treeResult, savedDirect] = await Promise.all([
             ctx.StepSaveQueue.Flush(),
             ctx.Hooks.FlushPromptRunnerSaves(),
@@ -183,6 +172,9 @@ export class AgentRunFinalizationHelper {
 
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
             }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -238,6 +230,9 @@ export class AgentRunFinalizationHelper {
 
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
             }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -339,6 +334,9 @@ export class AgentRunFinalizationHelper {
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
             }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
 
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -350,6 +348,34 @@ export class AgentRunFinalizationHelper {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
+            }
+
+            // D11 / D13 / Finding 558: persist 'Cited' context items when CanonContextResolver ran and response cited concepts or structural nodes.
+            if (
+                ctx.CanonContext &&
+                (ctx.CanonContext.Concepts.length > 0 || (ctx.CanonContext.StructuralNodes?.length ?? 0) > 0) &&
+                finalStep.message &&
+                (_contextUser || ctx.ExecuteParams?.contextUser)
+            ) {
+                const citationUser = _contextUser ?? ctx.ExecuteParams!.contextUser;
+                try {
+                    await new CanonContextResolver().RecordCitedContextItems({
+                        ResponseText: finalStep.message,
+                        InjectedConcepts: ctx.CanonContext.Concepts,
+                        InjectedStructuralNodes: ctx.CanonContext.StructuralNodes,
+                        AgentRunID: ctx.AgentRun.ID,
+                        AgentSessionID: ctx.AgentRun.AgentSessionID ?? null,
+                        ConversationDetailID: ctx.AgentRun.ConversationDetailID ?? null,
+                        CitationSource: 'Agent Response',
+                        ContextUser: citationUser,
+                        Provider: ctx.ExecuteParams?.provider ?? ctx.ActiveProvider,
+                    });
+                } catch (citationErr) {
+                    LogError(
+                        `CanonContextResolver citation recording error for agent run ${ctx.AgentRun.ID} (contained): ` +
+                            `${citationErr instanceof Error ? citationErr.message : String(citationErr)}`
+                    );
+                }
             }
 
             ctx.Hooks.StartPostTurnCompaction();
@@ -403,12 +429,29 @@ export class AgentRunFinalizationHelper {
         }
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
+        const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
+        const shouldStampApprovalId =
+            Boolean(sanitizedResponseForm) &&
+            Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
+            (sanitizedResponseForm!.variant === 'approval' ||
+                ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
+        const resolvedResponseForm =
+            shouldStampApprovalId && ctx.FeedbackRequestId
+                ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
+                : sanitizedResponseForm;
+
         return {
             success: finalStep.step === 'Success' || finalStep.step === 'Chat',
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
-            responseForm: finalStep.responseForm,
+            responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
             automaticCommands: finalStep.automaticCommands,
             artifactDirective: resolvedArtifactDirective,
@@ -426,5 +469,59 @@ export class AgentRunFinalizationHelper {
             ...(touchedArtifacts ? { touchedArtifacts } : {}),
             ...(ctx.TreeBudget?.breachDiagnostic ? { limitExceeded: ctx.TreeBudget.breachDiagnostic } : {}),
         };
+    }
+
+    /**
+     * Marks an early-exiting run as Failed and persists it directly once its initial INSERT finishes.
+     *
+     * Direct `Save()` is intentional here: no updates are queued for this run yet, and
+     * `QueueRunUpdate` would defer the terminal failure status to `FlushAll()`, which may
+     * not run if a child aborts early.
+     */
+    public async PersistEarlyRunFailure(
+        ctx: AgentRunContext,
+        errorMessage: string,
+        useDatestampsOnly: boolean = false
+    ): Promise<boolean> {
+        if (!ctx.AgentRun) {
+            return false;
+        }
+        ctx.RunFinalized = true;
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+        }
+        ctx.AgentRun.Status = 'Failed';
+        ctx.AgentRun.ErrorMessage = errorMessage;
+        return useDatestampsOnly
+            ? ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' })
+            : ctx.AgentRun.Save();
+    }
+
+    /**
+     * Releases active-tree persistence registration at run cleanup: the owning root flushes any
+     * straggling queued writes (e.g. an unexpected early throw before `FinalizeAgentRun`) and
+     * disposes the tree; child runs only unregister their own ID so the root's final flush still
+     * drains their queued writes.
+     */
+    public async ReleaseTreePersistence(ctx: AgentRunContext): Promise<void> {
+        if (!ctx.TreePersistence) {
+            return;
+        }
+        if (ctx.OwnsTreePersistence) {
+            try {
+                await ctx.TreePersistence.FlushAll();
+            } catch (flushErr) {
+                ctx.Hooks.LogError(flushErr instanceof Error ? flushErr : String(flushErr), {
+                    category: 'AgentPersistenceFlush',
+                });
+            } finally {
+                ctx.TreePersistence.Dispose();
+            }
+        } else {
+            ctx.TreePersistence.UnregisterRun(ctx.AgentRun?.ID);
+        }
+        ctx.TreePersistence = null;
+        ctx.OwnsTreePersistence = false;
+        ctx.RunInsertQueued = false;
     }
 }

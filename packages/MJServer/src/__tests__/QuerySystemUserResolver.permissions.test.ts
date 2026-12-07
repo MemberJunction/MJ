@@ -75,6 +75,8 @@ let permissionGrants: { CanCreate: boolean; CanDelete: boolean };
 let storedPermissions: Array<ReturnType<typeof storedPermission>>;
 /** The user each load of `MJ: Query Permissions` ran as. */
 let permissionLoadUsers: Array<UserInfo | undefined>;
+/** Whether a load of `MJ: Query Permissions` fails. */
+let permissionReadFails: boolean;
 
 const provider = {
     async GetEntityObject(entityName: string): Promise<StubRecord> { return new StubRecord(entityName); },
@@ -84,6 +86,9 @@ const provider = {
     async RunView(params: RunViewParams, contextUser?: UserInfo) {
         const results = params.EntityName === 'MJ: Query Permissions' ? storedPermissions : [];
         if (params.EntityName === 'MJ: Query Permissions') permissionLoadUsers.push(contextUser);
+        if (params.EntityName === 'MJ: Query Permissions' && permissionReadFails) {
+            return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'connection lost', UserViewRunID: '' };
+        }
         return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
     },
     async RunViews(params: RunViewParams[]) {
@@ -112,6 +117,7 @@ beforeEach(() => {
     permissionGrants = { CanCreate: true, CanDelete: true };
     storedPermissions = [];
     permissionLoadUsers = [];
+    permissionReadFails = false;
     vi.restoreAllMocks();
 });
 
@@ -143,6 +149,17 @@ describe('query permission writes report their failures', () => {
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toBe(`Failed to update query permissions: Failed to delete the query permission for role ${ROLE}: Delete refused by row-level security`);
         expect(permissionWrites).not.toContain('MJ: Query Permissions:save');
+    });
+
+    it('an update whose stored permission rows cannot be read fails with the reason and deletes and saves no permission row', async () => {
+        storedPermissions = [storedPermission(true)];
+        permissionReadFails = true;
+        const input = Object.assign(new UpdateQuerySystemUserInput(), { ID: QUERY_ID, Permissions: [{ RoleID: ROLE }] });
+        const result = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toBe(`Failed to update query permissions: Failed to read the query's permissions: connection lost`);
+        expect(permissionWrites.filter(w => w.startsWith('MJ: Query Permissions'))).toEqual([]);
     });
 });
 

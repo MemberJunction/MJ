@@ -52,6 +52,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { ActionResultSpilloverManager } from '../../ActionResultSpilloverManager';
 import type { AgentPreExecutionRAGResult } from '../../agent-pre-execution-rag';
+import type { CanonContextResult } from '../../canon/canon-context-resolver.types';
 import type { BaseAgentType } from '../../agent-types/base-agent-type';
 import { AgentContextAssembler } from '../../AgentContextAssembler';
 import { AgentDecisionService } from '../../AgentDecisionService';
@@ -63,6 +64,7 @@ import { ArtifactToolManager, type ActiveRunTaint } from '../../ArtifactToolMana
 import { BudgetEnforcementGuard } from '../../BudgetEnforcementGuard';
 import type { CatalogNarrowingOutcome } from '../../catalog-narrowing';
 import { ConversationToolManager } from '../../ConversationToolManager';
+import { MemoryToolManager } from '../../MemoryToolManager';
 import { DeterministicProgressDetector } from '../../DeterministicProgressDetector';
 import { FastConvergenceJudge, type FastJudgeUsageSettlement } from '../../FastConvergenceJudge';
 import { MemoryWriteManager } from '../../MemoryWriteManager';
@@ -268,6 +270,7 @@ export abstract class BaseAgentStateBase {
     protected _nativeControl: { source: string | null; config: NativeControlConfig } | undefined;
     protected _lastNativeTurnAppended: BaseAgentNextStep['nativeTurn'] | undefined;
     protected _conversationToolManager: ConversationToolManager = new ConversationToolManager();
+    protected _memoryToolManager: MemoryToolManager = new MemoryToolManager();
     protected _conversationBranches: ConversationBranchRow[] = [];
     protected _memoryWriteManager: MemoryWriteManager = new MemoryWriteManager();
 
@@ -308,6 +311,7 @@ export abstract class BaseAgentStateBase {
         examples: [],
     };
     protected _injectedRAG: AgentPreExecutionRAGResult | null = null;
+    protected _canonContext: CanonContextResult | null = null;
 
     protected _lastRuntimeStateDeliveryCache: RuntimeStateDeliveryCache | null = null;
     protected _cachedTemplatesArrayRef: MJTemplateEntityExtended[] | null = null;

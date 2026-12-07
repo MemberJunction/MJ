@@ -112,7 +112,7 @@ export interface LiveGraphEvalSummary {
     readonly CompletenessLiftDelta: number;
 }
 
-/** Machine-readable Wave 0 live-model baseline snapshot (`plans/canon-wave0-answer-eval-baseline.json`). */
+/** Machine-readable Wave 0 live-model baseline snapshot (`plans/complete/canon/canon-wave0-answer-eval-baseline.json`). */
 export interface LiveModelAnswerEvalBaselineSnapshot {
     readonly SchemaVersion: typeof ANSWER_EVAL_SCHEMA_VERSION;
     readonly JudgeProtocol: 'D34-cross-model-both-orders/v1';

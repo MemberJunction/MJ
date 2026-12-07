@@ -24,8 +24,9 @@ import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { HtmlEditorComponent } from '@memberjunction/ng-html-editor';
 import { MJSafeRichHtmlPipe, SharedGenericModule } from '@memberjunction/ng-shared-generic';
-import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MjIconPickerComponent, MJBottomSheetComponent, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJViewToggleComponent, MjIconPickerComponent, MJBottomSheetComponent, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import { InteractiveFormComponent } from './lib/interactive-form/interactive-form.component';
 import { InteractiveFormPanelComponent } from './lib/interactive-form/interactive-form-panel.component';
 import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component';
@@ -100,6 +101,7 @@ import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-
     MJEmptyStateComponent,
     MJAlertComponent,
     MJButtonDirective,
+    MJViewToggleComponent,
     RecordChangesModule,
     ListManagementModule,
     EntityViewerModule,
@@ -108,6 +110,7 @@ import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-
     MJReactModule,
     MarkdownModule,
     CodeEditorModule,
+    HtmlEditorComponent,
     MJSafeRichHtmlPipe,
     SharedGenericModule,
     MJButtonDirective,

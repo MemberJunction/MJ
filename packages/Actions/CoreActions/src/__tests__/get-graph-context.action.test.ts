@@ -65,6 +65,57 @@ function matched(...nodes: GraphNodeView[]): ConceptResolution {
     return { Status: 'Matched', Matches: nodes.map((n) => match(n)), Candidates: [] };
 }
 
+class MinimalCanonMetadataProvider extends ProviderBase {
+    private readonly entitiesList: EntityInfo[];
+
+    constructor(entities: EntityInfo[]) {
+        super();
+        this.entitiesList = entities;
+    }
+
+    public override get Entities(): EntityInfo[] {
+        return this.entitiesList;
+    }
+
+    public override EntityByName(entityName: string): EntityInfo | undefined {
+        const lower = entityName.trim().toLowerCase();
+        return this.entitiesList.find((e) => e.Name.toLowerCase() === lower);
+    }
+
+    public override EntityByID(entityID: string): EntityInfo | undefined {
+        const lower = entityID.trim().toLowerCase();
+        return this.entitiesList.find((e) => e.ID.toLowerCase() === lower);
+    }
+
+    public override async GetEntityObject<T extends BaseEntity>(): Promise<T> {
+        throw new Error('MinimalCanonMetadataProvider: GetEntityObject not used');
+    }
+
+    public get ProviderType(): ProviderType { return 'Database'; }
+    public get DatabaseConnection(): null { return null; }
+    public get InstanceConnectionString(): string { return ''; }
+    public get LocalStorageProvider(): ILocalStorageProvider { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected get AllowRefresh(): boolean { return false; }
+    protected get Metadata(): IMetadataProvider { return this; }
+    protected InternalGetEntityRecordName(): Promise<string> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordFavoriteStatus(): Promise<boolean> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public SetRecordFavoriteStatus(): Promise<void> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunView<T>(): Promise<RunViewResult<T>> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunQuery(): Promise<RunQueryResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalRunQueries(): Promise<RunQueryResult[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    protected GetCurrentUser(): Promise<UserInfo> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordDependencies(): Promise<RecordDependency[]> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public MergeRecords(): Promise<RecordMergeResult> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetDatasetByName(): Promise<DatasetResultType> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+    public CreateTransactionGroup(): Promise<TransactionGroupBase> { throw new Error('MinimalCanonMetadataProvider: not used'); }
+}
+
 class TestableGetGraphContextAction extends GetGraphContextAction {
     public async RunForTest(params: RunActionParams): Promise<GetGraphContextActionResult> {
         return this.InternalRunAction(params);
@@ -97,6 +148,9 @@ describe('GetGraphContextAction', () => {
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockResolvedValue(undefined);
+        vi.spyOn(GraphEngine.Instance, 'EnsureGraphConceptsLoaded').mockResolvedValue([]);
+        vi.spyOn(GraphEngine.Instance, 'ConceptsForGraph').mockReturnValue([]);
         vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
             new Map([['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }]]),
         );
@@ -788,6 +842,136 @@ describe('GetGraphContextAction', () => {
             } finally {
                 CanonGraphEngine.RegisterSemanticSearchProvider(null);
             }
+        });
+    });
+
+    describe('Wave 4 Review 5: single host flag, BudgetStats, and Use permission (Findings 485, 487, 489)', () => {
+        it('Finding 485: ignores model-controlled UseCanonContextResolver=true when host flag is OFF', async () => {
+            delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            const result = await run([
+                { Name: 'Question', Value: 'Open AR' },
+                { Name: 'UseCanonContextResolver', Value: true },
+            ]);
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('SUCCESS');
+            // Routed through legacy ResolveConcepts (NOT CanonContextResolver, so BudgetStats is undefined)
+            expect(resolveSpy).toHaveBeenCalledTimes(1);
+            expect(result.BudgetStats).toBeUndefined();
+        });
+
+        it('Findings 485, 487, 489: host flag ON routes through CanonContextResolver, returns BudgetStats, respects opt-out false, and requires Use permission', async () => {
+            process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
+            try {
+                // 1. User with Read but NOT Use -> ACCESS_DENIED on explicit graph
+                const canUseSpy = vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(false);
+                const denied = await run([
+                    { Name: 'GraphName', Value: 'MJ Canon' },
+                    { Name: 'Question', Value: 'Open AR' },
+                ]);
+                expect(denied.Success).toBe(true);
+                expect(denied.ResultCode).toBe('ACCESS_DENIED');
+                expect(denied.NodeCount).toBe(0);
+
+                // 2. Opt-out UseCanonContextResolver=false still falls back to legacy path even when host flag is ON
+                const optedOut = await run([
+                    { Name: 'Question', Value: 'Open AR' },
+                    { Name: 'UseCanonContextResolver', Value: false },
+                ]);
+                expect(optedOut.Success).toBe(true);
+                expect(resolveSpy).toHaveBeenCalledTimes(1);
+                expect(optedOut.BudgetStats).toBeUndefined();
+
+                // 3. Host flag ON with Use permission returns BudgetStats on result and output params (Finding 576: proper IMetadataProvider mock)
+                canUseSpy.mockResolvedValue(true);
+                const canonMetadataProvider = new MinimalCanonMetadataProvider([
+                    new EntityInfo({ ID: 'e-graphs', Name: 'MJ: Graphs' }),
+                    new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
+                ]);
+                vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(canonMetadataProvider);
+                const params: ActionParam[] = [{ Name: 'Question', Value: 'Open AR', Type: 'Input' }];
+                const res = await new TestableGetGraphContextAction().RunForTest({
+                    ContextUser: caller,
+                    Provider: canonMetadataProvider,
+                    Params: params,
+                } as unknown as RunActionParams);
+                expect(res.Success).toBe(true);
+                expect(res.BudgetStats).toBeDefined();
+                expect(Array.isArray(res.BudgetStats?.CapsHit)).toBe(true);
+                expect(params.find((p) => p.Name === 'BudgetStats')?.Value).toEqual(res.BudgetStats);
+            } finally {
+                delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            }
+        });
+    });
+
+    describe('Wave 7 D38 / ADV-1: Seeds-only call on cold engine lazily loads visible graphs and drops out-of-scope concept refs', () => {
+        it('calls EnsureGraphsConceptsLoaded, resolves concept-ID seeds from loaded graph cache, and drops out-of-scope concept record refs via DB probe', async () => {
+            delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            const inScopeConcept = {
+                ID: '11111111-1111-4111-8111-111111111111',
+                GraphID: canon.ID,
+                Name: 'Open AR',
+                Status: 'Approved',
+                EffectiveFrom: null,
+                EffectiveTo: null,
+            } as unknown as MJGraphConceptEntity;
+            const outOfScopeConceptId = '22222222-2222-4222-8222-222222222222';
+
+            const loadedGraphIds: string[] = [];
+            vi.spyOn(GraphEngine.Instance, 'EnsureGraphsConceptsLoaded').mockImplementation(async (ids) => {
+                loadedGraphIds.push(...ids);
+            });
+            vi.spyOn(GraphEngine.Instance, 'ConceptsForGraph').mockImplementation((gid) =>
+                gid === canon.ID ? [inScopeConcept] : [],
+            );
+            const graphsEntity = new EntityInfo({ ID: 'e-graphs', Name: 'MJ: Graphs' });
+            vi.spyOn(graphsEntity, 'GetUserPermisions').mockReturnValue({
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            });
+            const probeProvider = new MinimalCanonMetadataProvider([
+                graphsEntity,
+                new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
+            ]);
+            vi.spyOn(probeProvider, 'RunView').mockResolvedValue({
+                Success: true,
+                Results: [{ ID: outOfScopeConceptId, GraphID: 'g-other-unloaded' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+                StartTime: new Date(),
+                EndTime: new Date(),
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            });
+            vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(probeProvider);
+
+            const res = await new TestableGetGraphContextAction().RunForTest({
+                ContextUser: caller,
+                Provider: probeProvider,
+                Params: [
+                    { Name: 'GraphName', Value: 'MJ Canon', Type: 'Input' },
+                    {
+                        Name: 'Seeds',
+                        Value: [
+                            inScopeConcept.ID,
+                            { EntityName: 'MJ: Graph Concepts', RecordID: outOfScopeConceptId },
+                        ],
+                        Type: 'Input',
+                    },
+                ],
+            } as unknown as RunActionParams);
+
+            expect(res.Success).toBe(true);
+            expect(loadedGraphIds).toContain(canon.ID);
+            // Concept-ID seed must NOT fall through to text search
+            expect(resolveSpy).not.toHaveBeenCalled();
+            // Subgraph must receive ONLY the in-scope concept seed; out-of-scope record ref must be dropped
+            expect(subgraphSpy).toHaveBeenCalledTimes(1);
+            const passedSeeds = subgraphSpy.mock.calls[0][1] as Array<{ EntityName: string; RecordID: string }>;
+            expect(passedSeeds).toEqual([{ EntityName: 'MJ: Graph Concepts', RecordID: inScopeConcept.ID }]);
         });
     });
 });

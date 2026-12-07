@@ -353,6 +353,32 @@ describe('ConversationUtility', () => {
             expect(result).toContain('"title":"Test Form"');
             expect(result.startsWith('@{')).toBe(true);
         });
+
+        it('should embed approval metadata and format ToAgentContext / ToPlainText cleanly', () => {
+            const token = ConversationUtility.CreateFormResponse(
+                'formSubmit',
+                [
+                    { name: 'decision', value: 'approve', label: 'Decision', displayValue: 'Approve' },
+                    { name: 'note', value: 'Send after 2 PM', label: 'Note' }
+                ],
+                'Approve Outbound Email',
+                {
+                    decision: 'approve',
+                    ConfirmedApprovalRequestID: 'req-server-42',
+                    actionLabel: 'Send Email',
+                    targetSummary: 'To: bob@example.com'
+                }
+            );
+
+            expect(ConversationUtility.ContainsFormResponse(token)).toBe(true);
+
+            const agentCtx = ConversationUtility.ToAgentContext(token);
+            expect(agentCtx).toContain('User approval response: approve (ConfirmedApprovalRequestID: req-server-42)');
+            expect(agentCtx).toContain('"ConfirmedApprovalRequestID":"req-server-42"');
+
+            const plain = ConversationUtility.ToPlainText(token);
+            expect(plain).toBe('Approved: Send Email (Note: Send after 2 PM)');
+        });
     });
 
     describe('ContainsFormResponse', () => {

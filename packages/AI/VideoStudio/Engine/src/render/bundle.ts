@@ -32,7 +32,7 @@ import {
     type VideoRenderQuality,
 } from '@memberjunction/video-studio-core';
 import { LoadDataSnapshotValues } from '../data/data-snapshot.js';
-import type { VideoStudioSettings } from '../settings.js';
+import { DEFAULT_VIDEO_STUDIO_SETTINGS, type VideoStudioSettings } from '../settings.js';
 import { BuildDefaultAudioSettings, type VideoRenderAudioSettings } from './render-settings.js';
 import { ReadStoredFile, ReadStoredFileWithType } from '../storage.js';
 
@@ -86,6 +86,52 @@ export function FrameSizeFor(
     const qualityMap = FRAME_SIZES[quality] ?? FRAME_SIZES.standard;
     const size = qualityMap[format] ?? qualityMap['16:9'];
     return { Width: size.Width, Height: size.Height };
+}
+
+/**
+ * Resolves effective render `Quality`, `Fps`, and `DurationSeconds` from `spec` with unified
+ * fallback to `settings` (or `DEFAULT_VIDEO_STUDIO_SETTINGS`), shared across Motion Engineer
+ * prompt building, lint checks/hints, and final render execution.
+ */
+export function ResolveRenderParameters(
+    spec: Partial<VideoGenerationSpec>,
+    settings?: Pick<VideoStudioSettings, 'RenderQuality' | 'Fps'>,
+): { Quality: VideoRenderQuality; Fps: number; DurationSeconds: number | undefined } {
+    const defaults = settings ?? DEFAULT_VIDEO_STUDIO_SETTINGS;
+    const beats = Array.isArray(spec.Beats) ? spec.Beats : [];
+    const lastBeatEnd = beats.length > 0 ? beats[beats.length - 1]?.EndSeconds : undefined;
+    const rawDuration =
+        typeof lastBeatEnd === 'number' && lastBeatEnd > 0
+            ? lastBeatEnd
+            : spec.Film?.DurationSeconds;
+    const durationSeconds =
+        typeof rawDuration === 'number' && rawDuration > 0 ? rawDuration : undefined;
+    return {
+        Quality: spec.Render?.Quality ?? defaults.RenderQuality,
+        Fps:
+            typeof spec.Render?.Fps === 'number' && spec.Render.Fps > 0
+                ? spec.Render.Fps
+                : defaults.Fps,
+        DurationSeconds: durationSeconds,
+    };
+}
+
+/**
+ * Formats the exact HTML `data-*` attributes required on the single root composition element
+ * for `format`, `quality`, `fps`, and optional `durationSeconds`.
+ */
+export function FormatRootCompositionAttributes(
+    format: VideoFormat,
+    quality: VideoRenderQuality,
+    fps: number,
+    durationSeconds?: number,
+): string {
+    const { Width, Height } = FrameSizeFor(format, quality);
+    const durationAttr =
+        typeof durationSeconds === 'number' && durationSeconds > 0
+            ? ` data-duration="${durationSeconds}"`
+            : '';
+    return `data-composition-id="root" data-width="${Width}" data-height="${Height}" data-fps="${fps}"${durationAttr}`;
 }
 
 /**
@@ -718,9 +764,10 @@ export function BuildCheckRequest(
     format: VideoFormat,
     bundle: RenderProjectBundle,
     values: Record<string, unknown>,
+    settings?: Pick<VideoStudioSettings, 'RenderQuality' | 'Fps'>,
 ): CheckRequest {
-    const quality = spec.Render?.Quality ?? 'standard';
-    const { Width, Height } = FrameSizeFor(format, quality);
+    const { Quality } = ResolveRenderParameters(spec, settings);
+    const { Width, Height } = FrameSizeFor(format, Quality);
     const dataCheckInputs = BuildDataCheckInputs(spec, values);
 
     return {
