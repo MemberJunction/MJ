@@ -29,20 +29,17 @@ import {
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
-    BeginSuggestionAcceptInFlight,
-    BeginSuggestionDispositionInFlight,
-    BeginSuggestionUndoInFlight,
     BuildLinkedRecordIdCandidates,
     CollectISAFamilyEntityIds,
     CommentTypeDriver,
-    EndSuggestionAcceptInFlight,
-    EndSuggestionDispositionInFlight,
-    EndSuggestionUndoInFlight,
     FieldSuggestionCommentDriver,
     GetTrustedSuggestionGroupID,
     GetTrustedSuggestionSource,
     IsSuggestionSupersedeInFlight,
     IsTrustedSuggestionAutoApplyActive,
+    RunWithSuggestionAcceptInFlight,
+    RunWithSuggestionDispositionInFlight,
+    RunWithSuggestionUndoInFlight,
 } from './ConversationAndCommentDrivers';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 import { FindTransactionVariableFieldInISAChain } from './anonymousOwnershipKeyGuard';
@@ -430,7 +427,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             }
 
             // 1. Block direct client writes to server-managed lifecycle/resolution fields.
-            if (!isSystem && !IsSuggestionSupersedeInFlight(this.ID)) {
+            if (!isSystem && !IsSuggestionSupersedeInFlight(this.ID, this)) {
                 const forgedLifecycleField = this.findForgedLifecycleField(wasNew);
                 if (forgedLifecycleField) {
                     this.recordSaveDenied(
@@ -527,42 +524,39 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             }
 
             // 6. Non-record-mutating dispositions (Rejected, Superseded).
-            let dispositionInFlight = false;
             if (prevOutcome !== nextOutcome && nextOutcome !== null && !options?.ReplayOnly) {
                 const commentParent = this.extractCommentParent();
-                BeginSuggestionDispositionInFlight(this.ID);
-                dispositionInFlight = true;
-                try {
-                    if (nextOutcome === 'Rejected') {
-                        await driver.OnReject({
-                            Provider: provider,
-                            ContextUser: contextUser,
-                            Comment: commentParent,
-                            ExtensionEntity: this,
-                        });
-                    } else if (nextOutcome === 'Superseded') {
-                        await driver.OnSupersede({
-                            Provider: provider,
-                            ContextUser: contextUser,
-                            Comment: commentParent,
-                            ExtensionEntity: this,
-                        });
-                    }
-                } catch (err) {
-                    EndSuggestionDispositionInFlight(this.ID);
-                    const message = err instanceof Error ? err.message : String(err);
-                    this.recordSaveDenied(message);
-                    return false;
-                }
+                return await RunWithSuggestionDispositionInFlight(
+                    this.ID,
+                    async () => {
+                        try {
+                            if (nextOutcome === 'Rejected') {
+                                await driver.OnReject({
+                                    Provider: provider,
+                                    ContextUser: contextUser,
+                                    Comment: commentParent,
+                                    ExtensionEntity: this,
+                                });
+                            } else if (nextOutcome === 'Superseded') {
+                                await driver.OnSupersede({
+                                    Provider: provider,
+                                    ContextUser: contextUser,
+                                    Comment: commentParent,
+                                    ExtensionEntity: this,
+                                });
+                            }
+                        } catch (err) {
+                            const message = err instanceof Error ? err.message : String(err);
+                            this.recordSaveDenied(message);
+                            return false;
+                        }
+                        return await super.Save(options);
+                    },
+                    this
+                );
             }
 
-            try {
-                return await super.Save(options);
-            } finally {
-                if (dispositionInFlight) {
-                    EndSuggestionDispositionInFlight(this.ID);
-                }
-            }
+            return await super.Save(options);
         } finally {
             this.createGovernanceValidatedInSave = false;
         }
@@ -621,39 +615,36 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                 ? await txProvider.BeginEntityTransaction()
                 : null;
 
-        if (kind === 'accept') {
-            BeginSuggestionAcceptInFlight(this.ID);
-        } else {
-            BeginSuggestionUndoInFlight(this.ID);
-        }
+        const runInScopedContext =
+            kind === 'accept' ? RunWithSuggestionAcceptInFlight : RunWithSuggestionUndoInFlight;
 
-        try {
-            await runHook(commentParent);
-            const saved = await super.Save(options);
-            if (!saved) {
-                await txScope?.Rollback();
-                return false;
-            }
-            await txScope?.Commit();
-            return true;
-        } catch (err) {
-            await txScope?.Rollback().catch((rollbackErr: unknown) => {
-                LogError(
-                    `MJFieldSuggestionEntityServer: failed to roll back ${kind} transaction for suggestion '${this.ID}': ${
-                        rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
-                    }`
-                );
-            });
-            const message = err instanceof Error ? err.message : String(err);
-            this.recordSaveDenied(message);
-            return false;
-        } finally {
-            if (kind === 'accept') {
-                EndSuggestionAcceptInFlight(this.ID);
-            } else {
-                EndSuggestionUndoInFlight(this.ID);
-            }
-        }
+        return await runInScopedContext(
+            this.ID,
+            async () => {
+                try {
+                    await runHook(commentParent);
+                    const saved = await super.Save(options);
+                    if (!saved) {
+                        await txScope?.Rollback();
+                        return false;
+                    }
+                    await txScope?.Commit();
+                    return true;
+                } catch (err) {
+                    await txScope?.Rollback().catch((rollbackErr: unknown) => {
+                        LogError(
+                            `MJFieldSuggestionEntityServer: failed to roll back ${kind} transaction for suggestion '${this.ID}': ${
+                                rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+                            }`
+                        );
+                    });
+                    const message = err instanceof Error ? err.message : String(err);
+                    this.recordSaveDenied(message);
+                    return false;
+                }
+            },
+            this
+        );
     }
 
     private stampAuthoritativeSource(isSystem: boolean): void {
@@ -712,12 +703,12 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                 return null;
             }
             if (nextOutcome === 'Auto Applied') {
-                if (IsTrustedSuggestionAutoApplyActive(this) || isSystem) {
+                if (IsTrustedSuggestionAutoApplyActive(this) || (isSystem && !activeAgentId)) {
                     return null;
                 }
                 return "Field suggestion Outcome 'Auto Applied' requires server-trusted auto-apply policy evaluation.";
             }
-            if (isSystem) {
+            if (isSystem && !activeAgentId) {
                 return null;
             }
             return `New field suggestions must start pending (Outcome = null), not '${nextOutcome}'.`;
@@ -729,9 +720,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
 
         if (prevOutcome === null) {
             if (nextOutcome === 'Accepted') {
-                // Security invariant: an executing agent may NEVER accept a pending field
-                // suggestion directly as 'Accepted' (even under SystemUser), which would bypass
-                // auto-apply policy and fabricate human approval in the audit trail.
+                // Executing agents cannot accept field suggestions directly (even under SystemUser).
                 if (activeAgentId) {
                     return "Executing agents cannot accept field suggestions directly; 'Accepted' requires explicit human action (autonomous writes must satisfy auto-apply policy as 'Auto Applied').";
                 }
@@ -741,7 +730,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                 return null;
             }
             if (nextOutcome === 'Auto Applied') {
-                if (IsTrustedSuggestionAutoApplyActive(this) || isSystem) {
+                if (IsTrustedSuggestionAutoApplyActive(this) || (isSystem && !activeAgentId)) {
                     return null;
                 }
                 return "Field suggestion Outcome 'Auto Applied' requires server-trusted auto-apply policy evaluation.";

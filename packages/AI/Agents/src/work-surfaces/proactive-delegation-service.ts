@@ -433,6 +433,9 @@ export class DefaultProactiveHomeThreadDelivery implements IProactiveHomeThreadD
         if (typeof detail.MarkServerAuthoredReply === 'function') {
             detail.MarkServerAuthoredReply();
         }
+        if (typeof detail.MarkServerProvenance === 'function') {
+            detail.MarkServerProvenance();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.ownerUser.ID;
         detail.AgentID = agentId;

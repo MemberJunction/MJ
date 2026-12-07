@@ -37,6 +37,8 @@ export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
+export * from './custom/MJCommunicationEndpointEntityServer.server';
+export * from './custom/MJCommunicationLogEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';

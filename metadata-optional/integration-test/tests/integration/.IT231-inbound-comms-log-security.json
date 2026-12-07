@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT231 - Inbound Communication Logs Write RLS and Receiving Isolation",
+    "Description": "Proves MJ: Communication Logs inbound (Direction = 'Receiving') write and delete isolation end to end on both SQL Server and PostgreSQL (ICL1-ICL2): Sending-only write/delete RLS metadata and dialect filter evaluation, trusted System ingress positive controls, non-System Sending positive controls, and dual-layer refusal (MJCommunicationLogEntityServer + database-layer Create/Update/Delete RLS filters) against Receiving writes and deletes.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Both cross-DB inbound-comms-log-security checks (ICL1-ICL2) pass on SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbound-comms-log-security"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F1500231-0000-4000-B000-000000000231"
+  }
+}

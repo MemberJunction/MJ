@@ -99,6 +99,7 @@ import { FlsCloseoutClientChecks } from '../checks/fls-closeout-client.checks';
 import { FlsCrossDbEnforcementChecks } from '../checks/fls-cross-db-enforcement.checks';
 import { WorkSurfacesSecurityChecks } from '../checks/work-surfaces-security.checks';
 import { NotetakerSecurityChecks } from '../checks/notetaker-security.checks';
+import { InboundCommsLogSecurityChecks } from '../checks/inbound-comms-log-security.checks';
 import { MetadataSyncPushChecks } from '../checks/metadata-sync-push.checks';
 import { TaskGraphExecutionChecks } from '../checks/task-graph-execution.checks';
 import { TaskGraphWaitingStepChecks } from '../checks/task-graph-waiting-steps.checks';
@@ -331,8 +332,9 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
         ['fls-closeout-pending', FlsCloseoutPendingChecks, 7], // PC1-PC3 cache segmentation + PQ1-PQ4 RunQuery FLS (IT135)
         ['fls-cross-db-enforcement', FlsCrossDbEnforcementChecks, 3], // FLSX1-FLSX3 cross-DB (PG + SQL Server) FLS enforcement proof (IT226)
-        ['work-surfaces-security', WorkSurfacesSecurityChecks, 3], // WS1-WS3 cross-DB (SQL Server + PG) Work Surfaces RLS, raw-SQL, Remote Ops & F8 proof (IT229)
+        ['work-surfaces-security', WorkSurfacesSecurityChecks, 4], // WS1-WS4 cross-DB (SQL Server + PG) Work Surfaces & sensitive entity grant audit (IT229)
         ['notetaker-security', NotetakerSecurityChecks, 3], // NT1-NT3 cross-DB (SQL Server + PG) Notetaker CRUD guards & Remote Ops proof (IT230)
+        ['inbound-comms-log-security', InboundCommsLogSecurityChecks, 2], // ICL1-ICL2 cross-DB (SQL Server + PG) Communication Logs write/delete RLS & Receiving isolation (IT231)
         ['self-avatar-client', SelfAvatarClientChecks, 6], // AV1-AV6 self-service avatar mutation over the wire via per-user API keys (IT106)
         ['view-properties-client', ViewPropertiesClientChecks, 5], // VP1-VP5 User View properties over the wire: values, locked refusal, token default, RLS on top, cache keying (IT136)
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
@@ -566,7 +568,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout-client': 9,
         'fls-closeout-pending': 7,
         'fls-cross-db-enforcement': 3,
-        'work-surfaces-security': 3,
+        'work-surfaces-security': 4,
+        'inbound-comms-log-security': 2,
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
@@ -819,7 +822,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(342);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(343);
     });
 });
 

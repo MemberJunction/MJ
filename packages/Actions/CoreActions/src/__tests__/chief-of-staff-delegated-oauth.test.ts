@@ -106,6 +106,10 @@ import {
     ManageMyEmailInboxAction,
 } from '../custom/ai/user-scoped-communication.action';
 import {
+    BuildApprovalBindingRecord,
+    FormatApprovalBindingTag,
+} from '../custom/ai/chief-of-staff-approval-helper';
+import {
     DefaultUserDelegatedOAuthTokenResolver,
     RedactOAuthSecrets,
     SetDelegatedOAuthRefreshLeaseProvider,
@@ -1177,11 +1181,51 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         );
 
         // 2. Policy = SendAsUser + RequireApprovalForExternalComms=true -> forged ConfirmedApprovalRequestID MUST be rejected (P-1)
-        const approvedRow = {
+        const emailApprovalBinding = BuildApprovalBindingRecord({
+            Channel: 'Email',
+            Operation: 'Send',
+            TargetMailbox: 'alice@contoso.com',
+            To: 'bob@contoso.com',
+            CCRecipients: [],
+            Subject: 'Approved',
+            Body: 'Verified',
+            IsHTML: false,
+            MessageID: '',
+        });
+        const calApprovalBinding = BuildApprovalBindingRecord({
+            Channel: 'Calendar',
+            Operation: 'CreateEvent',
+            TargetMailbox: 'alice@contoso.com',
+            ProviderName: 'Microsoft Graph',
+            Subject: 'Board Sync',
+            Body: '',
+            IsHTML: false,
+            Location: '',
+            StartTime: '2026-12-07T15:00:00Z',
+            EndTime: '2026-12-07T15:30:00Z',
+            TimeZone: 'UTC',
+            Attendees: ['bob@contoso.com'],
+            IsOnlineMeeting: true,
+        });
+        const approvedEmailRow = {
             ID: 'req-verified-approved-1',
             AgentID: 'agent-cos-id',
             RequestForUserID: aliceUser.ID,
             Status: 'Approved',
+            Request: `Approve email\n\n${FormatApprovalBindingTag(emailApprovalBinding.Digest)}`,
+            Comments: JSON.stringify({ ApprovalBinding: emailApprovalBinding }),
+            ResponseData: null as string | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const approvedCalRow = {
+            ID: 'req-verified-approved-cal-1',
+            AgentID: 'agent-cos-id',
+            RequestForUserID: aliceUser.ID,
+            Status: 'Approved',
+            Request: `Approve calendar\n\n${FormatApprovalBindingTag(calApprovalBinding.Digest)}`,
+            Comments: JSON.stringify({ ApprovalBinding: calApprovalBinding }),
+            ResponseData: null as string | null,
+            Save: vi.fn().mockResolvedValue(true),
         };
         AgentUserPolicyEngine.Instance.ClearCache();
         mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
@@ -1198,7 +1242,10 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             }
             if (params.EntityName === 'MJ: AI Agent Requests') {
                 if (params.ExtraFilter?.includes('req-verified-approved-1')) {
-                    return { Success: true, Results: [approvedRow] };
+                    return { Success: true, Results: [approvedEmailRow] };
+                }
+                if (params.ExtraFilter?.includes('req-verified-approved-cal-1')) {
+                    return { Success: true, Results: [approvedCalRow] };
                 }
                 return { Success: true, Results: [] };
             }
@@ -1299,7 +1346,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 { Name: 'StartTime', Value: '2026-12-07T15:00:00Z', Type: 'Input' },
                 { Name: 'EndTime', Value: '2026-12-07T15:30:00Z', Type: 'Input' },
                 { Name: 'AttendeeEmails', Value: ['bob@contoso.com'], Type: 'Input' },
-                { Name: 'ConfirmedApprovalRequestID', Value: 'req-verified-approved-1' },
+                { Name: 'ConfirmedApprovalRequestID', Value: 'req-verified-approved-cal-1' },
             ],
         });
         expect(validCal.Success).toBe(true);

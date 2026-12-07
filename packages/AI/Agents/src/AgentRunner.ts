@@ -28,6 +28,7 @@ import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
 import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
@@ -437,7 +438,7 @@ export class AgentRunner {
         reply.AgentID = args.agentId;
         if (args.parentId) reply.ParentID = args.parentId;
         if (args.testRunId) reply.TestRunID = args.testRunId; // test execution traceability
-        StampConversationDetailSourceProvenance(reply, args);
+        StampConversationDetailSourceProvenance(reply, args.isUntrustedExternal ? { ...args, untrustedExternalRole: 'reply' } : args);
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
         }
@@ -648,7 +649,7 @@ export class AgentRunner {
 
                 // Step 2: Create conversation detail for user message
                 LogStatus('Creating conversation detail for user message');
-                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntity>(
+                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
                     'MJ: Conversation Details',
                     conversationWriter
                 );
@@ -661,7 +662,7 @@ export class AgentRunner {
                 userMessageDetail.BranchID = params.ConversationBranchID ?? null;
 
                 if (options.testRunId) userMessageDetail.TestRunID = options.testRunId;
-                StampConversationDetailSourceProvenance(userMessageDetail, options);
+                StampConversationDetailSourceProvenance(userMessageDetail, { ...options, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)) });
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
@@ -675,7 +676,7 @@ export class AgentRunner {
                 agentResponseDetail = await this.CreateAgentReplyDetail({
                     conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
                     contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
-                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId,
+                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)),
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -1526,6 +1527,11 @@ export class AgentRunner {
             provider: sourceParams.provider,
             context: sourceParams.context,
             handoffChain: [...(sourceParams.handoffChain ?? []), sourceParams.agent.ID],
+            ...(sourceParams.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
+            ...(sourceParams.ParentRunTainted === true ? { ParentRunTainted: true } : {}),
+            ...(sourceParams.SecurityEnvelope ? { SecurityEnvelope: sourceParams.SecurityEnvelope } : {}),
+            ...(sourceParams.actionChanges?.length ? { actionChanges: [...sourceParams.actionChanges] } : {}),
+            ...(sourceParams.subAgentChanges?.length ? { subAgentChanges: [...sourceParams.subAgentChanges] } : {}),
             ...(preset?.AIConfigurationID ? { configurationId: preset.AIConfigurationID } : {}),
             ...(priorRunId ? { lastRunId: priorRunId, autoPopulateLastRunPayload: true } : {}),
             ...(callbacks?.onProgress ? { onProgress: callbacks.onProgress } : {}),
