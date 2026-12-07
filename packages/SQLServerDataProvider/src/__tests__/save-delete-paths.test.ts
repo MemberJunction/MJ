@@ -19,7 +19,7 @@ vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMs
 
 import mssql from 'mssql';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
-import { BaseEntity, EntityInfo as EntityInfoClass, EntitySaveOptions, EntityDeleteOptions, Metadata } from '@memberjunction/core';
+import { BaseEntity, EntityInfo as EntityInfoClass, EntitySaveOptions, EntityDeleteOptions, IsConstraintViolation, IsUniqueViolation, Metadata, TRANSACTION_ROLLED_BACK_MESSAGE } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { EntityActionEngineServer } from '@memberjunction/actions';
@@ -1983,12 +1983,21 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
     const fieldBase = { EntityID: GADGETS_ENTITY_ID, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, Status: 'Active' };
     return new EntityInfoClass({
       ID: GADGETS_ENTITY_ID, Name: 'Gadgets', Status: 'Active', SchemaName: 'dbo', BaseTable: 'Gadget', BaseTableCodeName: 'Gadget', BaseView: 'vwGadgets',
+      AllowDeleteAPI: true,
       EntityFields: [
         { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000001', Sequence: 1, Name: 'ID', IsPrimaryKey: true, IsUnique: true },
         { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000002', Sequence: 2, Name: 'WidgetID', DisplayName: 'Widget', RelatedEntityID: WIDGET_ENTITY_ID },
       ],
       EntityPermissions: [],
     });
+  }
+
+  /** A saved Gadget (deletable) pointing at the saved Widget. */
+  function savedGadget(): TestEntity {
+    const gadget = new TestEntity(gadgetsEntityInfo());
+    gadget.ContextCurrentUser = TEST_USER;
+    gadget.SetMany({ ID: 'G3000000-0000-0000-0000-000000000001', WidgetID: 'w-0001' }, false, true, true);
+    return gadget;
   }
 
   function widgetWithNameKey(): EntityInfo {
@@ -2013,6 +2022,7 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
     const result = entity.LatestResult;
     expect(result?.Message).toBe('A Widget with this Name already exists.');
     expect(result?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    expect(result?.ConstraintViolation).toEqual({ Kind: 'unique', EntityName: 'Widgets', FieldNames: ['Name'], RelatedEntityName: null });
     expect(result?.Errors?.map((e: { Source: string }) => e.Source)).toEqual(['Name']);
     expect(result?.CompleteMessage).not.toMatch(/Query:|DECLARE|spUpdateWidget|Doomed|UQ_Widget_Name/);
     expect(loggedErrors()).toContain('Query:');
@@ -2028,6 +2038,7 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
     await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
 
     expect(entity.LatestResult?.CompleteMessage).toBe(CHECK_ERROR);
+    expect(entity.LatestResult?.ConstraintViolation).toBeNull();
   });
 
   it('a duplicate key on a save gives a caller denied a field of the entity a generic sentence', async () => {
@@ -2052,6 +2063,7 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
 
     const message = entity.LatestResult?.CompleteMessage ?? '';
     expect(message).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(entity.LatestResult?.ConstraintViolation).toEqual({ Kind: 'referenced', EntityName: 'Widgets', FieldNames: [], RelatedEntityName: 'Gadgets' });
     expect(loggedErrors()).toContain('Query:');
     expect(loggedErrors()).toContain('spCreateRecordChange_Internal');
   });
@@ -2071,6 +2083,7 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
     expect(await group.Submit()).toBe(false);
 
     expect(entity.LatestResult?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    expect(IsUniqueViolation(entity.LatestResult)).toBe(true);
     // The group runs its statements itself, so the driver's message (not wrapped with the SQL) is what it logs.
     expect(loggedErrors()).toContain('UQ_Widget_Name');
   });
@@ -2089,6 +2102,29 @@ describe('SQLServerDataProvider failed writes: what the caller sees', () => {
     expect(await group.Submit()).toBe(false);
 
     expect(entity.LatestResult?.CompleteMessage).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(IsConstraintViolation(entity.LatestResult, 'referenced')).toBe(true);
+  });
+
+  it("in a transaction group, only the item the violation concerns is told about it; the other was rolled back", async () => {
+    const provider = makeProvider();
+    const widgetInfo = makeWidgetEntityInfo();
+    provider.SetTestEntities([widgetInfo, gadgetsEntityInfo()]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const widget = makeSavedWidgetEntity(widgetInfo, TEST_USER);
+    widget.TransactionGroup = group;
+    const gadget = savedGadget();
+    gadget.TransactionGroup = group;
+    expect(await provider.Delete(widget, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued
+    expect(await provider.Delete(gadget, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(widget.LatestResult?.CompleteMessage).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(IsConstraintViolation(widget.LatestResult, 'referenced')).toBe(true);
+    expect(gadget.LatestResult?.CompleteMessage).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+    expect(gadget.LatestResult?.ConstraintViolation).toBeNull();
   });
 
   it('any other database error inside a transaction group reaches the caller without the SQL', async () => {
