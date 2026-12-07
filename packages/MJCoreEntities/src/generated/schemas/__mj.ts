@@ -21569,6 +21569,11 @@ export const MJConversationSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
         * * Description: Optional parent Conversation ID for structural hierarchy (such as private side conversations anchored to a parent conversation). Strictly structural and never grants implicit read or write access to parent, child, or sibling conversations.`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -48498,6 +48503,71 @@ export const MJUserApplicationSchema = z.object({
 export type MJUserApplicationEntityType = z.infer<typeof MJUserApplicationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User Connected Account Bindings
+ */
+export const MJUserConnectedAccountBindingSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserConnectedAccountID: z.string().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Connected account being bound (ON DELETE CASCADE when the connected account is deleted).`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Denormalized owner UserID matching the parent UserConnectedAccount for owner-only Native DB RLS.`),
+    TargetEntityID: z.string().describe(`
+        * * Field Name: TargetEntityID
+        * * Display Name: Target Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Polymorphic target entity ID (for example MJ: AI Agents or MJ: Applications) that this binding applies to.`),
+    TargetRecordID: z.string().describe(`
+        * * Field Name: TargetRecordID
+        * * Display Name: Target Record ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Primary key of the target record in TargetEntityID granted access to the connected account.`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this binding is currently active and permits the target record to use the connected account.`),
+    AllowedScopesJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedScopesJSON
+        * * Display Name: Allowed Scopes JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON array of scope strings narrowing the granted scopes that the target record may exercise on this connected account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    TargetEntity: z.string().nullable().describe(`
+        * * Field Name: TargetEntity
+        * * Display Name: Target Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJUserConnectedAccountBindingEntityType = z.infer<typeof MJUserConnectedAccountBindingSchema>;
+
+/**
  * zod schema definition for the entity MJ: User Connected Account Tokens
  */
 export const MJUserConnectedAccountTokenSchema = z.object({
@@ -48549,6 +48619,128 @@ export const MJUserConnectedAccountTokenSchema = z.object({
 export type MJUserConnectedAccountTokenEntityType = z.infer<typeof MJUserConnectedAccountTokenSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User Connected Account Types
+ */
+export const MJUserConnectedAccountTypeSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the connected account type (for example Microsoft 365, Google, Slack, Zoom).`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Unique URL-safe code used in OAuth routes and lookups (for example microsoft365, google, slack, zoom).`),
+    Category: z.union([z.literal('CRM'), z.literal('Communication'), z.literal('Developer Tools'), z.literal('Meetings'), z.literal('Other'), z.literal('Productivity'), z.literal('Project Management')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CRM
+    *   * Communication
+    *   * Developer Tools
+    *   * Meetings
+    *   * Other
+    *   * Productivity
+    *   * Project Management
+        * * Description: Logical grouping category shown in the Connected Accounts UI (Productivity, Communication, Meetings, CRM, Developer Tools, Project Management, or Other).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Plain-English description of what connecting this account type enables for the user.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed on connected account cards.`),
+    LogoURL: z.string().nullable().describe(`
+        * * Field Name: LogoURL
+        * * Display Name: Logo URL
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional brand logo image URL for this connected account type.`),
+    AuthFlow: z.union([z.literal('API Key'), z.literal('OAuth2'), z.literal('OAuth2 PKCE'), z.literal('Personal Access Token')]).describe(`
+        * * Field Name: AuthFlow
+        * * Display Name: Auth Flow
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: OAuth2 PKCE
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API Key
+    *   * OAuth2
+    *   * OAuth2 PKCE
+    *   * Personal Access Token
+        * * Description: Authentication mechanism used when a user connects an account of this type (OAuth2 PKCE, OAuth2, API Key, or Personal Access Token).`),
+    OAuthConfigJSON: z.string().nullable().describe(`
+        * * Field Name: OAuthConfigJSON
+        * * Display Name: O Auth Config JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON configuration defining OAuth endpoints, default scopes, extra authorize parameters, token auth method, and profile field mappings.`),
+    FieldSchemaJSON: z.string().nullable().describe(`
+        * * Field Name: FieldSchemaJSON
+        * * Display Name: Field Schema JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON field schema describing user-supplied secret/identity form inputs for API Key and Personal Access Token account types.`),
+    OrgAppCredentialID: z.string().nullable().describe(`
+        * * Field Name: OrgAppCredentialID
+        * * Display Name: Org App Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying the organization-level OAuth client ID, client secret, and tenant ID for this account type.`),
+    DriverClass: z.string().nullable().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional ClassFactory driver key for custom connection verification or token refresh logic.`),
+    IsEnabledForOrg: z.boolean().describe(`
+        * * Field Name: IsEnabledForOrg
+        * * Display Name: Is Enabled For Org
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Administrator toggle controlling whether users in this organization may connect accounts of this type (defaults to 0 / disabled).`),
+    AllowMultiplePerUser: z.boolean().describe(`
+        * * Field Name: AllowMultiplePerUser
+        * * Display Name: Allow Multiple Per User
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether a single user may connect multiple distinct external accounts of this type simultaneously.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+        * * Description: Lifecycle status of this connected account type (Active, Deprecated, or Disabled).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OrgAppCredential: z.string().nullable().describe(`
+        * * Field Name: OrgAppCredential
+        * * Display Name: Org App Credential
+        * * SQL Data Type: nvarchar(200)`),
+});
+
+export type MJUserConnectedAccountTypeEntityType = z.infer<typeof MJUserConnectedAccountTypeSchema>;
+
+/**
  * zod schema definition for the entity MJ: User Connected Accounts
  */
 export const MJUserConnectedAccountSchema = z.object({
@@ -48563,17 +48755,6 @@ export const MJUserConnectedAccountSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: MemberJunction user who owns this connected account.`),
-    Provider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).describe(`
-        * * Field Name: Provider
-        * * Display Name: Provider
-        * * SQL Data Type: nvarchar(50)
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Google
-    *   * Microsoft 365
-    *   * Slack
-    *   * Zoom
-        * * Description: External identity and collaboration provider (Microsoft 365, Google, Slack, or Zoom).`),
     ExternalAccountID: z.string().nullable().describe(`
         * * Field Name: ExternalAccountID
         * * Display Name: External Account ID
@@ -48648,9 +48829,24 @@ export const MJUserConnectedAccountSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    TypeID: z.string().describe(`
+        * * Field Name: TypeID
+        * * Display Name: Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+        * * Description: Connected account type defining the external service and authentication flow for this connection.`),
+    Label: z.string().nullable().describe(`
+        * * Field Name: Label
+        * * Display Name: Label
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional user-friendly label distinguishing multiple connected accounts of the same type (for example Work Gmail vs Personal Gmail).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    Type: z.string().nullable().describe(`
+        * * Field Name: Type
+        * * Display Name: Type
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -49971,6 +50167,22 @@ export const MJUserWorkSurfacePreferenceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AdminOptedInByUserID: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUserID
+        * * Display Name: Admin Opted In By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.`),
+    AdminOptedInAt: z.date().nullable().describe(`
+        * * Field Name: AdminOptedInAt
+        * * Display Name: Admin Opted In At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.`),
+    UserOptedOutAt: z.date().nullable().describe(`
+        * * Field Name: UserOptedOutAt
+        * * Display Name: User Opted Out At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -49978,6 +50190,10 @@ export const MJUserWorkSurfacePreferenceSchema = z.object({
     WorkSurfaceType: z.string().nullable().describe(`
         * * Field Name: WorkSurfaceType
         * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+    AdminOptedInByUser: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUser
+        * * Display Name: Admin Opted In By User
         * * SQL Data Type: nvarchar(100)`),
 });
 

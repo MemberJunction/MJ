@@ -173,8 +173,13 @@ export * from './custom/NotetakerArtifactPermissionDelegate.server';
 export * from './custom/MJTranscriptEntityServer.server';
 export * from './custom/MJUserConnectedAccountEntityServer.server';
 export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
+export * from './custom/MJUserConnectedAccountBindingEntityServer.server';
+export * from './custom/MJUserConnectedAccountTypeEntityServer.server';
 export * from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 export * from './custom/MJWorkActivityEntityServer.server';
+export * from './custom/workSurfaceCleanup';
+export * from './custom/workSurfaceOperations';
+export * from './custom/workSurfaceRemoteOperations';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
@@ -190,13 +195,21 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export {
+    SafeOAuthHttpsFetch,
+    type DnsLookupAllFn,
+    type ResolvedDnsRecord,
+    type SafeOAuthFetchOptions
+} from './custom/safeOAuthFetch';
 
 import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
 import { RegisterUserConnectedAccountReadSecurityHook } from './custom/MJUserConnectedAccountEntityServer.server';
 import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUserConnectedAccountTokenEntityServer.server';
+import { RegisterUserConnectedAccountBindingReadSecurityHook } from './custom/MJUserConnectedAccountBindingEntityServer.server';
 import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
+import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOperations';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -205,8 +218,10 @@ RegisterArtifactPostRunViewProtectedEntityRegistry();
 // Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
 // wall-clock-timed worker_threads Worker by default (R6-1).
 RegisterSpreadsheetServerWorkerRunner();
-// Fail-closed read-security hooks for per-user connected accounts, token vault, work surface preferences, and work activities.
+// Fail-closed read-security hooks for per-user connected accounts, token vault, bindings, work surface preferences, and work activities.
 RegisterUserConnectedAccountReadSecurityHook();
 RegisterUserConnectedAccountTokenReadSecurityHook();
+RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
+LoadWorkSurfaceRemoteOperations();
