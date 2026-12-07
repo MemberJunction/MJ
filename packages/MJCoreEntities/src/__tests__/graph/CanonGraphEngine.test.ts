@@ -4,10 +4,9 @@
  * the audience applied during traversal.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { RowLevelSecurityFilterInfo, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, ClassifyConceptMatches, type ConceptMatch } from '../../engines/CanonGraphEngine';
-import type { EntityInfo } from '@memberjunction/core';
-import { GraphEngine } from '../../graph/GraphEngine';
+import { GraphEngine, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID } from '../../graph/GraphEngine';
 import { LoadGraphEdgeProviders } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
 import {
@@ -242,6 +241,53 @@ describe('CanonGraphEngine', () => {
             } finally {
                 subgraphSpy.mockRestore();
             }
+        });
+
+        it('skips redundant FilterNodesForUser(MJ: Graphs) when UI: Accessible Graphs is the sole RLS filter, while still filtering unreadable graphs and honoring AuditCollector', async () => {
+            const specs = [
+                ...StandardEntitySpecs(),
+                {
+                    ID: '22222222-2222-4222-8222-222222222299',
+                    Name: 'MJ: Graph Permissions',
+                    Fields: [
+                        { ID: 'gp-f1', Name: 'GraphID' },
+                        { ID: 'gp-f2', Name: 'UserID' },
+                        { ID: 'gp-f3', Name: 'RoleID' },
+                        { ID: 'gp-f4', Name: 'PermissionLevel' },
+                    ],
+                },
+            ];
+            const rows = CanonMetadataRows();
+            provider.Reset(
+                {
+                    ...rows,
+                    'MJ: Graph Permissions': [
+                        { ID: 'gp-analyst-canon', GraphID: IDS.GraphCanon, UserID: analyst.ID, RoleID: null, PermissionLevel: 'Read' },
+                    ],
+                },
+                specs,
+            );
+            await GraphEngine.Instance.Config(true, analyst, provider);
+            const graphsEntity = provider.EntityByName('MJ: Graphs')!;
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(graphsEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID, Name: 'UI: Accessible Graphs' }),
+            ]);
+
+            provider.ReadLog = [];
+            const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, { Provider: provider });
+            expect(readable.map((g) => g.ID)).toEqual([IDS.GraphCanon]); // Member Network blocked by FilterReadableGraphs
+            expect(provider.ReadsOf('MJ: Graphs')).toHaveLength(0);
+
+            // AuditCollector forces FilterNodesForUser so caller audit entries are still populated.
+            const auditCollector = new Map();
+            const audited = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+                AuditCollector: auditCollector,
+            });
+            expect(audited.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+            expect(auditCollector.size).toBeGreaterThan(0);
         });
     });
 

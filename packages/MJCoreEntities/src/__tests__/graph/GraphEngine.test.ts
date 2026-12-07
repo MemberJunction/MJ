@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
-import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, RowLevelSecurityFilterInfo, StartupManager, WellKnownUserSource, type BaseEntityEvent, type UserInfo } from '@memberjunction/core';
 import { MJGraphEdgeEntity } from '../../generated/entity_subclasses';
 import {
     GraphEngine,
@@ -17,6 +17,7 @@ import {
     ClampGraphMaxNodes,
     CanUserApproveGraph,
     CanUserReadEntity,
+    GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_MAX_STORED_EDGES_PER_STEP,
 } from '../../graph/GraphEngine';
@@ -431,6 +432,82 @@ describe('GraphEngine', () => {
             const sub = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 2 }, analyst);
             expect(sub.Nodes.map((n) => n.RecordID)).toContain('acc-1');
             expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(0);
+        });
+
+        it('uses the preload cache when MJ: Graph Edges carries only Graph: Accessible Edges RLS and reader holds GraphPermission Read', async () => {
+            const specs = [
+                ...StandardEntitySpecs(),
+                {
+                    ID: '22222222-2222-4222-8222-222222222299',
+                    Name: 'MJ: Graph Permissions',
+                    Fields: [
+                        { ID: 'gp-f1', Name: 'GraphID' },
+                        { ID: 'gp-f2', Name: 'UserID' },
+                        { ID: 'gp-f3', Name: 'RoleID' },
+                        { ID: 'gp-f4', Name: 'PermissionLevel' },
+                    ],
+                },
+            ];
+            const provider = providerWith(
+                {
+                    'MJ: Graph Edges': [StoredEdge(IDS.GraphCanon, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), NODE.Account('acc-rls'), 0.8)],
+                    Accounts: [{ ID: 'acc-rls', Name: 'RLS Preload Account' }],
+                    'MJ: Graph Permissions': [
+                        { ID: 'gp-analyst-canon', GraphID: IDS.GraphCanon, UserID: analyst.ID, RoleID: null, PermissionLevel: 'Read' },
+                    ],
+                },
+                specs,
+            );
+            const edgeEntity = provider.EntityByName('MJ: Graph Edges')!;
+            vi.spyOn(edgeEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(edgeEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID, Name: 'Graph: Accessible Edges' }),
+            ]);
+
+            const engine = await configure(provider);
+            provider.ReadLog = [];
+            const first = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1 }, analyst);
+            expect(first.Nodes.map((n) => n.RecordID)).toContain('acc-rls');
+            expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(1);
+            expect(provider.ReadsOf('MJ: Graph Edges')[0].MaxRows).toBeUndefined(); // preload read, not bounded step read
+
+            provider.ReadLog = [];
+            const second = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 2 }, analyst);
+            expect(second.Nodes.map((n) => n.RecordID)).toContain('acc-rls');
+            expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(0);
+        });
+
+        it('falls back to on-demand reads when MJ: Graph Edges carries a non-GraphPermission RLS filter or an API-key filter', async () => {
+            const edgeVisible = StoredEdge(IDS.GraphCanon, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), NODE.Account('acc-other'), 0.8);
+            const provider = providerWith({
+                'MJ: Graph Edges': [edgeVisible],
+                Accounts: [{ ID: 'acc-other', Name: 'Other Filter Co' }],
+            });
+            const edgeEntity = provider.EntityByName('MJ: Graph Edges')!;
+            vi.spyOn(edgeEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(edgeEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: '99999999-9999-4999-8999-999999999999', Name: 'Custom Edge RLS' }),
+            ]);
+
+            const engine = await configure(provider);
+            provider.ReadLog = [];
+            await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1 }, analyst);
+            const customRlsReads = provider.ReadsOf('MJ: Graph Edges');
+            expect(customRlsReads.length).toBeGreaterThan(0);
+            expect(customRlsReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
+            expect(customRlsReads[0].UserID).toBe(analyst.ID);
+
+            // Even when role RLS is Graph: Accessible Edges only, an API-key row filter bypasses preload cache.
+            vi.spyOn(edgeEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID, Name: 'Graph: Accessible Edges' }),
+            ]);
+            vi.spyOn(edgeEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('[GraphID] IS NOT NULL');
+            provider.ReadLog = [];
+            await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1 }, analyst);
+            const apiKeyReads = provider.ReadsOf('MJ: Graph Edges');
+            expect(apiKeyReads.length).toBeGreaterThan(0);
+            expect(apiKeyReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
+            expect(apiKeyReads[0].UserID).toBe(analyst.ID);
         });
 
         it('honours IncludeProposed on a Preload graph by reading proposed edges on demand', async () => {

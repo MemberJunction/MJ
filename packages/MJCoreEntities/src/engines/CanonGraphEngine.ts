@@ -1,4 +1,4 @@
-import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, HasRegisteredVisibilityRule, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
@@ -12,7 +12,18 @@ import {
     type GraphSubgraph,
     type GraphTraversalOptions,
 } from '../graph/BaseGraphEdgeProvider';
-import { CanUserReadEntity, ClampGraphDepth, ClampGraphMaxNodes, GraphEngine, IsCanonGraph, IsFieldReadableByAll, IsGraphConceptStatusVisible } from '../graph/GraphEngine';
+import {
+    CanUserReadEntity,
+    ClampGraphDepth,
+    ClampGraphMaxNodes,
+    EntityReadRLSMatchesFilterOnly,
+    GraphEngine,
+    IsCanonGraph,
+    IsFieldReadableByAll,
+    IsGraphConceptStatusVisible,
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+} from '../graph/GraphEngine';
+import { GraphAccessPolicyRegistry } from '../graph/GraphAccessPolicy';
 import { CoerceEffectiveDate, IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from '../graph/EffectiveDateFilter';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
 import {
@@ -852,17 +863,31 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const principals = [user, ...(options.AudienceReaders ?? [])];
-        if (!principals.every((p) => CanUserReadEntity(graphsEntity, p))) {
+        if (!principals.every((p) => p && p.ID && p.IsActive !== false && CanUserReadEntity(graphsEntity, p))) {
             return [];
         }
-        const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
-            Provider: provider,
-            AuditCollector: options.AuditCollector,
-        });
-        const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-        const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
-        return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
+        // When MJ: Graphs carries ONLY `UI: Accessible Graphs` RLS and no FLS, node policy, visibility rule,
+        // API-key filter, or AuditCollector applies, FilterReadableGraphs below enforces the exact same
+        // per-graph Read predicate without paying a round-trip query + AuditLog write per lookup.
+        const rlsCoveredByGraphPermissions =
+            !options.AuditCollector &&
+            !graphsEntity.FieldLevelSecurityApplies &&
+            GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&
+            !HasRegisteredVisibilityRule(graphsEntity, provider) &&
+            principals.every((p) => EntityReadRLSMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
+        let candidateGraphs: MJGraphEntity[];
+        if (rlsCoveredByGraphPermissions) {
+            candidateGraphs = graphs.filter((g) => g.Status === 'Active');
+        } else {
+            const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
+            const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+                Provider: provider,
+                AuditCollector: options.AuditCollector,
+            });
+            const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
+            candidateGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        }
+        return GraphEngine.Instance.FilterReadableGraphs(candidateGraphs, user, options.AudienceReaders, provider);
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {
