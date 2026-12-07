@@ -2300,9 +2300,20 @@ export class SQLServerDataProvider
   }
 
   /**
-   * Reads the target record's physical columns from `[schema].[BaseTable] WITH (UPDLOCK, ROWLOCK)`
+   * Reads the target record's physical columns from `[schema].[BaseView] WITH (UPDLOCK, ROWLOCK)`
    * inside the save transaction so concurrent writers serialize on the target row lock before
-   * `spUpdate*` executes, without propagating update locks to joined lookup tables in `BaseView`.
+   * `spUpdate*` executes.
+   *
+   * It reads the view, not the base table, because MJ grants its data roles SELECT on views and
+   * EXECUTE on procs and nothing on base tables; the view reaches the table by ownership chaining.
+   * A base-table read fails with "SELECT permission was denied" for every login that is not
+   * db_owner, which broke every checked browser update.
+   *
+   * Trade-off: SQL Server applies the hints to every table the view joins, so the joined rows
+   * (often `__mj.User`, `__mj.Entity`) are also update-locked until the save commits, and checked
+   * updates that share a joined row wait on each other. Hints cannot be scoped to one table inside a
+   * view (`OPTION (TABLE HINT(...))` is refused). A generated per-entity lock proc would lock only
+   * the target row.
    */
   protected override RenderLockedRowReadSQL(
     entityInfo: EntityInfo,
@@ -2312,9 +2323,13 @@ export class SQLServerDataProvider
     if (columns.length === 0 || !pkWhereClause) {
       return null;
     }
+    if (!entityInfo.BaseView) {
+      // Returning null would skip the check silently and let a conflicting write through.
+      throw new Error(`Concurrency check for ${entityInfo.Name}: entity has no BaseView to read the locked row from`);
+    }
     const selectCols = columns.map((c) => this.QuoteIdentifier(c)).join(', ');
-    const tableRef = this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseTable || entityInfo.BaseView);
-    return `SELECT ${selectCols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${pkWhereClause}`;
+    const viewRef = this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView);
+    return `SELECT ${selectCols} FROM ${viewRef} WITH (UPDLOCK, ROWLOCK) WHERE ${pkWhereClause}`;
   }
 
   /**

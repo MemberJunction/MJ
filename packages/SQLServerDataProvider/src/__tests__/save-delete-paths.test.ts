@@ -1511,7 +1511,7 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
     expect(entity.LatestResult?.Message).toContain('Concurrent modification conflict on Widgets for field(s): Name');
     // Only the locked SELECT ran; spUpdateWidget was never executed
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK)');
     expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'rollback']);
   });
 
@@ -1602,7 +1602,7 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
       ConflictingFields: ['Name'],
     });
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK)');
   });
 
   it('DeltaUpdates = false kill-switch restores legacy full-row spUpdate parameter binding', async () => {
@@ -1704,7 +1704,39 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
     const saved = await provider.Save(entity, TEST_USER, opts);
     expect(saved).toEqual(updatedRow);
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK) WHERE [ID]='w-0001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK) WHERE [ID]='w-0001'`);
+  });
+
+  it('locked read goes through the BaseView, never the base table, so a least-privilege login can run it', async () => {
+    // MJ grants its data roles SELECT on BaseView and EXECUTE on the procs, never anything on the
+    // base table. A direct base-table read fails with "The SELECT permission was denied" for every
+    // login that is not db_owner, which broke every checked update from the browser.
+    const provider = makeProvider();
+    provider.ConcurrencyCheck = 'enforce';
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Least Privilege Rename');
+    mssqlState.QueueResult({ rows: [{ Name: 'Widget One' }] });
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Name: 'Least Privilege Rename' }] });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+
+    const lockedRead = mssqlState.Queries[0].sql;
+    expect(lockedRead).toContain('[dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK)');
+    expect(lockedRead).not.toContain('[dbo].[Widget]');
+  });
+
+  it('fails the save loudly when the entity has no BaseView, rather than silently skipping the check', async () => {
+    const provider = makeProvider();
+    provider.ConcurrencyCheck = 'enforce';
+    const entityInfo = makeWidgetEntityInfo();
+    entityInfo.BaseView = '';
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.Set('Name', 'No View Rename');
+
+    await expect(provider.Save(entity, TEST_USER, new EntitySaveOptions())).rejects.toThrow('has no BaseView');
+
+    expect(mssqlState.Queries.some((q) => q.sql.includes('spUpdateWidget'))).toBe(false);
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback']);
   });
 
   it('emits encrypted ciphertext (never plaintext) in simpleSQL (RenderReplayUpdateSQL) on delta updates', async () => {
@@ -1861,7 +1893,7 @@ describe('SQLServerDataProvider concurrency check inside a TransactionGroup', ()
     expect(await group.Submit()).toBe(false);
 
     expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'rollback']);
-    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK)');
     expect(mssqlState.Queries[0].viaTransaction).toBe(true);
     expect(renamed.LatestResult?.Success).toBe(false);
     expect(renamed.LatestResult?.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
@@ -1950,6 +1982,6 @@ describe('SQLServerDataProvider concurrency check inside a TransactionGroup', ()
     mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Name: 'Writer A Rename' }] });
 
     expect(await group.Submit()).toBe(true);
-    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[vwWidgets] WITH (UPDLOCK, ROWLOCK)');
   });
 });
