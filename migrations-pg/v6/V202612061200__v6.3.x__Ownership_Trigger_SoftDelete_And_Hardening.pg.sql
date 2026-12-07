@@ -1,6 +1,6 @@
--- @mj-pg-provenance: split-bake v1 source=V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql source-sha256=3d3d907de089a188dfe35df071005b375d650ebc879c06ae988994206f03574f mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612061200__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql source-sha256=3d3d907de089a188dfe35df071005b375d650ebc879c06ae988994206f03574f mode=needs-hand-rebaked
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612061000__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql
+-- MemberJunction PostgreSQL Migration — V202612061200__v6.3.x__Ownership_Trigger_SoftDelete_And_Hardening.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), procedural triggers/functions hand-authored from .needs-hand,
 -- and CodeGen objects (views/sprocs/triggers/grants) baked natively from `mj codegen`.
