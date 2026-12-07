@@ -296,6 +296,7 @@ export async function CheckInitialPipelineProvenanceSource(
             Fields: ['ID', 'GraphID', 'Origin', 'Status'],
             ExtraFilter: `[ID] = '${EscapeSQLString(recordID)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },

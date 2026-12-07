@@ -258,18 +258,276 @@ describe('MSGraphProvider', () => {
 
     it('reports exactly which narrowings it applied', async () => {
       const { applied } = await filterFor({ ReceivedAfter: new Date('2026-08-30T00:00:00.000Z'), UnreadOnly: true });
-      expect(applied).toEqual({ ReceivedAfter: true, ReceivedBefore: false, UnreadOnly: true });
+      expect(applied).toEqual({
+        ReceivedAfter: true,
+        ReceivedBefore: false,
+        UnreadOnly: true,
+        IncludeFolders: false,
+        ExcludeFolders: false,
+      });
     });
 
     it('reports false for narrowings the caller never asked for', async () => {
       // AppliedFilters answers "is this result set narrowed", not "what was requested" — a caller
       // deciding whether to filter again needs the former.
       const { applied } = await filterFor({});
-      expect(applied).toEqual({ ReceivedAfter: false, ReceivedBefore: false, UnreadOnly: false });
+      expect(applied).toEqual({
+        ReceivedAfter: false,
+        ReceivedBefore: false,
+        UnreadOnly: false,
+        IncludeFolders: false,
+        ExcludeFolders: false,
+      });
     });
 
-    it('declares both capabilities, because Graph really does filter server-side', async () => {
-      expect(provider.MessageRetrieval).toEqual({ FilterByReceivedDate: true, FilterByUnread: true });
+    it('declares all retrieval capabilities, because Graph filters date, unread, and folder server-side', async () => {
+      expect(provider.MessageRetrieval).toEqual({
+        FilterByReceivedDate: true,
+        FilterByUnread: true,
+        FilterByFolder: true,
+      });
+    });
+
+    describe('folder filtering (IncludeFolders / ExcludeFolders)', () => {
+      interface RecordedMessagesCall {
+        path: string;
+        filter: string;
+        top: number;
+      }
+
+      const setupMailboxFolders = (
+        messagesToReturn: Array<Record<string, unknown>> = [],
+      ): { calls: RecordedMessagesCall[]; rawPaths: string[] } => {
+        const calls: RecordedMessagesCall[] = [];
+        const rawPaths: string[] = [];
+
+        mockGraphApi.mockImplementation((apiPath: string) => {
+          rawPaths.push(apiPath);
+
+          // Top-level mailFolders
+          if (apiPath.includes('/mailFolders?$top=')) {
+            return {
+              get: vi.fn().mockResolvedValue({
+                value: [
+                  { id: 'folder-inbox', displayName: 'Inbox', childFolderCount: 1 },
+                  { id: 'folder-sent', displayName: 'Sent Items', childFolderCount: 0 },
+                  { id: 'folder-deleted', displayName: 'Deleted Items', childFolderCount: 0 },
+                  { id: 'folder-junk', displayName: 'Junk Email', childFolderCount: 0 },
+                  { id: 'folder-vip', displayName: 'VIP', childFolderCount: 0 },
+                ],
+              }),
+            };
+          }
+
+          // Child folders under Inbox
+          if (apiPath.includes('/mailFolders/folder-inbox/childFolders')) {
+            return {
+              get: vi.fn().mockResolvedValue({
+                value: [
+                  { id: 'folder-github', displayName: 'GitHub', parentFolderId: 'folder-inbox', childFolderCount: 0 },
+                ],
+              }),
+            };
+          }
+
+          // Messages call (either /messages or /mailFolders/{id}/messages)
+          if (apiPath.endsWith('/messages')) {
+            let recordedFilter = '';
+            let recordedTop = 0;
+            const chain = {
+              filter: vi.fn((f: string) => {
+                recordedFilter = f;
+                return chain;
+              }),
+              top: vi.fn((t: number) => {
+                recordedTop = t;
+                return chain;
+              }),
+              expand: vi.fn().mockReturnThis(),
+              get: vi.fn(async () => {
+                calls.push({ path: apiPath, filter: recordedFilter, top: recordedTop });
+                return { value: messagesToReturn };
+              }),
+            };
+            return chain;
+          }
+
+          // Unknown direct folder lookup -> 404
+          return {
+            get: vi.fn().mockRejectedValue({ statusCode: 404, message: 'ErrorItemNotFound' }),
+          };
+        });
+
+        return { calls, rawPaths };
+      };
+
+      it('routes a single IncludeFolders ("Inbox") directly to /mailFolders/{id}/messages and populates FolderID/FolderName', async () => {
+        const { calls } = setupMailboxFolders([
+          {
+            id: 'msg-1',
+            conversationId: 'conv-1',
+            parentFolderId: 'folder-inbox',
+            subject: 'Direct Inbox Email',
+            from: { emailAddress: { address: 'boss@example.com' } },
+            sender: { emailAddress: { address: 'boss@example.com' } },
+            body: { content: 'Hello' },
+          },
+        ]);
+
+        const result = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 10,
+          IncludeFolders: ['Inbox'],
+        });
+
+        expect(result.Success).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].path).toContain('/mailFolders/folder-inbox/messages');
+        expect(calls[0].filter).toBe('');
+        expect(result.AppliedFilters).toEqual({
+          ReceivedAfter: false,
+          ReceivedBefore: false,
+          UnreadOnly: false,
+          IncludeFolders: true,
+          ExcludeFolders: false,
+        });
+        expect(result.Messages).toHaveLength(1);
+        expect(result.Messages[0].FolderID).toBe('folder-inbox');
+        expect(result.Messages[0].FolderName).toBe('Inbox');
+      });
+
+      it('resolves nested child folders by both bare display name ("GitHub") and path syntax ("Inbox/GitHub")', async () => {
+        const { calls } = setupMailboxFolders([
+          {
+            id: 'msg-gh',
+            parentFolderId: 'folder-github',
+            subject: 'PR #42',
+            from: { emailAddress: { address: 'notifications@github.com' } },
+            body: { content: 'Review requested' },
+          },
+        ]);
+
+        const byBareName = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 5,
+          IncludeFolders: ['GitHub'],
+        });
+        expect(byBareName.Success).toBe(true);
+        expect(calls[0].path).toContain('/mailFolders/folder-github/messages');
+        expect(byBareName.Messages[0].FolderID).toBe('folder-github');
+        expect(byBareName.Messages[0].FolderName).toBe('GitHub');
+
+        const byPath = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 5,
+          IncludeFolders: ['Inbox/GitHub'],
+        });
+        expect(byPath.Success).toBe(true);
+        expect(calls[1].path).toContain('/mailFolders/folder-github/messages');
+
+        // Handles repeated slashes and backslashes cleanly without regex backtracking
+        const bySlashes = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 5,
+          IncludeFolders: ['///Inbox\\\\GitHub///'],
+        });
+        expect(bySlashes.Success).toBe(true);
+        expect(calls[2].path).toContain('/mailFolders/folder-github/messages');
+      });
+
+      it('composes parentFolderId eq OR clause for multiple IncludeFolders', async () => {
+        const { calls } = setupMailboxFolders([]);
+
+        const result = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 10,
+          IncludeFolders: ['Inbox', 'VIP'],
+        });
+
+        expect(result.Success).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].path).toMatch(/\/users\/[^/]+\/messages$/);
+        expect(calls[0].filter).toBe("(parentFolderId eq 'folder-inbox' or parentFolderId eq 'folder-vip')");
+        expect(result.AppliedFilters?.IncludeFolders).toBe(true);
+      });
+
+      it('composes parentFolderId ne clauses for ExcludeFolders alongside UnreadOnly', async () => {
+        const { calls } = setupMailboxFolders([]);
+
+        const result = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 15,
+          UnreadOnly: true,
+          ExcludeFolders: ['GitHub', 'Deleted Items', 'Junk Email'],
+        });
+
+        expect(result.Success).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].path).toMatch(/\/users\/[^/]+\/messages$/);
+        expect(calls[0].filter).toBe(
+          "(isRead eq false) and (parentFolderId ne 'folder-github') and (parentFolderId ne 'folder-deleted') and (parentFolderId ne 'folder-junk')",
+        );
+        expect(result.AppliedFilters).toEqual({
+          ReceivedAfter: false,
+          ReceivedBefore: false,
+          UnreadOnly: true,
+          IncludeFolders: false,
+          ExcludeFolders: true,
+        });
+      });
+
+      it('combines IncludeFolders + ExcludeFolders + UnreadOnly cleanly and short-circuits when all includes are excluded', async () => {
+        const { calls } = setupMailboxFolders([]);
+
+        // Include Inbox + GitHub, exclude GitHub -> collapses to single-folder /mailFolders/folder-inbox/messages + UnreadOnly
+        const narrowed = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 10,
+          UnreadOnly: true,
+          IncludeFolders: ['Inbox', 'GitHub'],
+          ExcludeFolders: ['GitHub'],
+        });
+        expect(narrowed.Success).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].path).toContain('/mailFolders/folder-inbox/messages');
+        expect(calls[0].filter).toBe('(isRead eq false)');
+        expect(narrowed.AppliedFilters).toEqual({
+          ReceivedAfter: false,
+          ReceivedBefore: false,
+          UnreadOnly: true,
+          IncludeFolders: true,
+          ExcludeFolders: true,
+        });
+
+        // Include Inbox, exclude Inbox -> short-circuits with empty messages and no /messages call
+        const empty = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 10,
+          IncludeFolders: ['Inbox'],
+          ExcludeFolders: ['Inbox'],
+        });
+        expect(empty.Success).toBe(true);
+        expect(empty.Messages).toEqual([]);
+        expect(empty.AppliedFilters?.IncludeFolders).toBe(true);
+        expect(empty.AppliedFilters?.ExcludeFolders).toBe(true);
+        expect(calls).toHaveLength(1); // no second /messages call made
+      });
+
+      it('does NOT leak unfiltered mailbox when IncludeFolders cannot be resolved', async () => {
+        const { calls } = setupMailboxFolders([]);
+
+        const result = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 10,
+          IncludeFolders: ['NonExistentFolder'],
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.Messages).toEqual([]);
+        expect(result.ErrorMessage).toContain('NonExistentFolder');
+        expect(result.AppliedFilters?.IncludeFolders).toBe(false);
+        expect(calls).toHaveLength(0);
+      });
     });
 
     describe('ContextData.Expand is sent as $expand', () => {

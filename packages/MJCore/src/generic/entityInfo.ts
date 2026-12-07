@@ -5950,8 +5950,15 @@ export class EntityInfo extends BaseInfo {
      * must call this without a binder: the literal clause is what keeps two users from sharing
      * a cached result.
      */
-    public GetEffectiveRowFilterWhereClause(user: UserInfo, type: EntityPermissionType, returnPrefix: string, binder?: RowFilterParameterBinder, platform?: DatabasePlatform): string {
-        const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform);
+    public GetEffectiveRowFilterWhereClause(
+        user: UserInfo,
+        type: EntityPermissionType,
+        returnPrefix: string,
+        binder?: RowFilterParameterBinder,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean }
+    ): string {
+        const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform, options);
         if (sql.length === 0) {
             return '';
         }
@@ -5959,14 +5966,22 @@ export class EntityInfo extends BaseInfo {
     }
 
     /** The composed row-filter clause without a prefix; literal when `binder` is null. */
-    private effectiveRowFilterClause(user: UserInfo, type: EntityPermissionType, binder: RowFilterParameterBinder | null, platform?: DatabasePlatform): string {
+    private effectiveRowFilterClause(
+        user: UserInfo,
+        type: EntityPermissionType,
+        binder: RowFilterParameterBinder | null,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean }
+    ): string {
         const layers: string[] = [];
-        // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
-        const roleClause = binder === null
-            ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
-            : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
-        if (roleClause && roleClause.length > 0) {
-            layers.push(`(${roleClause})`);
+        if (!options?.SkipRoleClause) {
+            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
+            const roleClause = binder === null
+                ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
+                : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
+            if (roleClause && roleClause.length > 0) {
+                layers.push(`(${roleClause})`);
+            }
         }
         const keyClause = this.getAPIKeyRowFilterClause(user, type, binder, platform);
         if (keyClause && keyClause.length > 0) {

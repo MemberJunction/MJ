@@ -3140,7 +3140,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       fixture.detectChanges();
       Click(fixture, '.layer-reset-btn');
       fixture.detectChanges();
-      expect(Query(fixture, '.layer-reset-dialog')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-layer-bar .mj-dialog-container[role="alertdialog"]')).not.toBeNull();
 
       // Confirm reset -> restores base order, saves auto-snapshot, deletes placement state
       Click(fixture, '.layer-reset-confirm-btn');

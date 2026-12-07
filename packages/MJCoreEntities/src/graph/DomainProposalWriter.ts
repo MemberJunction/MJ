@@ -1,4 +1,4 @@
-import { RunInEntityTransaction, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunInEntityTransaction, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEdgeEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import {
@@ -10,6 +10,7 @@ import {
     type CanonProposalSourceInput,
 } from './CanonProposalLedger';
 import type { DomainProposal } from './DomainClustering';
+import { RunInDomainProposalWriterScope } from './canonProposalInternalScopes';
 import { GraphEngine } from './GraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
@@ -51,6 +52,14 @@ export class DomainProposalSaveError extends Error {
     }
 }
 
+/** Typed configuration error thrown when server prerequisites (e.g., system user) are missing (Finding 688). */
+export class DomainProposalConfigurationError extends DomainProposalSaveError {
+    public constructor(message: string, saved: SavedDomainProposals) {
+        super(message, saved);
+        this.name = 'DomainProposalConfigurationError';
+    }
+}
+
 /** The provider shape `RunInEntityTransaction` reads. */
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
@@ -83,9 +92,20 @@ export async function SaveDomainProposals(
         EdgeApprovalRequestIDs: [],
     };
     try {
+        // Finding 655/688/719: RecordCanonProposal -> ResolveProposalSourceFactsOrThrow requires
+        // the server system user to read and score stored source facts. Checking it up front fails
+        // fast with DomainProposalConfigurationError (CONFIGURATION_ERROR) before writing any graph rows.
+        if (proposals.length > 0 && !(await WellKnownUserSource.Instance.GetSystemUser(provider))) {
+            throw new DomainProposalConfigurationError(
+                'System user is unavailable — cannot record Canon domain proposals without a server system user.',
+                saved,
+            );
+        }
         for (const proposal of proposals) {
             // A server provider exposes entity transactions; a client one runs the work as-is.
-            const one = await RunInEntityTransaction(provider as TransactableProvider, () => saveOne(graph, proposal, lookups, user, provider));
+            const one = await RunInEntityTransaction(provider as TransactableProvider, () =>
+                saveOne(graph, proposal, lookups, user, provider),
+            );
             saved.ConceptIDs.push(one.ConceptID);
             saved.EdgeCount += proposal.Members.length;
             saved.ConceptProposalIDs!.push(one.ConceptProposalID);
@@ -182,41 +202,46 @@ async function saveOne(
         Role: 'Bridge Node',
         TrustTier: 'Verified Active',
     }));
-    const recordedConcept = await RecordCanonProposal(
-        {
-            ProposalType: 'Create Canon Concept',
-            SamplerStrategy: 'DBAutoDoc',
-            GraphID: graph.ID,
-            Title: `Propose domain "${proposal.Name}"`,
-            Claim: `Propose Domain concept "${proposal.Name}" grouping ${proposal.Members.length} entities (cohesion ${Math.round(proposal.Cohesion * 100)}%).`,
-            Rationale: proposal.Description,
-            ProblemKey: `canon:domain:${NormalizeUUID(graph.ID)}:${proposal.Name.trim().toLowerCase()}`,
-            SourceTrustCeiling: 'Verified Active',
-            AppliedGraphConceptID: concept.ID,
-            ProposedPayload: {
-                proposalKind: 'CreateCanonConcept',
-                graphId: graph.ID,
-                conceptId: concept.ID,
-                name: proposal.Name,
-                conceptTypeId: lookups.DomainTypeID,
-                authorityTierId: lookups.InferredTierID,
-                description: proposal.Description,
-                cohesion: proposal.Cohesion,
-                memberEntityIds: proposal.Members.map((m) => m.EntityID),
+    // Findings 698 & 706: keep `user` as the proposer of record (preserving self-settlement separation)
+    // while authorizing schema-metadata citations strictly via the server-internal DomainProposalWriter
+    // scope at create and the server-stamped frozen ResponseSchema marker on the linked review request.
+    const recordedConcept = await RunInDomainProposalWriterScope(concept.ID, user.ID, () =>
+        RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'DBAutoDoc',
+                GraphID: graph.ID,
+                Title: `Propose domain "${proposal.Name}"`,
+                Claim: `Propose Domain concept "${proposal.Name}" grouping ${proposal.Members.length} entities (cohesion ${Math.round(proposal.Cohesion * 100)}%).`,
+                Rationale: proposal.Description,
+                ProblemKey: `canon:domain:${NormalizeUUID(graph.ID)}:${proposal.Name.trim().toLowerCase()}`,
+                SourceTrustCeiling: 'Verified Active',
+                AppliedGraphConceptID: concept.ID,
+                ProposedPayload: {
+                    proposalKind: 'CreateCanonConcept',
+                    graphId: graph.ID,
+                    conceptId: concept.ID,
+                    name: proposal.Name,
+                    conceptTypeId: lookups.DomainTypeID,
+                    authorityTierId: lookups.InferredTierID,
+                    description: proposal.Description,
+                    cohesion: proposal.Cohesion,
+                    memberEntityIds: proposal.Members.map((m) => m.EntityID),
+                },
+                Sources: conceptSources,
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: graph.ID,
+                        ConceptID: concept.ID,
+                    }),
+                    RequestForUserID: null,
+                },
             },
-            Sources: conceptSources,
-            ReviewRequest: {
-                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                RequestText: FormatNeutralProposalReviewRequestText({
-                    ProposalType: 'Create Canon Concept',
-                    GraphID: graph.ID,
-                    ConceptID: concept.ID,
-                }),
-                RequestForUserID: null,
-            },
-        },
-        user,
-        provider,
+            user,
+            provider,
+        ),
     );
     if (!recordedConcept.ApprovalRequestID) {
         throw new Error(`SaveDomainProposals: expected ApprovalRequestID for concept proposal '${recordedConcept.ProposalID}'.`);
@@ -241,58 +266,60 @@ async function saveOne(
         if (!(await edge.Save())) {
             throw new Error(`Saving the Describes edge from "${member.EntityName}" to "${proposal.Name}" failed: ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
-        const recordedEdge = await RecordCanonProposal(
-            {
-                ProposalType: 'Create Graph Edge',
-                SamplerStrategy: 'DBAutoDoc',
-                GraphID: graph.ID,
-                Title: `Describes: ${member.EntityName} -> ${proposal.Name}`,
-                Claim: `Entity "${member.EntityName}" describes proposed Domain "${proposal.Name}" (confidence ${Math.round(member.Confidence * 100)}%).`,
-                Rationale: edge.Description,
-                ProblemKey: `canon:domain-edge:${NormalizeUUID(graph.ID)}:${NormalizeUUID(member.EntityID)}:${NormalizeUUID(concept.ID)}`,
-                SourceTrustCeiling: 'Verified Active',
-                AppliedGraphEdgeID: edge.ID,
-                ProposedPayload: {
-                    proposalKind: 'CreateGraphEdge',
-                    graphId: graph.ID,
-                    edgeId: edge.ID,
-                    edgeTypeId: lookups.DescribesTypeID,
-                    sourceEntityId: lookups.EntityEntityID,
-                    sourceRecordId: member.EntityID,
-                    targetEntityId: lookups.ConceptEntityID,
-                    targetRecordId: concept.ID,
-                    weight: lookups.DescribesWeight,
-                    confidence: member.Confidence,
-                    description: edge.Description,
-                },
-                Sources: [
-                    {
-                        Kind: 'Record',
-                        EntityID: lookups.EntityEntityID,
-                        RecordID: member.EntityID,
-                        Role: 'Bridge Node',
-                        TrustTier: 'Verified Active',
+        const recordedEdge = await RunInDomainProposalWriterScope(edge.ID, user.ID, () =>
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Graph Edge',
+                    SamplerStrategy: 'DBAutoDoc',
+                    GraphID: graph.ID,
+                    Title: `Describes: ${member.EntityName} -> ${proposal.Name}`,
+                    Claim: `Entity "${member.EntityName}" describes proposed Domain "${proposal.Name}" (confidence ${Math.round(member.Confidence * 100)}%).`,
+                    Rationale: edge.Description,
+                    ProblemKey: `canon:domain-edge:${NormalizeUUID(graph.ID)}:${NormalizeUUID(member.EntityID)}:${NormalizeUUID(concept.ID)}`,
+                    SourceTrustCeiling: 'Verified Active',
+                    AppliedGraphEdgeID: edge.ID,
+                    ProposedPayload: {
+                        proposalKind: 'CreateGraphEdge',
+                        graphId: graph.ID,
+                        edgeId: edge.ID,
+                        edgeTypeId: lookups.DescribesTypeID,
+                        sourceEntityId: lookups.EntityEntityID,
+                        sourceRecordId: member.EntityID,
+                        targetEntityId: lookups.ConceptEntityID,
+                        targetRecordId: concept.ID,
+                        weight: lookups.DescribesWeight,
+                        confidence: member.Confidence,
+                        description: edge.Description,
                     },
-                    {
-                        Kind: 'GraphConcept',
-                        GraphConceptID: concept.ID,
-                        Role: 'Other',
-                        TrustTier: 'Verified Active',
+                    Sources: [
+                        {
+                            Kind: 'Record',
+                            EntityID: lookups.EntityEntityID,
+                            RecordID: member.EntityID,
+                            Role: 'Bridge Node',
+                            TrustTier: 'Verified Active',
+                        },
+                        {
+                            Kind: 'GraphConcept',
+                            GraphConceptID: concept.ID,
+                            Role: 'Other',
+                            TrustTier: 'Verified Active',
+                        },
+                    ],
+                    ReviewRequest: {
+                        RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                        RequestText: FormatNeutralProposalReviewRequestText({
+                            ProposalType: 'Create Graph Edge',
+                            GraphID: graph.ID,
+                            ConceptID: concept.ID,
+                            EdgeID: edge.ID,
+                        }),
+                        RequestForUserID: null,
                     },
-                ],
-                ReviewRequest: {
-                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: FormatNeutralProposalReviewRequestText({
-                        ProposalType: 'Create Graph Edge',
-                        GraphID: graph.ID,
-                        ConceptID: concept.ID,
-                        EdgeID: edge.ID,
-                    }),
-                    RequestForUserID: null,
                 },
-            },
-            user,
-            provider,
+                user,
+                provider,
+            ),
         );
         if (!recordedEdge.ApprovalRequestID) {
             throw new Error(`SaveDomainProposals: expected ApprovalRequestID for edge proposal '${recordedEdge.ProposalID}'.`);

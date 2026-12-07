@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
 import {
     BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
     GenerateEntityRLSEnforcementPlan,
 } from '@memberjunction/generic-database-provider';
 import { SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
+import { SQLServerDataProvider } from '../SQLServerDataProvider';
 
 function makeEntity(init: {
     ID: string;
@@ -114,8 +116,11 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('BEFORE UPDATE');
         expect(plan.EnforcementDDL).toContain('AFTER UPDATE');
         expect(plan.EnforcementDDL).toContain('BEFORE DELETE');
-        // 3VL-safe CASE WHEN positive-allow predicate for both FILTER and BLOCK (= 1)
-        expect(plan.EnforcementDDL).toContain('THEN 1 ELSE 0 END) = 1');
+        // Direct 3VL-safe boolean predicate (no CASE WHEN wrapper; scalar CHARINDEX role check for sargability)
+        expect(plan.EnforcementDDL).toContain('CHARINDEX(N\',');
+        expect(plan.EnforcementDDL).not.toContain('STRING_SPLIT(');
+        expect(plan.EnforcementDDL).toContain('/* Bypass role: mj_rls_bypass */');
+        expect(plan.EnforcementDDL).toContain('@mj-rls-rule-hash:');
         expect(plan.IndexDDL).toContain('CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_UserID]');
     });
 
@@ -164,7 +169,10 @@ describe('SQLServerRLSEnforcementDriver', () => {
             catalog,
             { Mode: 'sensitive' }
         );
-        expect(plan.EnforcementDDL).toContain(`NOT (EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (N'${ROLE_DENY}')))`);
+        expect(plan.EnforcementDDL).toContain('/* Denied Role(s):');
+        expect(plan.EnforcementDDL).toMatch(
+            new RegExp(`AND NOT \\([\\s\\S]*?CHARINDEX\\(N',${ROLE_DENY},'`)
+        );
     });
 
     it('preserves cross-entity vw* -> BaseTable rewrites inside WITH SCHEMABINDING inline TVF alongside outer column params', () => {
@@ -198,5 +206,157 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('@ConversationID');
         expect(plan.EnforcementDDL).toContain('[__mj].[Conversation]');
         expect(plan.EnforcementDDL).not.toContain('vwConversations');
+    });
+
+    it('stamps MJ_RLS_IntegrityDigest extended property on Native apply and drops it on cleanup (S4)', () => {
+        const perms = [
+            new EntityPermissionInfo({
+                EntityID: CONV_ID,
+                RoleID: ROLE_UI,
+                CanRead: true,
+                ReadRLSFilterID: FILTER_OWN_ID,
+            }),
+        ];
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            perms,
+            new Map([[FILTER_OWN_ID, ownFilter]]),
+            catalog,
+            { Mode: 'sensitive' }
+        );
+        expect(plan.EnforcementDDL).toContain("N'MJ_RLS_IntegrityDigest'");
+        expect(plan.EnforcementDDL).toContain('sp_addextendedproperty');
+        expect(plan.EnforcementDDL).toContain('sp_updateextendedproperty');
+        expect(plan.EnforcementDDL).toContain("HASHBYTES('SHA2_256'");
+
+        const dropDDL = driver.GenerateDropEnforcement(convEntity);
+        expect(dropDDL).toContain("N'MJ_RLS_IntegrityDigest'");
+        expect(dropDDL).toContain('sp_dropextendedproperty');
+    });
+
+    it('detects disabled, un-schemabound, drifted, missing-digest, and foreign SQL Server security policies (S4)', async () => {
+        const ruleHashComment = '/* @mj-rls-rule-hash: abc123def456 */';
+        const makeRunner = (options: {
+            polRows: Array<Record<string, unknown>>;
+            foreignRows?: Array<Record<string, unknown>>;
+        }) => {
+            return async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                if (sql.includes('current_user_name')) {
+                    return [{ current_user_name: 'mj_app', is_exempt: 0, can_view_def: 1, active_policy_count: 1 }] as unknown as T[];
+                }
+                if (sql.includes('MJ_RLS_IntegrityDigest')) {
+                    return options.polRows as unknown as T[];
+                }
+                if (sql.includes("NOT LIKE N'sp_rls_%'")) {
+                    return (options.foreignRows ?? []) as unknown as T[];
+                }
+                return [] as T[];
+            };
+        };
+
+        // 1. Clean state -> zero integrity violations
+        const clean = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunner({
+                polRows: [{
+                    schema_name: '__mj',
+                    table_name: 'Conversation',
+                    policy_name: 'sp_rls_Conversation',
+                    is_enabled: 1,
+                    is_schema_bound: 1,
+                    fn_definition: ruleHashComment,
+                    stored_digest: 'a'.repeat(64),
+                    live_digest: 'a'.repeat(64),
+                }],
+            })
+        );
+        expect(clean.IntegrityViolationsByTable.size).toBe(0);
+
+        // 2. Disabled policy, missing SCHEMABINDING, drifted digest, AND foreign policy -> all flagged!
+        const tampered = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunner({
+                polRows: [{
+                    schema_name: '__mj',
+                    table_name: 'Conversation',
+                    policy_name: 'sp_rls_Conversation',
+                    is_enabled: 0,
+                    is_schema_bound: 0,
+                    fn_definition: ruleHashComment,
+                    stored_digest: 'a'.repeat(64),
+                    live_digest: 'b'.repeat(64),
+                }],
+                foreignRows: [{
+                    schema_name: '__mj',
+                    table_name: 'Conversation',
+                    policy_name: 'sp_rogue_bypass',
+                }],
+            })
+        );
+        const violations = tampered.IntegrityViolationsByTable.get('__mj.conversation') ?? [];
+        expect(violations.some(v => v.includes('is disabled'))).toBe(true);
+        expect(violations.some(v => v.includes('SCHEMABINDING'))).toBe(true);
+        expect(violations.some(v => v.includes('drifted from compiled digest'))).toBe(true);
+        expect(violations.some(v => v.includes('sp_rogue_bypass'))).toBe(true);
+
+        // 3. Missing digest -> flagged so legacy databases restamp cleanly
+        const missingDigest = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunner({
+                polRows: [{
+                    schema_name: '__mj',
+                    table_name: 'Conversation',
+                    policy_name: 'sp_rls_Conversation',
+                    is_enabled: 1,
+                    is_schema_bound: 1,
+                    fn_definition: ruleHashComment,
+                    stored_digest: null,
+                    live_digest: 'a'.repeat(64),
+                }],
+            })
+        );
+        const missingViolations = missingDigest.IntegrityViolationsByTable.get('__mj.conversation') ?? [];
+        expect(missingViolations.some(v => v.includes('missing MJ_RLS_IntegrityDigest'))).toBe(true);
+    });
+
+    it('sanitizes hostile EntityName, RoleName, and FilterName in generated SQL Server comments without breaking out of comment lines', () => {
+        const driver = new SQLServerRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: "Evil\nDROP TABLE [__mj].[User]; -- */ $$",
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'UserID', SQLFullType: 'UNIQUEIDENTIFIER' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: "UI */ -- $$ \r\nSELECT 1",
+            CanRead: true,
+            ReadRLSFilterID: FILTER_OWN_ID,
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_OWN_ID,
+            Name: "Filter */ -- $mj_rls_fn$ \nDROP VIEW x",
+            FilterText: `UserID = '{{UserID}}'`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_OWN_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'sqlserver'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read'] });
+        expect(ddl).not.toMatch(/^\s*DROP TABLE/m);
+        expect(ddl).not.toMatch(/^\s*DROP VIEW/m);
+        expect(ddl).not.toContain('$$');
+        expect(ddl).not.toContain('$mj_rls_fn$');
+        const viewDDL = driver.GenerateViewWrapper(entity, rules, { BaseViewSelectSQL: 'SELECT * FROM [__mj].[Conversation]' });
+        expect(viewDDL).not.toMatch(/^\s*DROP TABLE/m);
+        const dropDDL = driver.GenerateDropEnforcement(entity);
+        expect(dropDDL).not.toMatch(/^\s*DROP TABLE/m);
     });
 });

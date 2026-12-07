@@ -406,6 +406,7 @@ export async function ValidateAndPersistSection(
             GraphID: graphID,
             Section: section,
             PromptRunID: rawResult.PromptRunID ?? null,
+            ProposingModelID: rawResult.ProposingModelID ?? null,
             TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
             MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
             BoundConceptsByID: boundConceptsByID,

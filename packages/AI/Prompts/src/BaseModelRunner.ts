@@ -1735,13 +1735,27 @@ export abstract class BaseModelRunner {
     this.recordFailoverFields(promptRun, run => this.applyFailoverAttempts(run, failoverAttempts));
   }
 
+  /**
+   * Hook overridden by subclasses (e.g., {@link AIPromptRunner}) when a prompt run's log fields
+   * must be redacted for D41 blind calibration samples (Finding 876).
+   */
+  protected isPromptRunRedacted(_promptRun: MJAIPromptRunEntityExtended): boolean {
+    return false;
+  }
+
+  /** Replacement marker written to redacted run-log error fields when {@link isPromptRunRedacted} is true. */
+  protected get redactedRunLogMarker(): string {
+    return '[redacted: blind calibration sample]';
+  }
+
   /** Writes the failover attempts onto a prompt run: their count, errors and durations. */
   private applyFailoverAttempts(promptRun: MJAIPromptRunEntityExtended, failoverAttempts: FailoverAttempt[]): void {
+    const redacted = this.isPromptRunRedacted(promptRun);
     promptRun.FailoverAttempts = failoverAttempts.length;
     promptRun.FailoverErrors = JSON.stringify(failoverAttempts.map(a => ({
       model: a.modelId,
       vendor: a.vendorId,
-      error: a.error.message,
+      error: redacted ? this.redactedRunLogMarker : a.error.message,
       errorType: a.errorType
     })));
     promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
@@ -2770,14 +2784,32 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // Queue the force-persisted UPDATE chained after the initial INSERT. If the INSERT was still in
-    // flight when FinalizeRunRecord ran, its finalizeSave reload will revert in-memory fields back to
-    // the inserted 'Running' snapshot; re-applying `pendingFailover` and `finalizedEntries` inside this
-    // post-INSERT task restores every finalized field right before the UPDATE save executes.
+    // Queue the force-persisted UPDATE chained after the initial INSERT. When `FinalizeRunRecord`
+    // mutates fields while the initial INSERT is still in flight, three outcomes can occur on settlement:
+    //  1. Server `datestamps_only` (`__mj_preMerged`) snapshot reload or `full` reload reverts
+    //     post-snapshot mutations back to the 'Running' row, which re-assignment below re-dirties.
+    //  2. Window (a): finalize lands BEFORE `GenerateSaveSQL` reads the fields (e.g. while an async
+    //     global `PreSave` hook awaits in `BaseEntity.Save`). The INSERT persists `CompletedAt` and
+    //     tokens so `Dirty === false` after settlement, even though `MJAIPromptRunEntityServer.ShouldCalculateCost()`
+    //     already returned `false` on INSERT entry when `CompletedAt` was still null.
+    //  3. Window (b): finalize lands between `GenerateSaveSQL`'s field read and `capturePreSaveValues()`,
+    //     or hits the fallback branch of `BaseEntity.finalizeSave` without `__mj_preMerged`, marking
+    //     unwritten fields clean (`OldValue = Value`).
+    // Re-applying `pendingFailover` and `finalizedEntries`, and calling the internal undo helper
+    // `EntityField.RestoreOldValue(beforeVal)` (otherwise used by transaction rollback; safe here
+    // because `TrackRecordChanges` is off on `MJ: AI Prompt Runs`) when a changed field is no longer
+    // dirty guarantees the queued UPDATE sees `CompletedAt` dirty and runs cost calculation.
     this._promptRunQueue.Update(promptRun, () => {
       try {
         pendingFailover?.(promptRun);
         for (const [key, value] of finalizedEntries) {
+          if (beforeValues.has(key)) {
+            const field = promptRun.GetFieldByName(key);
+            const beforeVal = beforeValues.get(key);
+            if (field && !field.Dirty && !Object.is(value, beforeVal)) {
+              field.RestoreOldValue(beforeVal);
+            }
+          }
           runRecord[key] = value;
         }
         if (promptRun.RunType !== 'ParallelParent' && promptRun.Cost != null) {

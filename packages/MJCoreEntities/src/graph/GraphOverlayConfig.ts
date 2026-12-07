@@ -25,7 +25,44 @@
  * @module @memberjunction/core-entities
  */
 
-import { SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import { IsValidUUID, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
+
+/** Supported D61 content-source governance kinds under `Configuration.GraphOverlay.SourceKind`. */
+export const CANON_SOURCE_KINDS = [
+    'OrganizingPolicy',
+    'ProcessDocumentation',
+    'EmployeeStatement',
+    'GeneralReference',
+] as const;
+
+/** D61 source kind governing default proposal routing and backing requirements. */
+export type CanonSourceKind = (typeof CANON_SOURCE_KINDS)[number];
+
+/** Entity-derived trust tier configurable under `Configuration.GraphOverlay.SourceTrustTier` (Finding 634). */
+export type CanonOverlaySourceTrustTier = MJAIAgentLearningCycleProposalEntity['SourceTrustCeiling'];
+
+/** Allowed values for `Configuration.GraphOverlay.SourceTrustTier`. */
+export const CANON_OVERLAY_SOURCE_TRUST_TIERS: readonly CanonOverlaySourceTrustTier[] = [
+    'Approved Canon',
+    'Verified Active',
+    'Provisional User',
+    'Untrusted External',
+] as const;
+
+const CANON_SOURCE_KIND_SET: ReadonlySet<string> = new Set<string>(CANON_SOURCE_KINDS);
+const CANON_SOURCE_TRUST_TIER_SET: ReadonlySet<string> = new Set<string>(CANON_OVERLAY_SOURCE_TRUST_TIERS);
+
+/** Resolved D61 & trust-ceiling source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
+export interface GraphOverlaySourcePolicy {
+    readonly Enabled: boolean;
+    readonly SourceKind: CanonSourceKind | null;
+    readonly SourceTrustTier: CanonOverlaySourceTrustTier | null;
+    readonly AuthorityTierID: string | null;
+    readonly AuthorityTier: string | null;
+    readonly SourceApproverUserID: string | null;
+    readonly SourceApproverRoleID: string | null;
+}
 
 /** Result returned by {@link ValidateGraphOverlayConfigShape}. */
 export interface GraphOverlayConfigValidationResult {
@@ -160,6 +197,40 @@ export function ValidateGraphOverlayConfigShape(
                     }
                 }
             }
+            if ('SourceKind' in overlay && overlay.SourceKind !== undefined && overlay.SourceKind !== null) {
+                if (typeof overlay.SourceKind !== 'string' || !CANON_SOURCE_KIND_SET.has(overlay.SourceKind)) {
+                    errors.push(
+                        `'GraphOverlay.SourceKind' must be one of ${CANON_SOURCE_KINDS.map((k) => `'${k}'`).join(', ')}.`,
+                    );
+                }
+            }
+            if ('SourceTrustTier' in overlay && overlay.SourceTrustTier !== undefined && overlay.SourceTrustTier !== null) {
+                if (typeof overlay.SourceTrustTier !== 'string' || !CANON_SOURCE_TRUST_TIER_SET.has(overlay.SourceTrustTier)) {
+                    errors.push(
+                        `'GraphOverlay.SourceTrustTier' must be one of ${CANON_OVERLAY_SOURCE_TRUST_TIERS.map((t) => `'${t}'`).join(', ')}.`,
+                    );
+                }
+            }
+            if ('SourceApproverUserID' in overlay && overlay.SourceApproverUserID !== undefined && overlay.SourceApproverUserID !== null) {
+                if (typeof overlay.SourceApproverUserID !== 'string' || !IsValidUUID(overlay.SourceApproverUserID.trim())) {
+                    errors.push("'GraphOverlay.SourceApproverUserID' must be a valid UUID string or null.");
+                }
+            }
+            if ('SourceApproverRoleID' in overlay && overlay.SourceApproverRoleID !== undefined && overlay.SourceApproverRoleID !== null) {
+                if (typeof overlay.SourceApproverRoleID !== 'string' || !IsValidUUID(overlay.SourceApproverRoleID.trim())) {
+                    errors.push("'GraphOverlay.SourceApproverRoleID' must be a valid UUID string or null.");
+                }
+            }
+            if ('ExternalAudienceGraph' in overlay && overlay.ExternalAudienceGraph !== undefined) {
+                errors.push(
+                    "'GraphOverlay.ExternalAudienceGraph' is not supported on Content Sources; external audience exposure is governed on the target graph via MJ: Graph Decision Classes ('Graph:ExternalAudience') and MJ: Graph Permissions.",
+                );
+            }
+            if ('AllowAutoApprovalForExternalAudience' in overlay && overlay.AllowAutoApprovalForExternalAudience !== undefined) {
+                errors.push(
+                    "'GraphOverlay.AllowAutoApprovalForExternalAudience' is not supported on Content Sources; external-audience auto-approval opt-in is governed on the target graph via MJ: Graph Decision Classes ('Graph:ExternalAudience').",
+                );
+            }
         }
     }
 
@@ -223,4 +294,63 @@ export function ResolveGraphOverlayTargetGraphIDs(
         }
     }
     return ordered;
+}
+
+/**
+ * Resolves D61 source-kind and designated approver policy from a Content Source's
+ * `Configuration.GraphOverlay`. Returns `SourceKind: null` when unconfigured so the caller
+ * derives the default D61 source kind from the target authority tier (Finding 591).
+ */
+export function ResolveGraphOverlaySourcePolicy(
+    rawConfig: string | Readonly<Record<string, unknown>> | null | undefined,
+): GraphOverlaySourcePolicy {
+    const defaults: GraphOverlaySourcePolicy = {
+        Enabled: false,
+        SourceKind: null,
+        SourceTrustTier: null,
+        AuthorityTierID: null,
+        AuthorityTier: null,
+        SourceApproverUserID: null,
+        SourceApproverRoleID: null,
+    };
+    const { Object: obj, ParseFailed } = parseRawConfigObject(rawConfig);
+    if (ParseFailed || !obj || !isPlainObject(obj.GraphOverlay)) {
+        return defaults;
+    }
+    const overlay = obj.GraphOverlay;
+    const sourceKind: CanonSourceKind | null =
+        typeof overlay.SourceKind === 'string' && CANON_SOURCE_KIND_SET.has(overlay.SourceKind)
+            ? (overlay.SourceKind as CanonSourceKind)
+            : null;
+    const sourceTrustTier: CanonOverlaySourceTrustTier | null =
+        typeof overlay.SourceTrustTier === 'string' && CANON_SOURCE_TRUST_TIER_SET.has(overlay.SourceTrustTier)
+            ? (overlay.SourceTrustTier as CanonOverlaySourceTrustTier)
+            : null;
+    const rawAuthorityTierId = overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID;
+    const authorityTierId =
+        typeof rawAuthorityTierId === 'string' && IsValidUUID(rawAuthorityTierId.trim())
+            ? rawAuthorityTierId.trim()
+            : null;
+    const rawAuthorityTier = overlay.AuthorityTier ?? overlay.DefaultAuthorityTier;
+    const authorityTier =
+        typeof rawAuthorityTier === 'string' && rawAuthorityTier.trim().length > 0
+            ? rawAuthorityTier.trim()
+            : null;
+    const approverUserId =
+        typeof overlay.SourceApproverUserID === 'string' && IsValidUUID(overlay.SourceApproverUserID.trim())
+            ? overlay.SourceApproverUserID.trim()
+            : null;
+    const approverRoleId =
+        typeof overlay.SourceApproverRoleID === 'string' && IsValidUUID(overlay.SourceApproverRoleID.trim())
+            ? overlay.SourceApproverRoleID.trim()
+            : null;
+    return {
+        Enabled: overlay.Enabled === true,
+        SourceKind: sourceKind,
+        SourceTrustTier: sourceTrustTier,
+        AuthorityTierID: authorityTierId,
+        AuthorityTier: authorityTier,
+        SourceApproverUserID: approverUserId,
+        SourceApproverRoleID: approverRoleId,
+    };
 }

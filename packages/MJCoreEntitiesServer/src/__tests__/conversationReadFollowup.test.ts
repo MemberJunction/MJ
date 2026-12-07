@@ -160,6 +160,20 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
     });
 
     it('Items 1-3: attaches exact SQL readable-set predicate across SQL Server and PostgreSQL for conversations, IS-A descendants, direct children, and detail grandchildren', async () => {
+        const CHANNEL_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+        const OWNED_PROJECT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: RunViewParams) => {
+                if (p.EntityName === 'MJ: Agent Channel Participants') {
+                    return { Success: true, Results: [{ AgentChannelID: CHANNEL_ID }], RowCount: 1, TotalRowCount: 1 };
+                }
+                if (p.EntityName === 'MJ: Projects') {
+                    return { Success: true, Results: [{ ID: OWNED_PROJECT_ID }], RowCount: 1, TotalRowCount: 1 };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }),
+        } as unknown as RunView);
+
         for (const platform of ['sqlserver', 'postgresql'] as const) {
             const provider = makeProvider({ PlatformKey: platform });
             const convPred = await BuildConversationReadableSqlPredicate(
@@ -173,11 +187,12 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
             expect(convPred.SQL).toContain(USER_B_ID);
             expect(convPred.SQL).toContain(CONV_SHARED_ID);
             expect(convPred.SQL).toContain(FOLDER_SHARED_ID);
+            expect(convPred.SQL).toContain(OWNED_PROJECT_ID);
+            expect(convPred.SQL).toContain(CHANNEL_ID);
             expect(convPred.SQL).toContain(BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL);
-            expect(convPred.SQL).toContain(platform === 'postgresql' ? '"__mj"."vwProjects"' : '[__mj].[vwProjects]');
-            expect(convPred.SQL).toContain(
-                platform === 'postgresql' ? '"__mj"."vwAgentChannelParticipants"' : '[__mj].[vwAgentChannelParticipants]'
-            );
+            // Pre-resolved IN lists avoid inline subquery OR-branches so PG retains BitmapOr index scans
+            expect(convPred.SQL).not.toContain('vwProjects');
+            expect(convPred.SQL).not.toContain('vwAgentChannelParticipants');
 
             const detailPred = await BuildConversationReadableSqlPredicate(
                 provider,
@@ -546,7 +561,9 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
         const executedFilters: string[] = [];
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (p: RunViewParams) => {
-                executedFilters.push(String(p.ExtraFilter ?? ''));
+                if (p.EntityName === 'MJ: Conversations') {
+                    executedFilters.push(String(p.ExtraFilter ?? ''));
+                }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
             }),
         } as unknown as RunView);
@@ -631,6 +648,9 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
 
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunView: vi.fn(async (p: RunViewParams) => {
+                    if (p.EntityName === 'MJ: Agent Channel Participants' || p.EntityName === 'MJ: Projects') {
+                        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+                    }
                     if (p.EntityName === 'ReadableTarget') {
                         const f = String(p.ExtraFilter ?? '');
                         const ok = f.includes('rec-ok-1') || f.includes('rec-ok-3');

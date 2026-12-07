@@ -247,7 +247,11 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
     ): Promise<GraphEdgeView[]> {
         const includeList = ctx.Config?.Include ?? ['References', 'IsA', 'FieldOf'];
         const includeSet = new Set(includeList);
-        if (includeSet.has('References') && typeof ctx.Provider.EnsureEntityIndexesLoaded === 'function') {
+        if (
+            includeSet.has('References') &&
+            MatchesEdgeTypeFilter('References', request.EdgeTypes) &&
+            typeof ctx.Provider.EnsureEntityIndexesLoaded === 'function'
+        ) {
             const loaded = await ctx.Provider.EnsureEntityIndexesLoaded(ctx.User);
             if (!loaded) {
                 LogError('EntityMetadataEdgeProvider: EnsureEntityIndexesLoaded failed; References edge index attributes may be incomplete.');
