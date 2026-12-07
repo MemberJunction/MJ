@@ -875,3 +875,55 @@ describe('Task 14c: the draft facts carry a label drafted on a column the person
     expect(drafts?.LabelNamedAsInput ?? null).toBeNull();
   });
 });
+
+describe('Task 14c: the target the Goal Analyst returns replaces the merged one (a member it drops stays dropped)', () => {
+  // A7b C1 Post-Outcome Leakage 1 r3 (Task 14c run, agent run 1021F436): the Goal Analyst's repair dropped LabelWindowDays
+  // and Censoring as the refusal asked, but the framework's upstream merge is a deep merge, so the parent payload kept
+  // both; the same refusal was sent back, the second repair restored the window, and the session declined draft-invalid.
+  class AbsorbingOrchestrator extends TestOrchestrator {
+    public PushSubAgentRun(payload: PredictiveStudioBuilderPayload, success = true): void {
+      this._subAgentRuns.push({ success, payload, agentRun: {} as MJAIAgentRunEntityExtended });
+    }
+  }
+  const WINDOWED: PredictiveStudioBuilderPayload = {
+    Goal: 'g', TargetDefinition: {
+      EntityName: 'PS Truth: C1OrderHeader', TargetVariable: 'ReversedOn', ProblemType: 'classification', SuccessMetric: 'AUC',
+      Unit: { LabelColumn: 'ReversedOn', LabelWindowDays: 30, Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } } },
+    },
+  };
+  const REPAIRED = { ...WINDOWED.TargetDefinition, Unit: { LabelColumn: 'ReversedOn' } } as PredictiveStudioBuilderPayload['TargetDefinition'];
+  const gathering = (): AgentControlFacts => facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } });
+
+  // The framework runs a sub-agent step inside the call that receives it and returns the step after it, carrying the
+  // deep-merged payload: modelled by the spied framework call recording the run, then returning a Retry.
+  const runs = (o: AbsorbingOrchestrator, returned: PredictiveStudioBuilderPayload, success = true) => async (): Promise<BaseAgentNextStep> => {
+    o.PushSubAgentRun(returned, success);
+    return retry({ ...WINDOWED });
+  };
+
+  it('the step after a Goal Analyst step carries the Goal Analyst\'s own target, not the deep-merged one', async () => {
+    const o = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Goal Analyst'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const ga = await o.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    expect(ga.step).toBe('Sub-Agent');
+    superNext.mockImplementationOnce(runs(o, { ...WINDOWED, TargetDefinition: REPAIRED }));
+    const after = await o.Next(params(['go'], { ...WINDOWED }), ga);
+    expect((after.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(REPAIRED);
+  });
+
+  it('another sub-agent\'s run, or a failed Goal Analyst run, changes nothing', async () => {
+    const o = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Data Scout'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const scout = await o.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    superNext.mockImplementationOnce(runs(o, { ...WINDOWED, TargetDefinition: REPAIRED }));
+    const afterScout = await o.Next(params(['go'], { ...WINDOWED }), scout);
+    expect((afterScout.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(WINDOWED.TargetDefinition);
+
+    const p = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Goal Analyst'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const ga = await p.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    superNext.mockImplementationOnce(runs(p, { ...WINDOWED, TargetDefinition: REPAIRED }, false));
+    const afterFailed = await p.Next(params(['go'], { ...WINDOWED }), ga);
+    expect((afterFailed.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(WINDOWED.TargetDefinition);
+  });
+});

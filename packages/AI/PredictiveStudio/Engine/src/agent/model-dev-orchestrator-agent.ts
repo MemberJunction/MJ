@@ -113,6 +113,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private dbClockOffsetMs = 0;
   /** Whether this run's reply already carries its note about the session's newest request or claim. */
   private noted = false;
+  /** Where the pending Goal Analyst step's result lands in `_subAgentRuns` (null: no Goal Analyst step pending). */
+  private goalAnalystRunIndex: number | null = null;
   /** Set once this run handed the person's request to the Goal Analyst, by code or by its prompt (D5-63). */
   private goalAnalystConsulted = false;
   /** The session's newest claim as this run first read it (read once per run). */
@@ -139,6 +141,36 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     config: AgentConfiguration,
     previousDecision: BaseAgentNextStep<P> | null,
     stepCount: number = 0,
+  ): Promise<BaseAgentNextStep<P>> {
+    const next = await this.nextStep<P>(params, config, previousDecision, stepCount);
+    this.absorbGoalAnalystTarget(next);
+    if (next.step === 'Sub-Agent' && next.subAgent?.name === GOAL_ANALYST) this.goalAnalystRunIndex = this._subAgentRuns.length;
+    return next;
+  }
+
+  /**
+   * The Goal Analyst's own target in place of the merged one, on the turn after a Goal Analyst step (Task 14c, A7b C1
+   * Post-Outcome Leakage 1 r3): the framework's upstream merge is a deep merge, so a member the Goal Analyst drops (a
+   * repair that removes `LabelWindowDays` as the refusal asks) would stay in the parent's payload. The Goal Analyst owns
+   * the target, so the target it returns is the target. A step runs inside the call that receives it, so this applies
+   * to the step returned once the Goal Analyst's run is recorded; nothing changes after another sub-agent or a failed run.
+   */
+  private absorbGoalAnalystTarget<P>(next: BaseAgentNextStep<P>): void {
+    const index = this.goalAnalystRunIndex;
+    if (index === null || this._subAgentRuns.length <= index) return;
+    this.goalAnalystRunIndex = null;
+    const run = this._subAgentRuns[index];
+    const returned = run.success ? (run.payload as PredictiveStudioBuilderPayload | undefined)?.TargetDefinition : undefined;
+    if (!returned || !next.newPayload) return;
+    next.newPayload = { ...(next.newPayload as PredictiveStudioBuilderPayload), TargetDefinition: returned } as P;
+  }
+
+  /** The step after `previousDecision` (see {@link executeNextStep}). */
+  private async nextStep<P>(
+    params: ExecuteAgentParams,
+    config: AgentConfiguration,
+    previousDecision: BaseAgentNextStep<P> | null,
+    stepCount: number,
   ): Promise<BaseAgentNextStep<P>> {
     if (previousDecision === null) {
       this.firstTurnRequest = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
