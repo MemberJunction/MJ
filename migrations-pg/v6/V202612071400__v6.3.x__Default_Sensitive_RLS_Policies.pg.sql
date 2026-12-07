@@ -16,7 +16,7 @@ SET standard_conforming_strings = on;
 -- 1. Ensure mj_rls_bypass role & canonical Roles, RLS Filters, Permissions,
 --    and AllowCaching = FALSE for all 57 sensitive entities
 -- -----------------------------------------------------------------------------
-DO $
+DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         BEGIN
@@ -26,7 +26,7 @@ BEGIN
                 RAISE NOTICE 'Skipping CREATE ROLE mj_rls_bypass (insufficient_privilege on managed host); ask a cluster administrator to create role mj_rls_bypass before enabling database-level RLS.';
         END;
     END IF;
-END $;
+END $$;
 
 -- -----------------------------------------------------------------------------
 -- 2. Missing Composite RLS Indexes (idempotent)
