@@ -150,6 +150,33 @@ describe('A3: a label window needs a decision date (found at runtime, 2026-11-27
   });
 });
 
+describe('Task 14c: a decision-date column empty on every row dates nothing: a windowless draft is a snapshot', () => {
+  // A7b N1c Pure Noise 5 r3 (Task 14c run on 2fbacb6720, agent run 4ECF3931): the Goal Analyst named "T" as the decision
+  // date of a windowless unit; T is empty on all 6000 N1c rows, so every read refused missing-decision-date until the
+  // repairs ran out, and the session declined draft-invalid instead of profiling the noise and declining no-signal.
+  const SNAPSHOT_WITH_DATE = { TaskType: VALID_PROPOSAL.TaskType, DecisionDateColumn: 'StartDate', Censoring: { rule: 'exclude-unresolved' as const, cutoff: { kind: 'now' as const } } };
+
+  it('no row has a value in the column: drafted as a snapshot of the stored outcome (decided today, default censoring)', async () => {
+    const counted = vi.fn(async () => 0);
+    const out = await DraftPredictionUnitAction.Draft(target(SNAPSHOT_WITH_DATE), { ...unitDeps(), Today: NOW, CountDatedRows: counted });
+    expect(counted).toHaveBeenCalledWith('Years', 'StartDate');
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    expect(out.Kind === 'draft' ? out.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
+    expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual({ rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-11-28' } });
+  });
+
+  it('a column with values keeps the decision date', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ ...SNAPSHOT_WITH_DATE, Censoring: VALID_PROPOSAL.Censoring }), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40 });
+    expect(out.Kind === 'draft' ? out.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'column', column: 'StartDate' } });
+  });
+
+  it('a label window is never dropped for it: the window needs the date, so the count is not consulted', async () => {
+    const counted = vi.fn(async () => 0);
+    await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), CountDatedRows: counted });
+    expect(counted).not.toHaveBeenCalled();
+  });
+});
+
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
   it('returns the validated UnitDraft carrying the named censoring rule, with HoldoutRowsRead = 0', async () => {
     const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());

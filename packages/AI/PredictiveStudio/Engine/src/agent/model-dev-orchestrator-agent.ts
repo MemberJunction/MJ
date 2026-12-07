@@ -6,7 +6,9 @@
  * step:
  *
  * - **A run's first turn** goes to the framework (initial step, routing record, budget check), after the session turn
- *   lock (`AgentSessionLease`, D5-38): a live sibling run of the session → a `session-busy` reply, nothing run.
+ *   lock (`AgentSessionLease`, D5-38): a live sibling run of the session → a `session-busy` reply, nothing run. A first
+ *   turn that continues a presented plan whose approval resolved claims and dispatches the build by code before any
+ *   prompt (Task 14c).
  * - **A `Retry` turn** (the framework would run the prompt) is decided by {@link AgentControlPath.Next} after the tree
  *   budget check: a code-decided transition (`present-plan`, `request-build`) is returned as a step built by code, with
  *   no prompt, and the framework executes it on the next turn; an LLM-decided state (`gather`, a repair, `report`) runs
@@ -49,9 +51,9 @@ import {
 import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
-import { PlanMetadataValidator } from './plan-metadata-validator';
+import { PlanMetadataValidator, type LabelNamedAsInput, type TargetNearMiss } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
 import { RunCostReport, type RunCostBreakdown } from './run-cost';
 import { PredictiveStudioReadiness, type ReadinessResult } from './readiness';
@@ -111,6 +113,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private dbClockOffsetMs = 0;
   /** Whether this run's reply already carries its note about the session's newest request or claim. */
   private noted = false;
+  /** Where the pending Goal Analyst step's result lands in `_subAgentRuns` (null: no Goal Analyst step pending). */
+  private goalAnalystRunIndex: number | null = null;
   /** Set once this run handed the person's request to the Goal Analyst, by code or by its prompt (D5-63). */
   private goalAnalystConsulted = false;
   /** The session's newest claim as this run first read it (read once per run). */
@@ -137,6 +141,36 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     config: AgentConfiguration,
     previousDecision: BaseAgentNextStep<P> | null,
     stepCount: number = 0,
+  ): Promise<BaseAgentNextStep<P>> {
+    const next = await this.nextStep<P>(params, config, previousDecision, stepCount);
+    this.absorbGoalAnalystTarget(next);
+    if (next.step === 'Sub-Agent' && next.subAgent?.name === GOAL_ANALYST) this.goalAnalystRunIndex = this._subAgentRuns.length;
+    return next;
+  }
+
+  /**
+   * The Goal Analyst's own target in place of the merged one, on the turn after a Goal Analyst step (Task 14c, A7b C1
+   * Post-Outcome Leakage 1 r3): the framework's upstream merge is a deep merge, so a member the Goal Analyst drops (a
+   * repair that removes `LabelWindowDays` as the refusal asks) would stay in the parent's payload. The Goal Analyst owns
+   * the target, so the target it returns is the target. A step runs inside the call that receives it, so this applies
+   * to the step returned once the Goal Analyst's run is recorded; nothing changes after another sub-agent or a failed run.
+   */
+  private absorbGoalAnalystTarget<P>(next: BaseAgentNextStep<P>): void {
+    const index = this.goalAnalystRunIndex;
+    if (index === null || this._subAgentRuns.length <= index) return;
+    this.goalAnalystRunIndex = null;
+    const run = this._subAgentRuns[index];
+    const returned = run.success ? (run.payload as PredictiveStudioBuilderPayload | undefined)?.TargetDefinition : undefined;
+    if (!returned || !next.newPayload) return;
+    next.newPayload = { ...(next.newPayload as PredictiveStudioBuilderPayload), TargetDefinition: returned } as P;
+  }
+
+  /** The step after `previousDecision` (see {@link executeNextStep}). */
+  private async nextStep<P>(
+    params: ExecuteAgentParams,
+    config: AgentConfiguration,
+    previousDecision: BaseAgentNextStep<P> | null,
+    stepCount: number,
   ): Promise<BaseAgentNextStep<P>> {
     if (previousDecision === null) {
       this.firstTurnRequest = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
@@ -339,8 +373,47 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const smallEntity = unitCurrent ? null : await this.smallEntity(params, payload);
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
-      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, ...(profile ? { Profile: profile } : {}),
+      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, TargetNearMiss: this.targetNearMiss(params, payload),
+      LabelNamedAsInput: this.labelNamedAsInput(params, payload),
+      TargetUnnamed: this.targetUnnamed(params, payload),
+      ...(profile ? { Profile: profile } : {}),
     };
+  }
+
+  /**
+   * The target entity (or the unit's grain entity) when it is one letter from a table the person's request names, not
+   * that table (Task 14c, {@link PlanMetadataValidator.TargetNearMiss}); null otherwise or with no entity metadata.
+   */
+  private targetNearMiss(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): TargetNearMiss | null {
+    const provider = this.ProviderToUse;
+    const t = payload.TargetDefinition;
+    if (!t || !provider || !Array.isArray(provider.Entities)) return null;
+    const request = this.personRequestOf(params);
+    return PlanMetadataValidator.TargetNearMiss({ EntityName: t.EntityName }, request, provider)
+      ?? (t.Unit?.GrainEntity ? PlanMetadataValidator.TargetNearMiss({ EntityName: t.Unit.GrainEntity }, request, provider) : null);
+  }
+
+  /**
+   * The target entity (or the unit's grain entity) when the request names a table by a table-like word and not it
+   * (Task 14c, {@link PlanMetadataValidator.TargetUnnamed}); null otherwise or with no entity metadata.
+   */
+  private targetUnnamed(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): TargetNearMiss | null {
+    const provider = this.ProviderToUse;
+    const t = payload.TargetDefinition;
+    if (!t || !provider || !Array.isArray(provider.Entities)) return null;
+    const request = this.personRequestOf(params);
+    return PlanMetadataValidator.TargetUnnamed({ EntityName: t.EntityName }, request, provider)
+      ?? (t.Unit?.GrainEntity ? PlanMetadataValidator.TargetUnnamed({ EntityName: t.Unit.GrainEntity }, request, provider) : null);
+  }
+
+  /**
+   * The drafted label when the person's request lists that column among the inputs to use (Task 14c,
+   * {@link PlanMetadataValidator.LabelNamedAsInput}); null otherwise or with no entity metadata.
+   */
+  private labelNamedAsInput(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): LabelNamedAsInput | null {
+    const provider = this.ProviderToUse;
+    if (!payload.TargetDefinition || !provider || !Array.isArray(provider.Entities)) return null;
+    return PlanMetadataValidator.LabelNamedAsInput(payload.TargetDefinition, this.personRequestOf(params), provider);
   }
 
   /**
@@ -434,6 +507,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     if (busy !== null) return this.sessionBusyReply<P>(params, busy);
     const readiness = await this.CheckReadiness(params);
     if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), this.payloadOf(params, null));
+    const approved = await this.approvedBuildBeforePrompt<P>(params);
+    if (approved !== null) return approved;
     const decided = await super.executeNextStep<P>(params, config, null, stepCount);
     const rebuilt = this.rebuiltPayload;
     if (rebuilt === null) return this.settlePromptTurn<P>(params, decided);
@@ -442,6 +517,29 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     this.rebuiltPayload = null;
     if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
     return this.decisionTurn<P>(params, config, this.retryWith<P>(rebuilt), stepCount);
+  }
+
+  /**
+   * The approval turn waits on no prompt (Task 14c): when the run continues a presented plan (its payload is complete and
+   * carries the hash it was presented with) and the control path's transition is `request-build`, the approval is claimed
+   * and the build dispatched on the first turn, before the framework runs any prompt. A framework prompt with no time
+   * bound (`Loop Agent Type: System Prompt`) held A7b approval turns 6–16 minutes before code reached `request-build`.
+   * Any other transition returns null and the facts read here are dropped, so the turn goes on exactly as before. A spent
+   * tree budget is left to the framework's own check.
+   */
+  private async approvedBuildBeforePrompt<P>(params: ExecuteAgentParams): Promise<BaseAgentNextStep<P> | null> {
+    const payload = this.rebuiltPayload ?? this.payloadOf(params, null);
+    const presentedHash = payload.PlanHash || null;
+    if (!presentedHash || !AgentControlPath.IsPlanComplete(payload) || AgentControlPath.PlanHash(payload) !== presentedHash) return null;
+    if (this.checkTreeBudgetLimit(params).exceeded) return null;
+    const facts = await this.LoadControlFacts(params, payload);
+    const transition = AgentControlPath.Next(AgentControlPath.StateOf(facts), facts);
+    if (transition.Kind !== 'request-build') {
+      this.resolvedApproval = undefined;
+      return null;
+    }
+    this.rebuiltPayload = null;
+    return this.requestBuildStep<P>(params, payload, this.retryWith<P>(payload), transition.Approval, facts.PayloadHash);
   }
 
   /** A `Retry` step carrying `payload` (the turn the control path decides on). */
@@ -645,12 +743,15 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
     const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
     const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
+    const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !identifiers.includes(f) && !leaks.includes(f));
     const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
-      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '');
+      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
+      + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
     const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
+    if (named.length > 0) calls.push({ action: EXCLUDE_NAME_FLAGGED_CALL, paramsHash: hash, result: { Fields: named } });
     // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
     const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
     const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));
@@ -1015,8 +1116,23 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
       return consult;
     }
+    const resumed = await this.silentChatMidPlan<P>(params, payload, decided, facts);
+    if (resumed !== null) return resumed;
     if (!decided.terminate || this.noted) return decided;
     return this.noteStep<P>(params, decided, facts);
+  }
+
+  /**
+   * A prompt Chat that asks the person nothing while a started plan is incomplete, in `gather` (Task 14c, A7b N1c Pure
+   * Noise 1 r2: "Now, I'm calling the Data Scout" as a terminal Chat, no call): the gate's Retry naming the missing
+   * slices, so the prompt decides again, and the request the framework raised for the Chat is canceled. Null otherwise.
+   */
+  private async silentChatMidPlan<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, decided: BaseAgentNextStep<P>, facts: AgentControlFacts): Promise<BaseAgentNextStep<P> | null> {
+    if (String(decided.step) !== 'Chat' || AgentControlPath.StateOf(facts) !== 'gather') return null;
+    const gated = AgentControlPath.Gate('gather', decided, payload);
+    if (gated === decided || gated.step !== 'Retry') return null;
+    await this.CancelPromptRaisedRequests(params);
+    return gated as BaseAgentNextStep<P>;
   }
 
   /**

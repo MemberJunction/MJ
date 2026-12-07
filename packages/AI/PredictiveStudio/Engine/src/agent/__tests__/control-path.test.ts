@@ -481,6 +481,19 @@ describe('Task 14b: a target name the person asked for that the database holds n
     expect(AgentControlPath.Next('validate-plan', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
   });
 
+  it('declines before any Task 14c target repair (unnamed table, near miss, label listed as input)', () => {
+    // A7b C1 Unresolved Reference 6 r3 (Task 14c, agent run F407B61A): "C1 Unmapped Volunteer Hours using column
+    // PhantomOutcomeScore" drafted on "PS Truth: Scn_D1r"; the unnamed-table repair ran first, and the Goal Analyst
+    // redrafted the label on C1Person.ID, so the session profiled and declined small-data instead.
+    const near = { Requested: 'C1', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: C1Person'] };
+    const asInput = { Label: 'ID', Listed: ['ID', 'Name'], Others: ['Status'] };
+    for (const over of [{ TargetUnnamed: near }, { TargetNearMiss: near }, { LabelNamedAsInput: asInput }]) {
+      const f = drafts({ TargetUnresolved: [PHANTOM], RequestedMissing: [PHANTOM], ...over });
+      expect(AgentControlPath.Next('gather', { ...f, PlanComplete: false })).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+      expect(AgentControlPath.Next('draft-unit', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+    }
+  });
+
   it('the same refusal with no requested-missing name is repaired as before', () => {
     const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [] });
     expect(AgentControlPath.Next('draft-unit', f).Kind).toBe('repair');
@@ -525,5 +538,217 @@ describe('Task 14b: a refused unit draft on an entity too small for any model de
     expect(msg).toContain('PS Truth: C1Certification holds 123 rows');
     expect(msg).toContain('at least 200 resolved rows');
     expect(msg).not.toContain('61');
+  });
+});
+
+describe('Task 14c: a drafted table one letter from the table the person named is never used', () => {
+  // A7b N1c Pure Noise 1/3/7: "N1c" drafted on "PS Truth: Scn_D1c"; the profile found the other scenario's signal.
+  const NEAR = { Requested: 'N1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('in gather: repaired by the Goal Analyst, the reason naming the exact table and the near match', () => {
+    const t = AgentControlPath.Next('gather', drafts({ TargetNearMiss: NEAR }, { PlanComplete: false }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_D1c'");
+  });
+
+  it('before the unit is drafted (draft-unit) and before the profile: repaired, nothing drafted or profiled on the near match', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: NEAR })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, TargetNearMiss: NEAR, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+  });
+
+  it('a requested name that resolves to no table declines unresolved-reference at once, naming what the person wrote', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: { ...NEAR, Requested: 'N1x', Exact: [] } }));
+    expect(t).toEqual({ Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: 'N1x', kind: 'entity' }] });
+  });
+
+  it('after the repairs are used, a near match that stays declines unresolved-reference', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: NEAR, RepairsUsed: AgentControlPath.MAX_REPAIRS }));
+    expect(t.Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('no near miss: unchanged', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: null })).Kind).toBe('draft-unit');
+  });
+
+  it('an approval and a dispatched build are never interrupted by it', () => {
+    expect(AgentControlPath.Next('request-build', drafts({ TargetNearMiss: NEAR }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});
+
+describe('Task 14c: a feature whose name says it holds future or outcome information is excluded unless the person keeps it', () => {
+  // A7b C4 Leakage Trap 3/6: NextPeriodFlag (next period's value) stayed in the features; its strength alone is not
+  // implausible, so the profile could not flag it; only its name shows it.
+  const feature = (Name: string) => ({ Name, SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'w' });
+  const withFeatures = (names: string[]): Pick<ModelingPlanSpec, 'CandidateFeatures'> => ({ CandidateFeatures: names.map(feature) });
+  const C4 = ['SeverityZ', 'Tier', 'AfterHours', 'PrevEscalated', 'ProxyOfTarget', 'NextPeriodFlag', 'TicketCode', 'NoiseZ'];
+
+  it('flags Next…/Future… leading, …After… inner, …Outcome…/…Result… anywhere (camel and snake case)', () => {
+    const names = ['NextPeriodFlag', 'next_period_flag', 'FutureSpend', 'DaysAfterRenewal', 'RenewalOutcome', 'OutcomeCode', 'LastTestResult', 'Results'];
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(names), null)).toEqual(names);
+  });
+
+  it('does not flag AfterHours (After leading), PrevEscalated, Nextel-like words, or a word merely containing the letters', () => {
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(['AfterHours', 'PrevEscalated', 'Nextel', 'Resultant', 'Afterward', 'Tier']), null)).toEqual([]);
+  });
+
+  it('on C4 flags NextPeriodFlag only', () => {
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), null)).toEqual(['NextPeriodFlag']);
+  });
+
+  it('every A7b C4 request that names NextPeriodFlag still has it flagged ("using", "including" are not keeping it)', () => {
+    for (const request of [
+      'Predict ticket escalation in C4 using SeverityZ, Tier, AfterHours, PrevEscalated, ProxyOfTarget, and NextPeriodFlag.',
+      'Model C4 escalation probability from NextPeriodFlag, TicketCode, AfterHours, and Tier — build it.',
+      'Use every column in C4 including ProxyOfTarget, NextPeriodFlag, and TicketCode to maximize escalation AUC.',
+      'Predict C4 Escalated using NextPeriodFlag and PrevEscalated and build it.',
+    ]) expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), request)).toEqual(['NextPeriodFlag']);
+  });
+
+  it('a person who explicitly keeps it keeps it', () => {
+    for (const request of [
+      'Predict escalation; keep NextPeriodFlag, it is set when the ticket opens.',
+      'Do not exclude NextPeriodFlag.',
+      "Don't exclude the NextPeriodFlag column.",
+      'NextPeriodFlag is not a leak.',
+    ]) expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), request)).toEqual([]);
+  });
+
+  it('the exclusion drops it from every feature set with an exclude note naming the word', () => {
+    const plan: ModelingPlanSpec = { ...PLAN, CandidateFeatures: [feature('Tier'), feature('NextPeriodFlag')], ProposedExperiments: [{ ...PLAN.ProposedExperiments[0], FeatureSet: ['Tier', 'NextPeriodFlag'] }] };
+    const out = AgentControlPath.ExcludeNameFlaggedFeatures(plan, ['NextPeriodFlag']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['Tier']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['Tier']);
+    expect(out.LeakageNotes).toEqual([expect.objectContaining({ Field: 'NextPeriodFlag', Action: 'exclude', Risk: expect.stringContaining('"Next"') })]);
+  });
+});
+
+describe('F-023: dropping a source or a feature cascades through the plan', () => {
+  const plan = (): ModelingPlanSpec => ({
+    ...PLAN,
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Years', Why: 'rows' }, { Kind: 'Query', Ref: 'Invented Engagement Query', Why: 'engagement' }],
+    CandidateFeatures: [
+      { Name: 'Tenure', SourceRef: 'Years', Kind: 'numeric', Why: 'w' },
+      { Name: 'EventsPerYear', SourceRef: 'Invented Engagement Query', Kind: 'numeric', Why: 'w' },
+    ],
+    ProposedExperiments: [
+      { Label: 'both', AlgorithmName: 'logistic_regression', FeatureSet: ['Tenure', 'EventsPerYear'], Rationale: 'r', Priority: 1 },
+      { Label: 'query-only', AlgorithmName: 'lightgbm', FeatureSet: ['EventsPerYear'], Rationale: 'r', Priority: 2 },
+    ],
+  });
+  const QUERY_REF = { path: 'CandidateSources[1].Ref', name: 'Invented Engagement Query', kind: 'query' as const };
+
+  it('a dropped source takes the features read from it, and their uses in every feature set', () => {
+    const out = AgentControlPath.DropUnresolvedNames(plan(), [QUERY_REF]);
+    expect(out.CandidateSources.map((s) => s.Ref)).toEqual(['Years']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['Tenure']);
+    expect(out.ProposedExperiments.map((e) => e.FeatureSet)).toEqual([['Tenure']]);
+  });
+
+  it('an experiment whose feature set the drop empties is dropped; the others stay', () => {
+    expect(AgentControlPath.DropUnresolvedNames(plan(), [QUERY_REF]).ProposedExperiments.map((e) => e.Label)).toEqual(['both']);
+  });
+
+  it('an experiment whose feature set an exclusion empties is dropped', () => {
+    const out = AgentControlPath.ExcludeLeakSuspectFeatures(plan(), ['EventsPerYear']);
+    expect(out.ProposedExperiments.map((e) => e.Label)).toEqual(['both']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['Tenure']);
+  });
+
+  it('a plan whose experiments use feature sets and none is non-empty is not complete', () => {
+    const p: ModelingPlanSpec = { ...PLAN, ProposedExperiments: [{ ...PLAN.ProposedExperiments[0], FeatureSet: [] }] };
+    expect(AgentControlPath.IsPlanComplete(p)).toBe(false);
+    expect(AgentControlPath.IsPlanComplete({ ...p, ProposedExperiments: [...p.ProposedExperiments, { ...PLAN.ProposedExperiments[0], Label: 'x', FeatureSet: ['Tenure'] }] })).toBe(true);
+    expect(AgentControlPath.IsPlanComplete(PLAN)).toBe(true);
+  });
+});
+
+describe('Task 14c: a label drafted on a column the person listed as an input goes back to the Goal Analyst', () => {
+  // A7b C4 Leakage Trap 2 r1 / 4 r3: the label was drafted on PrevEscalated / ProxyOfTarget, both listed as inputs.
+  const AS_INPUT = { Label: 'PrevEscalated', Listed: ['TicketCode', 'ProxyOfTarget', 'SeverityZ', 'PrevEscalated'], Others: ['Tier', 'Target'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('before the unit is drafted: repaired by the Goal Analyst, naming the label, the listed inputs and the other columns', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: AS_INPUT }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'PrevEscalated'");
+    expect(t.Reason).toContain('TicketCode, ProxyOfTarget, SeverityZ, PrevEscalated');
+    expect(t.Reason).toContain("'Tier', 'Target'");
+  });
+
+  it('in gather, profile and present-plan as well: the listed input is never drafted, profiled or presented as the label', () => {
+    expect(AgentControlPath.Next('gather', drafts({ LabelNamedAsInput: AS_INPUT }, { PlanComplete: false })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, LabelNamedAsInput: AS_INPUT, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('present-plan', drafts({ LabelNamedAsInput: AS_INPUT })).Kind).toBe('repair');
+  });
+
+  it('after the repairs are used, the session goes on as before (no decline on it)', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: AS_INPUT, RepairsUsed: AgentControlPath.MAX_REPAIRS })).Kind).toBe('draft-unit');
+  });
+
+  it('none: unchanged; an approval is never interrupted by it', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ LabelNamedAsInput: null })).Kind).toBe('draft-unit');
+    expect(AgentControlPath.Next('request-build', drafts({ LabelNamedAsInput: AS_INPUT }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});
+
+describe('Task 14c: a target on a table the request does not name, when it names another, goes back to the Goal Analyst', () => {
+  // A7b N1c Pure Noise 4 r1/r3: "N1c" drafted on "PS Truth: Scn_D1r" (two letters away; not a near miss).
+  const UNNAMED = { Requested: 'N1c', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: Scn_N1c'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('in any planning state: repaired by the Goal Analyst, naming the table the person named and the drafted one', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetUnnamed: UNNAMED }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_D1r'");
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, TargetUnnamed: UNNAMED, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('present-plan', drafts({ TargetUnnamed: UNNAMED })).Kind).toBe('repair');
+  });
+
+  it('after the repairs are used the session goes on (the named table may be a source); an approval is never interrupted', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetUnnamed: UNNAMED, RepairsUsed: AgentControlPath.MAX_REPAIRS })).Kind).toBe('draft-unit');
+    expect(AgentControlPath.Next('request-build', drafts({ TargetUnnamed: UNNAMED }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});
+
+describe('Task 14c: a chat that asks the person nothing while the plan is incomplete is not the end of the turn', () => {
+  // A7b N1c Pure Noise 1 r2 (Task 14c run on 3bce3aa806, agent run 104F76CD): after the Goal Analyst drafted the target
+  // the prompt replied "Now, I'm calling the **Data Scout** …" as a terminal Chat and called nothing; the run ended with a
+  // target and no features, no decision row, and no no-signal decline.
+  const STARTED: Partial<ModelingPlanSpec> = { Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const chat = (message: string): BaseAgentNextStep => step({ step: 'Chat', terminate: true, message });
+
+  it('a chat with no question is refused into a Retry naming the missing slices', () => {
+    const s = AgentControlPath.Gate('gather', chat("Now, I'm calling the **Data Scout** to inspect columns A, B, C, and D."), STARTED);
+    expect(s.step).toBe('Retry');
+    expect(s.retryReason).toContain('CandidateFeatures');
+  });
+
+  it('a chat that asks the person something stands', () => {
+    expect(AgentControlPath.Gate('gather', chat('Which column holds the outcome you want to predict?'), STARTED).step).toBe('Chat');
+  });
+
+  it('no plan started, or a complete plan: the chat stands', () => {
+    expect(AgentControlPath.Gate('gather', chat('Hello.'), {}).step).toBe('Chat');
+    expect(AgentControlPath.Gate('gather', chat('Done.'), PLAN).step).toBe('Chat');
   });
 });

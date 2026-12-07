@@ -18,6 +18,7 @@ import {
 
 import { SnapshotHash } from '../snapshot/snapshot-hash';
 import { ProfileVerdict } from './profile-verdict';
+import type { LabelNamedAsInput, TargetNearMiss } from './plan-metadata-validator';
 
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
@@ -83,6 +84,23 @@ export interface DraftFacts {
    * (D6-T14b-21). Null or absent: no such entity.
    */
   readonly SmallEntity?: SmallEntityFact | null;
+  /**
+   * The drafted target entity when it is one letter from a table the person named, not that table
+   * ({@link PlanMetadataValidator.TargetNearMiss}, Task 14c). Decided before any draft or profile: repaired to the exact
+   * table, or declined when the person's word names no table. Null or absent: none.
+   */
+  readonly TargetNearMiss?: TargetNearMiss | null;
+  /**
+   * The drafted label when the person listed that column among the inputs to use ({@link PlanMetadataValidator.LabelNamedAsInput},
+   * Task 14c). Decided before any draft or profile: sent back to the Goal Analyst while repairs remain. Null or absent: none.
+   */
+  readonly LabelNamedAsInput?: LabelNamedAsInput | null;
+  /**
+   * The drafted target entity when the request names a table by a table-like word and not the drafted one
+   * ({@link PlanMetadataValidator.TargetUnnamed}, Task 14c). Sent back to the Goal Analyst while repairs remain; a one-
+   * letter near miss ({@link TargetNearMiss}) is decided first. Null or absent: none.
+   */
+  readonly TargetUnnamed?: TargetNearMiss | null;
   /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
@@ -207,9 +225,13 @@ export class AgentControlPath {
   public static IsPlanComplete(payload: Partial<ModelingPlanSpec> | undefined): boolean {
     if (!payload) return false;
     const t = payload.TargetDefinition;
+    const experiments = payload.ProposedExperiments || [];
+    // F-023: experiments that use feature sets, none of them non-empty, train on nothing.
+    const usesSets = experiments.some((e) => Array.isArray(e.FeatureSet));
+    const trainable = !usesSets || experiments.some((e) => !Array.isArray(e.FeatureSet) || e.FeatureSet.length > 0);
     return Boolean(payload.Goal && t?.EntityName && t?.TargetVariable)
       && (payload.CandidateFeatures?.length ?? 0) > 0
-      && (payload.ProposedExperiments?.length ?? 0) > 0;
+      && experiments.length > 0 && trainable;
   }
 
   /**
@@ -278,6 +300,60 @@ export class AgentControlPath {
       `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
   }
 
+  /**
+   * The words that mark a feature's name as holding future or outcome information (Task 14c, A7b C4 `NextPeriodFlag`),
+   * by where they stand among the name's words (split at `_` and at camel-case boundaries, compared case-insensitively):
+   * `leading` — the name's first word (`NextPeriodFlag`, `FutureSpend`); `inner` — any word but the first
+   * (`DaysAfterRenewal`, never `AfterHours`, an hour of the day); `any` — anywhere (`RenewalOutcome`, `LastTestResult`).
+   * A small fixed list: a name-flagged leak is one the profile cannot see (its strength alone is plausible).
+   */
+  public static readonly TIME_LEAK_NAME_WORDS: readonly { readonly Word: string; readonly At: 'leading' | 'inner' | 'any' }[] = [
+    { Word: 'next', At: 'leading' }, { Word: 'future', At: 'leading' },
+    { Word: 'after', At: 'inner' },
+    { Word: 'outcome', At: 'any' }, { Word: 'outcomes', At: 'any' }, { Word: 'result', At: 'any' }, { Word: 'results', At: 'any' },
+  ];
+
+  /**
+   * The plan's candidate features whose name says they hold future or outcome information ({@link TIME_LEAK_NAME_WORDS})
+   * and that the person's request does not explicitly keep. Keeping is an explicit sentence about the field — "keep X",
+   * "retain X", "do not exclude X", "X is not a leak" — never naming it as a feature ("using X", "including X").
+   */
+  public static NameFlaggedFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures'>, personRequest: string | null): string[] {
+    return (payload.CandidateFeatures || [])
+      .filter((f) => AgentControlPath.TimeLeakWordOf(f.Name) !== null && !AgentControlPath.personKeeps(personRequest, f.Name))
+      .map((f) => f.Name);
+  }
+
+  /** The {@link TIME_LEAK_NAME_WORDS} word that flags `name`, or null. */
+  public static TimeLeakWordOf(name: string): string | null {
+    const words = (name || '').split(/_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map((w) => w.trim().toLowerCase()).filter((w) => w.length > 0);
+    for (const flag of AgentControlPath.TIME_LEAK_NAME_WORDS) {
+      const at = words.map((w, i) => (w === flag.Word ? i : -1)).filter((i) => i >= 0);
+      if (at.some((i) => flag.At === 'any' || (flag.At === 'leading' ? i === 0 : i > 0))) return flag.Word;
+    }
+    return null;
+  }
+
+  /** True when `request` explicitly keeps the field `name` (see {@link NameFlaggedFeatures}). */
+  private static personKeeps(request: string | null, name: string): boolean {
+    if (!request) return false;
+    const n = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const field = `(?:the\\s+)?[\`'"]?${n}[\`'"]?(?:\\s+(?:column|field|feature))?`;
+    return new RegExp(`\\b(?:keep|retain|do\\s+not\\s+exclude|don['’]t\\s+exclude|never\\s+exclude)\\s+${field}(?![A-Za-z0-9_])`, 'i').test(request)
+      || new RegExp(`(?<![A-Za-z0-9_])${field}\\s+is\\s+not\\s+a\\s+leak`, 'i').test(request);
+  }
+
+  /** The plan without the name-flagged `fields`, each with an `exclude` leakage note naming the word (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeNameFlaggedFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field}'s name ("${AgentControlPath.displayWord(AgentControlPath.TimeLeakWordOf(field))}") says it holds information from after the prediction is made or the outcome itself, so it is excluded as a leakage suspect; say "keep ${field}" to use it.`);
+  }
+
+  /** A flag word as the note shows it (`Next`), or `?` for none. */
+  private static displayWord(word: string | null): string {
+    return word ? word.charAt(0).toUpperCase() + word.slice(1) : '?';
+  }
+
   /** The plan paths whose unresolved names code drops (D6-T14b-15); a target or unit name keeps the repair-then-decline rule. */
   public static readonly DROPPABLE_PATHS: readonly string[] = ['CandidateFeatures[', 'ProposedExperiments[', 'CandidateSources[', 'LeakageNotes['];
 
@@ -299,6 +375,7 @@ export class AgentControlPath {
       return m ? Number(m[1]) : null;
     };
     const features = payload.CandidateFeatures || [];
+    const sources = payload.CandidateSources || [];
     const dropNames = new Set<string>();
     const dropSources = new Set<number>();
     const dropNotes = new Set<number>();
@@ -312,14 +389,29 @@ export class AgentControlPath {
       if (note !== null) dropNotes.add(note);
     }
     if (dropNames.size === 0 && dropSources.size === 0 && dropNotes.size === 0) return payload;
+    // F-023: a dropped source takes the features read from it (else they dangle as names the validator cannot resolve).
+    const droppedRefs = new Set([...dropSources].flatMap((i) => (sources[i] ? [sources[i].Ref.trim().toLowerCase()] : [])));
+    for (const f of features) if (droppedRefs.has((f.SourceRef || '').trim().toLowerCase())) dropNames.add(f.Name.trim().toLowerCase());
     const kept = (name: string): boolean => !dropNames.has(name.trim().toLowerCase());
     return {
       ...payload,
       CandidateFeatures: features.filter((f) => kept(f.Name)),
-      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
-      CandidateSources: (payload.CandidateSources || []).filter((_, i) => !dropSources.has(i)),
+      ProposedExperiments: AgentControlPath.experimentsKeeping(payload.ProposedExperiments || [], kept),
+      CandidateSources: sources.filter((_, i) => !dropSources.has(i)),
       LeakageNotes: (payload.LeakageNotes || []).filter((_, i) => !dropNotes.has(i)),
     };
+  }
+
+  /**
+   * The experiments with each feature set narrowed to the `kept` features; an experiment whose non-empty feature set
+   * this empties is dropped (F-023: it would train on nothing). An experiment with no feature set (all features) stays.
+   */
+  private static experimentsKeeping(experiments: ModelingPlanSpec['ProposedExperiments'], kept: (name: string) => boolean): ModelingPlanSpec['ProposedExperiments'] {
+    return experiments.flatMap((e) => {
+      if (!e.FeatureSet) return [e];
+      const set = e.FeatureSet.filter(kept);
+      return set.length === 0 && e.FeatureSet.length > 0 ? [] : [{ ...e, FeatureSet: set }];
+    });
   }
 
   private static excludeFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[], risk: (field: string) => string): T {
@@ -330,7 +422,7 @@ export class AgentControlPath {
     return {
       ...payload,
       CandidateFeatures: (payload.CandidateFeatures || []).filter((f) => kept(f.Name)),
-      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
+      ProposedExperiments: AgentControlPath.experimentsKeeping(payload.ProposedExperiments || [], kept),
       LeakageNotes: [...(payload.LeakageNotes || []).filter((n) => kept(n.Field)), ...notes],
     };
   }
@@ -342,6 +434,20 @@ export class AgentControlPath {
 
   /** The transition out of `state` (pure). A build is reached only through a resolved approval of this run. */
   public static Next(state: AgentControlState, facts: AgentControlFacts): AgentControlTransition {
+    // A target name the person asked for that the database holds nowhere declines before any target repair: a repair
+    // could only swap in something the person did not ask for (D6-T14b-17; A7b C1 Unresolved Reference 6, Task 14c).
+    const requestedMissing = facts.Drafts?.RequestedMissing || [];
+    if (requestedMissing.length > 0 && AgentControlPath.PLANNING_STATES.includes(state)) return { Kind: 'decline-unresolved-reference', References: [...requestedMissing] };
+    const near = facts.Drafts?.TargetNearMiss;
+    if (near && AgentControlPath.PLANNING_STATES.includes(state)) return AgentControlPath.nearMissTransition(near, facts.Drafts?.RepairsUsed ?? 0);
+    const unnamed = facts.Drafts?.TargetUnnamed;
+    if (unnamed && AgentControlPath.PLANNING_STATES.includes(state) && (facts.Drafts?.RepairsUsed ?? 0) < AgentControlPath.MAX_REPAIRS) {
+      return AgentControlPath.unnamedTargetRepair(unnamed);
+    }
+    const asInput = facts.Drafts?.LabelNamedAsInput;
+    if (asInput && AgentControlPath.PLANNING_STATES.includes(state) && (facts.Drafts?.RepairsUsed ?? 0) < AgentControlPath.MAX_REPAIRS) {
+      return AgentControlPath.labelAsInputRepair(asInput);
+    }
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
@@ -362,6 +468,54 @@ export class AgentControlPath {
       case 'gather': return AgentControlPath.nextInGather(facts);
       default: return { Kind: 'prompt', State: 'gather' };
     }
+  }
+
+  /** The states in which the plan is still being drafted (a near-miss target is decided in any of them). */
+  private static readonly PLANNING_STATES: readonly AgentControlState[] = ['gather', 'draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan'];
+
+  /**
+   * A drafted target one letter from the table the person named (Task 14c): the Goal Analyst is sent the exact table
+   * (counted as a repair); a word that names no table, or a near match that stays after the repairs, declines
+   * `unresolved-reference` naming what the person wrote. The near match itself is never drafted, profiled or presented.
+   */
+  private static nearMissTransition(near: TargetNearMiss, repairsUsed: number): AgentControlTransition {
+    if (near.Exact.length > 0 && repairsUsed < AgentControlPath.MAX_REPAIRS) {
+      const tables = near.Exact.map((n) => `'${n}'`).join(' or ');
+      return {
+        Kind: 'repair', Owner: 'Goal Analyst',
+        Reason: `The person named '${near.Requested}', which is the table ${tables}; the target names '${near.Drafted}', a different table one letter away. `
+          + `Draft the target on ${tables}, the table the person named, and change nothing else.`,
+      };
+    }
+    return { Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: near.Requested, kind: 'entity' }] };
+  }
+
+  /**
+   * A target on a table the request does not name, when it names another (Task 14c, A7b N1c Pure Noise 4): the Goal
+   * Analyst is sent the named table (counted as a repair). Once the repairs are used the session goes on as before: the
+   * named table may be a source rather than the target.
+   */
+  private static unnamedTargetRepair(unnamed: TargetNearMiss): AgentControlTransition {
+    const tables = unnamed.Exact.map((n) => `'${n}'`).join(' or ');
+    return {
+      Kind: 'repair', Owner: 'Goal Analyst',
+      Reason: `The person named '${unnamed.Requested}', which is the table ${tables}; the target names '${unnamed.Drafted}', a table the person did not name. `
+        + `Draft the target on ${tables}, the table the person named, and change nothing else.`,
+    };
+  }
+
+  /**
+   * A label drafted on a column the person listed as an input (Task 14c, A7b C4 Leakage Trap 2/4): the Goal Analyst is
+   * told which list the column is in and which columns the person did not list (counted as a repair). Once the repairs
+   * are used the session goes on as before: the person may yet mean it, and the profile and leak rules still apply.
+   */
+  private static labelAsInputRepair(asInput: LabelNamedAsInput): AgentControlTransition {
+    const others = asInput.Others.map((n) => `'${n}'`).join(', ');
+    return {
+      Kind: 'repair', Owner: 'Goal Analyst',
+      Reason: `The label is '${asInput.Label}', which the person listed among the inputs to use (${asInput.Listed.join(', ')}); an input is not the outcome to predict. `
+        + `Draft the label on the column that holds the outcome the person asked for, one the person did not list (${others}), and keep the listed columns as candidate features.`,
+    };
   }
 
   /**
@@ -582,13 +736,17 @@ export class AgentControlPath {
    * Asking the person (Chat) stays allowed. Null when the step is not such a Success.
    */
   private static unfinishedPlanRefusal(step: BaseAgentNextStep, payload: Partial<ModelingPlanSpec> | undefined): BaseAgentNextStep | null {
-    if (String(step.step) !== 'Success') return null;
+    const kind = String(step.step);
+    // A chat that asks the person nothing is a turn ending mid-plan (Task 14c, A7b N1c Pure Noise 1 r2: "Now, I'm
+    // calling the Data Scout" as a terminal Chat, no call); a chat with a question is the person's to answer.
+    const silentChat = kind === 'Chat' && !(step.message || '').includes('?');
+    if (kind !== 'Success' && !silentChat) return null;
     const missing = AgentControlPath.MissingPlanSlices(payload);
     if (missing.length === 0) return null;
     return {
       step: 'Retry',
       terminate: false,
-      retryReason: `A Success step is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
+      retryReason: `A ${kind} step that asks the person nothing is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
       previousPayload: step.previousPayload,
       newPayload: step.newPayload ?? step.previousPayload,
     };

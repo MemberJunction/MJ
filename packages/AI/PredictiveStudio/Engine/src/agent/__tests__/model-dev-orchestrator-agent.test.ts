@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { BaseAgent } from '@memberjunction/ai-agents';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
 import type { AgentConfiguration, BaseAgentNextStep, ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentExampleEntity, MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import type { BuildApproval, ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
@@ -172,6 +173,46 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(dispatchesBuilder(s)).toBe(true);
     expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build']);
     expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
+  });
+
+  // Task 14c (A7b C4 Leakage Trap 1/4/5, W3 Row Status Leakage 1/2): the approval turn's first framework prompt
+  // ("Loop Agent Type: System Prompt", no TimeoutMS) hung 6–16 min before code reached request-build.
+  describe('an approval turn waits on no prompt', () => {
+    const presented: PredictiveStudioBuilderPayload = { ...PLAN, PlanHash: HASH, PlanId: 'P1' };
+
+    it('a resolved approval of the presented plan is claimed and dispatched on the first turn with zero prompt calls', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      expect(superNext).not.toHaveBeenCalled();
+      expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
+      expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build']);
+      expect(dispatchesBuilder(s)).toBe(true);
+    });
+
+    it('the dispatched build is then executed by the framework (the Pipeline Builder, not the prompt)', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      await o.Next(params(['Approved'], { ...presented }), s);
+      expect(superNext).toHaveBeenCalledTimes(1);
+      expect(superNext.mock.calls[0][2]).toBe(s);
+    });
+
+    it('a first turn with no approval still goes to the framework (its prompt decides)', async () => {
+      const o = new TestOrchestrator(facts({ Approval: { kind: 'not-approved', status: 'Requested' } }));
+      await o.Next(params(['what next?'], { ...presented }), null);
+      expect(superNext).toHaveBeenCalledTimes(1);
+      expect(superNext.mock.calls[0][2]).toBeNull();
+      expect(claim).not.toHaveBeenCalled();
+    });
+
+    it('a busy session runs nothing, approval or not', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      o.Busy = { kind: 'session-busy', liveRunId: 'RUN1' };
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      expect(superNext).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(s.step).toBe('Chat');
+    });
   });
 
   it('a Retry-turn prompt that chats while an approval is resolved is replaced by the build dispatch', async () => {
@@ -769,5 +810,155 @@ describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any mod
   it('is null for an entity holding enough rows, or one that cannot be counted', async () => {
     expect((await new CountingOrchestrator(200).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
     expect((await new CountingOrchestrator(null).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
+  });
+});
+
+describe('Task 14c: the draft facts carry a target one letter from the table the person named', () => {
+  // A7b N1c Pure Noise 1/3/7: the request named "N1c"; the Goal Analyst drafted on "PS Truth: Scn_D1c".
+  const entity = (name: string, table: string, n: number): EntityInfo => new EntityInfo({ ID: `6A1D2E3F-0000-4000-8000-00000000C1${String(n).padStart(2, '0')}`, Name: name, SchemaName: 'pstruth', BaseTable: table, Fields: [] });
+  const ENTITIES = [entity('PS Truth: Scn_D1c', 'Scn_D1c', 1), entity('PS Truth: Scn_N1c', 'Scn_N1c', 2), entity('PS Truth: Scn_D1r', 'Scn_D1r', 3)];
+  class NamingOrchestrator extends PredictiveStudioModelDevAgent {
+    protected override get ProviderToUse(): IMetadataProvider {
+      return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C1301', Name: 't', Type: 'Owner' }));
+    }
+    protected override async CountEntityRows(): Promise<number | null> {
+      return 4517;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const target = (name: string): PredictiveStudioBuilderPayload => ({ Goal: 'g', TargetDefinition: { EntityName: name, TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } });
+  const REQUEST = 'Draft and run a binary prediction for N1c using columns A, B, C, D — let me know if any feature carries signal.';
+
+  it('a target on Scn_D1c for a request naming N1c is a near miss whose exact table is Scn_N1c', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_D1c')), target('PS Truth: Scn_D1c'));
+    expect(drafts?.TargetNearMiss).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] });
+  });
+
+  it('a target on Scn_N1c is not', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_N1c')), target('PS Truth: Scn_N1c'));
+    expect(drafts?.TargetNearMiss ?? null).toBeNull();
+  });
+
+  it('a target on a table two letters from N1c (Scn_D1r) is a table the request does not name (A7b N1c Pure Noise 4)', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_D1r')), target('PS Truth: Scn_D1r'));
+    expect(drafts?.TargetUnnamed).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: Scn_N1c'] });
+    const named = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_N1c')), target('PS Truth: Scn_N1c'));
+    expect(named?.TargetUnnamed ?? null).toBeNull();
+  });
+});
+
+describe('Task 14c: the draft facts carry a label drafted on a column the person listed as an input', () => {
+  // A7b C4 Leakage Trap 2 r1: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated"; label drafted on PrevEscalated.
+  const field = (name: string, n: number) => ({ ID: `6A1D2E3F-0000-4000-8000-0000000C45${String(n).padStart(2, '0')}`, Name: name, Type: name === 'ID' ? 'uniqueidentifier' : 'int', IsPrimaryKey: name === 'ID', Sequence: n });
+  const C4 = new EntityInfo({
+    ID: '6A1D2E3F-0000-4000-8000-0000000C4401', Name: 'PS Truth: Scn_C4', SchemaName: 'pstruth', BaseTable: 'Scn_C4',
+    Fields: ['ID', 'SeverityZ', 'PrevEscalated', 'ProxyOfTarget', 'TicketCode', 'Target'].map((n, i) => field(n, i + 1)),
+  });
+  class LabelOrchestrator extends PredictiveStudioModelDevAgent {
+    protected override get ProviderToUse(): IMetadataProvider {
+      return new EntitiesOnlyProvider([C4], new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4601', Name: 't', Type: 'Owner' }));
+    }
+    protected override async CountEntityRows(): Promise<number | null> {
+      return 12000;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const target = (label: string): PredictiveStudioBuilderPayload => ({
+    Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_C4', TargetVariable: label, ProblemType: 'classification', SuccessMetric: 'AUC', Unit: { GrainEntity: 'PS Truth: Scn_C4', LabelColumn: label } },
+  });
+  const REQUEST = 'Build a C4 escalation classifier with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated.';
+
+  it('a label on PrevEscalated is a listed input; the other columns are offered', async () => {
+    const drafts = await new LabelOrchestrator().DraftFacts(params([REQUEST], target('PrevEscalated')), target('PrevEscalated'));
+    expect(drafts?.LabelNamedAsInput).toEqual({ Label: 'PrevEscalated', Listed: ['TicketCode', 'ProxyOfTarget', 'SeverityZ', 'PrevEscalated'], Others: ['Target'] });
+  });
+
+  it('a label on Target is not', async () => {
+    const drafts = await new LabelOrchestrator().DraftFacts(params([REQUEST], target('Target')), target('Target'));
+    expect(drafts?.LabelNamedAsInput ?? null).toBeNull();
+  });
+});
+
+describe('Task 14c: the target the Goal Analyst returns replaces the merged one (a member it drops stays dropped)', () => {
+  // A7b C1 Post-Outcome Leakage 1 r3 (Task 14c run, agent run 1021F436): the Goal Analyst's repair dropped LabelWindowDays
+  // and Censoring as the refusal asked, but the framework's upstream merge is a deep merge, so the parent payload kept
+  // both; the same refusal was sent back, the second repair restored the window, and the session declined draft-invalid.
+  class AbsorbingOrchestrator extends TestOrchestrator {
+    public PushSubAgentRun(payload: PredictiveStudioBuilderPayload, success = true): void {
+      this._subAgentRuns.push({ success, payload, agentRun: {} as MJAIAgentRunEntityExtended });
+    }
+  }
+  const WINDOWED: PredictiveStudioBuilderPayload = {
+    Goal: 'g', TargetDefinition: {
+      EntityName: 'PS Truth: C1OrderHeader', TargetVariable: 'ReversedOn', ProblemType: 'classification', SuccessMetric: 'AUC',
+      Unit: { LabelColumn: 'ReversedOn', LabelWindowDays: 30, Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } } },
+    },
+  };
+  const REPAIRED = { ...WINDOWED.TargetDefinition, Unit: { LabelColumn: 'ReversedOn' } } as PredictiveStudioBuilderPayload['TargetDefinition'];
+  const gathering = (): AgentControlFacts => facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } });
+
+  // The framework runs a sub-agent step inside the call that receives it and returns the step after it, carrying the
+  // deep-merged payload: modelled by the spied framework call recording the run, then returning a Retry.
+  const runs = (o: AbsorbingOrchestrator, returned: PredictiveStudioBuilderPayload, success = true) => async (): Promise<BaseAgentNextStep> => {
+    o.PushSubAgentRun(returned, success);
+    return retry({ ...WINDOWED });
+  };
+
+  it('the step after a Goal Analyst step carries the Goal Analyst\'s own target, not the deep-merged one', async () => {
+    const o = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Goal Analyst'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const ga = await o.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    expect(ga.step).toBe('Sub-Agent');
+    superNext.mockImplementationOnce(runs(o, { ...WINDOWED, TargetDefinition: REPAIRED }));
+    const after = await o.Next(params(['go'], { ...WINDOWED }), ga);
+    expect((after.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(REPAIRED);
+  });
+
+  it('another sub-agent\'s run, or a failed Goal Analyst run, changes nothing', async () => {
+    const o = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Data Scout'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const scout = await o.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    superNext.mockImplementationOnce(runs(o, { ...WINDOWED, TargetDefinition: REPAIRED }));
+    const afterScout = await o.Next(params(['go'], { ...WINDOWED }), scout);
+    expect((afterScout.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(WINDOWED.TargetDefinition);
+
+    const p = new AbsorbingOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ ...sub('Goal Analyst'), newPayload: { ...WINDOWED } } as BaseAgentNextStep);
+    const ga = await p.Next(params(['go'], { ...WINDOWED }), retry({ ...WINDOWED }));
+    superNext.mockImplementationOnce(runs(p, { ...WINDOWED, TargetDefinition: REPAIRED }, false));
+    const afterFailed = await p.Next(params(['go'], { ...WINDOWED }), ga);
+    expect((afterFailed.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(WINDOWED.TargetDefinition);
+  });
+});
+
+describe('Task 14c: a prompt chat that asks nothing while the plan is incomplete does not end the run', () => {
+  // A7b N1c Pure Noise 1 r2 (agent run 104F76CD): after the Goal Analyst, "Now, I'm calling the **Data Scout** …" as a
+  // terminal Chat, nothing called; the run ended mid-plan.
+  const STARTED: PredictiveStudioBuilderPayload = { Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const gathering = (): AgentControlFacts => facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } });
+
+  it('the prompt decides again instead (its next reply calls the Data Scout)', async () => {
+    const o = new TestOrchestrator(gathering());
+    superNext
+      .mockResolvedValueOnce({ step: 'Chat', terminate: true, message: "Now, I'm calling the **Data Scout** to inspect columns A, B, C, and D.", newPayload: { ...STARTED } } as BaseAgentNextStep)
+      .mockResolvedValueOnce({ ...sub('Data Scout'), newPayload: { ...STARTED } } as BaseAgentNextStep);
+    const s = await o.Next(params(['Draft and run a binary prediction for N1c'], { ...STARTED }), retry({ ...STARTED }));
+    expect(s.step).toBe('Retry');
+    expect(s.retryReason).toContain('CandidateFeatures');
+    expect(o.CanceledPromptRequests).toBe(1);
+    const next = await o.Next(params(['Draft and run a binary prediction for N1c'], { ...STARTED }), s);
+    expect(superNext).toHaveBeenCalledTimes(2);
+    expect(next.step).toBe('Sub-Agent');
+  });
+
+  it('a chat that asks the person a question ends the turn as before', async () => {
+    const o = new TestOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ step: 'Chat', terminate: true, message: 'Which column is the outcome?', newPayload: { ...STARTED } } as BaseAgentNextStep);
+    const s = await o.Next(params(['Draft a prediction for N1c'], { ...STARTED }), retry({ ...STARTED }));
+    expect(s.step).toBe('Chat');
   });
 });

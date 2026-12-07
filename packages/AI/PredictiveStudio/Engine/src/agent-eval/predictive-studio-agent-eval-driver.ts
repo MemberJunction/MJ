@@ -598,6 +598,12 @@ export interface PSRubricOracleConfig {
   readonly criteriaKeys: readonly string[];
 }
 
+/** How long one rubric judge call may take and how many times it is tried (Task 14c). */
+export interface JudgeBound {
+  readonly TimeoutMs: number;
+  readonly Attempts: number;
+}
+
 /** One criterion as the generic rubric oracle reports it in its result details. */
 interface RubricCriterionDetail {
   readonly Key: string;
@@ -661,7 +667,19 @@ function ReadAgentRunOutput(target: OracleInput['targetEntity']): { Message: str
 export class PSRubricOracle implements IOracle {
   public readonly type = PS_RUBRIC_ORACLE_TYPE;
 
-  public constructor(private readonly engine?: RubricOracleEngine) {}
+  /**
+   * Each judge call's bound (Task 14c): 120 s per attempt (the PS prompts' own bound, D6-T14b-8), 2 attempts, so a judge
+   * that never answers costs a repeat at most 240 s — inside the test's own 300 s budget — instead of the 963 s seen.
+   */
+  public static readonly DEFAULT_JUDGE_BOUND: JudgeBound = { TimeoutMs: 120_000, Attempts: 2 };
+
+  public constructor(private readonly engine?: RubricOracleEngine, private readonly judgeBound: JudgeBound = PSRubricOracle.DEFAULT_JUDGE_BOUND) {}
+
+  /** True for a result whose judge never answered usably: an eval-infrastructure failure, not the agent's. */
+  public static IsInfrastructureFailure(result: OracleResult): boolean {
+    const details = result.details;
+    return !result.passed && typeof details === 'object' && details !== null && 'InfrastructureFailure' in details && details.InfrastructureFailure === true;
+  }
 
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
     const settings = ReadPSRubricConfig(config);
@@ -675,12 +693,48 @@ export class PSRubricOracle implements IOracle {
     if (unknown.length > 0) {
       return this.refuse('unknown-criterion', `rubric version ${versionId} defines no criterion ${unknown.join(', ')}.`, { UnknownKeys: unknown });
     }
-    const judged = await new RubricOracle(this.engine).evaluate(PSRubricOracle.WithJudgeEvidence(input), {
+    const judged = await this.judgeWithinBound(PSRubricOracle.WithJudgeEvidence(input), {
       rubricId: settings.rubricId,
       rubricVersionId: versionId,
       versionLabel: settings.versionLabel,
     });
+    if ('Failures' in judged) return this.infrastructureFailure(judged.Failures);
     return this.scoreNamedCriteria(judged, settings.criteriaKeys);
+  }
+
+  /**
+   * The judge's result, each attempt raced against {@link JudgeBound.TimeoutMs} and retried while attempts remain; or
+   * every attempt's failure (a timeout, or a thrown error such as an unparseable reply, D6-T14b-11). An abandoned call
+   * is not cancelled (the testing engine's rubric oracle takes no signal); its answer is ignored.
+   */
+  private async judgeWithinBound(input: OracleInput, config: OracleConfig): Promise<OracleResult | { readonly Failures: readonly string[] }> {
+    const failures: string[] = [];
+    for (let attempt = 1; attempt <= this.judgeBound.Attempts; attempt++) {
+      try {
+        return await PSRubricOracle.withTimeout(new RubricOracle(this.engine).evaluate(input, config), this.judgeBound.TimeoutMs);
+      } catch (e) {
+        failures.push(`attempt ${attempt}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return { Failures: failures };
+  }
+
+  /** `work`, or a rejection once `timeoutMs` passes without it settling. */
+  private static withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the rubric judge did not answer within ${timeoutMs} ms`)), timeoutMs);
+    });
+    return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  /** The result of a judge that never answered usably: failed, and marked an infrastructure failure. */
+  private infrastructureFailure(failures: readonly string[]): OracleResult {
+    return {
+      oracleType: this.type, passed: false, score: 0,
+      message: `ps-rubric-infrastructure: the rubric judge gave no usable answer in ${failures.length} attempt(s) (${failures.join('; ')})`,
+      details: { InfrastructureFailure: true, Attempts: failures.length, Failures: [...failures] },
+    };
   }
 
   /**
@@ -887,7 +941,7 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     let result: DriverExecutionResult | undefined;
     this.currentRepeat = repeat;
     try {
-      result = await super.Execute(enrichedContext);
+      result = PredictiveStudioAgentEvalDriver.WithJudgeInfrastructureClass(await super.Execute(enrichedContext));
       return result;
     } finally {
       this.currentRepeat = undefined;
@@ -898,6 +952,25 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
       ];
       await this.archiveRunTreeNotes(context, seedIds);
     }
+  }
+
+  /**
+   * A repeat whose only gating failure is the rubric judge's infrastructure failure ({@link PSRubricOracle.IsInfrastructureFailure})
+   * is recorded `Error` with failure class `judge-infrastructure`: the judge, not the agent, failed it, and the verdict
+   * does not count `Error` rows (D6-T14-3), so the scenario is filled by a re-run. A repeat with any other failed gating
+   * oracle keeps its result (an agent failure stands). Task 14c.
+   */
+  public static WithJudgeInfrastructureClass(result: DriverExecutionResult): DriverExecutionResult {
+    const failed = (result.oracleResults ?? []).filter((o) => !o.passed && o.advisory !== true);
+    const infra = failed.filter((o) => PSRubricOracle.IsInfrastructureFailure(o));
+    if (infra.length === 0 || infra.length !== failed.length || result.status !== 'Failed') return result;
+    return {
+      ...result,
+      status: 'Error',
+      failureClass: 'judge-infrastructure',
+      failureMemo: 'The rubric judge gave no usable answer; every other oracle passed (eval infrastructure, not the agent).',
+      errorMessage: infra.map((o) => o.message).join('\n'),
+    };
   }
 
   /** The user with `email`, from the process's user cache (D5-64; a test harness supplies its own). */

@@ -293,8 +293,11 @@ function framework(params: ExecuteAgentParams, step: BaseAgentNextStep | null, r
   return { step: 'Chat', terminate: true, message: 'framework', newPayload: payload } as BaseAgentNextStep;
 }
 
+/** The person's message every driven run carries ('go' unless a test sets it). */
+let personMessage = 'go';
+
 function params(payload: PredictiveStudioBuilderPayload): ExecuteAgentParams {
-  return { payload, conversationMessages: [{ role: 'user', content: 'go' }], contextUser: USER, agent: { ID: 'MDA', Name: 'Model Development Agent' } } as unknown as ExecuteAgentParams;
+  return { payload, conversationMessages: [{ role: 'user', content: personMessage }], contextUser: USER, agent: { ID: 'MDA', Name: 'Model Development Agent' } } as unknown as ExecuteAgentParams;
 }
 
 interface RunOutcome {
@@ -706,5 +709,44 @@ describe('Task 14b: a feature the profile finds implausibly strong alone is excl
     profileFor = statusLeaks;
     await drive('RUN1', null, withStatus());
     expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+});
+
+describe('Task 14c: a feature named for future or outcome information is excluded at the profile (C4 NextPeriodFlag)', () => {
+  /** The plan with the planted timing leak beside a real feature, both in the experiment. */
+  const withNextPeriod = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'NextPeriodFlag', SourceRef: 'Years', Kind: 'numeric', Why: 'next period' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'NextPeriodFlag'], Rationale: 'baseline', Priority: 1 }],
+  });
+  afterEach(() => { personMessage = 'go'; });
+
+  it('drops it from CandidateFeatures and every FeatureSet, notes the exclusion, profiles again and presents the plan', async () => {
+    profileFor = () => profileResult('signal');
+    personMessage = 'Predict C4 Escalated using NextPeriodFlag and PrevEscalated and build it.';
+    const r = await drive('RUN1', null, withNextPeriod());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([expect.objectContaining({ Field: 'NextPeriodFlag', Action: 'exclude' })]);
+    expect(table[1].ToolCalls).toContain('exclude-name-flagged-features');
+    expect(table[1].Rationale).toContain('NextPeriodFlag');
+  });
+
+  it('replay re-applies the exclusion and reproduces every hash', async () => {
+    profileFor = () => profileResult('signal');
+    await drive('RUN1', null, withNextPeriod());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+
+  it('a person who keeps it explicitly keeps it', async () => {
+    profileFor = () => profileResult('signal');
+    personMessage = 'Predict renewal; keep NextPeriodFlag, it is known when the year starts.';
+    const r = await drive('RUN1', null, withNextPeriod());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended', 'NextPeriodFlag']);
   });
 });

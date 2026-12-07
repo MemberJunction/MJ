@@ -21,6 +21,29 @@ export type PlanValidationProvider = Pick<IMetadataProvider, 'EntityByName' | 'E
 /** The feature kinds that name a column of their source (the others are derived upstream). */
 const COLUMN_FEATURE_KINDS: readonly string[] = ['numeric', 'categorical'];
 
+/**
+ * A drafted target entity that is one letter from a table the person named (Task 14c): the word the person wrote, the
+ * entity drafted, and every entity the word names exactly (empty: it names no table).
+ */
+export interface TargetNearMiss {
+  readonly Requested: string;
+  readonly Drafted: string;
+  readonly Exact: readonly string[];
+}
+
+/**
+ * A label drafted on a column the person listed among the inputs to use (Task 14c): the label column, the list it is in
+ * (as the person wrote it, in order), and the grain entity's other columns (not listed, not a primary key) in field order.
+ */
+export interface LabelNamedAsInput {
+  readonly Label: string;
+  readonly Listed: readonly string[];
+  readonly Others: readonly string[];
+}
+
+/** What joins two names of one list in a request: a comma (optionally with "and"/"or"/"&"), or "and"/"or"/"&" alone. */
+const LIST_JOINER = /^\s*(?:,\s*(?:(?:and|or|&)\s+)?|(?:and|or|&)\s+)$/i;
+
 /** Collects unresolved names once each, in the order they were found. */
 class ReferenceCollector {
   private readonly seen = new Set<string>();
@@ -209,6 +232,139 @@ export class PlanMetadataValidator {
       && (r.kind === 'entity'
         ? PlanMetadataValidator.namesWholeWord(personRequest, r.name) && !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
         : PlanMetadataValidator.namesAsColumn(personRequest, r.name) && !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
+  }
+
+  /**
+   * The drafted target entity when it is a near match of a table the person named rather than the table itself (Task
+   * 14c, A7b N1c Pure Noise 1/3/7: "N1c" drafted on "PS Truth: Scn_D1c"), else null. A request word is a near match
+   * when it equals one of the drafted entity's {@link EntityNameForms} with exactly one letter changed, and the request
+   * names none of that entity's forms itself. A word that names some table exactly always counts; one that names none
+   * counts only when it reads as a table name ({@link isIdentifierLike}), so a quarter or a count never declines. `Exact` lists every entity one of whose forms
+   * the word is exactly (case-insensitive, schema-aware); empty when the word names no table.
+   */
+  public static TargetNearMiss(target: { readonly EntityName?: string } | undefined, personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): TargetNearMiss | null {
+    const drafted = target?.EntityName?.trim() ? PredictiveStudioPipelineBuilder.ResolveEntity(target.EntityName, provider) : undefined;
+    if (!drafted || !personRequest) return null;
+    const words = PlanMetadataValidator.RequestWords(personRequest);
+    const forms = PlanMetadataValidator.EntityNameForms(drafted);
+    if (words.some((w) => forms.has(w.toLowerCase()))) return null;
+    for (const word of words) {
+      if (![...forms].some((f) => PlanMetadataValidator.oneLetterApart(f, word.toLowerCase()))) continue;
+      const exact = provider.Entities.filter((e) => PlanMetadataValidator.EntityNameForms(e).has(word.toLowerCase())).map((e) => e.Name);
+      if (exact.length > 0 || PlanMetadataValidator.isIdentifierLike(word)) return { Requested: word, Drafted: drafted.Name, Exact: exact };
+    }
+    return null;
+  }
+
+  /**
+   * The drafted target entity when the request names a table by a table-like word (letters with a digit or `_`:
+   * "N1c", "C4", "Scn_N1c") and names none of the drafted entity's {@link EntityNameForms} (Task 14c, A7b N1c Pure
+   * Noise 4: "N1c" drafted on "PS Truth: Scn_D1r", two letters away), else null. `Exact` lists every entity those words
+   * name; `Requested` the words. A plain word ("person", "year") never counts, so a request that names its table only
+   * in prose is never caught.
+   */
+  public static TargetUnnamed(target: { readonly EntityName?: string } | undefined, personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): TargetNearMiss | null {
+    const drafted = target?.EntityName?.trim() ? PredictiveStudioPipelineBuilder.ResolveEntity(target.EntityName, provider) : undefined;
+    if (!drafted || !personRequest) return null;
+    const words = PlanMetadataValidator.RequestWords(personRequest).map((w) => w.toLowerCase());
+    const forms = PlanMetadataValidator.EntityNameForms(drafted);
+    if (words.some((w) => forms.has(w))) return null;
+    const tableWords = [...new Set(words.filter((w) => /[a-z]/.test(w) && /[0-9_]/.test(w)))];
+    const named = tableWords
+      .map((w) => ({ Word: w, Entities: provider.Entities.filter((e) => PlanMetadataValidator.EntityNameForms(e).has(w)).map((e) => e.Name) }))
+      .filter((n) => n.Entities.length > 0);
+    if (named.length === 0) return null;
+    const requested = PlanMetadataValidator.RequestWords(personRequest).filter((w) => named.some((n) => n.Word === w.toLowerCase()));
+    return { Requested: [...new Set(requested)].join(', '), Drafted: drafted.Name, Exact: [...new Set(named.flatMap((n) => n.Entities))] };
+  }
+
+  /**
+   * The drafted label when the person listed it among the inputs to use rather than naming it as the outcome (Task 14c,
+   * A7b C4 Leakage Trap 2/4: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated", label drafted on
+   * PrevEscalated), else null. A list is two or more of the grain entity's columns joined only by commas, "and", "or" or
+   * "&" ({@link ColumnLists}); a label named on its own ("Predict PrevEscalated from SeverityZ, Tier") is the outcome.
+   */
+  public static LabelNamedAsInput(
+    target: { readonly EntityName?: string; readonly TargetVariable?: string; readonly Unit?: { readonly GrainEntity?: string; readonly LabelColumn?: string } } | undefined,
+    personRequest: string | null,
+    provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>,
+  ): LabelNamedAsInput | null {
+    const entityName = target?.Unit?.GrainEntity?.trim() || target?.EntityName?.trim();
+    const labelName = (target?.Unit?.LabelColumn?.trim() || target?.TargetVariable?.trim() || '').toLowerCase();
+    const entity = entityName ? PredictiveStudioPipelineBuilder.ResolveEntity(entityName, provider) : undefined;
+    const label = entity?.Fields.find((f) => f.Name.toLowerCase() === labelName);
+    if (!entity || !label || !personRequest) return null;
+    const list = PlanMetadataValidator.ColumnLists(personRequest, entity).find((l) => l.includes(label.Name));
+    if (!list) return null;
+    const others = entity.Fields.filter((f) => !f.IsPrimaryKey && !list.includes(f.Name)).map((f) => f.Name);
+    return { Label: label.Name, Listed: list, Others: others };
+  }
+
+  /**
+   * The lists of `entity`'s columns in `text`: runs of two or more column names (case-insensitive, given as the field
+   * names) joined only by {@link LIST_JOINER}, in the order written.
+   */
+  public static ColumnLists(text: string, entity: EntityInfo): string[][] {
+    const byName = new Map(entity.Fields.map((f) => [f.Name.toLowerCase(), f.Name] as const));
+    const lists: string[][] = [];
+    let run: string[] = [];
+    let lastEnd = -1;
+    for (const m of text.matchAll(/[A-Za-z0-9_]+/g)) {
+      const name = byName.get(m[0].toLowerCase());
+      if (!name) continue;
+      const start = m.index ?? 0;
+      if (run.length > 0 && !LIST_JOINER.test(text.slice(lastEnd, start))) {
+        if (run.length > 1) lists.push(run);
+        run = [];
+      }
+      run.push(name);
+      lastEnd = start + m[0].length;
+    }
+    if (run.length > 1) lists.push(run);
+    return lists;
+  }
+
+  /**
+   * The lower-cased names an entity answers to exactly: its Name, its Name after the application prefix ("PS Truth: "),
+   * its base table and view with and without the schema, and — for a table name in `_`-separated parts — each part of
+   * two characters or more, split at `_` and where a digit meets a capital ("Scn_N1c" → "n1c", "C1Person" → "c1"). A part shared by several entities ("membershipyear") is a name of each.
+   */
+  public static EntityNameForms(e: EntityInfo): Set<string> {
+    const forms = new Set<string>();
+    const add = (v: string | null | undefined): void => {
+      const t = (v || '').trim().toLowerCase();
+      if (t) forms.add(t);
+    };
+    const stripped = e.Name.replace(/^[^:]+:\s*/, '');
+    [e.Name, stripped, e.BaseTable, e.BaseView].forEach(add);
+    if (e.SchemaName) [e.BaseTable, e.BaseView].filter((v) => !!v).forEach((v) => add(`${e.SchemaName}.${v}`));
+    for (const name of [stripped, e.BaseTable]) {
+      const parts = (name || '').split(/_|(?<=[0-9])(?=[A-Z])/);
+      if (parts.length > 1) parts.filter((p) => p.trim().length >= 2).forEach(add);
+    }
+    return forms;
+  }
+
+  /** The words of a request that could name a table: runs of letters, digits, `_` and an inner `.` (`schema.table`). */
+  public static RequestWords(text: string): string[] {
+    return (text.match(/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g) || []).filter((w) => w.length >= 2);
+  }
+
+  /**
+   * True for a word that reads as a table name rather than prose when it names no table: three characters or more,
+   * with a letter and a digit or `_` in it ("N1x"), or five letters or more. A quarter or a count ("Q4", "12") is not.
+   */
+  private static isIdentifierLike(word: string): boolean {
+    if (word.length < 3 || !/[A-Za-z]/.test(word)) return false;
+    return /[0-9_]/.test(word) || word.length >= 5;
+  }
+
+  /** True when `a` and `b` (lower case) have the same length and differ in exactly one letter. */
+  private static oneLetterApart(a: string, b: string): boolean {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length && diff < 2; i++) if (a[i] !== b[i]) diff++;
+    return diff === 1;
   }
 
   /** `name` (trimmed) escaped for a regular expression, or null when it is empty. */

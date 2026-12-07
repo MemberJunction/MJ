@@ -12,7 +12,7 @@
  */
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
-import { LogError, Metadata, type EntityFieldInfo, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
+import { LogError, Metadata, RunView, type EntityFieldInfo, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
 import { BaseAction } from '@memberjunction/actions';
 import {
   JsonParse, LegacyPipelines, PredictionUnit, ProtocolRows, TaskTypeRules, UtcDay,
@@ -36,6 +36,11 @@ export interface DraftUnitDeps {
   readonly ReadDevelopmentRows: (unit: UnitDraft) => Promise<AgentRowSet>;
   /** The day a fixed decision date is drafted on; default today (UTC). */
   readonly Today?: Date;
+  /**
+   * How many rows of `entityName` hold a value in `column` (production: a count read as the run's user); null when it
+   * cannot be counted. Absent: never consulted.
+   */
+  readonly CountDatedRows?: (entityName: string, column: string) => Promise<number | null>;
 }
 
 /** A drafted unit, or why there is none; never a row. */
@@ -77,7 +82,22 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   /** The Action's deps from the run params (the request's provider and user); overridable so tests inject fakes. */
   protected BuildDeps(params: RunActionParams): DraftUnitDeps {
     const provider = params.Provider || Metadata.Provider; // global-provider-ok: RunActionParams.Provider is optional; ActionEngine contract falls back to the global provider (ActionEngine-Base.ts:413-419)
-    return { Provider: provider, ReadDevelopmentRows: (unit) => AgentReadScope.DevelopmentRows(unit, provider, params.ContextUser) };
+    return {
+      Provider: provider,
+      ReadDevelopmentRows: (unit) => AgentReadScope.DevelopmentRows(unit, provider, params.ContextUser),
+      CountDatedRows: (entityName, column) => DraftPredictionUnitAction.CountDatedRows(provider, params, entityName, column),
+    };
+  }
+
+  /**
+   * Rows of `entityName` with a value in `column`, counted as the run's user; null when the column is not a field of the
+   * entity or the count fails. The column name comes from the entity's metadata, never from the proposal's text.
+   */
+  public static async CountDatedRows(provider: IMetadataProvider, params: RunActionParams, entityName: string, column: string): Promise<number | null> {
+    const field = provider.EntityByName(entityName)?.Fields.find((f) => f.Name.toLowerCase() === column.trim().toLowerCase());
+    if (!field) return null;
+    const result = await RunView.FromMetadataProvider(provider).RunView({ EntityName: entityName, ExtraFilter: `${field.Name} IS NOT NULL`, ResultType: 'count_only' }, params.ContextUser);
+    return result.Success ? result.TotalRowCount : null;
   }
 
   /**
@@ -85,8 +105,11 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
    * PR 3's parser and the development-row read.
    */
   public static async Draft(target: DraftUnitTarget, deps: DraftUnitDeps): Promise<UnitDraftOutcome> {
-    const proposal: UnitProposal = DraftPredictionUnitAction.NormalizedProposal(target.Unit || {});
-    const names = DraftPredictionUnitAction.ResolveNames(target, proposal, deps.Provider);
+    const named: UnitProposal = DraftPredictionUnitAction.NormalizedProposal(target.Unit || {});
+    const firstNames = DraftPredictionUnitAction.ResolveNames(target, named, deps.Provider);
+    if ('references' in firstNames) return DraftPredictionUnitAction.refused({ kind: 'unresolved-reference', references: firstNames.references });
+    const proposal = await DraftPredictionUnitAction.WithoutEmptyDecisionDate(named, firstNames, deps);
+    const names = proposal === named ? firstNames : DraftPredictionUnitAction.ResolveNames(target, proposal, deps.Provider);
     if ('references' in names) return DraftPredictionUnitAction.refused({ kind: 'unresolved-reference', references: names.references });
     if (DraftPredictionUnitAction.NeedsCensoring(proposal)) return DraftPredictionUnitAction.refused({ kind: 'censoring-required' });
     if (DraftPredictionUnitAction.WindowWithoutDecisionDate(proposal)) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [WINDOW_NEEDS_DATE] });
@@ -124,6 +147,23 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     }
     if (!out.DecisionDateColumn && !out.LabelWindowDays) delete out.Censoring;
     return out;
+  }
+
+  /**
+   * The proposal as a snapshot of the stored outcome when its decision-date column holds no value on any row of the
+   * grain entity and it sets no label window (Task 14c, A7b N1c Pure Noise 5: "T" is empty on every N1c row, so every
+   * read refused missing-decision-date): a column empty everywhere dates nothing, so every row is decided today, as in
+   * a proposal with no date ({@link NormalizedProposal}). A window needs the date, so a windowed proposal is unchanged
+   * and refused as before; so is one whose column cannot be counted or holds a value somewhere.
+   */
+  public static async WithoutEmptyDecisionDate(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<UnitProposal> {
+    if (!names.DecisionColumn || proposal.LabelWindowDays || !deps.CountDatedRows) return proposal;
+    const dated = await deps.CountDatedRows(names.Grain.Name, names.DecisionColumn);
+    if (dated !== 0) return proposal;
+    const snapshot: UnitProposal = { ...proposal };
+    delete snapshot.DecisionDateColumn;
+    delete snapshot.DecisionDateOffsetDays;
+    return DraftPredictionUnitAction.NormalizedProposal(snapshot);
   }
 
   /**
