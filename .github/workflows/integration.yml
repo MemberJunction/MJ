@@ -1631,7 +1631,35 @@ jobs:
           RUN_AGENT_TESTS: '1'
         run: |
           set -o pipefail
-          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Live Model" 2>&1 | tee /tmp/live-model.log
+          IT202_NAME="IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity"
+          IT223_NAME="IT223 - Canon Wave 5 Live-Model Contradiction Sweep"
+
+          # Run IT202 and IT223 concurrently in isolated OS processes (10-minute budget each,
+          # separate Metadata/cache singletons), then run the rest of the suite serially so
+          # IT223's temporary vector-index setting updates do not overlap other Canon checks.
+          IT202_RC=0
+          IT223_RC=0
+          SUITE_RC=0
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test run "${IT202_NAME}" -v > /tmp/live-model-it202.log 2>&1 &
+          IT202_PID=$!
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test run "${IT223_NAME}" -v > /tmp/live-model-it223.log 2>&1 &
+          IT223_PID=$!
+          wait "${IT202_PID}" || IT202_RC=$?
+          wait "${IT223_PID}" || IT223_RC=$?
+
+          {
+            echo "=== ${IT202_NAME} (exit=${IT202_RC}) ==="
+            cat /tmp/live-model-it202.log
+            echo "=== ${IT223_NAME} (exit=${IT223_RC}) ==="
+            cat /tmp/live-model-it223.log
+          } | tee /tmp/live-model.log
+
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Live Model" \
+            --exclude-test "${IT202_NAME}" \
+            --exclude-test "${IT223_NAME}" \
+            2>&1 | tee -a /tmp/live-model.log || SUITE_RC=$?
+
+          [ "${IT202_RC}" -eq 0 ] && [ "${IT223_RC}" -eq 0 ] && [ "${SUITE_RC}" -eq 0 ]
 
       - name: Publish suite summary
         if: always() && steps.prereq.outputs.READY == 'true'

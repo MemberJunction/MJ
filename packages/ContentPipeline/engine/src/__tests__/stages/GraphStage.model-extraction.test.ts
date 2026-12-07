@@ -935,4 +935,69 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
         const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
         expect(summary.PersistedConceptCount).toBe(1);
     });
+
+    it('runs bounded section concurrency via GraphMaxSectionConcurrency while preserving deterministic result ordering', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/concurrent-sec', 'item-conc-sec'));
+        rec.Propose('Title', 'Concurrent Extraction Test');
+        for (let i = 1; i <= 4; i++) {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `conc-${i}`, `conc-${i}`));
+            c.Propose('Text', `Section ${i} text explaining Concept ${i}.`);
+            rec.AddChild(c);
+        }
+
+        let inFlight = 0;
+        let peakInFlight = 0;
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                inFlight++;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+                try {
+                    // Slow down early sections deliberately so later sections resolve first
+                    const delayMs = req.Section.Sequence === 0 ? 40 : 5;
+                    await new Promise((r) => setTimeout(r, delayMs));
+                    const idx = req.Section.Sequence + 1;
+                    return {
+                        Concepts: [
+                            {
+                                Name: `Concept ${idx}`,
+                                ConceptType: 'Term',
+                                Description: `From section ${idx}`,
+                                Specification: `Spec ${idx}`,
+                                Synonyms: [],
+                                AuthorityTier: 'Executive SOP',
+                                Confidence: 0.9,
+                                Citations: [],
+                            },
+                        ],
+                        Edges: [],
+                        PromptRunID: `pr-${idx}`,
+                        ModelResolved: true,
+                        CostUSD: 0.001,
+                    };
+                } finally {
+                    inFlight--;
+                }
+            },
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                GraphMaxSectionConcurrency: 4,
+                ModelExtractor: extractor,
+            }),
+        );
+        expect(outcome.Status).toBe('Complete');
+        expect(peakInFlight).toBeGreaterThanOrEqual(2);
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.PersistedConceptCount).toBe(4);
+        // Persisted order must match deterministic section sequence even when section 0 resolves last
+        expect(summary.SynthesizedResults.map((r) => r.Concept.Name)).toEqual([
+            'Concept 1',
+            'Concept 2',
+            'Concept 3',
+            'Concept 4',
+        ]);
+    });
 });

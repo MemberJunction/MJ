@@ -7,7 +7,8 @@
  *   1. Loads all 7 committed Slice 4.4 CWRS documents (4 public + 3 fictional org docs containing
  *      the 2 planted contradictions between BP-2026-01 and SOP-404).
  *   2. Runs the real 4-stage Content Pipeline (`SegmentStage -> TagStage -> EmbedStage -> GraphStage`,
- *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Strong'`) into
+ *      `ConceptTaxonomyMode: 'propose-only'`, `Canon Extraction Draft` default per 7 Dec ruling with
+ *      `CANON_CONTRADICTION_SWEEP_TIER=strong` opt-in for `Canon Extraction Strong`) into
  *      a fresh Canon graph backed by the real Canon vector index (`CanonEmbeddingConfigResolver`).
  *   3. Approves ALL extracted concepts verbatim **without editing any concept text or metadata**.
  *   4. Indexes all Approved concepts (`EnsureCanonConceptsIndexedForGraph`) and runs the real
@@ -782,6 +783,22 @@ function buildSlice56LiveReport(input: {
 }
 
 /**
+ * Resolves the extraction/sweep tier for `IT223` (`CANON_CONTRADICTION_SWEEP_TIER`).
+ * Per the 7 Dec ruling, Strong exceeded the 600,000 ms budget even standalone, so default is `'draft'`
+ * while `'strong'` remains explicitly selectable.
+ */
+export function ResolveContradictionSweepTier(rawValue: string | undefined = process.env['CANON_CONTRADICTION_SWEEP_TIER']): 'draft' | 'strong' {
+    const normalized = (rawValue ?? 'draft').trim().toLowerCase();
+    if (normalized === '' || normalized === 'draft') {
+        return 'draft';
+    }
+    if (normalized === 'strong') {
+        return 'strong';
+    }
+    throw new Error(`Invalid CANON_CONTRADICTION_SWEEP_TIER '${normalized}': expected 'draft' or 'strong'.`);
+}
+
+/**
  * Runs the real end-to-end Slice 4.4 CWRS live contradiction sweep without editing extracted
  * concepts and returns an honest structured report (Findings 605 & 1216).
  */
@@ -799,7 +816,7 @@ export async function RunSlice44ContradictionSweepLive(
     await ApplicationSettingEngine.Instance.Config(false, user, provider);
 
     const rv = RunView.FromMetadataProvider(provider);
-    const requestedTier = (process.env['CANON_CONTRADICTION_SWEEP_TIER'] ?? 'strong').trim().toLowerCase();
+    const requestedTier = ResolveContradictionSweepTier();
     const targetConfigName = requestedTier === 'draft' ? 'canon extraction draft' : 'canon extraction strong';
     const extractionConfig = AIEngine.Instance.Configurations.find(
         (c) => (c.Name ?? '').trim().toLowerCase() === targetConfigName,

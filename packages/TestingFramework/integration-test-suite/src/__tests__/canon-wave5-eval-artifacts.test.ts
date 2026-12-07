@@ -5,11 +5,13 @@ import { describe, expect, it } from 'vitest';
 import {
     EXTRACTION_MAX_COST_PER_DOC_USD,
     MatchesPlantedContradiction,
+    ResolveContradictionSweepTier,
     SLICE44_CONTRADICTION_GROUNDING_MODE,
     SLICE44_CWRS_CORPUS_FILES,
     SLICE44_PLANTED_CONTRADICTIONS,
     type Slice56LiveContradictionReport,
 } from '../checks/canon-wave5-contradiction-live.driver.js';
+import { ResolveLiveEvalTier } from '../checks/canon-wave1b-extraction-live.checks.js';
 
 const __dirname = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const WAVE5_FIXTURE_DIR = resolve(__dirname, '../../fixtures/canon-wave5-eval');
@@ -152,5 +154,19 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
                 retentionPlanted,
             ),
         ).toBe(true);
+    });
+
+    it('defaults IT202 and IT223 live tier selectors to DRAFT/draft under the 7 Dec ruling while preserving STRONG opt-in', () => {
+        expect(ResolveLiveEvalTier(undefined)).toBe('DRAFT');
+        expect(ResolveLiveEvalTier('')).toBe('DRAFT');
+        expect(ResolveLiveEvalTier('draft')).toBe('DRAFT');
+        expect(ResolveLiveEvalTier('STRONG')).toBe('STRONG');
+        expect(() => ResolveLiveEvalTier('unknown')).toThrow("Invalid CANON_EVAL_TIER");
+
+        expect(ResolveContradictionSweepTier(undefined)).toBe('draft');
+        expect(ResolveContradictionSweepTier('')).toBe('draft');
+        expect(ResolveContradictionSweepTier('DRAFT')).toBe('draft');
+        expect(ResolveContradictionSweepTier('strong')).toBe('strong');
+        expect(() => ResolveContradictionSweepTier('unknown')).toThrow("Invalid CANON_CONTRADICTION_SWEEP_TIER");
     });
 });

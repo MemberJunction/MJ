@@ -53,6 +53,7 @@ import {
     GraphStageUpsertStatus,
     IGraphOverlayStore,
 } from '../../stages/GraphStage.js';
+import { RunWithBoundedConcurrency } from '../../BoundedConcurrency.js';
 import { SegmentStage } from '../../stages/SegmentStage.js';
 import { TagStage } from '../../stages/TagStage.js';
 import type {
@@ -80,6 +81,37 @@ const RULE_MATCH_TAG_SCORE = 0.85; // Deterministic score assigned when a regex 
 const FALLBACK_TAG_SCORE = 0.75; // Lower score assigned to generic fallback 'Documentation' tag
 const DEFAULT_CONCEPT_MATCH_THRESHOLD = 0.82; // Standard Canon concept match threshold for evaluation runs
 const EVAL_GRAPH_ID = 'canon-wave0-real-eval-graph';
+// ResourceGuard: Overlaps Segment/Tag/Graph execution across gold-set documents without rate-limiting stalls.
+const DEFAULT_EVAL_DOCUMENT_CONCURRENCY = 4;
+// ResourceGuard: Parallelizes GraphStage LLM calls within long documents (e.g. 95-chunk guide).
+const DEFAULT_EVAL_SECTION_CONCURRENCY = 8;
+// ResourceGuard: Caps concurrent ExtractSection LLM calls across all documents to prevent vendor throttling.
+const DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS = 16;
+
+type AsyncSlotRunner = <T>(work: () => Promise<T>) => Promise<T>;
+
+function createAsyncSemaphore(maxConcurrent: number): AsyncSlotRunner {
+    const limit = Math.max(1, Math.floor(maxConcurrent));
+    let active = 0;
+    const waiters: Array<() => void> = [];
+    return async <T>(work: () => Promise<T>): Promise<T> => {
+        if (active >= limit) {
+            await new Promise<void>((resolve) => {
+                waiters.push(resolve);
+            });
+        }
+        active++;
+        try {
+            return await work();
+        } finally {
+            active--;
+            const next = waiters.shift();
+            if (next) {
+                next();
+            }
+        }
+    };
+}
 
 /** Broad domain topic keywords used by {@link DeterministicMarkdownKeywordClassifier} to assign document-level tags. */
 const DOCUMENT_TOPIC_RULES: ReadonlyArray<{ readonly Tag: string; readonly Pattern: RegExp }> = [
@@ -153,6 +185,12 @@ export interface RealPipelineRunOptions {
     readonly ExtractorName?: string;
     /** Optional per-document cost cap (USD) forwarded to `GraphOverlay.MaxCostPerRunUSD` (defaults to stage default). */
     readonly MaxCostPerRunUSD?: number;
+    /** Optional bound on concurrent documents processed in parallel (defaults to 4 when no cost cap is set, else 1). */
+    readonly MaxDocumentConcurrency?: number;
+    /** Optional bound on concurrent sections extracted per document (defaults to 8 when no cost cap is set, else 1). */
+    readonly MaxSectionConcurrency?: number;
+    /** Optional global cap on simultaneous `ExtractSection` calls across all documents (defaults to 16). */
+    readonly MaxConcurrentModelCalls?: number;
 }
 
 /**
@@ -203,11 +241,12 @@ export class DeterministicMarkdownKeywordClassifier extends BaseContentClassifie
  */
 class RecordingGraphModelExtractor implements IGraphModelExtractor {
     private readonly inner: IGraphModelExtractor;
-    public readonly RawSections: RawSectionExtractionOutput[] = [];
-    public readonly PromptRunIDs: string[] = [];
+    private readonly runWithSlot: AsyncSlotRunner;
+    private readonly entries: Array<{ readonly Sequence: number; readonly Section: RawSectionExtractionOutput }> = [];
 
-    public constructor(inner: IGraphModelExtractor) {
+    public constructor(inner: IGraphModelExtractor, runWithSlot: AsyncSlotRunner) {
         this.inner = inner;
+        this.runWithSlot = runWithSlot;
     }
 
     public async CanResolveModel(
@@ -217,25 +256,41 @@ class RecordingGraphModelExtractor implements IGraphModelExtractor {
     }
 
     public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
-        const result = await this.inner.ExtractSection(request);
+        const result = await this.runWithSlot(() => this.inner.ExtractSection(request));
         const promptRunID = result.PromptRunID ?? null;
-        if (promptRunID && !this.PromptRunIDs.includes(promptRunID)) {
-            this.PromptRunIDs.push(promptRunID);
-        }
-        this.RawSections.push({
-            SectionID: request.Section.SectionID,
-            PromptRunID: promptRunID,
-            CostUSD: result.CostUSD ?? null,
-            ModelResolved: result.ModelResolved,
-            Concepts: result.Concepts,
-            Edges: result.Edges,
-            ...(result.RejectedEntryCount !== undefined ? { RejectedEntryCount: result.RejectedEntryCount } : {}),
-            ...(result.RejectionReasons && result.RejectionReasons.length > 0
-                ? { RejectionReasons: [...result.RejectionReasons] }
-                : {}),
-            ...(result.ExtractionFailed !== undefined ? { ExtractionFailed: result.ExtractionFailed } : {}),
+        this.entries.push({
+            Sequence: request.Section.Sequence,
+            Section: {
+                SectionID: request.Section.SectionID,
+                PromptRunID: promptRunID,
+                CostUSD: result.CostUSD ?? null,
+                ModelResolved: result.ModelResolved,
+                Concepts: result.Concepts,
+                Edges: result.Edges,
+                ...(result.RejectedEntryCount !== undefined ? { RejectedEntryCount: result.RejectedEntryCount } : {}),
+                ...(result.RejectionReasons && result.RejectionReasons.length > 0
+                    ? { RejectionReasons: [...result.RejectionReasons] }
+                    : {}),
+                ...(result.ExtractionFailed !== undefined ? { ExtractionFailed: result.ExtractionFailed } : {}),
+            },
         });
         return result;
+    }
+
+    public GetOrderedSections(): RawSectionExtractionOutput[] {
+        return [...this.entries]
+            .sort((a, b) => a.Sequence - b.Sequence)
+            .map((e) => e.Section);
+    }
+
+    public GetOrderedPromptRunIDs(): string[] {
+        const ids: string[] = [];
+        for (const section of this.GetOrderedSections()) {
+            if (section.PromptRunID && !ids.includes(section.PromptRunID)) {
+                ids.push(section.PromptRunID);
+            }
+        }
+        return ids;
     }
 }
 
@@ -340,10 +395,24 @@ export async function RunRealPipelineExtraction(
     const effectiveOptions: RealPipelineRunOptions = resolvedTierConfig
         ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
         : options;
-    const documents: CandidateDocumentExtraction[] = [];
-    const rawModelOutputs: RawDocumentExtractionOutput[] = [];
+    const hasCostCap = typeof effectiveOptions.MaxCostPerRunUSD === 'number';
+    const docConcurrency = Math.max(
+        1,
+        Math.floor(effectiveOptions.MaxDocumentConcurrency ?? (hasCostCap ? 1 : DEFAULT_EVAL_DOCUMENT_CONCURRENCY)),
+    );
+    const sectionConcurrency = Math.max(
+        1,
+        Math.floor(effectiveOptions.MaxSectionConcurrency ?? (hasCostCap ? 1 : DEFAULT_EVAL_SECTION_CONCURRENCY)),
+    );
+    const runWithSlot = createAsyncSemaphore(
+        effectiveOptions.MaxConcurrentModelCalls ?? DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS,
+    );
+    const sharedModelExtractor: IGraphModelExtractor =
+        effectiveOptions.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
 
-    for (const doc of corpus.Documents) {
+    const documents = new Array<CandidateDocumentExtraction>(corpus.Documents.length);
+    const rawModelOutputs = new Array<RawDocumentExtractionOutput>(corpus.Documents.length);
+    await RunWithBoundedConcurrency(corpus.Documents, docConcurrency, async (doc, docIdx) => {
         const rawMarkdown = loadDocumentMarkdown(doc, effectiveOptions.RepoRoot);
         const { Candidate, RawOutput } = await runThreeStagesForDocument(
             doc,
@@ -354,10 +423,13 @@ export async function RunRealPipelineExtraction(
             contextUser,
             provider,
             effectiveOptions,
+            sharedModelExtractor,
+            runWithSlot,
+            sectionConcurrency,
         );
-        documents.push(Candidate);
-        rawModelOutputs.push(RawOutput);
-    }
+        documents[docIdx] = Candidate;
+        rawModelOutputs[docIdx] = RawOutput;
+    });
 
     return {
         ExtractorName:
@@ -394,14 +466,15 @@ async function runThreeStagesForDocument(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options: RealPipelineRunOptions,
+    sharedModelExtractor: IGraphModelExtractor,
+    runWithSlot: AsyncSlotRunner,
+    sectionConcurrency: number,
 ): Promise<{ readonly Candidate: CandidateDocumentExtraction; readonly RawOutput: RawDocumentExtractionOutput }> {
     const store = new RealPipelineEvalOverlayStore(
         doc.ExistingConcepts ?? [],
         doc.GroundingTargets ?? [],
     );
-    const underlyingExtractor: IGraphModelExtractor =
-        options.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
-    const recorder = new RecordingGraphModelExtractor(underlyingExtractor);
+    const recorder = new RecordingGraphModelExtractor(sharedModelExtractor, runWithSlot);
 
     const record = new WorkingRecord(
         new WorkingRecordIdentity('Content Item', `canon-eval://${doc.DocumentID}`, doc.DocumentID),
@@ -418,6 +491,7 @@ async function runThreeStagesForDocument(
         Configuration: {
             SegmenterKey: STRUCTURAL_TEXT_SEGMENTER_KEY,
             ClassifierKey: DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
+            GraphMaxSectionConcurrency: sectionConcurrency,
             GraphOverlay: {
                 Enabled: true,
                 GraphID: EVAL_GRAPH_ID,
@@ -456,20 +530,22 @@ async function runThreeStagesForDocument(
         throw new Error(`GraphStage failed for '${doc.DocumentID}': ${graphOutcome.Message ?? 'unknown error'}`);
     }
 
+    const orderedRawSections = recorder.GetOrderedSections();
+    const orderedPromptRunIDs = recorder.GetOrderedPromptRunIDs();
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
     const candidate = convertGraphSummaryToCandidate(
         doc,
         summary,
         graphOutcome.Status,
         graphOutcome.Message,
-        recorder.RawSections,
-        recorder.PromptRunIDs,
+        orderedRawSections,
+        orderedPromptRunIDs,
     );
     return {
         Candidate: candidate,
         RawOutput: {
             DocumentID: doc.DocumentID,
-            Sections: recorder.RawSections,
+            Sections: orderedRawSections,
         },
     };
 }
