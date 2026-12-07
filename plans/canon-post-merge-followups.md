@@ -26,6 +26,11 @@ decision not to.
   failing bundle is fixed and rerun until it passes. A failure that is not the slice's own is fixed
   in its own PR into `next` first. A missing key, LM Studio not running, or a timeout is something
   to fix in the environment and rerun, not a reason to skip; no budget is raised to get green.
+- Vendor rulings (sponsor, 6 Dec 20:14 CT, recorded on this PR): no Anthropic API key is used in
+  Live Model runs or local tests; live calls go through Gemini and the other configured non-Anthropic
+  vendors. A live test hard-coded to Anthropic (IT131 NTLL3 and any other) is moved to Gemini in its
+  own PR into `next`, with every assertion kept. IT114 AVE2 runs against the installed local LM
+  Studio model `google/gemma-4-12b`. Q1 to Q7 are confirmed as recommended below.
 - The standing rules of the Canon run still apply: no threshold or budget is raised to get green,
   every cap is a recorded setting and hitting it is reported, model calls go through the managed
   prompt runner, server code acts as the calling user, nothing autonomous ships switched on.
