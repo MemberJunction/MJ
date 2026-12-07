@@ -1411,6 +1411,37 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return 'normal';
     }
 
+    private _userAuditEntitiesRef: readonly EntityInfo[] | null = null;
+    private _userAuditEntitiesCount: number = -1;
+    private _hasAnyUserAuditEntities: boolean = false;
+
+    /**
+     * True when any entity loaded in this provider's metadata defines CodeGen-managed
+     * user-audit columns (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`).
+     * Cached against the `Entities` array reference and length for O(1) checks on writes.
+     */
+    public get HasAnyUserAuditEntities(): boolean {
+        const entities = this.Entities;
+        if (!entities || entities.length === 0) {
+            return false;
+        }
+        if (this._userAuditEntitiesRef !== entities || this._userAuditEntitiesCount !== entities.length) {
+            this._userAuditEntitiesRef = entities;
+            this._userAuditEntitiesCount = entities.length;
+            this._hasAnyUserAuditEntities = entities.some(e => e.HasUserAuditFields);
+        }
+        return this._hasAnyUserAuditEntities;
+    }
+
+    /**
+     * True when lightweight write-path `mj.user_id` session stamping should run:
+     * full RLS session stamping is OFF (`rlsEnforcement.mode === 'off'`), and at least one
+     * loaded entity carries CodeGen-managed user-audit columns.
+     */
+    public get ShouldStampUserAuditOnWrites(): boolean {
+        return !this.EnableRLSSessionStamping && this.HasAnyUserAuditEntities;
+    }
+
     /**
      * Builds the dialect-specific SQL payload that stamps all 8 `mj.*` session keys for `stamp`.
      * Concrete providers MUST override this method before enabling `EnableRLSSessionStamping`;
@@ -1425,6 +1456,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Builds the lightweight single-key `mj.user_id` session stamp SQL used on write paths
+     * when `EnableRLSSessionStamping === false` and `HasAnyUserAuditEntities === true`.
+     * Concrete providers override this with their dialect-specific `mj.user_id` setter.
+     */
+    public BuildUserAuditSessionStampSQL(_userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        return {};
+    }
+
+    /**
+     * Resolves the normalized `mj.user_id` for lightweight write-path user-audit stamping
+     * without emitting RLS unstamped-statement warnings or telemetry.
+     */
+    public ResolveUserAuditUserID(contextUser: UserInfo | null | undefined): string | null {
+        return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+            allowAmbientFallback: true,
+        }).UserID;
+    }
+
+    /**
      * Generic template for `'same-batch'` providers (SQL Server): resolves identity, enforces
      * narrow-only skip rules and `MaxRLSSessionValueLength`, and returns the stamped SQL prefix
      * and parameter bindings.
@@ -1432,9 +1482,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public PrepareSameBatchRLSStamp(
         sql: string,
         contextUser: UserInfo | null | undefined,
-        options?: object & { description?: string }
+        options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+        inTransaction?: boolean
     ): SameBatchRLSStampResult {
-        return PrepareSameBatchRLSStampForProvider(this, sql, contextUser, options);
+        return PrepareSameBatchRLSStampForProvider(this, sql, contextUser, options, inTransaction);
     }
 
     /**

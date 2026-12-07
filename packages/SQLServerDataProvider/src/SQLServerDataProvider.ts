@@ -77,6 +77,7 @@ import {
   ApplySQLServerSessionStampForSkipMode,
   BindSQLServerSessionStampParameters,
   BuildSQLServerSessionStampPrefix,
+  BuildSQLServerUserAuditStampPrefix,
   IsSQLServerBatchFirstDDL,
   IsSQLServerTransactionControlSQL,
   MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
@@ -351,7 +352,7 @@ async function executeSQLCore(
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
-      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options);
+      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
       if (prepared.Stamped) {
         BindSQLServerSessionStampParameters(request, prepared.Parameters);
         finalQuery = prepared.SQL;
@@ -914,6 +915,10 @@ export class SQLServerDataProvider
 
   public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
     return BuildSQLServerSessionStampPrefix(stamp);
+  }
+
+  public override BuildUserAuditSessionStampSQL(userId: string | null, scope: RLSStampScope): RLSStampSQLParts {
+    return BuildSQLServerUserAuditStampPrefix(userId, scope === 'statement');
   }
 
   /**
@@ -3265,8 +3270,9 @@ export class SQLServerDataProvider
       this._boundPrepareSameBatchRLSStamp = (
         sqlText: string,
         contextUser: UserInfo | null | undefined,
-        options?: object & { description?: string }
-      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options);
+        options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+        inTransaction?: boolean
+      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options, inTransaction);
     }
     return this._boundPrepareSameBatchRLSStamp;
   }
@@ -3300,6 +3306,7 @@ export class SQLServerDataProvider
       description?: string;
       ignoreLogging?: boolean;
       isMutation?: boolean;
+      stampUserAudit?: boolean;
       simpleSQLFallback?: string;
       literalSQL?: string;
       contextUser?: UserInfo;
@@ -3343,7 +3350,9 @@ export class SQLServerDataProvider
       logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
       clearTransaction: this._boundClearTransaction,
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
     
     // Convert logging options to internal format
@@ -3352,6 +3361,7 @@ export class SQLServerDataProvider
       description: loggingOptions.description,
       ignoreLogging: loggingOptions.ignoreLogging,
       isMutation: loggingOptions.isMutation,
+      stampUserAudit: loggingOptions.stampUserAudit,
       get simpleSQLFallback(): string | undefined {
         return loggingOptions.simpleSQLFallback;
       },
@@ -3393,6 +3403,7 @@ export class SQLServerDataProvider
         description: options?.description,
         ignoreLogging: options?.ignoreLogging,
         isMutation: options?.isMutation,
+        stampUserAudit: options?.stampUserAudit,
         get simpleSQLFallback(): string | undefined {
           return options?.simpleSQLFallback;
         },
@@ -3478,7 +3489,8 @@ export class SQLServerDataProvider
       // so legacy static ExecuteSQLWithPool callers never bypass stamping or inherit stale SESSION_CONTEXT.
       const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool reads process-wide RLS stamping configuration
       const activeSqlProvider =
-        globalProvider instanceof SQLServerDataProvider && globalProvider.EnableRLSSessionStamping
+        globalProvider instanceof SQLServerDataProvider &&
+        (globalProvider.EnableRLSSessionStamping || globalProvider.ShouldStampUserAuditOnWrites)
           ? globalProvider
           : null;
 
@@ -3490,9 +3502,9 @@ export class SQLServerDataProvider
           // Use static logging method
           await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'ExecuteSQLWithPool', m || false, s, u);
         },
-        EnableRLSSessionStamping: activeSqlProvider !== null,
+        EnableRLSSessionStamping: activeSqlProvider?.EnableRLSSessionStamping === true,
         PrepareSameBatchRLSStamp: activeSqlProvider
-          ? (sqlText, user, opts) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts)
+          ? (sqlText, user, opts, inTx) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts, inTx)
           : undefined,
       };
       
@@ -3824,7 +3836,9 @@ export class SQLServerDataProvider
         this._transaction = null;
       },
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
 
     const batchExecOpts: InternalSQLOptions = {
@@ -4187,8 +4201,12 @@ IF ${varName} IS NOT NULL
       try {
         // Through the queue, like commit and rollback: the handle is already nulled above, so any
         // ambient query enqueued behind the failed commit is rejected with the real cause instead of
-        // running on the doomed handle beside this rollback (#4454).
-        await this.enqueueTransactionAction('abandon', stale, () => stale.rollback());
+        // running on the doomed handle beside this rollback (#4454). Clear SESSION_CONTEXT before
+        // rollback releases the connection back to the pool.
+        await this.enqueueTransactionAction('abandon', stale, async () => {
+          await this.clearRLSSessionContextOnTransaction(stale);
+          await stale.rollback();
+        });
       } catch (e) {
         const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
         if (code !== 'EABORT') {
@@ -4231,16 +4249,18 @@ IF ${varName} IS NOT NULL
    * every subsequent `ExecuteSQL` call through this provider still overwrites all 10 keys.
    */
   private async clearRLSSessionContextOnTransaction(transaction: sql.Transaction): Promise<void> {
-    if (!this.EnableRLSSessionStamping) {
+    if (!this.EnableRLSSessionStamping && !this.ShouldStampUserAuditOnWrites) {
       return;
     }
     try {
       const req = new sql.Request(transaction);
-      const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
+      const { PrefixSQL, Parameters } = this.EnableRLSSessionStamping
+        ? BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP)
+        : BuildSQLServerUserAuditStampPrefix(null, false);
       BindSQLServerSessionStampParameters(req, Parameters);
       await req.query(PrefixSQL);
     } catch {
-      // Doomed or already-aborted transaction; subsequent ExecuteSQL calls still overwrite all keys.
+      // Doomed or already-aborted transaction; subsequent ExecuteSQL calls still overwrite session keys.
     }
   }
 

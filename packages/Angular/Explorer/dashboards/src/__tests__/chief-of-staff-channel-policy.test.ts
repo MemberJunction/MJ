@@ -3,6 +3,7 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyCommunicationChannelEntity } from '@memberjunction/core-entities';
 import { COMMUNICATION_BASE_MESSAGE_TYPE_IDS } from '@memberjunction/ai-core-plus';
 import {
+    BuildAllowInboxOrganizationFromChannelRows,
     BuildUntrustedSendersDraftFromChannelRows,
     MergeUntrustedSendersIntoSettingsJSON,
     PersistUntrustedSenderChannelPolicies,
@@ -245,5 +246,62 @@ describe('R7 My Agents non-owner inbound message channel settings helpers', () =
             untrustedSenders: 'NotifyOnly',
         });
         expect(customOverrideProviderRow.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads and persists orthogonal Email allowInboxOrganization independently of EmailChannelMode and untrustedSenders', async () => {
+        expect(BuildAllowInboxOrganizationFromChannelRows([])).toBe(false);
+        expect(
+            BuildAllowInboxOrganizationFromChannelRows([
+                {
+                    CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                    SettingsJSON: JSON.stringify({ allowInboxOrganization: true }),
+                },
+            ]),
+        ).toBe(true);
+
+        const createdRows: Array<Record<string, unknown>> = [];
+        const provider = {
+            CurrentUser: { ID: 'user-1' },
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    AgentUserPolicyID: '',
+                    CommunicationBaseMessageTypeID: '',
+                    CommunicationProviderID: null,
+                    Mode: 'Disabled',
+                    SettingsJSON: null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        createdRows.push({ ...row });
+                        return true;
+                    }),
+                };
+                return row as unknown as MJAIAgentUserPolicyCommunicationChannelEntity;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const saved = await PersistUntrustedSenderChannelPolicies({
+            provider,
+            policyId: 'policy-org-1',
+            existingRows: [],
+            desiredDraft: {
+                Email: 'Ignore',
+                SMS: 'Ignore',
+                Phone: 'Ignore',
+            },
+            policyDraft: {
+                EmailChannelMode: 'DraftOnly',
+                PhoneChannelMode: 'Disabled',
+            },
+            allowInboxOrganization: true,
+        });
+
+        expect(saved).toHaveLength(1);
+        expect(createdRows).toHaveLength(1);
+        expect(createdRows[0].Mode).toBe('Draft Only');
+        expect(JSON.parse(String(createdRows[0].SettingsJSON))).toEqual({
+            untrustedSenders: 'Ignore',
+            allowInboxOrganization: true,
+        });
+        expect(BuildAllowInboxOrganizationFromChannelRows(saved)).toBe(true);
     });
 });
