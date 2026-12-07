@@ -16,8 +16,9 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { LogStatus } from '@memberjunction/core';
 import { NormalizeGraphEdgeTypeName, type MJGraphConceptEntity } from '@memberjunction/core-entities';
-import { UUIDMap, UUIDSet } from '@memberjunction/global';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
     GraphExtractionSectionInput,
@@ -26,8 +27,10 @@ import type {
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
 } from '@memberjunction/content-pipeline-base';
-import { PROPOSED_SYNONYM_ATTRIBUTE_KEY } from '../graph/CanonConceptMatcher.js';
+import { FormatConceptNotWrittenReason, PROPOSED_SYNONYM_ATTRIBUTE_KEY } from '../graph/CanonConceptMatcher.js';
 import type { GraphStageExecutionSummary, GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
+
+const UNIQUE_VIOLATION_SQL_CODES = new Set(['2601', '2627', '23505']); // SQL Server duplicate key (2601/2627) & PostgreSQL unique_violation (23505)
 
 /** Everything {@link PersistSectionResults} needs besides the concepts and edges themselves. */
 export interface SectionWriteContext {
@@ -38,6 +41,10 @@ export interface SectionWriteContext {
     readonly ProposingModelID?: string | null;
     readonly TaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'];
     readonly MaxNewConceptsPerRun: number | null;
+    /** Whether the target graph is a Canon graph (used for D68 readability fallback if {@link FilterReadable} is omitted). */
+    readonly IsCanonGraph?: boolean;
+    /** Optional item-reader readability check reused on cross-process unique-constraint insert races. */
+    readonly FilterReadable?: (concepts: readonly ExistingGraphConceptSeed[]) => Promise<ExistingGraphConceptSeed[]>;
     /** The existing concepts the model could bind to for this section (offered and readable), by lowercased concept ID. */
     readonly BoundConceptsByID: ReadonlyMap<string, ExistingGraphConceptSeed>;
     /** Summary rows of this run so far; this section's rows are appended. */
@@ -59,6 +66,8 @@ export interface SectionWriteResult {
     readonly DroppedTaxonomyOrBudgetCount: number;
     /** New candidate concepts skipped without DB persistence under `IsTest` or storeless mode. */
     readonly SkippedNonPersistModeCount: number;
+    /** Generic D68 reasons (`concept '<name>': not written`) when a unique-key insert collision resolves to a Rejected/hidden concept. */
+    readonly DroppedReasons?: readonly string[];
 }
 
 function nameKey(name: string): string {
@@ -122,6 +131,8 @@ export async function PersistSectionResults(
     const resolvedConceptIDByName = new Map<string, string>();
     const offeredIDByName = new Map<string, string>([...ctx.BoundConceptsByID.values()].map((c) => [nameKey(c.Name), c.ConceptID]));
     const pending: PendingConcept[] = [];
+    const droppedReasons: string[] = [];
+    const droppedWinnerIDs = new UUIDSet();
     let conceptCount = 0;
     let matchedExistingCount = 0;
     let droppedTaxonomyOrBudgetCount = 0;
@@ -177,19 +188,43 @@ export async function PersistSectionResults(
             ? { ...baseWrite, ProposingModelID: conceptProposingModelID }
             : baseWrite;
         let conceptID = concept.ExistingConceptID ?? `ephemeral-concept:${ctx.GraphID}:${concept.Name.toLowerCase().replace(/\s+/g, '-')}`;
+        let effectiveConcept = toWrite;
         if (!ctx.Context.IsTest && ctx.Store) {
             if (concept.ExistingConceptID && verifiedExistingIDs.Has(concept.ExistingConceptID)) {
                 // Already verified in ctx.GraphID via the single batched LoadConceptsByIDs call above.
                 conceptID = concept.ExistingConceptID;
                 matchedExistingCount++;
-            } else {
-                // For a new concept this persists it; for an unverified existing concept this throws fail-closed.
-                conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
-                if (!concept.ExistingConceptID) {
+            } else if (!concept.ExistingConceptID) {
+                try {
+                    conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
                     conceptCount++;
-                } else {
+                } catch (err: unknown) {
+                    if (!isConceptUniqueViolationError(err)) {
+                        throw err;
+                    }
+                    // Another process or worker inserted (GraphID, Name) first; re-read & enforce D68.
+                    const recovery = await recoverConceptInsertUniqueViolation(ctx, toWrite, err);
+                    if (recovery.Kind === 'dropped') {
+                        droppedWinnerIDs.Add(recovery.ConceptID);
+                        droppedReasons.push(recovery.Reason);
+                        continue;
+                    }
+                    conceptID = recovery.Winner.ConceptID;
+                    effectiveConcept = {
+                        ...toWrite,
+                        ExistingConceptID: recovery.Winner.ConceptID,
+                        ExistingStatus: recovery.Winner.Status,
+                    };
                     matchedExistingCount++;
+                    if (ctx.PersistedConceptIDsThisRun.Has(conceptID)) {
+                        resolvedConceptIDByName.set(key, conceptID);
+                        continue;
+                    }
                 }
+            } else {
+                // Unverified explicit ExistingConceptID throws fail-closed via store.UpsertConcept.
+                conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
+                matchedExistingCount++;
             }
         } else if (concept.ExistingConceptID) {
             matchedExistingCount++;
@@ -199,13 +234,16 @@ export async function PersistSectionResults(
         ctx.PersistedConceptIDsThisRun.Add(conceptID);
         resolvedConceptIDByName.set(key, conceptID);
         pending.push({
-            Concept: toWrite,
+            Concept: effectiveConcept,
             ConceptID: conceptID,
-            SummaryStatus: concept.ExistingConceptID ? (concept.ExistingStatus ?? proposedStatus) : proposedStatus,
+            SummaryStatus: effectiveConcept.ExistingConceptID ? (effectiveConcept.ExistingStatus ?? proposedStatus) : proposedStatus,
         });
     }
 
-    const resolvedEdges = resolveEdgesWithDocumentProvenance(ctx, pending, resolvedConceptIDByName, edges);
+    const survivingEdges = droppedWinnerIDs.Size > 0
+        ? edges.filter((e) => !droppedWinnerIDs.Has(e.SourceRecordID) && !droppedWinnerIDs.Has(e.TargetRecordID))
+        : edges;
+    const resolvedEdges = resolveEdgesWithDocumentProvenance(ctx, pending, resolvedConceptIDByName, survivingEdges);
 
     // Associate each resolved edge with its owning concept for summary reporting and anchor tracking.
     const edgeIndicesByEndpoint = new UUIDMap<number[]>();
@@ -261,7 +299,116 @@ export async function PersistSectionResults(
         MatchedExistingCount: matchedExistingCount,
         DroppedTaxonomyOrBudgetCount: droppedTaxonomyOrBudgetCount,
         SkippedNonPersistModeCount: skippedNonPersistModeCount,
+        ...(droppedReasons.length > 0 ? { DroppedReasons: droppedReasons } : {}),
     };
+}
+
+type UniqueViolationRecoveryResult =
+    | { readonly Kind: 'dropped'; readonly ConceptID: string; readonly Reason: string }
+    | { readonly Kind: 'rebound'; readonly Winner: ExistingGraphConceptSeed };
+
+function isConceptUniqueViolationError(err: unknown): boolean {
+    const visited = new Set<unknown>();
+    const stack: unknown[] = [err];
+    while (stack.length > 0) {
+        const current = stack.pop();
+        if (!current || visited.has(current)) {
+            continue;
+        }
+        visited.add(current);
+        if (typeof current === 'string') {
+            if (/uq_graphconcept_graphid_name|duplicate key|unique constraint|unique index|cannot insert duplicate|\b(?:2601|2627|23505)\b/i.test(current)) {
+                return true;
+            }
+            continue;
+        }
+        if (typeof current === 'object') {
+            const record = current as {
+                code?: unknown;
+                number?: unknown;
+                constraint?: unknown;
+                message?: unknown;
+                cause?: unknown;
+                originalError?: unknown;
+            };
+            if (
+                (record.code !== undefined && UNIQUE_VIOLATION_SQL_CODES.has(String(record.code))) ||
+                (record.number !== undefined && UNIQUE_VIOLATION_SQL_CODES.has(String(record.number))) ||
+                (typeof record.constraint === 'string' && /uq_graphconcept_graphid_name/i.test(record.constraint)) ||
+                (typeof record.message === 'string' &&
+                    /uq_graphconcept_graphid_name|duplicate key|unique constraint|unique index|cannot insert duplicate|\b(?:2601|2627|23505)\b/i.test(
+                        record.message,
+                    ))
+            ) {
+                return true;
+            }
+            if (record.cause) stack.push(record.cause);
+            if (record.originalError) stack.push(record.originalError);
+        }
+    }
+    return false;
+}
+
+/**
+ * Recovers from a cross-process or concurrent-worker `UQ_GraphConcept_GraphID_Name` unique violation
+ * on concept insert by re-reading the winning row and applying D68 rejected/hidden-active suppression.
+ */
+async function recoverConceptInsertUniqueViolation(
+    ctx: SectionWriteContext,
+    concept: SynthesizedGraphConcept,
+    originalErr: unknown,
+): Promise<UniqueViolationRecoveryResult> {
+    const store = ctx.Store;
+    if (!store) {
+        throw originalErr;
+    }
+    const targetNameKey = nameKey(concept.Name);
+    const byName = store.LookupConceptsByNames
+        ? await store.LookupConceptsByNames(ctx.GraphID, [concept.Name], ctx.Context.ContextUser, ctx.Context.Provider)
+        : [];
+    let winner = byName.find((seed) => nameKey(seed.Name) === targetNameKey);
+    if (!winner) {
+        const rejectedMatches = await store.LookupRejectedConceptsByNameOrSynonym(
+            ctx.GraphID,
+            [concept.Name],
+            ctx.Context.ContextUser,
+            ctx.Context.Provider,
+        );
+        winner = rejectedMatches.find((seed) => nameKey(seed.Name) === targetNameKey);
+    }
+    if (!winner) {
+        throw originalErr;
+    }
+
+    const rejectedIDs = await store.LoadRejectedConceptIDs(ctx.GraphID, [winner.ConceptID], ctx.Context.ContextUser, ctx.Context.Provider);
+    if (rejectedIDs.Has(winner.ConceptID) || winner.Status === 'Rejected') {
+        LogStatus(
+            `[CanonAdmin][D68] section '${ctx.Section.SectionID}': concept '${concept.Name}' not written (concurrent unique violation resolved to rejected concept '${winner.ConceptID}').`,
+        );
+        return { Kind: 'dropped', ConceptID: winner.ConceptID, Reason: FormatConceptNotWrittenReason(concept.Name) };
+    }
+
+    const readable = ctx.FilterReadable
+        ? await ctx.FilterReadable([winner])
+        : store.FilterConceptsReadableByItemReaders
+          ? await store.FilterConceptsReadableByItemReaders(
+                ctx.GraphID,
+                ctx.IsCanonGraph ?? false,
+                ctx.Section.ContentItemID,
+                [winner],
+                ctx.Context.ContextUser,
+                ctx.Context.Provider,
+            )
+          : [];
+    const readableWinner = readable.find((r) => UUIDsEqual(r.ConceptID, winner.ConceptID));
+    if (!readableWinner) {
+        LogStatus(
+            `[CanonAdmin][D68] section '${ctx.Section.SectionID}': concept '${concept.Name}' not written (concurrent unique violation resolved to hidden active concept '${winner.ConceptID}').`,
+        );
+        return { Kind: 'dropped', ConceptID: winner.ConceptID, Reason: FormatConceptNotWrittenReason(concept.Name) };
+    }
+
+    return { Kind: 'rebound', Winner: readableWinner };
 }
 
 /**

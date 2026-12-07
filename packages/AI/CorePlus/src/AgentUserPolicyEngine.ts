@@ -64,9 +64,53 @@ export const COMMUNICATION_BASE_MESSAGE_TYPE_IDS = {
 /** Normalized communication channel mode union derived directly from the CodeGen entity. */
 export type NormalizedCommunicationChannelMode = MJAIAgentUserPolicyCommunicationChannelEntity['Mode'];
 
+/**
+ * Policy governing inbound messages from non-owner / unverified external senders on a
+ * communication channel (Sponsor Ruling R7):
+ * - `'Ignore'` (default): log the inbound message only; do not wake the agent or post to the owner's thread.
+ * - `'NotifyOnly'`: post a sanitized notice (sender, subject, `CommunicationLogID`) to the owner's home thread without waking the agent or running tools.
+ * - `'DraftForApproval'`: wake the agent in strict untrusted-sender isolation to draft a reply sent ONLY after explicit, single-use bound owner approval.
+ */
+export type UntrustedSendersPolicy = 'Ignore' | 'NotifyOnly' | 'DraftForApproval';
+
+/** Fail-closed default for non-owner inbound messages when `Settings.untrustedSenders` is unset (R7). */
+export const DEFAULT_UNTRUSTED_SENDERS_POLICY: UntrustedSendersPolicy = 'Ignore';
+
+const VALID_UNTRUSTED_SENDERS_POLICIES: ReadonlySet<UntrustedSendersPolicy> = new Set<UntrustedSendersPolicy>([
+    'Ignore',
+    'NotifyOnly',
+    'DraftForApproval',
+]);
+
 /** Typed channel-specific runtime settings derived directly from CodeGen's `SettingsJSON` JSONType. */
 export type CommunicationChannelPolicySettings =
-    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings;
+    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings & {
+        /** Policy for inbound messages from unverified / non-owner external senders (R7). Defaults to `'Ignore'`. */
+        untrustedSenders?: UntrustedSendersPolicy;
+    };
+
+/**
+ * Resolves the effective R7 `untrustedSenders` policy from either a parsed channel settings object
+ * or a raw `SettingsJSON` string. Fails closed to `'Ignore'` when absent, malformed, or unrecognized.
+ */
+export function ResolveUntrustedSendersPolicy(
+    settings: Pick<CommunicationChannelPolicySettings, 'untrustedSenders'> | string | null | undefined
+): UntrustedSendersPolicy {
+    if (!settings) {
+        return DEFAULT_UNTRUSTED_SENDERS_POLICY;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'untrustedSenders'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    const raw = obj?.untrustedSenders;
+    if (typeof raw === 'string' && VALID_UNTRUSTED_SENDERS_POLICIES.has(raw as UntrustedSendersPolicy)) {
+        return raw as UntrustedSendersPolicy;
+    }
+    return DEFAULT_UNTRUSTED_SENDERS_POLICY;
+}
 
 /** Effective communication channel policy resolved across normalized rows and legacy fallback columns. */
 export interface ResolvedCommunicationChannelPolicy {

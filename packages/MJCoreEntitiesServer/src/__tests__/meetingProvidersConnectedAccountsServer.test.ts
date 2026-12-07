@@ -848,4 +848,144 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
         expect(baseSaveSpy).toHaveBeenCalledTimes(1);
         expect(baseDeleteSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('routes MJUserConnectedAccountEntityServer disconnect, revoke, and delete through DisconnectUserConnectedAccounts inside an atomic entity transaction', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const aliceUser = makeUser(USER_A_ID, 'User', ['UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+        vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+
+        const events: string[] = [];
+        let tokenDeleted = false;
+        let saveShouldSucceed = true;
+        let deleteShouldSucceed = true;
+
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Save').mockImplementation(async () => {
+            events.push('super_save');
+            return saveShouldSucceed;
+        });
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Delete').mockImplementation(async () => {
+            events.push('super_delete');
+            return deleteShouldSucceed;
+        });
+
+        const makeTokenRow = () => ({
+            ID: '44444444-4444-4444-8444-444444444499',
+            UserConnectedAccountID: '33333333-3333-4333-8333-333333333399',
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'tok-a', refresh_token: 'tok-r' }),
+            Delete: vi.fn(async () => {
+                tokenDeleted = true;
+                events.push('delete_token');
+                return true;
+            }),
+        });
+
+        let txDepth = 0;
+        const txProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => {
+                txDepth++;
+                const depth = txDepth;
+                if (depth === 1) {
+                    events.push('tx_begin');
+                }
+                return {
+                    Commit: vi.fn(async () => {
+                        if (depth === 1) {
+                            events.push('tx_commit');
+                        }
+                        txDepth--;
+                    }),
+                    Rollback: vi.fn(async () => {
+                        if (depth === 1) {
+                            events.push('tx_rollback');
+                        }
+                        txDepth--;
+                    }),
+                };
+            }),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    const remaining = tokenDeleted ? [] : [makeTokenRow()];
+                    return { Success: true, TotalRowCount: remaining.length, Results: remaining };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        RegisterConnectedAccountProviderRevoker(async ({ Provider }) => {
+            events.push(`revoke:${Provider}`);
+        });
+
+        const buildAccount = (
+            user: UserInfo,
+            status: MJUserConnectedAccountEntity['Status'],
+            statusDirty: boolean
+        ): MJUserConnectedAccountEntityServer => {
+            const inst = Object.create(MJUserConnectedAccountEntityServer.prototype) as MJUserConnectedAccountEntityServer;
+            Object.defineProperties(inst, {
+                ProviderToUse: { value: txProvider, configurable: true },
+                ContextCurrentUser: { value: user, configurable: true },
+                IsSaved: { value: true, configurable: true },
+                ID: { value: '33333333-3333-4333-8333-333333333399', configurable: true },
+                UserID: { value: USER_A_ID, configurable: true },
+                TypeID: { value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, configurable: true },
+                Type: { value: 'Slack', configurable: true },
+                Status: { value: status, writable: true, configurable: true },
+                DisconnectedAt: { value: null, writable: true, configurable: true },
+                LastError: { value: null, writable: true, configurable: true },
+                RegisterResultHistoryEntry: { value: vi.fn(), configurable: true },
+            });
+            vi.spyOn(inst, 'GetFieldByName').mockImplementation((name: string) => {
+                type FieldReturn = ReturnType<MJUserConnectedAccountEntityServer['GetFieldByName']>;
+                if (name === 'Status') {
+                    return { Name: 'Status', Value: status, OldValue: 'Connected', Dirty: statusDirty } as unknown as FieldReturn;
+                }
+                if (name === 'UserID') {
+                    return { Name: 'UserID', Value: USER_A_ID, OldValue: USER_A_ID, Dirty: false } as unknown as FieldReturn;
+                }
+                if (name === 'TypeID') {
+                    return { Name: 'TypeID', Value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, OldValue: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, Dirty: false } as unknown as FieldReturn;
+                }
+                return { Name: name, Value: null, Dirty: false } as unknown as FieldReturn;
+            });
+            return inst;
+        };
+
+        // 1. Direct Save() disconnect: revoke BEFORE tx_begin, purge + super.Save INSIDE tx, then tx_commit
+        const disconnectAcct = buildAccount(aliceUser, 'Disconnected', true);
+        expect(await disconnectAcct.Save()).toBe(true);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_save', 'tx_commit']);
+        expect(disconnectAcct.DisconnectedAt).toBeInstanceOf(Date);
+
+        // 2. Direct Save() revoke under SystemUser: rolls back entire tx when super.Save() returns false
+        events.length = 0;
+        tokenDeleted = false;
+        saveShouldSucceed = false;
+        const failingRevokeAcct = buildAccount(systemUser, 'Revoked', true);
+        expect(await failingRevokeAcct.Save()).toBe(false);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_save', 'tx_rollback']);
+        expect(failingRevokeAcct.Status).toBe('Revoked');
+
+        // 3. Direct Delete(): revoke BEFORE tx_begin, purge + super.Delete INSIDE tx, then tx_commit
+        events.length = 0;
+        tokenDeleted = false;
+        saveShouldSucceed = true;
+        deleteShouldSucceed = true;
+        const deleteAcct = buildAccount(aliceUser, 'Connected', false);
+        expect(await deleteAcct.Delete()).toBe(true);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_delete', 'tx_commit']);
+
+        // 4. Direct Delete(): rolls back entire tx when super.Delete() returns false
+        events.length = 0;
+        tokenDeleted = false;
+        deleteShouldSucceed = false;
+        const failingDeleteAcct = buildAccount(aliceUser, 'Connected', false);
+        expect(await failingDeleteAcct.Delete()).toBe(false);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_delete', 'tx_rollback']);
+    });
 });

@@ -23,7 +23,7 @@ import {
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import type { ExtractionRawValue } from './ModelExtractionOutputValidator.js';
+import { ParseModelJSONObject, type ExtractionRawValue } from './ModelExtractionOutputValidator.js';
 
 /** Allowed verdict values returned by the contradiction judge model. */
 export type CanonContradictionVerdict = 'contradicts' | 'consistent' | 'unrelated';
@@ -72,7 +72,7 @@ export function BuildCanonicalConceptPairKey(conceptID1: string, conceptID2: str
  * non-empty `reason`, and optional string `higherAuthorityNote`.
  */
 export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue): CanonContradictionValidationResult {
-    const parsed = parseRawJudgeObject(rawPayload);
+    const parsed = ParseModelJSONObject(rawPayload);
     if (!parsed) return { Valid: false, Error: 'Contradiction judge returned empty or malformed JSON' };
 
     const verdictRaw = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
@@ -106,23 +106,6 @@ export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue
     };
 }
 
-function parseRawJudgeObject(raw: ExtractionRawValue): Record<string, ExtractionRawValue> | null {
-    if (raw == null) return null;
-    if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) return null;
-        let stripped = trimmed;
-        if (stripped.startsWith('```')) {
-            const firstNewline = stripped.indexOf('\n');
-            stripped = (firstNewline >= 0 ? stripped.slice(firstNewline + 1) : stripped.slice(3)).trimStart();
-        }
-        if (stripped.endsWith('```')) stripped = stripped.slice(0, -3).trimEnd();
-        const parsed = SafeJSONParse<Record<string, ExtractionRawValue>>(stripped);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    }
-    return typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, ExtractionRawValue>) : null;
-}
-
 /** Knowledge Hub `MJ: Application Settings` keys governing the contradiction sweep (Findings 603, 1212). */
 export const CANON_CONTRADICTION_SWEEP_SETTING_KEYS = {
     TopK: 'canon.contradictionSweep.topK',
@@ -130,6 +113,7 @@ export const CANON_CONTRADICTION_SWEEP_SETTING_KEYS = {
     OverfetchFactor: 'canon.contradictionSweep.overfetchFactor',
     MaxCostUSD: 'canon.contradictionSweep.maxCostUSD',
     MaxTotalCostUSD: 'canon.contradictionSweep.maxTotalCostUSD',
+    Concurrency: 'canon.contradictionSweep.concurrency',
 } as const;
 
 /** Seeded `MJ: Audit Log Types` name for persisted contradiction sweep run records (Finding 603). */
@@ -149,6 +133,12 @@ export const DEFAULT_CONTRADICTION_SWEEP_MAX_TOTAL_COST_USD = 10.0; // Caps tota
 
 /** Default overfetch multiplier so filtering to Approved same-graph neighbors still yields TopK. */
 export const DEFAULT_CONTRADICTION_SWEEP_OVERFETCH_FACTOR = 2; // Compensates for self-match and non-Approved concepts in the index
+
+/** Default worker concurrency for candidate-pair judging during contradiction sweeps (`canon.contradictionSweep.concurrency`). */
+export const DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY = 8; // Balances multi-pair sweep throughput against LLM vendor rate limits
+
+/** Upper bound for contradiction-sweep worker concurrency. */
+const MAX_CONTRADICTION_SWEEP_CONCURRENCY = 32; // Prevents unbounded LLM request bursts on very large graphs
 
 /** Default AI configuration name used by the contradiction judge (D57 / Finding 613). */
 export const DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME = 'Canon Extraction Strong';
@@ -374,6 +364,27 @@ export async function ResolveCanonContradictionSweepRunMaxTotalCostUSD(
 }
 
 /**
+ * Resolves bounded worker concurrency for candidate-pair judging in {@link RunCanonContradictionSweep}
+ * from an explicit caller override or Knowledge Hub `canon.contradictionSweep.concurrency`.
+ */
+export async function ResolveCanonContradictionSweepConcurrency(
+    override: number | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Concurrency: number; readonly Source: CanonContradictionSweepSettingSource }> {
+    const loadError = await loadAppSettingsWithLogging(contextUser, provider);
+    const resolved = resolveBoundedInt(
+        override,
+        CANON_CONTRADICTION_SWEEP_SETTING_KEYS.Concurrency,
+        DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY,
+        1,
+        MAX_CONTRADICTION_SWEEP_CONCURRENCY,
+        loadError,
+    );
+    return { Concurrency: resolved.Value, Source: resolved.Source };
+}
+
+/**
  * Computes a deterministic SHA-256 fingerprint over strictly the judge-visible concept fields
  * (name, type, synonyms, description, specification, authority tier, effective dates) so
  * unrelated touches to `__mj_UpdatedAt` NEVER re-open a `Rejected` contradiction edge (Decision A67).
@@ -549,12 +560,15 @@ export interface ContradictionSweepRunRecordInput {
     readonly MalformedPairs: readonly CanonContradictionMalformedPair[];
     readonly FailedPairs: readonly CanonContradictionFailedPair[];
     readonly TotalCostUSD: number;
+    readonly CostCapOvershootUSD?: number;
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppedByCostCap: boolean;
     readonly StoppedByUnknownCost: boolean;
     readonly StoppingDiagnostic?: CanonContradictionStoppingDiagnostic | null;
     readonly ErrorMessage?: string | null;
     readonly DurationMs: number;
+    readonly Concurrency?: number;
+    readonly ConcurrencySource?: CanonContradictionSweepSettingSource;
 }
 
 /**
@@ -633,12 +647,15 @@ export async function PersistCanonContradictionSweepRunRecord(
             failedPairCount: input.FailedPairs.length,
             failedPairs: input.FailedPairs,
             totalCostUSD: input.TotalCostUSD,
+            ...(input.CostCapOvershootUSD !== undefined ? { costCapOvershootUSD: input.CostCapOvershootUSD } : {}),
             stopReason: input.StopReason,
             stoppedByCostCap: input.StoppedByCostCap,
             stoppedByUnknownCost: input.StoppedByUnknownCost,
             stoppingDiagnostic: input.StoppingDiagnostic ?? null,
             ...(input.ErrorMessage ? { errorMessage: input.ErrorMessage } : {}),
             durationMs: input.DurationMs,
+            ...(input.Concurrency !== undefined ? { concurrency: input.Concurrency } : {}),
+            ...(input.ConcurrencySource !== undefined ? { concurrencySource: input.ConcurrencySource } : {}),
         });
 
         const saved = await auditLog.Save();

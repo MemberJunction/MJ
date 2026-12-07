@@ -238,7 +238,7 @@ export async function AdminSetWorkSurfaceOptInForUser(
         return {
             Success: false,
             ErrorCode: ERR_WORK_SURFACE_NOTES_DELETE_DENIED,
-            ErrorMessage: `${ERR_WORK_SURFACE_NOTES_DELETE_DENIED}: Only the owning user or System may delete Home Thread notes during disconnect.`,
+            ErrorMessage: `${ERR_WORK_SURFACE_NOTES_DELETE_DENIED}: Only the owning user or System may delete Primary Thread notes during disconnect.`,
         };
     }
 

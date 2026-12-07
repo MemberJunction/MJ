@@ -329,14 +329,14 @@
               </div>
             }
 
-            <!-- Home Conversation Selector (edit mode — redirects future activity only) -->
+            <!-- Primary Conversation Selector (edit mode — redirects future activity only) -->
             @if (Mode === 'edit') {
-              <div class="aie-section" data-testid="agent-home-conversation-section">
-                <label class="aie-sublabel" for="aie-home-conversation-select">
-                  <i class="fa-solid fa-house"></i> Change home conversation
+              <div class="aie-section" data-testid="agent-primary-conversation-section">
+                <label class="aie-sublabel" for="aie-primary-conversation-select">
+                  <i class="fa-solid fa-star"></i> Change primary conversation
                 </label>
                 <select
-                  id="aie-home-conversation-select"
+                  id="aie-primary-conversation-select"
                   class="aie-input"
                   [(ngModel)]="SelectedHomeConversationId">
                   <option value="">Default (create automatically when needed)</option>

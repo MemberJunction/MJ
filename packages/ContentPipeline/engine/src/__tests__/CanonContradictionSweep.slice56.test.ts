@@ -565,6 +565,7 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
             ContextUser: testUser,
             Provider: pairIso.provider,
             MaxCostUSD: 0.01,
+            Concurrency: 1,
             NeighborFinder: {
                 FindNearestNeighbors: async (q) =>
                     UUIDsEqual(q.Concept.ID, c1.ID)
