@@ -523,16 +523,17 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
 }
 
 const APPROVAL_BINDING_DOMAIN_KEY = 'mj-approval-binding-v1';
+const APPROVAL_BINDING_DIGEST_BYTES = 32; // 32-byte (256-bit) scrypt digest encoded as 64 lowercase hex characters
 
 /**
- * Computes the deterministic keyed HMAC-SHA256 hex content-binding digest for an email or calendar
- * operation requiring approval. Uses `MJ_APPROVAL_BINDING_SECRET` when configured, falling back to
- * the fixed domain-separation key `'mj-approval-binding-v1'`.
+ * Computes the deterministic 256-bit (64-hex) scrypt content-binding digest for an email or
+ * calendar operation requiring approval. Uses `MJ_APPROVAL_BINDING_SECRET` as the salt/key when
+ * configured, falling back to the fixed domain-separation key `'mj-approval-binding-v1'`.
  */
 export function ComputeApprovalBindingDigest(input: CommunicationApprovalBindingInput): string {
     const canonical = canonicalizeBindingInput(input);
-    const hmacKey = process.env['MJ_APPROVAL_BINDING_SECRET']?.trim() || APPROVAL_BINDING_DOMAIN_KEY;
-    return crypto.createHmac('sha256', hmacKey).update(JSON.stringify(canonical), 'utf8').digest('hex');
+    const bindingKey = process.env['MJ_APPROVAL_BINDING_SECRET']?.trim() || APPROVAL_BINDING_DOMAIN_KEY;
+    return crypto.scryptSync(JSON.stringify(canonical), bindingKey, APPROVAL_BINDING_DIGEST_BYTES).toString('hex');
 }
 
 /**
