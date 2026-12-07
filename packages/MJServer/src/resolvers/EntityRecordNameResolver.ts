@@ -1,6 +1,6 @@
 import { CompositeKey, DatabaseProviderBase, IsPostRunViewProtectedEntity, RunView, WellKnownUserSource } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { Arg, Ctx, Field, InputType, ObjectType, Query, Resolver } from 'type-graphql';
+import { Arg, AuthorizationError, Ctx, Field, InputType, ObjectType, Query, Resolver } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
 import { CompositeKeyInputType, CompositeKeyOutputType } from '../generic/KeyInputOutputTypes.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -85,14 +85,32 @@ export class EntityRecordNameResolver extends ResolverBase {
     return result;
   }
 
-  /** Whether the caller may read the entity; a denial answers false instead of throwing. */
+  /**
+   * Whether the caller may read the entity. Only a permission denial answers false; any other failure
+   * (no user payload, a user missing from metadata) is rethrown. An entity missing from metadata answers
+   * true, so {@link InnerGetEntityRecordName} reports it as an unknown entity rather than as not found.
+   */
   private userCanReadEntity(entityName: string, userPayload: UserPayload, md: DatabaseProviderBase): boolean {
+    if (!md.EntityByName(entityName)) {
+      return true;
+    }
     try {
       this.CheckUserReadPermissions(entityName, userPayload, md);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      if (EntityRecordNameResolver.isReadDenial(e)) {
+        return false;
+      }
+      throw e;
     }
+  }
+
+  /**
+   * Whether an error from {@link ResolverBase.CheckUserReadPermissions} is a denial: the impersonation and
+   * System-only refusals throw AuthorizationError, the missing read permission a plain Error with this text.
+   */
+  private static isReadDenial(e: unknown): boolean {
+    return e instanceof AuthorizationError || (e instanceof Error && e.message.includes(' does not have read permissions on '));
   }
 
   /** The answer for a name the caller cannot have: identical for a missing, restricted or unreadable record. */
@@ -119,12 +137,7 @@ export class EntityRecordNameResolver extends ResolverBase {
         (GetImpersonationSession(userPayload) || GetImpersonationSession(contextUser)) &&
         IsEntityForbiddenDuringImpersonation(e.Name, contextUser, e)
       ) {
-        return {
-          Success: false,
-          Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
-          CompositeKey: pk,
-          EntityName,
-        };
+        return this.notFoundResult(EntityName, pk);
       }
       const isConversationOrProtected =
         IsPostRunViewProtectedEntity(e.Name) ||
@@ -132,20 +145,10 @@ export class EntityRecordNameResolver extends ResolverBase {
         e.Name === 'MJ: Conversation Details';
       if (isConversationOrProtected) {
         if (!contextUser) {
-          return {
-            Success: false,
-            Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
-            CompositeKey: pk,
-            EntityName,
-          };
+          return this.notFoundResult(EntityName, pk);
         }
         if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
-          const deny = (): EntityRecordNameResult => ({
-            Success: false,
-            Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
-            CompositeKey: pk,
-            EntityName,
-          });
+          const deny = (): EntityRecordNameResult => this.notFoundResult(EntityName, pk);
           const primaryKeys = Array.isArray(e.PrimaryKeys) ? e.PrimaryKeys : [];
           if (pk.KeyValuePairs.length === 0 || pk.KeyValuePairs.length !== primaryKeys.length) {
             return deny();

@@ -58,9 +58,11 @@ interface SentQuery {
     Parameters: unknown[] | undefined;
 }
 
-/** A SQL Server-shaped provider over `Clients`, whose database answers every query with one row. */
+/** A SQL Server-shaped provider over `Clients`, whose database answers every query with one row (or none). */
 class RecordingProvider extends DatabaseProviderBase {
     public Sent: SentQuery[] = [];
+    /** When false, the database answers every query with no rows: the record does not exist. */
+    public HasRows = true;
     private readonly entities = [clientsEntity(), contractsEntity()];
 
     public override get Entities(): EntityInfo[] {
@@ -73,7 +75,7 @@ class RecordingProvider extends DatabaseProviderBase {
 
     async ExecuteSQL<T>(sql: string, parameters?: unknown[]): Promise<Array<T>> {
         this.Sent.push({ SQL: sql, Parameters: parameters });
-        return [{ Name: 'Acme Manufacturing' }] as T[];
+        return (this.HasRows ? [{ Name: 'Acme Manufacturing' }] : []) as T[];
     }
 
     public override BuildParameterPlaceholder(index: number): string { return `@p${index}`; }
@@ -124,6 +126,21 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         Metadata.Provider = savedProvider;
     });
 
+    /** The status a readable `Clients` record that does not exist answers with; a denial must match it. */
+    async function missingClientStatus(): Promise<string> {
+        const probe = new RecordingProvider();
+        probe.HasRows = false;
+        Metadata.Provider = probe;
+        try {
+            const probeContext: AppContext = { ...context, providers: [{ provider: probe, type: 'Read-Only' }] };
+            const missing = await resolver.GetEntityRecordName('Clients', key('ID', CLIENT_ID_VALUE), probeContext);
+            expect(missing.Success).toBe(false);
+            return missing.Status;
+        } finally {
+            Metadata.Provider = provider;
+        }
+    }
+
     function managerRowFilter(): string {
         return provider.EntityByName('Clients').GetEffectiveRowFilterWhereClause(MANAGER, EntityPermissionType.Read, '');
     }
@@ -157,7 +174,7 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
         expect(results.map(r => [r.EntityName, r.Success])).toEqual([['Clients', true], ['Contracts', false]]);
         expect(results[1].RecordName).toBeUndefined();
-        expect(results[1].Status).not.toMatch(/permission/i);
+        expect(results[1].Status).toBe(await missingClientStatus());
         expect(provider.Sent.map(q => q.SQL)).toEqual([expect.stringContaining('[vwClients]')]);
     });
 
@@ -166,8 +183,24 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
         expect(result.Success).toBe(false);
         expect(result.RecordName).toBeUndefined();
-        expect(result.Status).not.toMatch(/permission/i);
+        expect(result.Status).toBe(await missingClientStatus());
         expect(provider.Sent).toHaveLength(0);
+    });
+
+    it('answers an entity missing from metadata as an unknown entity, not as not found', async () => {
+        const result = await resolver.GetEntityRecordName('No Such Entity', key('ID', CLIENT_ID_VALUE), context);
+        const batch = await resolver.GetEntityRecordNames([{ EntityName: 'No Such Entity', CompositeKey: key('ID', CLIENT_ID_VALUE) }], context);
+
+        expect(result.Status).toBe('Entity No Such Entity not found');
+        expect(batch.map(r => r.Status)).toEqual(['Entity No Such Entity not found']);
+    });
+
+    it('fails a caller missing from metadata instead of answering not found', async () => {
+        const stranger = new UserInfo(null, { ID: 'C0000000-0000-0000-0000-0000000000C9', Name: 'Sam', Email: 'sam@example.com', IsActive: true, UserRoles: [] });
+        const strangerContext: AppContext = { ...context, userPayload: { email: stranger.Email, userRecord: stranger, sessionId: 'session-2' } };
+
+        await expect(resolver.GetEntityRecordName('Contracts', key('ID', CLIENT_ID_VALUE), strangerContext)).rejects.toThrow(/not found in metadata/);
+        await expect(resolver.GetEntityRecordNames([{ EntityName: 'Contracts', CompositeKey: key('ID', CLIENT_ID_VALUE) }], strangerContext)).rejects.toThrow(/not found in metadata/);
     });
 
     it('refuses a key field that is not a primary key, without querying', async () => {
