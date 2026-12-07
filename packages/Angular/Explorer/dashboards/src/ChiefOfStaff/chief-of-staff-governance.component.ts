@@ -6,6 +6,7 @@ import {
     MJAIAgentPersonaEntity,
     MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride,
     MJAIAgentRequestEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
     MJAIPersonaEntity,
     MJUserRoutineEntity,
@@ -31,6 +32,14 @@ import {
     PolicyStatusValue,
     SelectableGovernanceAgent,
 } from './chief-of-staff-agent-context';
+import {
+    BuildUntrustedSendersDraftFromChannelRows,
+    INBOUND_UNTRUSTED_CHANNELS,
+    LoadPolicyChannelRowsForPolicy,
+    PersistUntrustedSenderChannelPolicies,
+    UNTRUSTED_SENDERS_POLICY_OPTIONS,
+    type UntrustedSendersPolicyDraft,
+} from './chief-of-staff-channel-policy';
 import { BaseChiefOfStaffPage } from './chief-of-staff-page-base';
 
 export type AgentDetailSubTab = AgentWorkspaceSubTab;
@@ -97,6 +106,10 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     // ── Governance Policy state ──────────────────────────────────────────────────────────
     public IsSavingPolicy = false;
     public PolicyDirty = false;
+    public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
+    public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
+    public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
+    public readonly UntrustedSendersOptions = UNTRUSTED_SENDERS_POLICY_OPTIONS;
     public readonly InstructionsWarningThreshold = INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD;
     public AdminPolicySizeRows: PolicySizeAuditRow[] = [];
     public IsLoadingPolicySizeAudit = false;
@@ -814,10 +827,17 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.PersonaDirty = false;
         this.ConfirmArchiveOpen = false;
         this.syncPersonaDraftFromCache();
+        void this.LoadPolicyChannelRows();
         void this.LoadAgentPermissions();
         if (this.IsAdminUser) {
             void this.LoadAdminPolicySizeAudit();
         }
+    }
+
+    public async LoadPolicyChannelRows(): Promise<void> {
+        this.PolicyChannelRows = await LoadPolicyChannelRowsForPolicy(this.ProviderToUse, this.PolicyEntity?.ID);
+        this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.cdr.markForCheck();
     }
 
     private syncPersonaDraftFromCache(): void {
@@ -974,6 +994,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
 
     public ResetDraftPolicy(): void {
         this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
+        this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
         this.PolicyDirty = false;
         this.cdr.markForCheck();
     }
@@ -996,6 +1017,10 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     `Loaded policy record belongs to a different agent than "${this.SelectedAgentName}". Reload the page and try again.`,
                 );
             }
+            const isExistingPolicy = Boolean(entity && entity.ID);
+            const priorPolicyDraft = entity
+                ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName)
+                : null;
             if (!entity) {
                 entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
                     'MJ: AI Agent User Policies',
@@ -1033,9 +1058,33 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     ? this.DraftPolicy.InstructionsOverride.trim()
                     : null;
 
+            // For existing policies, persist channel policy rows BEFORE advancing the parent policy
+            // record so a partial channel-row save failure leaves the parent un-advanced for clean retry.
+            if (isExistingPolicy) {
+                this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
+                    provider: this.ProviderToUse,
+                    policyId: entity.ID,
+                    existingRows: this.PolicyChannelRows,
+                    desiredDraft: this.DraftUntrustedSenders,
+                    policyDraft: this.DraftPolicy,
+                    priorPolicyDraft,
+                });
+            }
+
             const saved = await entity.Save();
             if (saved) {
                 this.PolicyEntity = entity;
+                if (!isExistingPolicy) {
+                    this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
+                        provider: this.ProviderToUse,
+                        policyId: entity.ID,
+                        existingRows: this.PolicyChannelRows,
+                        desiredDraft: this.DraftUntrustedSenders,
+                        policyDraft: this.DraftPolicy,
+                        priorPolicyDraft,
+                    });
+                }
+                this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
                 this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
                 this.PolicyDirty = false;
                 this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);

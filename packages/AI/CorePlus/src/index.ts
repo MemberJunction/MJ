@@ -84,5 +84,6 @@ export * from './limits-diagnostics';
 export * from './runaway-governance';
 export * from './limits-operations';
 export * from './workflow-budget';
+export * from './bound-approval-operations';
 
 

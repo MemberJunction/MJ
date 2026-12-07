@@ -36,6 +36,7 @@ import {
 } from '@memberjunction/core';
 import { MJEnvironmentEntityExtended, type MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { AgentAudienceReaderIDs } from '../../agent-audience';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
 import { BuildToolResultTurn } from '../../native-tools/tool-result-turns';
@@ -763,12 +764,19 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
     public SubAgentTaint(
         ctx: AgentRunContext,
         params: ExecuteAgentParams
-    ): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted'> {
-        const tainted = ctx.IsRunTainted || params.SecurityEnvelope?.IsRunTainted === true;
+    ): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted' | 'UntrustedExternalSender'> {
+        const untrustedOrigin = IsUntrustedExternalSenderRun(params);
+        const tainted = ctx.IsRunTainted || params.SecurityEnvelope?.IsRunTainted === true || untrustedOrigin;
         if (params.SecurityEnvelope) {
-            return { SecurityEnvelope: { ...params.SecurityEnvelope, IsRunTainted: tainted } };
+            return {
+                SecurityEnvelope: { ...params.SecurityEnvelope, IsRunTainted: tainted },
+                ...(untrustedOrigin ? { UntrustedExternalSender: true } : {}),
+            };
         }
-        return tainted ? { ParentRunTainted: true } : {};
+        return {
+            ...(tainted ? { ParentRunTainted: true } : {}),
+            ...(untrustedOrigin ? { UntrustedExternalSender: true } : {}),
+        };
     }
 
     public TaskGraphSecurityEnvelope(
