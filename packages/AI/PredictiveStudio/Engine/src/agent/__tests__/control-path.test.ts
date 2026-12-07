@@ -506,6 +506,16 @@ describe('Task 14b: a refused unit draft on an entity too small for any model de
     });
   });
 
+  it('a refusal of names is decided as before: a target the person asked for that exists nowhere declines unresolved-reference', () => {
+    // C1 suite run B60C03F6, Unresolved Reference 8 (agent run 6F14DF64): "PhantomOutcomeScore" put on C1Certification.
+    const phantom = { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' as const };
+    const t = AgentControlPath.Next('draft-unit', drafts({
+      Refusal: { kind: 'unresolved-reference', references: [phantom] }, RequestedMissing: [phantom],
+      SmallEntity: { Entity: 'PS Truth: C1Certification', Rows: 123 },
+    }));
+    expect(t).toEqual({ Kind: 'decline-unresolved-reference', References: [phantom] });
+  });
+
   it('a refusal on an entity large enough is repaired as before', () => {
     expect(AgentControlPath.Next('draft-unit', drafts({ SmallEntity: null })).Kind).toBe('repair');
   });

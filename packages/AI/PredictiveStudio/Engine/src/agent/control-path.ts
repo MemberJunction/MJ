@@ -79,7 +79,8 @@ export interface DraftFacts {
   /**
    * The refused unit draft's row entity when it holds fewer rows in all than a model needs
    * ({@link ProfileVerdict.MIN_RESOLVED_ROWS}): a grain unit's rows are a subset of its entity's, so no repair can pass
-   * the profile and the session declines small-data at once (D6-T14b-20). Null or absent: no such entity.
+   * the profile and the session declines small-data at once (D6-T14b-20); a refusal of names is decided as before
+   * (D6-T14b-21). Null or absent: no such entity.
    */
   readonly SmallEntity?: SmallEntityFact | null;
   /**
@@ -344,7 +345,8 @@ export class AgentControlPath {
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
-        if (facts.Drafts.Refusal && facts.Drafts.SmallEntity) return AgentControlPath.declineSmallEntity(facts.Drafts.SmallEntity);
+        // A refusal of names is decided first: a target naming nothing that exists is not a small-data question.
+        if (facts.Drafts.Refusal && facts.Drafts.Refusal.kind !== 'unresolved-reference' && facts.Drafts.SmallEntity) return AgentControlPath.declineSmallEntity(facts.Drafts.SmallEntity);
         return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-unit' };
       case 'profile': return AgentControlPath.nextAfterProfile(facts);
       case 'draft-protocol':
