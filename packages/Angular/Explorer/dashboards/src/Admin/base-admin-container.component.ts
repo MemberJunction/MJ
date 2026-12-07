@@ -129,12 +129,16 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         super.ngOnInit();
         this.loadRailPreferences();
 
-        const params = this.GetQueryParams();
-        const requested = params['section'];
-        const initial = this.findSection(requested)?.id ?? this.Sections[0]?.id ?? '';
-        const target = this.findSection(initial);
-        if (target) {
-            await this.selectSection(target, /*syncUrl*/ false);
+        // super.ngOnInit() delivers a deep link's params through OnQueryParamsChanged before they
+        // are merged into the tab configuration, so when a restored tab is reopened from a link,
+        // GetQueryParams() still holds the restored section. A section the deep link already chose wins.
+        const requested = this.ActiveSection || this.GetQueryParams()['section'];
+        if (!this.ActiveSection) {
+            const initial = this.findSection(requested)?.id ?? this.Sections[0]?.id ?? '';
+            const target = this.findSection(initial);
+            if (target) {
+                await this.selectSection(target, /*syncUrl*/ false);
+            }
         }
 
         if (!requested && this.ActiveSection) {
@@ -251,6 +255,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (cached) {
             this.contentHost.insert(cached.hostView);
             this.currentSectionId = section.id;
+            this.keepOnlyActiveSectionAttached();
             return;
         }
 
@@ -263,6 +268,27 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             this.cache.set(section.id, ref);
             this.currentSectionId = section.id;
         }
+        this.keepOnlyActiveSectionAttached();
+    }
+
+    /**
+     * Creating a section awaits engine loads, so two selections can overlap — a deep link arriving
+     * while the tab's restored section is still being created. Neither call has a current section to
+     * detach yet, so both views land in the host and the earlier one would stay mounted beneath every
+     * later section. After each render, detach every view except the active section's (they stay
+     * cached), and re-attach the active one if a slower render displaced it.
+     */
+    private keepOnlyActiveSectionAttached(): void {
+        const activeView = this.cache.get(this.ActiveSection)?.hostView ?? null;
+        for (let i = this.contentHost.length - 1; i >= 0; i--) {
+            if (this.contentHost.get(i) !== activeView) {
+                this.contentHost.detach(i);
+            }
+        }
+        if (activeView && this.contentHost.indexOf(activeView) < 0) {
+            this.contentHost.insert(activeView);
+        }
+        this.currentSectionId = activeView ? this.ActiveSection : null;
     }
 
     private detachCurrent(): void {
