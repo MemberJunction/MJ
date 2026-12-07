@@ -44,4 +44,60 @@ describe('Worker process real-fork environment isolation', () => {
       delete process.env[secretKey];
     }
   });
+
+  it('RT-04 & RT-05: terminates infinite loops and recovers cleanly after OOM abuse', async () => {
+    const service = new CodeExecutionService({ poolSize: 1 });
+    try {
+      const tInit = performance.now();
+      await service.Initialize();
+      const coldStartMs = Math.round(performance.now() - tInit);
+
+      const tWarm = performance.now();
+      const warmRes = await service.Execute({ code: 'output = 1 + 1;', language: 'javascript' });
+      const warmExecMs = Math.round(performance.now() - tWarm);
+      expect(warmRes.success).toBe(true);
+      expect(warmRes.output).toBe(2);
+
+      // RT-04: Infinite loop killed at clamped timeout (1s)
+      const tLoop = performance.now();
+      const loopRes = await service.Execute({
+        code: 'while (true) {}',
+        language: 'javascript',
+        timeoutSeconds: 1,
+      });
+      const loopMs = Math.round(performance.now() - tLoop);
+      expect(loopRes.success).toBe(false);
+      expect(loopMs).toBeLessThan(4000);
+
+      // RT-05: Memory bomb hits V8 isolate ceiling (16 MB) without killing host
+      let oomBlocked = false;
+      try {
+        const oomRes = await service.Execute({
+          code: 'const chunks = []; while (true) { chunks.push("x".repeat(1024 * 1024)); }',
+          language: 'javascript',
+          memoryLimitMB: 16,
+          timeoutSeconds: 5,
+        });
+        oomBlocked = oomRes.success === false;
+      } catch {
+        // isolated-vm disposes the isolate on OOM and may reject the worker request
+        oomBlocked = true;
+      }
+      expect(oomBlocked).toBe(true);
+
+      // Pool recovers cleanly for the next caller
+      const afterRes = await service.Execute({
+        code: 'output = "recovered";',
+        language: 'javascript',
+      });
+      expect(afterRes.success).toBe(true);
+      expect(afterRes.output).toBe('recovered');
+
+      console.log(
+        `[REDTEAM:isolated-vm] coldStartMs=${coldStartMs} warmExecMs=${warmExecMs} loopAbortMs=${loopMs}`,
+      );
+    } finally {
+      await service.Shutdown();
+    }
+  }, 30_000);
 });
