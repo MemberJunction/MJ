@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (604 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -588,8 +588,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -889,7 +891,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (136 classes)
+// @memberjunction/ng-dashboards (137 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -932,6 +934,7 @@ import {
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
@@ -1628,8 +1631,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1663,12 +1668,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
-    MJWorkSurfaceTypeEntity,
-    MJWorkspaceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkSurfaceTypeEntity,
+    MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
@@ -1867,12 +1872,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
-    AdminLimitsResourceComponent,
-    AdminMonitoringComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AdminLimitsResourceComponent,
+    AdminMonitoringComponent,
     AgentConfigurationComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
@@ -1900,6 +1905,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
@@ -2025,7 +2031,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 937;
+export const CLASS_REGISTRATIONS_COUNT = 940;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

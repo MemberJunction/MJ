@@ -14,6 +14,7 @@ import {
     MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+    ResolveRequiredScopesForWorkSurface,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
@@ -292,7 +293,7 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
         const saved = await detail.Save();
         if (!saved) {
             throw new Error(
-                `Failed to post observed work activity note to home thread: ${
+                `Failed to post observed work activity note to primary thread: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
@@ -445,7 +446,7 @@ export async function RunWorkActivityAttentionPass(
     const missingDefaultAgentId = !effectiveAgentId && !options?.HomeThreadPoster;
     if (missingDefaultAgentId) {
         result.Failures.push(
-            'WorkActivityAttentionPass: no AgentID configured and default Chief of Staff agent was not found; skipping home-thread posting (leaving pending activities untouched).'
+            'WorkActivityAttentionPass: no AgentID configured and default Chief of Staff agent was not found; skipping primary-thread posting (leaving pending activities untouched).'
         );
     }
 
@@ -525,6 +526,10 @@ export async function RunWorkActivityAttentionPass(
             }
             const syncRes = await driver.SyncForUserPreference(surfaceType, pref, ownerUser, {
                 ...options?.SyncOptions,
+                AgentId: options?.SyncOptions?.AgentId ?? effectiveAgentId,
+                RequiredScopes:
+                    options?.SyncOptions?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code),
+                RequireExplicitBinding: options?.SyncOptions?.RequireExplicitBinding ?? true,
                 MaxItems: options?.MaxItemsPerSurface,
                 RemainingUserDailyBudgetUSD: Math.max(0, userDailyCap - userDailySpend),
                 Now: now,
@@ -813,7 +818,7 @@ async function deleteOrphanObservedHomeThreadNote(
         const deleted = await detail.Delete();
         if (!deleted) {
             LogError(
-                `Failed to delete orphan observed Home Thread note ${detailId}: ${
+                `Failed to delete orphan observed Primary Thread note ${detailId}: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
@@ -822,7 +827,7 @@ async function deleteOrphanObservedHomeThreadNote(
         const safeMsg = SanitizeWorkSurfaceErrorMessage(
             error instanceof Error ? error.message : String(error)
         );
-        LogError(`Failed to clean up orphan observed Home Thread note ${detailId}: ${safeMsg}`);
+        LogError(`Failed to clean up orphan observed Primary Thread note ${detailId}: ${safeMsg}`);
     }
 }
 

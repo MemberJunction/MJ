@@ -704,4 +704,71 @@ describe('BaseMeetingProvider & ZoomMeetingProvider (Wave 8)', () => {
         expect(notConfigured.ResultCode).toBe('NOT_CONFIGURED');
         expect(createSpy).toHaveBeenCalledTimes(2);
     });
+
+    it('F26: omits StartURL when an Owner creates a meeting on behalf of another host, and sanitizes upstream provider error bodies', async () => {
+        const provider = makeZoomProvider();
+        const owner = makeUser('owner-1', 'admin@company.com', 'Admin Owner', 'Owner');
+        const resolver = makeStaticResolver({
+            Mode: 'OrgCredential',
+            Provider: provider,
+            OrgCredentialValues: {
+                account_id: 'acct-f26',
+                client_id: 'client-f26',
+                client_secret: 'secret-f26',
+            },
+        });
+
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ access_token: 'tok-f26', expires_in: 3600 }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        id: 222333444,
+                        join_url: 'https://us02web.zoom.us/j/222333444',
+                        start_url: 'https://us02web.zoom.us/s/222333444?zak=SUPER_SECRET_HOST_ZAK',
+                        host_email: 'ceo@company.com',
+                    }),
+                    { status: 201 }
+                )
+            );
+
+        const driver = new ZoomMeetingProvider();
+        const delegated = await driver.CreateMeeting(
+            provider,
+            {
+                Title: 'Delegated Executive Call',
+                StartsAt: new Date('2026-12-12T10:00:00.000Z'),
+                EndsAt: new Date('2026-12-12T10:30:00.000Z'),
+                HostEmail: 'ceo@company.com',
+            },
+            owner,
+            { CredentialResolver: resolver }
+        );
+        expect(delegated.HostEmail).toBe('ceo@company.com');
+        expect(delegated.StartURL).toBeNull();
+
+        // Provider error body must NOT be echoed to callers
+        fetchMock.mockResolvedValueOnce(
+            new Response('{"secret_internal_error":"LEAKED_UPSTREAM_DETAILS_999"}', { status: 400 })
+        );
+        await expect(
+            driver.CreateMeeting(
+                provider,
+                {
+                    Title: 'Error Leak Check',
+                    StartsAt: new Date('2026-12-12T11:00:00.000Z'),
+                    EndsAt: new Date('2026-12-12T11:30:00.000Z'),
+                    HostEmail: 'admin@company.com',
+                },
+                owner,
+                { CredentialResolver: resolver }
+            )
+        ).rejects.toSatisfy((err: Error) => {
+            expect(err.message).toContain('400');
+            expect(err.message).not.toContain('LEAKED_UPSTREAM_DETAILS_999');
+            return true;
+        });
+    });
 });

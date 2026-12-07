@@ -449,7 +449,8 @@ describe('Work Activity Attention Pass Live-Snapshot & Orphan Note Hardening (F1
                         ConnectedAccount: {
                             ID: ACCT_ID,
                             UserID: ALICE_ID,
-                            Provider: 'Microsoft 365',
+                            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                            Type: 'Microsoft 365',
                             Status: 'Connected',
                         } as MJUserConnectedAccountEntity,
                         AccessToken: 'ms-tok',
