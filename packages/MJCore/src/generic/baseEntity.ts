@@ -9282,6 +9282,18 @@ export abstract class BaseEntity<T = unknown> {
         }
     }
 
+    /**
+     * Opt-in hook for server entity subclasses whose synchronous `Validate()` enforces security
+     * invariants on fields that could otherwise be mutated via `TransactionVariable` (`Use`)
+     * substitution inside `TransactionGroupBase.SetEntityValuesFromVariables()`.
+     *
+     * Defaults to `false` so existing transaction-group workflows incur zero behavioral change
+     * and never trigger pooled-connection async DB reads inside an open transaction.
+     */
+    public get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return false;
+    }
+
     public Validate(): ValidationResult  {
         if (this._isValidating) {
             const emptyResult = new ValidationResult();

@@ -48,6 +48,16 @@ export interface ResolvedMeetingCredential {
     UserAccessToken?: string;
     UserTokenPayload?: StoredUserOAuthTokenPayload;
     OrgCredentialValues?: Readonly<Record<string, string>>;
+    /**
+     * Server-verified external email addresses (e.g. OAuth `ExternalEmail` / UPN from
+     * `MJ: User Connected Accounts`, non-user-editable) associated with `contextUser` for this provider.
+     */
+    VerifiedExternalEmails?: readonly string[];
+    /**
+     * Server-verified external account IDs (e.g. Azure AD OID, Google sub, Zoom user ID from
+     * `MJ: User Connected Accounts`, non-user-editable) associated with `contextUser` for this provider.
+     */
+    VerifiedExternalAccountIDs?: readonly string[];
 }
 
 /** Optional binding, scope, and provider context when resolving meeting credentials on behalf of an agent or application. */
@@ -73,7 +83,6 @@ export interface IMeetingCredentialResolver {
 
 /** Upper bound on connected accounts checked per user+type lookup. */
 const MAX_MEETING_CONNECTED_ACCOUNTS = 25;
-
 function extractAccessToken(payload: StoredUserOAuthTokenPayload | null): string | null {
     if (!payload) {
         return null;
@@ -141,7 +150,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             );
         }
 
-        // 1. Per-user OAuth connection FIRST
+        // 1. Per-user OAuth connection FIRST (also captures server-verified external identity if connected)
         const userOutcome = await this.tryResolveUserOAuth(provider, contextUser, systemUser, options);
         if (userOutcome.Status === 'resolved') {
             return userOutcome.Credential;
@@ -237,6 +246,17 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
                 continue;
             }
 
+            const verifiedExternalEmails: string[] = [];
+            const verifiedExternalAccountIds: string[] = [];
+            const externalEmail = account.ExternalEmail?.trim();
+            if (externalEmail && externalEmail.includes('@')) {
+                verifiedExternalEmails.push(externalEmail);
+            }
+            const externalAccountId = account.ExternalAccountID?.trim();
+            if (externalAccountId) {
+                verifiedExternalAccountIds.push(externalAccountId);
+            }
+
             return {
                 Status: 'resolved',
                 Credential: {
@@ -245,6 +265,10 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
                     ConnectedAccount: account,
                     UserAccessToken: accessToken,
                     UserTokenPayload: parsedPayload ?? undefined,
+                    ...(verifiedExternalEmails.length > 0 ? { VerifiedExternalEmails: verifiedExternalEmails } : {}),
+                    ...(verifiedExternalAccountIds.length > 0
+                        ? { VerifiedExternalAccountIDs: verifiedExternalAccountIds }
+                        : {}),
                 },
             };
         }
