@@ -738,9 +738,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public OnUnstampedRLSStatement?: (callerLabel: string) => void;
 
     /**
-     * Database-level RLS rollout configuration (`Mode: 'off'` by default). When entities are
-     * enabled here, caller-SQL screens refuse direct reads of their underlying base tables (B2)
-     * and startup validation warns if any enabled entity has `'Application'`-layer filters (S5).
+     * Database-level RLS rollout configuration. Raw unconfigured provider instances start at
+     * `{ Mode: 'off' }` (matching `EnableRLSSessionStamping = false`) until
+     * {@link ConfigureRLSEnforcementRollout} is called (which defaults to `Mode: 'sensitive'`).
+     * When entities are enabled here, caller-SQL screens refuse direct reads of their underlying
+     * base tables (B2) and startup validation warns if any enabled entity has `'Application'`-layer
+     * filters (S5).
      */
     public RLSEnforcementRolloutConfig: RLSEnforcementRolloutConfig = { Mode: 'off' };
 
@@ -763,7 +766,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public ConfigureRLSEnforcementRollout(
         config?: RLSEnforcementRolloutConfig | null,
-        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'off'
+        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'sensitive'
     ): void {
         const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
         this.RLSEnforcementRolloutConfig = effective;

@@ -233,7 +233,37 @@ export class ThrowawayDatabase {
         // Restore before checking the push, so a failed push does not leave metadata/ dirty either.
         await this.restoreSyncWriteBack();
         this.RequireSuccess(push);
+        await this.ensureBypassCodeGenUser();
         this.RequireSuccess(await this.RunCodeGen('bootstrap'));
+    }
+
+    /**
+     * With `rlsEnforcement.mode = 'sensitive'` enabled by default, `mj codegen` refuses to run as
+     * SQL Server's `sa`/`dbo` (which cannot join `[mj_rls_bypass]`). When the rig was given `sa`,
+     * provision a dedicated non-dbo `mj_rls_codegen` login/user in `db_owner` + `mj_rls_bypass` on
+     * this throwaway database and use it for subsequent CodeGen runs.
+     */
+    private async ensureBypassCodeGenUser(): Promise<void> {
+        if (this.server.CodeGenUser.toLowerCase() !== 'sa') {
+            return;
+        }
+        const bypassUser = 'mj_rls_codegen';
+        const bypassPass = 'MjCodegen!RigP@ss1';
+        await this.withMaster(async master => {
+            await master.request().batch(
+                `IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${bypassUser}')
+                     CREATE LOGIN [${bypassUser}] WITH PASSWORD = N'${bypassPass}', CHECK_POLICY = OFF;`
+            );
+        });
+        await this.Exec(
+            `IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${bypassUser}')
+                 CREATE USER [${bypassUser}] FOR LOGIN [${bypassUser}];
+             ALTER ROLE [db_owner] ADD MEMBER [${bypassUser}];
+             IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                 ALTER ROLE [mj_rls_bypass] ADD MEMBER [${bypassUser}];`
+        );
+        this.server.CodeGenUser = bypassUser;
+        this.server.CodeGenPassword = bypassPass;
     }
 
     /**

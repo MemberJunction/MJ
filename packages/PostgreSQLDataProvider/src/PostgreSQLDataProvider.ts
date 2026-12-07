@@ -1005,7 +1005,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok && configData.RLSEnforcementRolloutConfig) {
+                this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1102,7 +1106,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await this.detectServerVersion();
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok && configData.RLSEnforcementRolloutConfig) {
+                this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;

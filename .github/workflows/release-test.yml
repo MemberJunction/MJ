@@ -273,7 +273,19 @@ jobs:
         run: |
           node packages/MJCLI/bin/run.js migrate
           node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
-          (cd packages/MJAPI && node dist/index.js &> /tmp/mjapi.log &)
+          docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [mj];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            "
+          (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' node dist/index.js &> /tmp/mjapi.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4001/healthcheck >/dev/null 2>&1 && break
             sleep 5

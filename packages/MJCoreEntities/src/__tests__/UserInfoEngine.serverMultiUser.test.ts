@@ -95,7 +95,13 @@ describe('UserInfoEngine.Config — Server vs Client Multi-User Reload Behavior'
         expect(loadCalls[0].forceRefresh).toBe(false);
         expect(loadCalls[0].configs.every(c => c.Filter === undefined)).toBe(true);
 
-        // Second request under USER_B must NOT trigger a full 8-table BypassCache reload
+        // Sensitive per-user entities MUST NOT be registered as process-global BaseEnginePropertyConfig
+        const loadedEntities = loadCalls[0].configs.map(c => c.EntityName);
+        expect(loadedEntities).not.toContain('MJ: User Notifications');
+        expect(loadedEntities).not.toContain('MJ: User Settings');
+        expect(loadedEntities).not.toContain('MJ: User Notification Preferences');
+
+        // Second request under USER_B must NOT trigger a full BypassCache reload
         await engine.Config(false, USER_B);
         expect(loadCalls).toHaveLength(2);
         expect(loadCalls[1].forceRefresh).toBe(false);
@@ -109,7 +115,7 @@ describe('UserInfoEngine.Config — Server vs Client Multi-User Reload Behavior'
         await engine.Config(false, USER_A);
         expect(loadCalls).toHaveLength(1);
         expect(loadCalls[0].forceRefresh).toBe(false);
-        expect(loadCalls[0].configs.find(c => c.PropertyName === '_userSettings')?.Filter).toBe(
+        expect(loadCalls[0].configs.find(c => c.PropertyName === '_userApplications')?.Filter).toBe(
             `UserID='${USER_A.ID}'`
         );
 
@@ -121,7 +127,7 @@ describe('UserInfoEngine.Config — Server vs Client Multi-User Reload Behavior'
         // Switching to USER_B on the client DOES forceRefresh and re-scopes the UserID filter
         await engine.Config(false, USER_B);
         expect(loadCalls[2].forceRefresh).toBe(true);
-        expect(loadCalls[2].configs.find(c => c.PropertyName === '_userSettings')?.Filter).toBe(
+        expect(loadCalls[2].configs.find(c => c.PropertyName === '_userApplications')?.Filter).toBe(
             `UserID='${USER_B.ID}'`
         );
         expect(Reflect.get(engine, '_loadedForUserId')).toBe(USER_B.ID);
@@ -136,7 +142,7 @@ describe('UserInfoEngine.Config — Server vs Client Multi-User Reload Behavior'
         } as unknown as IMetadataProvider;
 
         await engine.Config(false, USER_A, explicitNetworkProvider);
-        expect(loadCalls[0].configs.find(c => c.PropertyName === '_userSettings')?.Filter).toBe(
+        expect(loadCalls[0].configs.find(c => c.PropertyName === '_userApplications')?.Filter).toBe(
             `UserID='${USER_A.ID}'`
         );
     });

@@ -62,6 +62,23 @@ if [ -d "$MJ_DIR" ]; then
         fi
     fi
 
+    echo "Provisioning non-exempt MJAPI (mj_api_svc) and bypass CodeGen (mj_rls_codegen) logins..."
+    sqlcmd -S "$SQL_HOST" -U "$SQL_USER" -P "$SQL_PASS" -C -b -Q "
+        IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+            CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'${SQL_PASS}', CHECK_POLICY = OFF;
+        IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+            CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'${SQL_PASS}', CHECK_POLICY = OFF;
+        USE [$DB_NAME];
+        IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+            CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+        ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+        IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+            ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+        IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+            CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+    "
+    echo ""
+
     # Use MJ's Skyway engine (the current, supported migration path) rather than the
     # raw Flyway CLI. Skyway leaves unknown ${...} template content in migration SQL
     # literal; raw Flyway treats it as an unresolved placeholder and aborts (e.g.
@@ -77,6 +94,18 @@ if [ -d "$MJ_DIR" ]; then
         echo "    - Stale global CLI: run 'npm update -g @memberjunction/cli'"
         exit 1
     }
+
+    # Finalize bypass + runtime schema grants after migrations create __mj, mj_rls_bypass, and cdp_* roles.
+    sqlcmd -S "$SQL_HOST" -U "$SQL_USER" -P "$SQL_PASS" -C -b -Q "
+        USE [$DB_NAME];
+        IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+            ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+        IF SCHEMA_ID(N'__mj') IS NOT NULL
+            GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+        IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NOT NULL ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+        IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NOT NULL ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+        IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+    "
 
     cd /workspace
     echo ""
