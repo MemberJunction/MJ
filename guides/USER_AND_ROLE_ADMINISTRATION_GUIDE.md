@@ -20,19 +20,22 @@ what those permissions allow — they never grant anything.
 |---|---|---|
 | Create a user | Yes | **No** |
 | Edit another user's record (including deactivating them) | Yes | **No** |
-| Edit own record | Yes | Yes, except `Type`, `Name` and `Email` |
+| Edit own record | Yes | Yes, except `Type`, `Name`, `Email` and the record links (`EmployeeID`, `LinkedRecordType`, `LinkedEntityID`, `LinkedEntityRecordID`) |
 | Change any user's `Type` | Yes | **No** |
 | Delete a user | Yes (deactivate instead — see §3.4) | **No** |
 | Assign a role to a user | Any role | Only a role the caller holds |
 | Change an existing assignment | Any | Only if the caller holds both the old role and the new role |
 | Remove a role from a user | Any | Only a role the caller holds |
 | Create, edit or delete a role | Yes | **No** |
+| Create, edit or delete entity, field and row-level permissions, authorization roles or application roles; turn an entity's field-level security on or off | Yes | **No** |
+| Demote, deactivate or delete the last active Owner other than the system user | **No** | **No** |
 | Give the system user a role that has a field `Deny` | **No** | **No** |
 | Take a role off the system user when that loses it field access | **No** | **No** |
 | Put a field `Deny` on a role the system user holds | **No** | **No** |
 
-The last three rows protect the server's own account, not the caller's authority, so they apply to
-Owners too (§6).
+The last-Owner row and the last three rows protect the platform and the server's own account, not
+the caller's authority, so they apply to Owners too (§3.3, §6). The access-defining records are
+covered in the [Unified Permissions Guide §5.3](UNIFIED_PERMISSIONS_GUIDE.md#53-who-may-change-access-records--owners-only).
 
 ---
 
@@ -94,9 +97,12 @@ For a non-Owner caller, on an existing record:
   rely on (meeting host/attendee matching, delegation subject resolution), so only an Owner or a
   server provisioning flow may change it.
 
+- **The record links are frozen**: `EmployeeID`, `LinkedRecordType`, `LinkedEntityID` and
+  `LinkedEntityRecordID`. Row-level security filters can scope rows through `{{UserEmployeeID}}` and
+  `{{UserLinkedEntityRecordID}}`, so repointing your own link could expose another person's records.
+
 Every other column on their own record stays editable by a non-Owner who has `CanUpdate`:
-`FirstName`, `LastName`, `Title`, `UserImageURL`, `UserImageIconClass`, `IsActive`, `IsTemplate`,
-`EmployeeID`, `LinkedRecordType`, `LinkedEntityID` and `LinkedEntityRecordID`.
+`FirstName`, `LastName`, `Title`, `UserImageURL`, `UserImageIconClass`, `IsActive` and `IsTemplate`.
 
 Several refusals can apply at once — a non-Owner renaming another user gets both the
 "own record" and the `Name` message.
@@ -106,10 +112,16 @@ Several refusals can apply at once — a non-Owner renaming another user gets bo
 Owners are exempt from all of §3. They may create users, edit any field on any user (including
 `Type`, `Name` and `Email`), and delete users.
 
-The server does **not** stop an Owner from demoting or deactivating the last Owner, or from
-changing the system user's `Type`. Both are legitimate in principle and dangerous in practice —
-a system user that is no longer an Owner makes user/role sync and provisioning fail (§6.1). Admin UI
-should confirm these explicitly.
+**The last-Owner rule applies to Owners too.** No save or delete may leave the platform without an
+active Owner other than the system user — demoting, deactivating or deleting that last Owner is
+refused with *"At least one active Owner other than the system user is required. Make another user
+an Owner before demoting, deactivating or deleting this one."* The rule also refuses when it cannot
+read the count. It only blocks a change from one such Owner to none, so a deployment that never had
+a human Owner is not affected by unrelated writes.
+
+The server does **not** stop an Owner from changing the system user's `Type`. That is legitimate in
+principle and dangerous in practice — a system user that is no longer an Owner makes user/role sync
+and provisioning fail (§6.1). Admin UI should confirm it explicitly.
 
 ### 3.4 Deleting a user — Owner only, and prefer deactivation
 
@@ -239,10 +251,10 @@ entities. See the [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md).
 
 ### What these rules do not cover
 
-- **`MJ: Entity Permissions`, `MJ: Authorization Roles` and `MJ: Application Roles`** have no Owner
-  or held-role check. On a baseline install `Developer` and `Integration` can still widen what a role
-  can do through entity permissions. Restrict who holds those grants if that matters to you.
-- **No "last Owner" protection** and no guard on an Owner editing the system user (§3.3).
+- **The records that fill roles with authority** — entity, field and row-level permissions,
+  authorization roles and application roles — are covered by a separate Owner-only rule, described in
+  the [Unified Permissions Guide §5.3](UNIFIED_PERMISSIONS_GUIDE.md#53-who-may-change-access-records--owners-only).
+- **No guard on an Owner editing the system user** (§3.3).
 - **Server code running with no user** is not refused by these checks; the ordinary permission check
   refuses it instead.
 
