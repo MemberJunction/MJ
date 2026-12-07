@@ -868,59 +868,7 @@
         @if (activeSection === 'permissions') {
           <section class="section permissions-section">
             <div class="section-content">
-              <div class="permissions-matrix">
-                <table class="matrix-table">
-                  <thead>
-                    <tr>
-                      <th>Role</th>
-                      <th class="center">Create</th>
-                      <th class="center">Read</th>
-                      <th class="center">Update</th>
-                      <th class="center">Delete</th>
-                      <th>RLS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (perm of entity.Permissions; track perm) {
-                      <tr>
-                        <td class="role-name">{{ getRoleName(perm) }}</td>
-                        <td class="center">
-                          <i class="permission-icon" [ngClass]="perm.CanCreate ? 'fa-solid fa-check granted' : 'fa-solid fa-xmark denied'"></i>
-                        </td>
-                        <td class="center">
-                          <i class="permission-icon" [ngClass]="perm.CanRead ? 'fa-solid fa-check granted' : 'fa-solid fa-xmark denied'"></i>
-                        </td>
-                        <td class="center">
-                          <i class="permission-icon" [ngClass]="perm.CanUpdate ? 'fa-solid fa-check granted' : 'fa-solid fa-xmark denied'"></i>
-                        </td>
-                        <td class="center">
-                          <i class="permission-icon" [ngClass]="perm.CanDelete ? 'fa-solid fa-check granted' : 'fa-solid fa-xmark denied'"></i>
-                        </td>
-                        <td class="rls-info">
-                          @if (perm.ReadRLSFilterID) {
-                            <span class="rls-badge" title="Read RLS">R</span>
-                          }
-                          @if (perm.CreateRLSFilterID) {
-                            <span class="rls-badge" title="Create RLS">C</span>
-                          }
-                          @if (perm.UpdateRLSFilterID) {
-                            <span class="rls-badge" title="Update RLS">U</span>
-                          }
-                          @if (perm.DeleteRLSFilterID) {
-                            <span class="rls-badge" title="Delete RLS">D</span>
-                          }
-                          @if (!perm.ReadRLSFilterID && !perm.CreateRLSFilterID && !perm.UpdateRLSFilterID && !perm.DeleteRLSFilterID) {
-                            <span class="no-rls">None</span>
-                          }
-                        </td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-                @if (entity.Permissions.length === 0) {
-                  <mj-empty-state Size="compact" Icon="fa-solid fa-shield-halved" Title="No permissions configured" />
-                }
-              </div>
+              <mj-entity-permission-matrix [Permissions]="entity.Permissions" [Roles]="Roles" />
               <div class="api-capabilities">
                 <h3 class="panel-title">
                   <i class="fa-solid fa-plug"></i>

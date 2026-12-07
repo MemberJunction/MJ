@@ -17,6 +17,7 @@ import {
     Metadata,
     CompositeKey,
     RunView,
+    type RoleInfo,
     type IEntityConfiguration,
     type IEntityCloneConfiguration,
     type IEntityFormConfiguration,
@@ -1735,6 +1736,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /** @deprecated Use {@link FormatFieldType}. */
     public formatFieldType(field: EntityFieldInfo): string {
       return this.FormatFieldType(field);
+    }
+
+    /** Roles known to this form's provider, used to name the Security matrix's rows. */
+    public get Roles(): RoleInfo[] {
+        return this._metadata.Roles;
     }
 
     /**
