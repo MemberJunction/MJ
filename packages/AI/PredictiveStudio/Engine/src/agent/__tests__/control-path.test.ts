@@ -481,6 +481,19 @@ describe('Task 14b: a target name the person asked for that the database holds n
     expect(AgentControlPath.Next('validate-plan', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
   });
 
+  it('declines before any Task 14c target repair (unnamed table, near miss, label listed as input)', () => {
+    // A7b C1 Unresolved Reference 6 r3 (Task 14c, agent run F407B61A): "C1 Unmapped Volunteer Hours using column
+    // PhantomOutcomeScore" drafted on "PS Truth: Scn_D1r"; the unnamed-table repair ran first, and the Goal Analyst
+    // redrafted the label on C1Person.ID, so the session profiled and declined small-data instead.
+    const near = { Requested: 'C1', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: C1Person'] };
+    const asInput = { Label: 'ID', Listed: ['ID', 'Name'], Others: ['Status'] };
+    for (const over of [{ TargetUnnamed: near }, { TargetNearMiss: near }, { LabelNamedAsInput: asInput }]) {
+      const f = drafts({ TargetUnresolved: [PHANTOM], RequestedMissing: [PHANTOM], ...over });
+      expect(AgentControlPath.Next('gather', { ...f, PlanComplete: false })).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+      expect(AgentControlPath.Next('draft-unit', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+    }
+  });
+
   it('the same refusal with no requested-missing name is repaired as before', () => {
     const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [] });
     expect(AgentControlPath.Next('draft-unit', f).Kind).toBe('repair');

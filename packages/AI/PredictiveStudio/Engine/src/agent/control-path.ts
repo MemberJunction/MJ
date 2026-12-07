@@ -434,6 +434,10 @@ export class AgentControlPath {
 
   /** The transition out of `state` (pure). A build is reached only through a resolved approval of this run. */
   public static Next(state: AgentControlState, facts: AgentControlFacts): AgentControlTransition {
+    // A target name the person asked for that the database holds nowhere declines before any target repair: a repair
+    // could only swap in something the person did not ask for (D6-T14b-17; A7b C1 Unresolved Reference 6, Task 14c).
+    const requestedMissing = facts.Drafts?.RequestedMissing || [];
+    if (requestedMissing.length > 0 && AgentControlPath.PLANNING_STATES.includes(state)) return { Kind: 'decline-unresolved-reference', References: [...requestedMissing] };
     const near = facts.Drafts?.TargetNearMiss;
     if (near && AgentControlPath.PLANNING_STATES.includes(state)) return AgentControlPath.nearMissTransition(near, facts.Drafts?.RepairsUsed ?? 0);
     const unnamed = facts.Drafts?.TargetUnnamed;
