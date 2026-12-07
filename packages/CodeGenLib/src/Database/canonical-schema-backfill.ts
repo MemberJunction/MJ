@@ -8,24 +8,30 @@
  *    (`OpenApp.SchemaName`, the manifest's casing). Each UPDATE is logged into CodeGen's
  *    migration keyed on `SchemaName`, so installs that never run CodeGen receive it too.
  * 2. **Non-Open-App schemas:** declared in the database via an `MJ: Schema Info` metadata-sync
- *    record (for example `metadata/schema-info/.schema-info.json`, pushed with `mj sync push`
- *    before the first `mj codegen` run):
+ *    folder (see `guides/POSTGRES_SCHEMA_CASING_GUIDE.md` §3d for full details) containing a
+ *    `.mj-sync.json` naming `"entity": "MJ: Schema Info"` and a record file such as
+ *    `metadata/schema-info/.schema-info.json`, pushed with `mj sync push`:
  *    ```json
  *    [
  *      {
  *        "fields": {
  *          "SchemaName": "crm",
- *          "CanonicalSchemaName": "CRM",
- *          "EntityIDMin": 100000,
- *          "EntityIDMax": 199999
+ *          "CanonicalSchemaName": "CRM"
+ *        },
+ *        "primaryKey": {
+ *          "ID": "@lookup:MJ: Schema Info.SchemaName=crm?create&EntityIDMin=100000&EntityIDMax=199999"
  *        }
  *      }
  *    ]
  *    ```
- *    On PostgreSQL `SchemaName` must be the lowercase physical schema name so
- *    `spUpdateSchemaInfoFromDatabase` matches the pre-existing row (`LEFT JOIN` on `SchemaName`)
- *    and does not insert a duplicate. Both `spUpdateSchemaInfoFromDatabase` and this backfill
- *    never overwrite a non-NULL `CanonicalSchemaName`.
+ *    The `@lookup:...?create&EntityIDMin=...&EntityIDMax=...` primary key updates an existing
+ *    `SchemaInfo` row on installs where CodeGen already registered the schema (avoiding a unique
+ *    constraint violation on `IX_SchemaInfo` and leaving its existing ID range intact), while
+ *    auto-creating the row with the required `EntityIDMin`/`EntityIDMax` values on a fresh
+ *    database before the first `mj codegen` run. On PostgreSQL `SchemaName` must be the lowercase
+ *    physical schema name so `spUpdateSchemaInfoFromDatabase` matches the row (`LEFT JOIN` on
+ *    `SchemaName`) and does not insert a duplicate. Both `spUpdateSchemaInfoFromDatabase` and this
+ *    backfill never overwrite a non-NULL `CanonicalSchemaName`.
  */
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 

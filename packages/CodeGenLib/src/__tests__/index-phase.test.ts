@@ -162,4 +162,27 @@ describe('ExecuteEntityInPhases hands the index statements to the provider', () 
             'CREATE INDEX IF NOT EXISTS IDX_SOFT ON t (a, b)',
         ]);
     });
+
+    it('passes the index statements on the precomputed branch too', async () => {
+        const provider = new PostgreSQLCodeGenProvider();
+        const codeGen = new SQLCodeGenBase();
+        codeGen.DBProvider = provider;
+        vi.spyOn(codeGen, 'BuildEntityIndexStatements').mockReturnValue(['CREATE INDEX IF NOT EXISTS IDX_FK ON t (fk)', '   ', 'CREATE INDEX IF NOT EXISTS IDX_SOFT ON t (a, b)']);
+        const phased = vi.spyOn(provider, 'executeEntityPhased').mockResolvedValue({ success: true, phase: null });
+
+        await codeGen.ExecuteEntityInPhases({} as unknown as CodeGenConnection, makeEntity(), undefined, {
+            TvfSQL: '',
+            ViewSQL: '-- VIEW',
+            CrudCreateSQL: '',
+            CrudUpdateSQL: '',
+            CrudDeleteSQL: '',
+            FtsSQL: '-- FTS',
+            ViewPermSQL: '-- PERM',
+        });
+
+        expect(phased.mock.calls[0][0].indexStatements).toEqual([
+            'CREATE INDEX IF NOT EXISTS IDX_FK ON t (fk)',
+            'CREATE INDEX IF NOT EXISTS IDX_SOFT ON t (a, b)',
+        ]);
+    });
 });

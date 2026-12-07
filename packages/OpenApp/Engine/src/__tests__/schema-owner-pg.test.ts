@@ -3,7 +3,7 @@
  * CodeGen (which runs as that owner) can create and replace objects in it (#5640).
  */
 import { describe, it, expect, vi } from 'vitest';
-import type { DatabaseProviderBase, DatabasePlatform } from '@memberjunction/core';
+import { GetInternalRLSSessionStampSkipMode, type DatabaseProviderBase, type DatabasePlatform } from '@memberjunction/core';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { CreateAppSchema } from '../install/schema-manager.js';
 
@@ -48,6 +48,7 @@ describe('CreateAppSchema — PostgreSQL schema owner (#5640)', () => {
         expect(result).toEqual({ Success: true });
         expect(executeSql).toHaveBeenCalledTimes(3);
         expect(sqlAt(executeSql, 2)).toBe('CREATE SCHEMA "__mj_bizappscommon" AUTHORIZATION "mj_codegen"');
+        expect(GetInternalRLSSessionStampSkipMode(executeSql.mock.calls[2][2])).toBe('ddl-or-non-tx');
     });
 
     it('quotes an owner name containing a double quote', async () => {
@@ -61,6 +62,7 @@ describe('CreateAppSchema — PostgreSQL schema owner (#5640)', () => {
         const result = await CreateAppSchema('bcsaas', provider);
         expect(result.Success).toBe(true);
         expect(sqlAt(executeSql, 2)).toBe('CREATE SCHEMA "bcsaas"');
+        expect(GetInternalRLSSessionStampSkipMode(executeSql.mock.calls[2][2])).toBe('ddl-or-non-tx');
         expect(result.Warning).toContain('mj_codegen');
         expect(result.Warning).toContain('cannot act as');
         expect(result.Warning).toContain('must be owner of schema');
