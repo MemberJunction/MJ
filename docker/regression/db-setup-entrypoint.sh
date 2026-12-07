@@ -99,13 +99,17 @@ if [ -n "${BACPAC_FILE:-}" ]; then
         # the schema up to the current MJ build that Explorer/MJAPI expect.
         echo "Step 2: Upgrading imported DB — running MJ migrations..."
         provision_rls_logins
-        DB_USERNAME=mj_rls_codegen CODEGEN_DB_USERNAME=mj_rls_codegen node /app/packages/MJCLI/bin/run.js migrate
+        DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            node /app/packages/MJCLI/bin/run.js migrate
         provision_rls_logins
         echo "  ✓ Migrations complete"
         echo ""
 
         echo "Step 3: Running CodeGen (regenerate views/procs/metadata to match current code)..."
-        DB_USERNAME=mj_rls_codegen CODEGEN_DB_USERNAME=mj_rls_codegen node /app/packages/MJCLI/bin/run.js codegen
+        DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            node /app/packages/MJCLI/bin/run.js codegen
         echo "  ✓ CodeGen complete"
         echo ""
     else
@@ -118,7 +122,9 @@ if [ -n "${BACPAC_FILE:-}" ]; then
     # test engine to run. Non-fatal: an as-is current-version bacpac may already
     # carry them.
     echo "Step 4: Syncing prompts metadata (Computer Use controller/judge templates)..."
-    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
+    DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+        CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+        node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
         echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale/missing"
     }
     echo ""
@@ -140,7 +146,10 @@ echo ""
 
 # Step 2: MJ Flyway migrations
 echo "Step 2: Running MJ migrations..."
-node /app/packages/MJCLI/bin/run.js migrate
+provision_rls_logins
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js migrate
 provision_rls_logins
 echo "  ✓ Migrations complete"
 echo ""
@@ -155,18 +164,24 @@ echo ""
 # against that metadata so this DB matches the forms form-gen-entrypoint.sh
 # generated.
 echo "Step 3: Running CodeGen..."
-DB_USERNAME=mj_rls_codegen CODEGEN_DB_USERNAME=mj_rls_codegen node /app/packages/MJCLI/bin/run.js codegen
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js codegen
 node "$SCRIPTS/set-demo-field-types.cjs" 2>&1 || {
     echo "  WARNING: Demo field type update failed — email/URL fields stay untyped"
 }
 echo "  ↻ CodeGen pass 1 complete; re-running against the typed demo fields..."
-DB_USERNAME=mj_rls_codegen CODEGEN_DB_USERNAME=mj_rls_codegen node /app/packages/MJCLI/bin/run.js codegen
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js codegen
 echo "  ✓ CodeGen complete (2 passes)"
 echo ""
 
 # Step 4: Sync application metadata (baseline migration only seeds 2 of ~20 apps)
 echo "Step 4: Syncing application metadata..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
     echo "  WARNING: Application metadata sync failed — apps may be limited"
 }
 echo "  ✓ Application metadata sync complete"
@@ -177,7 +192,9 @@ echo ""
 # changes. Re-pushing here ensures the regression run uses the current
 # templates (e.g., new Computer Use action types).
 echo "Step 5: Syncing prompts metadata (refreshes Computer Use controller/judge templates)..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
     echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale"
 }
 echo "  ✓ Prompts metadata sync complete"

@@ -1,5 +1,7 @@
 ---
 "@memberjunction/codegen-lib": minor
+"@memberjunction/communication-engine": minor
+"@memberjunction/communication-types": minor
 "@memberjunction/notifications": minor
 "@memberjunction/conversations-runtime": minor
 "@memberjunction/generic-database-provider": minor

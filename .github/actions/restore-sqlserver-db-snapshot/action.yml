@@ -212,6 +212,9 @@ runs:
         if DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
            node packages/MJCLI/bin/run.js migrate; then
+          # Re-run after migrate so a cold DB (where mj_rls_bypass was just created by
+          # migrations) also adds mj_rls_codegen to mj_rls_bypass before mj sync push.
+          provision_codegen_login
           echo "retried=0" >> "$GITHUB_OUTPUT"
           exit 0
         fi
@@ -229,6 +232,7 @@ runs:
         DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
           CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
           node packages/MJCLI/bin/run.js migrate
+        provision_codegen_login
 
     - name: Determine whether metadata sync push is required
       id: syncflag

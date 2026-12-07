@@ -130,6 +130,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   // Track client-side permission denials for sensitive entities loaded outside BaseEnginePropertyConfig
   private _sensitivePermissionDenied: Set<string> = new Set();
 
+  // Preserve the effective UserInfo used for client-side sensitive entity loads so remote-invalidate refreshes use the same user
+  private _clientSensitiveUser: UserInfo | undefined = undefined;
+
   // Track in-progress CreateDefaultApplications call to prevent duplicate execution
   private _createDefaultAppsPromise: Promise<MJUserApplicationEntity[]> | null = null;
 
@@ -144,10 +147,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private _settingsDebounceMs: number = 500;
 
   /**
-   * Map of pending setting updates: key -> { value, contextUser, timestamp }
-   * These are queued and flushed after the debounce period of inactivity.
+   * Map of pending setting updates keyed by `${normalizedUserId}:${settingKey}` ->
+   * `{ settingKey, value, contextUser, timestamp }`.
+   * Keying by user ID prevents concurrent server-side or multi-user debounced writes
+   * from colliding or leaking across users.
    */
-  private _pendingSettings: Map<string, { value: string; contextUser?: UserInfo; timestamp: number }> = new Map();
+  private _pendingSettings: Map<string, { settingKey: string; value: string; contextUser?: UserInfo; timestamp: number }> = new Map();
 
   /**
    * Engine properties already reported as permission-constrained by
@@ -284,7 +289,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     this._userSettings = [];
     this._userNotificationPreferences = [];
     this._clientSensitiveLoadedForUserId = null;
+    this._clientSensitiveUser = undefined;
     this._sensitivePermissionDenied.clear();
+    this._pendingSettings.clear();
   }
 
   /**
@@ -307,6 +314,13 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     const rv = RunView.FromMetadataProvider(md);
     if (typeof rv?.RunViews !== 'function') {
       return;
+    }
+
+    if (this._clientSensitiveLoadedForUserId && !UUIDsEqual(this._clientSensitiveLoadedForUserId, userId)) {
+      this._clientSensitiveLoadedForUserId = null;
+      this.assignSensitiveArray('_userNotifications', []);
+      this.assignSensitiveArray('_userSettings', []);
+      this.assignSensitiveArray('_userNotificationPreferences', []);
     }
 
     this._sensitivePermissionDenied.clear();
@@ -334,6 +348,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       }
     }
 
+    let allSucceeded = true;
     if (viewsToRun.length > 0) {
       const results = await rv.RunViews(viewsToRun, effectiveUser);
       for (let i = 0; i < propsToPopulate.length; i++) {
@@ -342,12 +357,19 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
         if (res?.Success) {
           this.assignSensitiveArray(propName, res.Results ?? []);
         } else {
+          allSucceeded = false;
           LogError(`UserInfoEngine: failed to load ${viewsToRun[i].EntityName}: ${res?.ErrorMessage ?? 'unknown error'}`);
         }
       }
     }
 
-    this._clientSensitiveLoadedForUserId = userId;
+    if (allSucceeded) {
+      this._clientSensitiveLoadedForUserId = userId;
+      this._clientSensitiveUser = effectiveUser;
+    } else {
+      this._clientSensitiveLoadedForUserId = null;
+      this._clientSensitiveUser = effectiveUser;
+    }
   }
 
   private isClientReadDenied(md: IMetadataProvider, entityName: string, user: UserInfo | undefined): boolean {
@@ -401,7 +423,8 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private async handleClientSensitiveEntityEvent(event: BaseEntityEvent): Promise<boolean> {
     if (event.type === 'remote-invalidate') {
       const payload = event.payload as { entityName?: string } | undefined;
-      const target = this.resolveSensitivePropertyForEntity(payload?.entityName);
+      const entityName = event.entityName ?? payload?.entityName;
+      const target = this.resolveSensitivePropertyForEntity(entityName);
       if (!target) {
         return false;
       }
@@ -494,7 +517,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
         ResultType: 'entity_object',
         BypassCache: true,
       },
-      md.CurrentUser,
+      this._clientSensitiveUser ?? md.CurrentUser,
     );
     if (result.Success) {
       this.assignSensitiveArray(propName, result.Results ?? []);
@@ -733,8 +756,14 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param settingKey - The setting key to find (e.g., "default-view-setting/Contacts")
    * @returns The setting value string, or undefined if not found
    */
-  public GetSetting(settingKey: string): string | undefined {
-    const pending = this._pendingSettings.get(settingKey);
+  private pendingSettingMapKey(settingKey: string, contextUser?: UserInfo): string {
+    const userId = contextUser?.ID || this._loadedForUserId || this.ProviderToUse?.CurrentUser?.ID || '';
+    const normalizedUserId = userId ? NormalizeUUID(userId) : '';
+    return `${normalizedUserId}:${settingKey}`;
+  }
+
+  public GetSetting(settingKey: string, contextUser?: UserInfo): string | undefined {
+    const pending = this._pendingSettings.get(this.pendingSettingMapKey(settingKey, contextUser));
     if (pending !== undefined) return pending.value;
     const setting = this.readIfPermitted('_userSettings', () => this.UserSettings).find((s) => s.Setting === settingKey);
     return setting?.Value ?? undefined;
@@ -959,8 +988,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param contextUser - Optional user context for server-side use
    */
   public SetSettingDebounced(settingKey: string, value: string, contextUser?: UserInfo): void {
-    // Queue the setting update
-    this._pendingSettings.set(settingKey, {
+    // Queue the setting update keyed by user + settingKey
+    this._pendingSettings.set(this.pendingSettingMapKey(settingKey, contextUser), {
+      settingKey,
       value,
       contextUser,
       timestamp: Date.now(),
@@ -1030,12 +1060,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param settingsToSave - Map of settings to save
    */
   private async doFlushSettings(
-    settingsToSave: Map<string, { value: string; contextUser?: UserInfo; timestamp: number }>,
+    settingsToSave: Map<string, { settingKey: string; value: string; contextUser?: UserInfo; timestamp: number }>,
   ): Promise<void> {
     const savePromises: Promise<boolean>[] = [];
 
-    for (const [key, { value, contextUser }] of settingsToSave) {
-      savePromises.push(this.SetSetting(key, value, contextUser));
+    for (const { settingKey, value, contextUser } of settingsToSave.values()) {
+      savePromises.push(this.SetSetting(settingKey, value, contextUser));
     }
 
     const results = await Promise.all(savePromises);
@@ -1196,8 +1226,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   // ========================================================================
 
   /**
-   * Get ALL notifications in the cache (unfiltered by user).
-   * Useful for server-side admin scenarios.
+   * Get all notifications in the client-side cache (populated only on `Network` providers).
+   * On multi-user server (`Database`) providers this returns `[]` so per-user notifications
+   * are never held in shared process-global memory — use {@link LoadNotificationsForUser} instead.
    */
   public get AllNotifications(): MJUserNotificationEntity[] {
     return this.GetConfigData<MJUserNotificationEntity>('_userNotifications');

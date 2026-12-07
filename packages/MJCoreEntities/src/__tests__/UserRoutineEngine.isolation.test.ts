@@ -152,4 +152,73 @@ describe('UserRoutineEngine — per-user server isolation and client loading', (
         expect(state.runViewCalls[0].params.ExtraFilter).toBe(`UserID='${USER_B.ID}'`);
         expect(state.runViewCalls[0].user).toBe(USER_B);
     });
+
+    it('refreshes client routines on real GraphQLDataProvider remote-invalidate event shape (top-level event.entityName)', async () => {
+        state.providerType = 'Network';
+        state.currentUser = { ID: 'other-current-user' };
+        state.runViewsResponses = [
+            { Success: true, Results: [{ ID: 'R1', UserID: USER_A.ID, Name: 'Old' }] },
+            { Success: true, Results: [] },
+            { Success: true, Results: [] },
+        ];
+        const engine = createFreshEngine();
+        await engine.Config(false, USER_A);
+
+        state.runViewResponse = {
+            Success: true,
+            Results: [
+                { ID: 'R1', UserID: USER_A.ID, Name: 'Old' },
+                { ID: 'R2', UserID: USER_A.ID, Name: 'New' },
+            ],
+            ErrorMessage: '',
+        };
+
+        const handler = (engine as unknown as {
+            HandleIndividualBaseEntityEvent: (ev: Record<string, unknown>) => Promise<boolean>;
+        }).HandleIndividualBaseEntityEvent.bind(engine);
+        await handler({
+            type: 'remote-invalidate',
+            entityName: 'MJ: User Routines',
+            payload: { cacheKey: 'xyz', action: 'saved' },
+        });
+
+        expect(state.runViewCalls).toHaveLength(1);
+        expect(state.runViewCalls[0].params.EntityName).toBe('MJ: User Routines');
+        expect(state.runViewCalls[0].user).toBe(USER_A);
+        // Routines getter sorts alphabetically by Name ('New' before 'Old')
+        expect(engine.Routines.map((r) => r.ID)).toEqual(['R2', 'R1']);
+    });
+
+    it('does NOT pin _loadedForUserId on partial RunViews failure and clears prior user arrays on user switch', async () => {
+        state.providerType = 'Network';
+        state.runViewsResponses = [
+            { Success: true, Results: [{ ID: 'R-A', UserID: USER_A.ID }] },
+            { Success: false, Results: [], ErrorMessage: 'timeout' },
+            { Success: true, Results: [] },
+        ];
+        const engine = createFreshEngine();
+
+        await engine.Config(false, USER_A);
+        expect(engine.LoadedForUserId).toBeNull();
+
+        // Retry succeeds and pins USER_A
+        state.runViewsResponses = [
+            { Success: true, Results: [{ ID: 'R-A', UserID: USER_A.ID }] },
+            { Success: true, Results: [{ ID: 'REC-A', RoutineID: 'R-A', Sequence: 1 }] },
+            { Success: true, Results: [] },
+        ];
+        await engine.Config(false, USER_A);
+        expect(state.runViewsCalls).toHaveLength(2);
+        expect(engine.LoadedForUserId).toBe(USER_A.ID);
+
+        // User switch with failing routines query clears USER_A's routines and does not pin USER_B
+        state.runViewsResponses = [
+            { Success: false, Results: [], ErrorMessage: 'network error' },
+            { Success: true, Results: [] },
+            { Success: true, Results: [] },
+        ];
+        await engine.Config(false, USER_B);
+        expect(engine.Routines).toEqual([]);
+        expect(engine.LoadedForUserId).toBeNull();
+    });
 });

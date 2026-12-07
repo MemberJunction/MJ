@@ -85,7 +85,9 @@ if [ -d "$MJ_DIR" ]; then
     # "No value provided for placeholder: ${dateFns.format(rangeStart, 'MMM d, yyyy')}").
     # The globally-installed `mj` CLI auto-selects the highest baseline from the
     # migrations folder — no need to pass baselineVersion/url/user explicitly.
-    mj migrate 2>&1 || {
+    DB_USERNAME=mj_rls_codegen DB_PASSWORD="$SQL_PASS" \
+        CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="$SQL_PASS" \
+        mj migrate 2>&1 || {
         echo ""
         echo "  Migration failed. Check the mj migrate output above for details."
         echo "  Common issues:"

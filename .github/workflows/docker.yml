@@ -174,6 +174,12 @@ jobs:
               ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
               ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
               CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NULL CREATE ROLE [cdp_UI];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NULL CREATE ROLE [cdp_Developer];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NULL CREATE ROLE [cdp_Integration];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
               GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
             "
 

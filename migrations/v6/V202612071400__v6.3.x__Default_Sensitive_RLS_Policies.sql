@@ -7329,7 +7329,7 @@ GO
 -- -----------------------------------------------------------------------------
 -- 4. Native SQL Server RLS Policies (57 Sensitive Entities)
 -- -----------------------------------------------------------------------------
--- Native SQL Server RLS enforcement for MJ: Action Execution Logs (__mj.ActionExecutionLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Action Execution Logs (${flyway:defaultSchema}.ActionExecutionLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 77f1bede5ab55b0c0335cadaf75e14ab11f083bc8ed8f8df341c8f450339b70a
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ActionExecutionLog];
@@ -7473,7 +7473,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ActionExecutionLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Agent Channel Participants (__mj.AgentChannelParticipant) [ops: Delete]
+-- Native SQL Server RLS enforcement for MJ: Agent Channel Participants (${flyway:defaultSchema}.AgentChannelParticipant) [ops: Delete]
 -- @mj-rls-rule-hash: 5ef8d7c1fcf2aa1a3fbf7bbd306892850fa4f2fee9eafa9ea0bb4daa8ed4a263
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AgentChannelParticipant];
@@ -7548,7 +7548,7 @@ IF EXISTS (
 ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AgentChannelParticipant';
 GO
--- Filtered View Wrapper RLS enforcement for MJ: Agent Channel Participants (__mj.vwAgentChannelParticipants)
+-- Filtered View Wrapper RLS enforcement for MJ: Agent Channel Participants (${flyway:defaultSchema}.vwAgentChannelParticipants)
 -- @mj-rls-rule-hash: 5ef8d7c1fcf2aa1a3fbf7bbd306892850fa4f2fee9eafa9ea0bb4daa8ed4a263
 GO
 CREATE OR ALTER VIEW [${flyway:defaultSchema}].[vwAgentChannelParticipants_Unfiltered]
@@ -7614,7 +7614,7 @@ WHERE
     );
 GO
 
--- Native SQL Server RLS enforcement for MJ: Agent Channels (__mj.AgentChannel) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Agent Channels (${flyway:defaultSchema}.AgentChannel) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 4072503444df6b60ab13526335f92b4ec2c51b1ae91983e3ec17b7acd4103b49
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AgentChannel];
@@ -7816,7 +7816,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AgentChannel';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Requests (__mj.AIAgentRequest) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Requests (${flyway:defaultSchema}.AIAgentRequest) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 7f069b38af9deebb744c9f3540f90cd12a75e73b6bef614020b5d3f109e8883f
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentRequest];
@@ -7985,7 +7985,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentRequest';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Run Steps (__mj.AIAgentRunStep) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Run Steps (${flyway:defaultSchema}.AIAgentRunStep) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 82e7c1059c57d6ae8886d7752b645bec090267ed2e97734d91a83e561623c89d
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentRunStep];
@@ -8184,7 +8184,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentRunStep';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Runs (__mj.AIAgentRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Runs (${flyway:defaultSchema}.AIAgentRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: f6220df092621855e15eaf8e608321ad389dd7a2db3131f34e6e427deab660ac
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentRun];
@@ -8383,7 +8383,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Session Bridge Participants (__mj.AIAgentSessionBridgeParticipant) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Session Bridge Participants (${flyway:defaultSchema}.AIAgentSessionBridgeParticipant) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 4de2362c60d618fdead4b735be036f55591c0494a050afbc82dba642f4c2befd
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentSessionBridgeParticipant];
@@ -8527,7 +8527,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentSessionBridgeParticipant';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Session Channels (__mj.AIAgentSessionChannel) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Session Channels (${flyway:defaultSchema}.AIAgentSessionChannel) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 76377f96f48e1e66a22e08c77aaa51ad65d82190e400cb879cf4ebf5e3d0508d
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentSessionChannel];
@@ -8696,7 +8696,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentSessionChannel';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Sessions (__mj.AIAgentSession) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Sessions (${flyway:defaultSchema}.AIAgentSession) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 122297f15679cfb58a42a5ac709cb32bdd0dfc88749e312b1634afad7a6f32d4
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentSession];
@@ -8865,7 +8865,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentSession';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent Suggestions (__mj.AIAgentSuggestion) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent Suggestions (${flyway:defaultSchema}.AIAgentSuggestion) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: a0a9323411f11a32bb33bcc569b2d3e0303742bcecb8277a96396c9ae1e08140
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentSuggestion];
@@ -9019,7 +9019,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentSuggestion';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent User Policies (__mj.AIAgentUserPolicy) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent User Policies (${flyway:defaultSchema}.AIAgentUserPolicy) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 30cbaedb01e33a1558bb347f701b6c6ea6d799ce60723ed5912ac73c641006d2
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentUserPolicy];
@@ -9173,7 +9173,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentUserPolicy';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Agent User Policy Communication Channels (__mj.AIAgentUserPolicyCommunicationChannel) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Agent User Policy Communication Channels (${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 778722ca1ab02cb9ea8374ebe580cd578894ad4b59ef9d5cdec7142850f75435
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIAgentUserPolicyCommunicationChannel];
@@ -9332,7 +9332,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIAgentUserPolicyCommunicationChannel';
 GO
 
--- Native SQL Server RLS enforcement for MJ: AI Prompt Runs (__mj.AIPromptRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: AI Prompt Runs (${flyway:defaultSchema}.AIPromptRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 1a828ceb51bb2e67d3ed01987575ee495bbc255a4f1d22e3472a20ead6101a15
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AIPromptRun];
@@ -9531,7 +9531,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIPromptRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: API Keys (__mj.APIKey) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: API Keys (${flyway:defaultSchema}.APIKey) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 3ae488cdf1a6059554bb693f078352051b094d2c383a4149ca029da029ded5ff
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_APIKey];
@@ -9675,7 +9675,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'APIKey';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Audit Logs (__mj.AuditLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Audit Logs (${flyway:defaultSchema}.AuditLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 81d92e9bb46e7ec8a60d55c2744b3f41361f67d1549164381b663b4ebe30e2e0
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_AuditLog];
@@ -9824,7 +9824,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AuditLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Comments (__mj.Comment) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Comments (${flyway:defaultSchema}.Comment) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: bbb7d47a5babf5515aaf448bd6e39691b36e70c4be7ac07ee19db6621b0642cc
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_Comment];
@@ -9991,7 +9991,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'Comment';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Communication Logs (__mj.CommunicationLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Communication Logs (${flyway:defaultSchema}.CommunicationLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 0622b3d8c5414835a74982b71d6d2730f6dbff1e477123623abc9091da1e57ae
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_CommunicationLog];
@@ -10135,7 +10135,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'CommunicationLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Communication Runs (__mj.CommunicationRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Communication Runs (${flyway:defaultSchema}.CommunicationRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: ad6c81ddcfb6ad86376e394e064897f56c11a645f7050320cc2ec721d1d72221
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_CommunicationRun];
@@ -10279,7 +10279,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'CommunicationRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Communication Subscriptions (__mj.CommunicationSubscription) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Communication Subscriptions (${flyway:defaultSchema}.CommunicationSubscription) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 03722ced6ef9b2bb83dd922eaaf1b4e4a8b29b2fd9bde9e5240d01d07b6d63c2
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_CommunicationSubscription];
@@ -10418,7 +10418,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'CommunicationSubscription';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Artifacts (__mj.ConversationArtifact) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Artifacts (${flyway:defaultSchema}.ConversationArtifact) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: ea3a74c337d50dd2a3267c7d98c5eb027a33712b45e3251cba1c225d78b73399
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationArtifact];
@@ -10582,7 +10582,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationArtifact';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Branches (__mj.ConversationBranch) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Branches (${flyway:defaultSchema}.ConversationBranch) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 3c5fb3d60e97b6784c48573c78a43f1249c1611622fc56286687b7f1d7384075
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationBranch];
@@ -10746,7 +10746,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationBranch';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Detail Artifacts (__mj.ConversationDetailArtifact) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Detail Artifacts (${flyway:defaultSchema}.ConversationDetailArtifact) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 50b0e56f11520b61279685b17518c4f7c04374b7d70ad77052ac321de86eb9a9
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationDetailArtifact];
@@ -10915,7 +10915,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailArtifact';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Detail Attachments (__mj.ConversationDetailAttachment) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Detail Attachments (${flyway:defaultSchema}.ConversationDetailAttachment) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 6760f7b45d04e865771e3285bfa7474ddddf2b18a9a7e7fad25d6c3706cb45b0
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationDetailAttachment];
@@ -11079,7 +11079,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailAttachment';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Detail Ratings (__mj.ConversationDetailRating) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Detail Ratings (${flyway:defaultSchema}.ConversationDetailRating) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: b5b1b5f10eb1501e86892dec9425e850ad600c8495f3375e5168ba3e2853df1b
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationDetailRating];
@@ -11238,7 +11238,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailRating';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversation Details (__mj.ConversationDetail) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversation Details (${flyway:defaultSchema}.ConversationDetail) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 9b849a6c9139877d624c73bf934f62ebdd5c0791ca7b96b12212c4168daf9b19
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationDetail];
@@ -11417,7 +11417,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetail';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Conversations (__mj.Conversation) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Conversations (${flyway:defaultSchema}.Conversation) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 1d4557ba26465cfc14acff8868ce6c9d2be570c482f5a9532e4d2bc97987743c
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_Conversation];
@@ -11596,7 +11596,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'Conversation';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Diagnostic Bundles (__mj.DiagnosticBundle) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Diagnostic Bundles (${flyway:defaultSchema}.DiagnosticBundle) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 197eaa2d9b7020744af10b574925ed6e12aee35edd3c8e6a7191cbb7214edd16
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_DiagnosticBundle];
@@ -11735,7 +11735,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'DiagnosticBundle';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Diagnostic Sessions (__mj.DiagnosticSession) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Diagnostic Sessions (${flyway:defaultSchema}.DiagnosticSession) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 8f8a77ed3a0caaaad601ca1b9e4541865f821ebb50ff148c40a49d9932ea7f24
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_DiagnosticSession];
@@ -11874,7 +11874,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'DiagnosticSession';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Field Suggestions (__mj.FieldSuggestion) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Field Suggestions (${flyway:defaultSchema}.FieldSuggestion) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: b930a853e4ee595fa7b88620180924778e11589cd042ef264db54209ffe4f34b
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_FieldSuggestion];
@@ -12041,7 +12041,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'FieldSuggestion';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Identity Claims (__mj.IdentityClaim) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Identity Claims (${flyway:defaultSchema}.IdentityClaim) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 07db972838f8271235cc392add90b4d875fee42afc29c64d6961eb365fd3ac55
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_IdentityClaim];
@@ -12185,7 +12185,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'IdentityClaim';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Magic Link Invites (__mj.MagicLinkInvite) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Magic Link Invites (${flyway:defaultSchema}.MagicLinkInvite) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 4ecda60566e21382e309e688657b8cccc33742a76ecce0db368227808184d744
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_MagicLinkInvite];
@@ -12324,7 +12324,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'MagicLinkInvite';
 GO
 
--- Native SQL Server RLS enforcement for MJ: MCP Tool Execution Logs (__mj.MCPToolExecutionLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: MCP Tool Execution Logs (${flyway:defaultSchema}.MCPToolExecutionLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 7dad34335e19b10d5c0aa777cf684c3c74b56a061d3530dfef28aedbc00716f3
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_MCPToolExecutionLog];
@@ -12468,7 +12468,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'MCPToolExecutionLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Notetaker Notes (__mj.NotetakerNote) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Notetaker Notes (${flyway:defaultSchema}.NotetakerNote) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 9f368c5ed31724eb76dcb282f7b8f2456d63a251516b01696b6924234188c24e
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_NotetakerNote];
@@ -12627,7 +12627,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'NotetakerNote';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Notetaker Recording Shards (__mj.NotetakerRecordingShard) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Notetaker Recording Shards (${flyway:defaultSchema}.NotetakerRecordingShard) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 3349b025597b804435d651e0da56b4478fc906a2c10d5651bbac8c7cbeda5168
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_NotetakerRecordingShard];
@@ -12766,7 +12766,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'NotetakerRecordingShard';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Notetaker Session Participants (__mj.NotetakerSessionParticipant) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Notetaker Session Participants (${flyway:defaultSchema}.NotetakerSessionParticipant) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: dde531a5f53e161dd58d2417e08c2d9d43a829c188843f773c6dc9b72ebed319
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_NotetakerSessionParticipant];
@@ -12925,7 +12925,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'NotetakerSessionParticipant';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Notetaker Sessions (__mj.NotetakerSession) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Notetaker Sessions (${flyway:defaultSchema}.NotetakerSession) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 5e5a0f7bdf0dc08559b3d8e015ed59275cca6027e7972c6e5917ca952274fb0e
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_NotetakerSession];
@@ -13084,7 +13084,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'NotetakerSession';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Notetaker Templates (__mj.NotetakerTemplate) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Notetaker Templates (${flyway:defaultSchema}.NotetakerTemplate) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 9bdb70b6c1246181c5bcc6b645316aa59940e71567b1dc8581d801aa6b0ef103
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_NotetakerTemplate];
@@ -13243,7 +13243,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'NotetakerTemplate';
 GO
 
--- Native SQL Server RLS enforcement for MJ: O Auth Authorization States (__mj.OAuthAuthorizationState) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: O Auth Authorization States (${flyway:defaultSchema}.OAuthAuthorizationState) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: e689a59a141d659faa503108ae31b6bd970718029b6ecddfd5488f14dee303ce
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_OAuthAuthorizationState];
@@ -13382,7 +13382,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'OAuthAuthorizationState';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Projects (__mj.Project) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Projects (${flyway:defaultSchema}.Project) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 9d6d67088d3efb35fcc84d9424b3ff505b85034edd15edb6038d604883da808f
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_Project];
@@ -13541,7 +13541,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'Project';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Search Execution Logs (__mj.SearchExecutionLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Search Execution Logs (${flyway:defaultSchema}.SearchExecutionLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: e10106108ce9ae67beb43160617dd90e9d08e9b64c7af26f93c83c7c267d6719
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_SearchExecutionLog];
@@ -13690,7 +13690,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'SearchExecutionLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Transcript Segments (__mj.TranscriptSegment) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Transcript Segments (${flyway:defaultSchema}.TranscriptSegment) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 6e32207f4acb9e079d7f9b74ec000f14d4dda9e725d8218a34d7220276200d89
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_TranscriptSegment];
@@ -13839,7 +13839,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'TranscriptSegment';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Transcription Runs (__mj.TranscriptionRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Transcription Runs (${flyway:defaultSchema}.TranscriptionRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 32591e302cd660c41203817af29497a5a0614d00e4eb6bfe1f453f49eb4771b3
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_TranscriptionRun];
@@ -13993,7 +13993,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'TranscriptionRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Transcripts (__mj.Transcript) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Transcripts (${flyway:defaultSchema}.Transcript) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 355a8b663575a7657aaef4bf8f148a503e60dfe66ff554fb049efcb143d7de57
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_Transcript];
@@ -14152,7 +14152,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'Transcript';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Connected Account Bindings (__mj.UserConnectedAccountBinding) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Connected Account Bindings (${flyway:defaultSchema}.UserConnectedAccountBinding) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 84639bab7c8fcc5ecf695c71eacea698d8a9f7284b45fdafc7b4f46ae82e195f
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserConnectedAccountBinding];
@@ -14311,7 +14311,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserConnectedAccountBinding';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Connected Account Tokens (__mj.UserConnectedAccountToken) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Connected Account Tokens (${flyway:defaultSchema}.UserConnectedAccountToken) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 3443859e52d539293e1d60566b1c44e4030d1d693c11945ed50027028c8d319a
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserConnectedAccountToken];
@@ -14450,7 +14450,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserConnectedAccountToken';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Connected Accounts (__mj.UserConnectedAccount) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Connected Accounts (${flyway:defaultSchema}.UserConnectedAccount) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 5ae6b702c46080731768def06d3efdf31852759f2857cd407e34f9332e244a07
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserConnectedAccount];
@@ -14609,7 +14609,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserConnectedAccount';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Notification Preferences (__mj.UserNotificationPreference) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Notification Preferences (${flyway:defaultSchema}.UserNotificationPreference) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 5f738ed6f871c9d35e808f0e61c31e2b66cddc22ccb2f66dd4c299ca4e1fd9ab
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserNotificationPreference];
@@ -14793,7 +14793,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserNotificationPreference';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Notifications (__mj.UserNotification) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Notifications (${flyway:defaultSchema}.UserNotification) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 84a66f5f6c884705f0295ef75cef8e0abec3598c77c1e2daa246e313ff7035a3
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserNotification];
@@ -14952,7 +14952,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserNotification';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Record Logs (__mj.UserRecordLog) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Record Logs (${flyway:defaultSchema}.UserRecordLog) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 5ffa4e5f1d3954095c689f58ac1df0fd78376b9271e11aced3af0891f186fb29
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserRecordLog];
@@ -15131,7 +15131,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserRecordLog';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Routine Recipients (__mj.UserRoutineRecipient) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Routine Recipients (${flyway:defaultSchema}.UserRoutineRecipient) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 0e4dfb448f0b58f79fca57695f62741a69ad864b0a38d689c4180800438182e1
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserRoutineRecipient];
@@ -15290,7 +15290,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserRoutineRecipient';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Routine Runs (__mj.UserRoutineRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Routine Runs (${flyway:defaultSchema}.UserRoutineRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 1f0002621c57e789dba63bd2e683d2ed0ba82082ec40da349a354282f3763219
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserRoutineRun];
@@ -15439,7 +15439,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserRoutineRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Routines (__mj.UserRoutine) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Routines (${flyway:defaultSchema}.UserRoutine) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 8e5a36afb3853cd4c1bc787ea468a45bbfebc08888493a2a42c9377954e6bfb8
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserRoutine];
@@ -15598,7 +15598,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserRoutine';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Settings (__mj.UserSetting) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Settings (${flyway:defaultSchema}.UserSetting) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 1ec5fe0e105e20ee22f9b9b599400c00e854161f57825f4ec1ad64ec2b157cf7
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserSetting];
@@ -15782,7 +15782,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserSetting';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User View Run Details (__mj.UserViewRunDetail) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User View Run Details (${flyway:defaultSchema}.UserViewRunDetail) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 456b10e8c4518a9ec791106387846aa53d4c3481b7c51412390f184bf6d46a1c
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserViewRunDetail];
@@ -15926,7 +15926,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserViewRunDetail';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User View Runs (__mj.UserViewRun) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User View Runs (${flyway:defaultSchema}.UserViewRun) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 2a63c61538b5d7e91388a31336651f1d76173f653f15544211f79f97115d940b
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserViewRun];
@@ -16075,7 +16075,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserViewRun';
 GO
 
--- Native SQL Server RLS enforcement for MJ: User Work Surface Preferences (__mj.UserWorkSurfacePreference) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: User Work Surface Preferences (${flyway:defaultSchema}.UserWorkSurfacePreference) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: 32e1ba45cdfa74e1fa9fbc5055f2fe8d7b8325920e39cccafed71025b24bc734
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_UserWorkSurfacePreference];
@@ -16234,7 +16234,7 @@ ELSE
     EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'UserWorkSurfacePreference';
 GO
 
--- Native SQL Server RLS enforcement for MJ: Work Activities (__mj.WorkActivity) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Work Activities (${flyway:defaultSchema}.WorkActivity) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: de7e650021b2784a77a9dcd3e58da66a6b43c038ae9f7c8b778730e03a6f9c67
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_WorkActivity];

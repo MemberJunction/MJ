@@ -271,8 +271,27 @@ jobs:
           TENANT_ID: ${{ secrets.E2E_TENANT_ID }}
           WEB_CLIENT_ID: ${{ secrets.E2E_WEB_CLIENT_ID }}
         run: |
-          node packages/MJCLI/bin/run.js migrate
-          node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
+          provision_codegen_login() {
+            docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
+              /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+                  CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+                USE [mj];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+                  CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+                IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                  ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              "
+          }
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js migrate
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
           docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
               IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')

@@ -1,4 +1,4 @@
--- @mj-pg-provenance: native-rls v1 source=V202612071400__v6.3.x__Default_Sensitive_RLS_Policies.sql source-sha256=0cb46e30e6c0b5759629a01a4beece2a0b77029e26f55a801d73b9e4e77914dd mode=driver-generated
+-- @mj-pg-provenance: native-rls v1 source=V202612071400__v6.3.x__Default_Sensitive_RLS_Policies.sql source-sha256=caf38a953342332a07009abbd87db8e2f2ee54110a6d7b4cdc20aa6d4d92e5b5 mode=driver-generated
 -- =============================================================================
 -- MemberJunction PostgreSQL Migration — V202612071400__v6.3.x__Default_Sensitive_RLS_Policies.sql
 --
@@ -16,12 +16,17 @@ SET standard_conforming_strings = on;
 -- 1. Ensure mj_rls_bypass role & canonical Roles, RLS Filters, Permissions,
 --    and AllowCaching = FALSE for all 57 sensitive entities
 -- -----------------------------------------------------------------------------
-DO $$
+DO $
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
-        CREATE ROLE "mj_rls_bypass" NOLOGIN BYPASSRLS;
+        BEGIN
+            CREATE ROLE "mj_rls_bypass" NOLOGIN BYPASSRLS;
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping CREATE ROLE mj_rls_bypass (insufficient_privilege on managed host); ask a cluster administrator to create role mj_rls_bypass before enabling database-level RLS.';
+        END;
     END IF;
-END $$;
+END $;
 
 -- -----------------------------------------------------------------------------
 -- 2. Missing Composite RLS Indexes (idempotent)
@@ -9617,7 +9622,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_select_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -9725,7 +9735,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -9833,7 +9848,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_update_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -9942,7 +9962,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_delete_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_delete_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_delete_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -16448,7 +16473,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -16546,7 +16576,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_insert_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -16644,7 +16679,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_update_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -16878,7 +16918,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_select_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_select_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetail_select_check"(uuid, uuid, uuid, integer) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -16976,7 +17021,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_insert_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_insert_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetail_insert_check"(uuid, uuid, uuid, integer) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -17079,7 +17129,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_update_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_update_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetail_update_check"(uuid, uuid, uuid, integer) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -17183,7 +17238,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_delete_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetail_delete_check"(uuid, uuid, uuid, integer) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetail_delete_check"(uuid, uuid, uuid, integer) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -17385,7 +17445,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversation_select_check"(text, text, text, uuid, uuid, text, uuid, uuid, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversation_select_check"(text, text, text, uuid, uuid, text, uuid, uuid, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversation_select_check"(text, text, text, uuid, uuid, text, uuid, uuid, uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -19898,7 +19963,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersessionparticipant_select_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -19996,7 +20066,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersessionparticipant_insert_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20094,7 +20169,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersessionparticipant_update_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20198,7 +20278,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_delete_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersessionparticipant_delete_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersessionparticipant_delete_check"(uuid, uuid) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20341,7 +20426,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_select_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_select_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersession_select_check"(uuid, uuid, uuid, text) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20439,7 +20529,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_insert_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_insert_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersession_insert_check"(uuid, uuid, uuid, text) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20537,7 +20632,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_update_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_update_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersession_update_check"(uuid, uuid, uuid, text) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
@@ -20641,7 +20741,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
         EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_delete_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_notetakersession_delete_check"(uuid, uuid, uuid, text) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_notetakersession_delete_check"(uuid, uuid, uuid, text) TO "mj_rls_bypass"';
     END IF;
     -- Grant EXECUTE only to roles that already hold DML privilege on the protected table

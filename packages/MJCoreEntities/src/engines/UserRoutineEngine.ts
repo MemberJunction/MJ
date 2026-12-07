@@ -60,8 +60,9 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
   private _recipients: MJUserRoutineRecipientEntity[] = [];
   private _runs: MJUserRoutineRunEntity[] = [];
 
-  // Track the user ID we loaded client data for
+  // Track the user ID and UserInfo we loaded client data for
   private _loadedForUserId: string | null = null;
+  private _loadedUser: UserInfo | undefined = undefined;
   private _sensitivePermissionDenied: Set<string> = new Set();
 
   /**
@@ -108,6 +109,7 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
     this._recipients = [];
     this._runs = [];
     this._loadedForUserId = null;
+    this._loadedUser = undefined;
     this._sensitivePermissionDenied.clear();
   }
 
@@ -117,13 +119,22 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
     effectiveUser: UserInfo | undefined,
     forceRefresh: boolean,
   ): Promise<void> {
+    if (this._loadedForUserId && !UUIDsEqual(this._loadedForUserId, userId)) {
+      this._loadedForUserId = null;
+      this.assignArray('_routines', []);
+      this.assignArray('_recipients', []);
+      this.assignArray('_runs', []);
+    }
+
     if (typeof RunView?.FromMetadataProvider !== 'function') {
       this._loadedForUserId = userId;
+      this._loadedUser = effectiveUser;
       return;
     }
     const rv = RunView.FromMetadataProvider(md);
     if (typeof rv?.RunViews !== 'function') {
       this._loadedForUserId = userId;
+      this._loadedUser = effectiveUser;
       return;
     }
 
@@ -151,7 +162,7 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
       }
     }
 
-    this._loadedForUserId = userId;
+    let allSucceeded = true;
     if (viewsToRun.length > 0) {
       const results = await rv.RunViews(viewsToRun, effectiveUser);
       for (let i = 0; i < propsToPopulate.length; i++) {
@@ -160,9 +171,18 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
         if (res?.Success) {
           this.assignArray(propName, res.Results ?? []);
         } else {
+          allSucceeded = false;
           LogError(`UserRoutineEngine: failed to load ${viewsToRun[i].EntityName}: ${res?.ErrorMessage ?? 'unknown error'}`);
         }
       }
+    }
+
+    if (allSucceeded) {
+      this._loadedForUserId = userId;
+      this._loadedUser = effectiveUser;
+    } else {
+      this._loadedForUserId = null;
+      this._loadedUser = effectiveUser;
     }
   }
 
@@ -208,7 +228,8 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
 
     if (event.type === 'remote-invalidate') {
       const payload = event.payload as { entityName?: string } | undefined;
-      const target = this.resolvePropertyForEntity(payload?.entityName);
+      const entityName = event.entityName ?? payload?.entityName;
+      const target = this.resolvePropertyForEntity(entityName);
       if (target && !this._sensitivePermissionDenied.has(target.propName)) {
         await this.refreshSingleClientEntity(target.entityName, target.propName);
       }
@@ -287,7 +308,7 @@ export class UserRoutineEngine extends BaseEngine<UserRoutineEngine> {
         ResultType: 'entity_object',
         BypassCache: true,
       },
-      md.CurrentUser,
+      this._loadedUser ?? md.CurrentUser,
     );
     if (result.Success) {
       this.assignArray(propName, result.Results ?? []);

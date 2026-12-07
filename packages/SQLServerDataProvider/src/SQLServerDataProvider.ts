@@ -1200,6 +1200,9 @@ export class SQLServerDataProvider
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
+      if (configured && configData.RLSEnforcementRolloutConfig) {
+        this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+      }
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
       // @ResultTable is declared to match it (see _viewColumnOrderCache + getAllEntityColumnsSQL).
       if (configured) {
