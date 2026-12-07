@@ -107,6 +107,7 @@ export class AISpeechToTextRunner extends BaseMediaRunner<AISpeechToTextRunParam
       DurationSeconds: SecondsIn(Output?.usage, 'input'),
       Segments: outcome.Success ? Output?.Segments : undefined,
       DiarizationMethod: outcome.Success ? Output?.DiarizationMethod : undefined,
+      ExecutionLocation: outcome.Success ? Output?.ExecutionLocation : undefined,
       SpeechResult: Output,
     };
   }
