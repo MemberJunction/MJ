@@ -224,10 +224,36 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
     });
 
     it('wires real CreateUnifiedAuthMiddleware in front of OAuth routers (401 without JWT, full flow with real JWT) and preserves credentialed allowlisted CORS', async () => {
+        const googleType = {
+            ID: '152F51CD-B915-4F9A-8294-38B677A2BCBD',
+            Name: 'Google' as const,
+            Code: 'google',
+            Category: 'Productivity' as const,
+            Description: 'Google Workspace',
+            IconClass: 'fa-brands fa-google',
+            LogoURL: null,
+            AuthFlow: 'OAuth2 PKCE' as const,
+            OAuthConfig: {
+                authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+                tokenUrl: 'https://oauth2.googleapis.com/token',
+                userInfoUrl: 'https://www.googleapis.com/oauth2/v2/userinfo',
+                defaultScopes: 'openid email profile',
+                envPrefix: 'OAUTH_GOOGLE',
+            },
+            FieldSchema: null,
+            OrgAppCredentialID: null,
+            DriverClass: null,
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: true,
+            Status: 'Active' as const,
+        };
         const mockStore: IUserConnectedAccountOAuthStore = {
+            ListAccountTypes: vi.fn(async () => [googleType]),
+            ResolveAccountType: vi.fn(async () => googleType),
             IsProviderEnabledForOrg: vi.fn(async () => true),
             ResolveCredentialAppConfig: vi.fn(async () => null),
             UpsertConnectedAccountAndToken: vi.fn(async () => ({ ConnectedAccountId: 'acct-mw-1' })),
+            DisconnectUserAccount: vi.fn(async () => ({ DisconnectedCount: 1, PurgedTokenCount: 1 })),
             DisconnectUserProvider: vi.fn(async () => ({ DisconnectedCount: 1, PurgedTokenCount: 1 })),
         };
         const mockFetch = vi.fn(async (input: string | URL | Request) => {

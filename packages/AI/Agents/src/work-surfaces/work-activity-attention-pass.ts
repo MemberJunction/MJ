@@ -14,6 +14,7 @@ import {
     MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+    ResolveRequiredScopesForWorkSurface,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
@@ -525,6 +526,10 @@ export async function RunWorkActivityAttentionPass(
             }
             const syncRes = await driver.SyncForUserPreference(surfaceType, pref, ownerUser, {
                 ...options?.SyncOptions,
+                AgentId: options?.SyncOptions?.AgentId ?? effectiveAgentId,
+                RequiredScopes:
+                    options?.SyncOptions?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code),
+                RequireExplicitBinding: options?.SyncOptions?.RequireExplicitBinding ?? true,
                 MaxItems: options?.MaxItemsPerSurface,
                 RemainingUserDailyBudgetUSD: Math.max(0, userDailyCap - userDailySpend),
                 Now: now,
