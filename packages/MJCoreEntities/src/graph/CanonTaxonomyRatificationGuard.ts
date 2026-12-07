@@ -42,7 +42,10 @@ import {
     type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
 import { ResolveProposalSourceFactsOrThrow } from './CanonProposalSourceFactsResolver';
-import { IsInBackedTaxonomyRatificationScope } from './canonProposalInternalScopes';
+import {
+    IsInBackedTaxonomyRatificationScope,
+    IsVerifiedNonTaxonomyEdgeInScope,
+} from './canonProposalInternalScopes';
 import { ResolveGraphOverlayActivationState, ResolveGraphOverlayTargetGraphIDs } from './GraphOverlayConfig';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
@@ -53,10 +56,10 @@ const CONTENT_SOURCES_ENTITY = 'MJ: Content Sources';
 const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
 const GRAPHS_ENTITY = 'MJ: Graphs';
 
-/** Page size when scanning `MJ: Record Changes` for prior Provisional approvers (balances round-trips vs payload size). */
-const INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGE_SIZE = 50;
-/** Maximum pages scanned (500 newest rows) when recovering prior Provisional approvers across status downgrades (1354). */
-const MAX_INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGES = 10;
+/** Page size for uncapped oldest-first `MJ: Record Changes` keyset scans (balances round-trips vs payload size). */
+const RECORD_CHANGE_HISTORY_PAGE_SIZE = 100; // Uncapped keyset scan; bounds per-page audit JSON payload size without capping total rows
+/** Maximum IDs per SQL `IN (...)` batch when querying `AppliedGraphEdgeID` provenance. */
+const TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE = 500; // Bounds SQL IN (...) parameter count below SQL Server 2100-param ceiling
 
 /** Builds a dialect-safe RunView equality predicate for `MJ: Graph Edges` `SourceRecordID`/`TargetRecordID`. */
 export function BuildGraphEdgeEndpointMatchExpr(
@@ -86,6 +89,7 @@ export interface UnbackedTaxonomyRatificationCheckInput {
      */
     readonly VerifyExternalD61BackingAsync?: () => Promise<boolean>;
     readonly KnownApprovedByUserID?: string | null;
+    readonly TargetGraphID?: string | null;
 }
 
 /** Input to {@link AssertUnbackedTaxonomyProposalTargetAllowed}. */
@@ -111,11 +115,195 @@ interface AppliedOriginProposalRow {
     readonly PrimaryScopeRecordID: string | null;
     readonly Status?: MJAIAgentLearningCycleProposalEntity['Status'] | null;
     readonly SamplerStrategy?: MJAIAgentLearningCycleProposalEntity['SamplerStrategy'] | null;
+    readonly AppliedAt?: Date | string | null;
+    readonly __mj_CreatedAt?: Date | string | null;
+}
+
+interface RecordChangeHistoryRow {
+    readonly ID?: string | null;
+    readonly UserID: string | null;
+    readonly Type: MJRecordChangeEntity['Type'] | null;
+    readonly ChangedAt?: Date | string | null;
+    readonly ChangesJSON: string | null;
+    readonly FullRecordJSON: string | null;
 }
 
 interface RecordChangeFieldDiff {
     readonly oldValue?: unknown;
     readonly newValue?: unknown;
+}
+
+type SourcedFromEdgeRow = Pick<
+    MJGraphEdgeEntity,
+    | 'ID'
+    | 'GraphID'
+    | 'TargetEntityID'
+    | 'TargetRecordID'
+    | 'Status'
+    | 'Origin'
+    | 'ApprovalMode'
+    | 'ApprovedByUserID'
+    | 'ApprovedAt'
+    | 'Attributes'
+    | '__mj_CreatedAt'
+    | '__mj_UpdatedAt'
+>;
+
+function toTimestampMs(value: unknown): number | null {
+    if (value instanceof Date) {
+        const ms = value.getTime();
+        return Number.isNaN(ms) ? null : ms;
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+        const ms = Date.parse(value);
+        return Number.isNaN(ms) ? null : ms;
+    }
+    return null;
+}
+
+/**
+ * Index-friendly `MJ: Record Changes.RecordID` filter matching stored `ID|<uuid>` / bare `<uuid>`
+ * shapes without wrapping `[RecordID]` in SQL `LOWER(...)` (Finding 1366).
+ */
+function buildRecordChangeRecordIdExpr(provider: IMetadataProvider, recordId: string): string {
+    const trimmed = recordId.trim();
+    const platform = (provider as { PlatformKey?: string }).PlatformKey;
+    const candidates = new Set<string>();
+    if (platform === 'postgresql') {
+        const lower = trimmed.toLowerCase();
+        const upper = trimmed.toUpperCase();
+        for (const base of [trimmed, lower, upper]) {
+            candidates.add(base);
+            candidates.add(`ID|${base}`);
+            candidates.add(`id|${base}`);
+        }
+    } else {
+        candidates.add(trimmed);
+        candidates.add(`ID|${trimmed}`);
+    }
+    const literals = Array.from(candidates)
+        .map((c) => `'${EscapeSQLString(c)}'`)
+        .join(', ');
+    return `[RecordID] IN (${literals})`;
+}
+
+/**
+ * Uncapped oldest-first keyset scan over `MJ: Record Changes` (`OrderBy: ChangedAt ASC, ID ASC`),
+ * advancing with `[ChangedAt] >= lookbackIso` (1ms sub-ms safety overlap) + `[ID] NOT IN (...)`
+ * so `1366` never drops the oldest `Create` / `Provisional` rows after 500+ edits.
+ */
+async function scanRecordChangeHistoryOldestFirst(
+    entityId: string,
+    targetId: string,
+    targetLabel: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+    options?: { readonly ProvisionalMentionOnly?: boolean },
+): Promise<RecordChangeHistoryRow[]> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const provisionalClause = options?.ProvisionalMentionOnly
+        ? ` AND ([ChangesJSON] LIKE '%Provisional%' OR [FullRecordJSON] LIKE '%Provisional%')`
+        : '';
+    const baseFilter =
+        `[EntityID] = '${EscapeSQLString(entityId)}' ` +
+        `AND ${buildRecordChangeRecordIdExpr(provider, targetId)}` +
+        provisionalClause;
+
+    const results: RecordChangeHistoryRow[] = [];
+    const seenRowKeys = new Set<string>();
+    const windowRows: Array<{ readonly id: string; readonly ms: number }> = [];
+    let cursorPredicate: string | null = null;
+
+    for (;;) {
+        const filter = cursorPredicate ? `(${baseFilter}) AND (${cursorPredicate})` : baseFilter;
+        const rcRes = await rv.RunView<RecordChangeHistoryRow>(
+            {
+                EntityName: RECORD_CHANGES_ENTITY,
+                Fields: ['ID', 'UserID', 'Type', 'ChangedAt', 'ChangesJSON', 'FullRecordJSON'],
+                ExtraFilter: filter,
+                OrderBy: 'ChangedAt ASC, ID ASC',
+                MaxRows: RECORD_CHANGE_HISTORY_PAGE_SIZE,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!rcRes.Success) {
+            const msg = `Failed reading audit history for ${targetLabel} '${targetId}': ${rcRes.ErrorMessage ?? 'unknown error'}`;
+            LogError(`CanonTaxonomyRatificationGuard: ${msg}`);
+            throw new Error(msg);
+        }
+        const pageRows = rcRes.Results ?? [];
+        let unseenCount = 0;
+        for (const row of pageRows) {
+            const rawId = row.ID?.trim();
+            const key = rawId ? rawId.toLowerCase() : null;
+            if (key) {
+                if (seenRowKeys.has(key)) {
+                    continue;
+                }
+                seenRowKeys.add(key);
+            }
+            results.push(row);
+            unseenCount++;
+        }
+
+        if (pageRows.length < RECORD_CHANGE_HISTORY_PAGE_SIZE) {
+            break;
+        }
+        if (unseenCount === 0) {
+            const stallMsg =
+                `Audit history keyset scan stalled for ${targetLabel} '${targetId}' after ${results.length} row(s); failing closed.`;
+            LogError(`CanonTaxonomyRatificationGuard: ${stallMsg}`);
+            throw new Error(stallMsg);
+        }
+
+        for (const row of pageRows) {
+            const rowId = row.ID?.trim();
+            const rowMs = toTimestampMs(row.ChangedAt);
+            if (!rowId || rowMs === null) {
+                const missingCursorMsg =
+                    `Audit history keyset pagination requires 'ID' and 'ChangedAt' on every full page for ${targetLabel} '${targetId}'; failing closed.`;
+                LogError(`CanonTaxonomyRatificationGuard: ${missingCursorMsg}`);
+                throw new Error(missingCursorMsg);
+            }
+            windowRows.push({ id: rowId, ms: rowMs });
+        }
+
+        const lastMs = toTimestampMs(pageRows[pageRows.length - 1]?.ChangedAt);
+        if (lastMs === null) {
+            const missingTsMsg =
+                `Audit history keyset pagination encountered invalid trailing ChangedAt for ${targetLabel} '${targetId}'; failing closed.`;
+            LogError(`CanonTaxonomyRatificationGuard: ${missingTsMsg}`);
+            throw new Error(missingTsMsg);
+        }
+
+        const lookbackMs = Math.max(0, lastMs - 1);
+        const lookbackIso = new Date(lookbackMs).toISOString();
+        const activeWindowIds = new Set<string>();
+        let writeIdx = 0;
+        for (const entry of windowRows) {
+            if (entry.ms >= lookbackMs) {
+                windowRows[writeIdx++] = entry;
+                activeWindowIds.add(entry.id);
+            }
+        }
+        windowRows.length = writeIdx;
+
+        if (activeWindowIds.size === 0) {
+            const cursorMsg =
+                `Audit history keyset pagination produced empty exclusion set for ${targetLabel} '${targetId}'; failing closed.`;
+            LogError(`CanonTaxonomyRatificationGuard: ${cursorMsg}`);
+            throw new Error(cursorMsg);
+        }
+        const excludeIn = Array.from(activeWindowIds)
+            .map((id) => `'${EscapeSQLString(id)}'`)
+            .join(', ');
+        cursorPredicate = `[ChangedAt] >= '${EscapeSQLString(lookbackIso)}' AND [ID] NOT IN (${excludeIn})`;
+    }
+
+    return results;
 }
 
 async function loadAppliedTaxonomyImportOriginProposals(
@@ -132,7 +320,17 @@ async function loadAppliedTaxonomyImportOriginProposals(
     const res = await rv.RunView<AppliedOriginProposalRow>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'ApprovalRequestID', 'UserID', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'Status', 'SamplerStrategy'],
+            Fields: [
+                'ID',
+                'ApprovalRequestID',
+                'UserID',
+                'PrimaryScopeEntityID',
+                'PrimaryScopeRecordID',
+                'Status',
+                'SamplerStrategy',
+                'AppliedAt',
+                '__mj_CreatedAt',
+            ],
             ExtraFilter:
                 `[${targetCol}] = '${EscapeSQLString(targetId)}' AND [Status] = 'Applied' ` +
                 `AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}' ` +
@@ -157,6 +355,67 @@ async function loadAppliedTaxonomyImportOriginProposals(
     );
 }
 
+/**
+ * Batched provenance query returning the subset of `edgeIds` created by an `'Applied'`
+ * `'Taxonomy Import'` proposal (`AppliedGraphEdgeID IN (...)`) so `promoteConceptSourcedFromEdges`
+ * avoids N per-edge ledger queries during settlement (Should-fix #2).
+ */
+export async function FindAppliedTaxonomyImportProposalEdgeIDs(
+    edgeIds: readonly string[],
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    const uniqueEdgeIds = Array.from(
+        new UUIDSet(edgeIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id && id.length > 0))),
+    );
+    const matches = new UUIDSet();
+    if (uniqueEdgeIds.length === 0) {
+        return matches;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        const msg = `FindAppliedTaxonomyImportProposalEdgeIDs: '${PROPOSAL_LEDGER_ENTITY}' metadata or RunView unavailable; failing closed.`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    for (let i = 0; i < uniqueEdgeIds.length; i += TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE) {
+        const batch = uniqueEdgeIds.slice(i, i + TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE);
+        const edgeIn = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const res = await rv.RunView<
+            Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'Status' | 'SamplerStrategy'>
+        >(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                Fields: ['ID', 'AppliedGraphEdgeID', 'Status', 'SamplerStrategy'],
+                ExtraFilter:
+                    `[AppliedGraphEdgeID] IN (${edgeIn}) AND [Status] = 'Applied' ` +
+                    `AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}' ` +
+                    `AND [ProposalType] IN ('Create Canon Concept', 'Create Graph Edge')`,
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!res.Success) {
+            const msg = `FindAppliedTaxonomyImportProposalEdgeIDs: batched lookup failed: ${res.ErrorMessage ?? 'unknown error'}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        for (const row of res.Results ?? []) {
+            if (
+                row.AppliedGraphEdgeID?.trim() &&
+                (!row.Status || row.Status === 'Applied') &&
+                (!row.SamplerStrategy || row.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY)
+            ) {
+                matches.Add(row.AppliedGraphEdgeID.trim());
+            }
+        }
+    }
+    return matches;
+}
+
 async function isContentSourceEnabledForGraph(
     contentSourceId: string | null | undefined,
     graphId: string,
@@ -164,7 +423,13 @@ async function isContentSourceEnabledForGraph(
     provider: IMetadataProvider,
 ): Promise<boolean> {
     const trimmedId = contentSourceId?.trim();
-    if (!trimmedId || !provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
+    if (!trimmedId) {
+        return false;
+    }
+    if (!provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: entity metadata '${CONTENT_SOURCES_ENTITY}' unavailable while checking GraphOverlay for Content Source '${trimmedId}'; failing closed.`,
+        );
         return false;
     }
     const csRes = await RunView.FromMetadataProvider(provider).RunView<
@@ -225,7 +490,13 @@ async function isSourcedFromEdgeReadableBackedDocument(
             },
             docReaderUser,
         );
-        if (!itemRes.Success || !itemRes.Results?.length) {
+        if (!itemRes.Success) {
+            LogError(
+                `CanonTaxonomyRatificationGuard: failed verifying readability of content item '${targetRecordId}' for SourcedFrom edge '${edge.ID}': ${itemRes.ErrorMessage ?? 'unknown error'}`,
+            );
+            return false;
+        }
+        if (!itemRes.Results?.length) {
             return false;
         }
         return isContentSourceEnabledForGraph(itemRes.Results[0].ContentSourceID, edge.GraphID, readUser, provider);
@@ -244,7 +515,13 @@ async function isSourcedFromEdgeReadableBackedDocument(
             },
             docReaderUser,
         );
-        const contentItemId = chunkRes.Success ? chunkRes.Results?.[0]?.ContentItemID?.trim() : null;
+        if (!chunkRes.Success) {
+            LogError(
+                `CanonTaxonomyRatificationGuard: failed verifying readability of content chunk '${targetRecordId}' for SourcedFrom edge '${edge.ID}': ${chunkRes.ErrorMessage ?? 'unknown error'}`,
+            );
+            return false;
+        }
+        const contentItemId = chunkRes.Results?.[0]?.ContentItemID?.trim() ?? null;
         if (!contentItemId) {
             return false;
         }
@@ -261,7 +538,13 @@ async function isSourcedFromEdgeReadableBackedDocument(
             },
             docReaderUser,
         );
-        if (!itemRes.Success || !itemRes.Results?.length) {
+        if (!itemRes.Success) {
+            LogError(
+                `CanonTaxonomyRatificationGuard: failed verifying readability of parent content item '${contentItemId}' for chunk '${targetRecordId}' on SourcedFrom edge '${edge.ID}': ${itemRes.ErrorMessage ?? 'unknown error'}`,
+            );
+            return false;
+        }
+        if (!itemRes.Results?.length) {
             return false;
         }
         return isContentSourceEnabledForGraph(itemRes.Results[0].ContentSourceID, edge.GraphID, readUser, provider);
@@ -270,7 +553,221 @@ async function isSourcedFromEdgeReadableBackedDocument(
     return false;
 }
 
-async function originTaxonomyProposalsHaveSourceBacking(
+function resolveEarliestOriginTimestampMs(originProposals: readonly AppliedOriginProposalRow[]): number | null {
+    let earliestMs: number | null = null;
+    for (const orig of originProposals) {
+        for (const candidate of [orig.AppliedAt, orig.__mj_CreatedAt]) {
+            const ms = toTimestampMs(candidate);
+            if (ms !== null && (earliestMs === null || ms < earliestMs)) {
+                earliestMs = ms;
+            }
+        }
+    }
+    return earliestMs;
+}
+
+function extractEdgeAttributesReviewedBy(attributesJson: string | null | undefined): string | null {
+    if (!attributesJson?.trim()) {
+        return null;
+    }
+    const parsed = SafeJSONParse<ProposalJsonObject>(attributesJson);
+    const val = findJsonPropCaseInsensitive(parsed, 'reviewedbyuserid');
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function extractEdgeChangeStampMetadata(
+    row: RecordChangeHistoryRow,
+): {
+    readonly actors: string[];
+    readonly sawPersonApproval: boolean;
+} {
+    const actors: string[] = [];
+    const addActor = (val: unknown): void => {
+        if (typeof val === 'string' && val.trim().length > 0) {
+            actors.push(val.trim());
+        }
+    };
+    const changesObj = row.ChangesJSON?.trim() ? SafeJSONParse<ProposalJsonObject>(row.ChangesJSON) : null;
+    const fullRecordObj = row.FullRecordJSON?.trim() ? SafeJSONParse<ProposalJsonObject>(row.FullRecordJSON) : null;
+
+    const approvedByDiff = toRecordChangeDiff(findJsonPropCaseInsensitive(changesObj, 'approvedbyuserid'));
+    const approvalModeDiff = toRecordChangeDiff(findJsonPropCaseInsensitive(changesObj, 'approvalmode'));
+    const attributesDiff = toRecordChangeDiff(findJsonPropCaseInsensitive(changesObj, 'attributes'));
+    const fullApprovedBy = findJsonPropCaseInsensitive(fullRecordObj, 'approvedbyuserid');
+    const fullApprovalMode = findJsonPropCaseInsensitive(fullRecordObj, 'approvalmode');
+    const fullAttributes = findJsonPropCaseInsensitive(fullRecordObj, 'attributes');
+
+    addActor(approvedByDiff?.oldValue);
+    addActor(approvedByDiff?.newValue);
+    addActor(fullApprovedBy);
+    if (typeof attributesDiff?.newValue === 'string') {
+        addActor(extractEdgeAttributesReviewedBy(attributesDiff.newValue));
+    }
+    if (typeof fullAttributes === 'string') {
+        addActor(extractEdgeAttributesReviewedBy(fullAttributes));
+    }
+
+    const modeNew = approvalModeDiff?.newValue ?? fullApprovalMode;
+    const modeOld = approvalModeDiff?.oldValue;
+    const sawPersonApproval = modeNew === 'Person' || modeOld === 'Person';
+
+    const isAutoMode = (modeNew === 'Policy' || modeNew === 'AI Reviewer') && !sawPersonApproval;
+    if (!isAutoMode) {
+        addActor(row.UserID);
+    }
+
+    return { actors, sawPersonApproval };
+}
+
+async function isPipelineAutoSourcedFromValid(
+    edge: SourcedFromEdgeRow,
+    disallowedAuthors: UUIDSet,
+    edgeEntityId: string | null,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!edgeEntityId || !provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: '${RECORD_CHANGES_ENTITY}' or '${EDGE_ENTITY}' metadata unavailable while verifying pipeline SourcedFrom edge '${edge.ID}'; failing closed.`,
+        );
+        return false;
+    }
+    const history = await scanRecordChangeHistoryOldestFirst(
+        edgeEntityId,
+        edge.ID,
+        'SourcedFrom edge',
+        readUser,
+        provider,
+    );
+    if (!history.some((row) => row.Type === 'Create')) {
+        return false;
+    }
+    for (const row of history) {
+        const { actors, sawPersonApproval } = extractEdgeChangeStampMetadata(row);
+        if (sawPersonApproval) {
+            return false;
+        }
+        for (const actor of actors) {
+            if (disallowedAuthors.Has(actor)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+async function isHumanPreImportSourcedFromValid(
+    edge: SourcedFromEdgeRow,
+    disallowedAuthors: UUIDSet,
+    earliestOriginTimestampMs: number | null,
+    edgeEntityId: string | null,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const approvedBy = edge.ApprovedByUserID?.trim() || null;
+    if (edge.ApprovalMode !== 'Person' || !approvedBy || disallowedAuthors.Has(approvedBy)) {
+        return false;
+    }
+    if (earliestOriginTimestampMs === null) {
+        return false;
+    }
+    const edgeApprovedAtMs = toTimestampMs(edge.ApprovedAt);
+    if (edgeApprovedAtMs === null || edgeApprovedAtMs > earliestOriginTimestampMs) {
+        return false;
+    }
+    const edgeCreatedAtMs = toTimestampMs(edge.__mj_CreatedAt);
+    if (edge.__mj_CreatedAt != null && (edgeCreatedAtMs === null || edgeCreatedAtMs > earliestOriginTimestampMs)) {
+        return false;
+    }
+    const edgeUpdatedAtMs = toTimestampMs(edge.__mj_UpdatedAt);
+    if (edge.__mj_UpdatedAt != null && (edgeUpdatedAtMs === null || edgeUpdatedAtMs > earliestOriginTimestampMs)) {
+        return false;
+    }
+    if (!edgeEntityId || !provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: '${RECORD_CHANGES_ENTITY}' or '${EDGE_ENTITY}' metadata unavailable while verifying human SourcedFrom edge '${edge.ID}'; failing closed.`,
+        );
+        return false;
+    }
+
+    const history = await scanRecordChangeHistoryOldestFirst(
+        edgeEntityId,
+        edge.ID,
+        'SourcedFrom edge',
+        readUser,
+        provider,
+    );
+    const createRow = history.find((row) => row.Type === 'Create');
+    if (!createRow) {
+        return false;
+    }
+    const creatorId = createRow.UserID?.trim() || null;
+    if (!creatorId || disallowedAuthors.Has(creatorId)) {
+        return false;
+    }
+    const createMs = toTimestampMs(createRow.ChangedAt);
+    if (createMs === null || createMs > earliestOriginTimestampMs) {
+        return false;
+    }
+    for (const row of history) {
+        const rowMs = toTimestampMs(row.ChangedAt);
+        if (rowMs === null || rowMs > earliestOriginTimestampMs) {
+            return false;
+        }
+        if (row.UserID?.trim() && disallowedAuthors.Has(row.UserID.trim())) {
+            return false;
+        }
+        const { actors } = extractEdgeChangeStampMetadata(row);
+        for (const actor of actors) {
+            if (disallowedAuthors.Has(actor)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Verifies SourcedFrom edge provenance for unbacked Taxonomy Import concepts (1367):
+ * rejects any SourcedFrom edge authored, edited, or approved by a prior/acting approver or
+ * added, modified, or approved after the origin Taxonomy Import unless it is a valid non-human
+ * Content Pipeline / AI-Reviewer edge.
+ */
+async function isSourcedFromEdgeIndependentProvenanceValid(
+    edge: SourcedFromEdgeRow,
+    disallowedAuthors: UUIDSet,
+    earliestOriginTimestampMs: number | null,
+    edgeEntityId: string | null,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const reviewedBy = extractEdgeAttributesReviewedBy(edge.Attributes);
+    if (reviewedBy && disallowedAuthors.Has(reviewedBy)) {
+        return false;
+    }
+    const approvedBy = edge.ApprovedByUserID?.trim() || null;
+    if (approvedBy && disallowedAuthors.Has(approvedBy)) {
+        return false;
+    }
+
+    const isPipelineAutoEdge =
+        edge.Origin === 'Inferred' &&
+        (edge.ApprovalMode === 'Policy' || edge.ApprovalMode === 'AI Reviewer') &&
+        !approvedBy;
+    if (isPipelineAutoEdge) {
+        return isPipelineAutoSourcedFromValid(edge, disallowedAuthors, edgeEntityId, readUser, provider);
+    }
+    return isHumanPreImportSourcedFromValid(
+        edge,
+        disallowedAuthors,
+        earliestOriginTimestampMs,
+        edgeEntityId,
+        readUser,
+        provider,
+    );
+}
+
+async function originProposalsDirectSourcesHaveBacking(
     originProposals: readonly AppliedOriginProposalRow[],
     targetKind: 'Concept' | 'Edge',
     targetId: string,
@@ -339,36 +836,84 @@ async function originTaxonomyProposalsHaveSourceBacking(
             }
         }
     }
-    // Should-fix #1: only count Approved or Provisional SourcedFrom edges whose document target
-    // exists, is backed by an enabled graph-matching Content Source, and is readable by the caller.
-    if (targetKind === 'Concept' && docReaderUser?.ID?.trim() && provider.EntityByName?.(EDGE_ENTITY)) {
-        const conceptEntityId = provider.EntityByName?.(CONCEPT_ENTITY)?.ID ?? null;
-        const sourceEntityClause = conceptEntityId ? `[SourceEntityID] = '${EscapeSQLString(conceptEntityId)}' AND ` : '';
-        const edgeRes = await rv.RunView<
-            Pick<MJGraphEdgeEntity, 'ID' | 'GraphID' | 'TargetEntityID' | 'TargetRecordID' | 'Status'>
-        >(
-            {
-                EntityName: EDGE_ENTITY,
-                Fields: ['ID', 'GraphID', 'TargetEntityID', 'TargetRecordID', 'Status'],
-                ExtraFilter:
-                    `${sourceEntityClause}${BuildGraphEdgeEndpointMatchExpr(provider, 'SourceRecordID', targetId)} ` +
-                    `AND [EdgeType] = 'SourcedFrom' AND [Status] IN ('Approved', 'Provisional')`,
-                IgnoreMaxRows: true,
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            docReaderUser,
+    return false;
+}
+
+async function conceptHasIndependentBackedSourcedFromEdge(
+    targetId: string,
+    conceptGraphId: string | null | undefined,
+    originProposals: readonly AppliedOriginProposalRow[],
+    disallowedSourceAuthors: UUIDSet,
+    readUser: UserInfo,
+    docReaderUser: UserInfo | null | undefined,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const cleanGraphId = conceptGraphId?.trim() || null;
+    if (!cleanGraphId) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: unable to determine GraphID for concept '${targetId}' when verifying SourcedFrom edge provenance; failing closed.`,
         );
-        if (!edgeRes.Success) {
-            throw new Error(
-                `Failed checking SourcedFrom provenance on concept '${targetId}': ${edgeRes.ErrorMessage ?? 'unknown error'}`,
-            );
+        return false;
+    }
+    if (!docReaderUser?.ID?.trim() || !provider.EntityByName?.(EDGE_ENTITY)) {
+        return false;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const conceptEntityId = provider.EntityByName?.(CONCEPT_ENTITY)?.ID ?? null;
+    const edgeEntityId = provider.EntityByName?.(EDGE_ENTITY)?.ID ?? null;
+    const sourceEntityClause = conceptEntityId ? `[SourceEntityID] = '${EscapeSQLString(conceptEntityId)}' AND ` : '';
+    const edgeRes = await rv.RunView<SourcedFromEdgeRow>(
+        {
+            EntityName: EDGE_ENTITY,
+            Fields: [
+                'ID',
+                'GraphID',
+                'TargetEntityID',
+                'TargetRecordID',
+                'Status',
+                'Origin',
+                'ApprovalMode',
+                'ApprovedByUserID',
+                'ApprovedAt',
+                'Attributes',
+                '__mj_CreatedAt',
+                '__mj_UpdatedAt',
+            ],
+            ExtraFilter:
+                `[GraphID] = '${EscapeSQLString(cleanGraphId)}' AND ` +
+                `${sourceEntityClause}${BuildGraphEdgeEndpointMatchExpr(provider, 'SourceRecordID', targetId)} ` +
+                `AND [EdgeType] = 'SourcedFrom' AND [Status] IN ('Approved', 'Provisional')`,
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        docReaderUser,
+    );
+    if (!edgeRes.Success) {
+        throw new Error(
+            `Failed checking SourcedFrom provenance on concept '${targetId}': ${edgeRes.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
+    const earliestOriginTimestampMs = resolveEarliestOriginTimestampMs(originProposals);
+    for (const edge of edgeRes.Results ?? []) {
+        if (!edge.GraphID?.trim() || !UUIDsEqual(edge.GraphID, cleanGraphId)) {
+            continue;
         }
-        for (const edge of edgeRes.Results ?? []) {
-            if (await isSourcedFromEdgeReadableBackedDocument(edge, docReaderUser, readUser, provider)) {
-                return true;
-            }
+        if (!(await isSourcedFromEdgeReadableBackedDocument(edge, docReaderUser, readUser, provider))) {
+            continue;
+        }
+        if (
+            await isSourcedFromEdgeIndependentProvenanceValid(
+                edge,
+                disallowedSourceAuthors,
+                earliestOriginTimestampMs,
+                edgeEntityId,
+                readUser,
+                provider,
+            )
+        ) {
+            return true;
         }
     }
     return false;
@@ -437,22 +982,38 @@ async function collectInitialProvisionalApprovers(
     targetKind: 'Concept' | 'Edge',
     targetId: string,
     knownApprovedByUserId: string | null | undefined,
+    knownTargetGraphId: string | null | undefined,
     originProposals: readonly AppliedOriginProposalRow[],
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<UUIDSet> {
+): Promise<{ readonly priorApprovers: UUIDSet; readonly targetGraphId: string | null }> {
     const priorApprovers = new UUIDSet();
     if (knownApprovedByUserId?.trim()) {
         priorApprovers.Add(knownApprovedByUserId.trim());
     }
+    let resolvedGraphId = knownTargetGraphId?.trim() || null;
+    if (!resolvedGraphId) {
+        const graphsEntityId = provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+        for (const orig of originProposals) {
+            if (
+                graphsEntityId &&
+                orig.PrimaryScopeEntityID &&
+                UUIDsEqual(orig.PrimaryScopeEntityID, graphsEntityId) &&
+                orig.PrimaryScopeRecordID?.trim()
+            ) {
+                resolvedGraphId = orig.PrimaryScopeRecordID.trim();
+                break;
+            }
+        }
+    }
     const rv = RunView.FromMetadataProvider(provider);
     const targetEntity = targetKind === 'Concept' ? CONCEPT_ENTITY : EDGE_ENTITY;
     const targetEntityInfo = provider.EntityByName?.(targetEntity);
-    if (priorApprovers.Size === 0 && targetEntityInfo) {
-        const targetRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ApprovedByUserID'>>(
+    if (targetEntityInfo && (priorApprovers.Size === 0 || (targetKind === 'Concept' && !resolvedGraphId))) {
+        const targetRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'ApprovedByUserID'>>(
             {
                 EntityName: targetEntity,
-                Fields: ['ID', 'ApprovedByUserID'],
+                Fields: ['ID', 'GraphID', 'ApprovedByUserID'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(targetId)}'`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
@@ -466,9 +1027,13 @@ async function collectInitialProvisionalApprovers(
                 `Failed resolving initial Provisional approver for ${targetKind.toLowerCase()} '${targetId}': ${targetRes.ErrorMessage ?? 'unknown error'}`,
             );
         }
-        const rowApprover = targetRes.Results?.[0]?.ApprovedByUserID?.trim();
+        const targetRow = targetRes.Results?.[0];
+        const rowApprover = targetRow?.ApprovedByUserID?.trim();
         if (rowApprover) {
             priorApprovers.Add(rowApprover);
+        }
+        if (!resolvedGraphId && targetRow?.GraphID?.trim()) {
+            resolvedGraphId = targetRow.GraphID.trim();
         }
     }
     const reqIds = Array.from(
@@ -499,54 +1064,30 @@ async function collectInitialProvisionalApprovers(
             }
         }
     }
-    // 1354: Always scan MJ: Record Changes so downgrading Provisional -> Proposed -> Approved
-    // (which clears ApprovedByUserID on the current row) cannot erase the initial Provisional approver.
+    // 1354 & 1366: Scan MJ: Record Changes oldest-first with uncapped keyset paging and an
+    // index-friendly RecordID predicate so 500+ edits cannot evict the initial Provisional stamp.
     if (targetEntityInfo?.ID && provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
-        const lowerId = EscapeSQLString(targetId.trim().toLowerCase());
-        const rcFilter =
-            `[EntityID] = '${EscapeSQLString(targetEntityInfo.ID)}' ` +
-            `AND LOWER([RecordID]) IN ('${lowerId}', 'id|${lowerId}')`;
-        for (let page = 0; page < MAX_INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGES; page++) {
-            const rcRes = await rv.RunView<
-                Pick<MJRecordChangeEntity, 'UserID' | 'Type' | 'ChangesJSON' | 'FullRecordJSON'>
-            >(
-                {
-                    EntityName: RECORD_CHANGES_ENTITY,
-                    Fields: ['UserID', 'Type', 'ChangesJSON', 'FullRecordJSON'],
-                    ExtraFilter: rcFilter,
-                    // Tiebreak by ID DESC so concurrent same-timestamp rows never duplicate/skip across pages.
-                    OrderBy: 'ChangedAt DESC, ID DESC',
-                    StartRow: page * INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGE_SIZE,
-                    MaxRows: INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGE_SIZE,
-                    SkipTotalRowCount: true,
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                readUser,
-            );
-            if (!rcRes.Success) {
-                throw new Error(
-                    `Failed reading audit history for ${targetKind.toLowerCase()} '${targetId}': ${rcRes.ErrorMessage ?? 'unknown error'}`,
-                );
-            }
-            const rows = rcRes.Results ?? [];
-            for (const row of rows) {
-                for (const id of extractProvisionalApproversFromRecordChangeRow(row)) {
-                    priorApprovers.Add(id);
-                }
-            }
-            if (rows.length < INITIAL_PROVISIONAL_APPROVER_HISTORY_PAGE_SIZE) {
-                break;
+        const rows = await scanRecordChangeHistoryOldestFirst(
+            targetEntityInfo.ID,
+            targetId,
+            targetKind.toLowerCase(),
+            readUser,
+            provider,
+            { ProvisionalMentionOnly: true },
+        );
+        for (const row of rows) {
+            for (const id of extractProvisionalApproversFromRecordChangeRow(row)) {
+                priorApprovers.Add(id);
             }
         }
     }
-    return priorApprovers;
+    return { priorApprovers, targetGraphId: resolvedGraphId };
 }
 
 /**
  * Enforces D61 second-human / document-backing ratification for targets created by an unbacked
  * `'Taxonomy Import'` proposal across direct entity saves, `SettleCanonProposal`, and
- * `ApplyAutomaticProposalPromotion` (Findings 1332, 1354, 1355).
+ * `ApplyAutomaticProposalPromotion` (Findings 1332, 1354, 1355, 1366, 1367).
  *
  * Returns `null` when transitioning to `'Approved'` is permitted, or a user-facing refusal message.
  */
@@ -556,18 +1097,20 @@ export async function EvaluateUnbackedTaxonomyImportRatificationRefusal(
 ): Promise<string | null> {
     if (
         input.ProposalHasExternalD61Backing ||
-        (input.ActingUser?.ID && IsInBackedTaxonomyRatificationScope(input.TargetKind, input.TargetID, input.ActingUser.ID))
+        (input.ActingUser?.ID && IsInBackedTaxonomyRatificationScope(input.TargetKind, input.TargetID, input.ActingUser.ID)) ||
+        (input.TargetKind === 'Edge' && IsVerifiedNonTaxonomyEdgeInScope(input.TargetID, input.ActingUser?.ID))
     ) {
         return null;
     }
     const rv = RunView.FromMetadataProvider(provider);
     if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
-        if (typeof rv.RunView === 'function') {
-            LogError(
-                `EvaluateUnbackedTaxonomyImportRatificationRefusal: entity metadata '${PROPOSAL_LEDGER_ENTITY}' unavailable for ${input.TargetKind.toLowerCase()} '${input.TargetID}'; skipping unbacked-taxonomy ratification lookup.`,
-            );
-        }
-        return null;
+        LogError(
+            `EvaluateUnbackedTaxonomyImportRatificationRefusal: entity metadata '${PROPOSAL_LEDGER_ENTITY}' unavailable for ${input.TargetKind.toLowerCase()} '${input.TargetID}'; refusing unbacked-taxonomy ratification check (fail closed).`,
+        );
+        return (
+            `Unbacked Taxonomy Import ${input.TargetKind.toLowerCase()} '${input.TargetID}' cannot be ratified to 'Approved' ` +
+            `because '${PROPOSAL_LEDGER_ENTITY}' metadata or RunView is unavailable (fail closed).`
+        );
     }
     const readUser = await ResolveSystemReadUserOrThrow(provider);
     const originProposals = await loadAppliedTaxonomyImportOriginProposals(
@@ -588,7 +1131,7 @@ export async function EvaluateUnbackedTaxonomyImportRatificationRefusal(
         );
     }
     if (
-        await originTaxonomyProposalsHaveSourceBacking(
+        await originProposalsDirectSourcesHaveBacking(
             originProposals,
             input.TargetKind,
             input.TargetID,
@@ -599,24 +1142,49 @@ export async function EvaluateUnbackedTaxonomyImportRatificationRefusal(
     ) {
         return null;
     }
+    const { priorApprovers, targetGraphId } = await collectInitialProvisionalApprovers(
+        input.TargetKind,
+        input.TargetID,
+        input.KnownApprovedByUserID,
+        input.TargetGraphID,
+        originProposals,
+        readUser,
+        provider,
+    );
+    const actingUserId = input.ActingUser?.ID?.trim();
+    const disallowedSourceAuthors = new UUIDSet();
+    for (const priorId of priorApprovers) {
+        disallowedSourceAuthors.Add(priorId);
+    }
+    if (actingUserId) {
+        disallowedSourceAuthors.Add(actingUserId);
+    }
+    if (docReaderUser?.ID?.trim()) {
+        disallowedSourceAuthors.Add(docReaderUser.ID.trim());
+    }
+    if (
+        input.TargetKind === 'Concept' &&
+        (await conceptHasIndependentBackedSourcedFromEdge(
+            input.TargetID,
+            targetGraphId,
+            originProposals,
+            disallowedSourceAuthors,
+            readUser,
+            docReaderUser,
+            provider,
+        ))
+    ) {
+        return null;
+    }
     if (input.VerifyExternalD61BackingAsync && (await input.VerifyExternalD61BackingAsync())) {
         return null;
     }
-    const actingUserId = input.ActingUser?.ID?.trim();
     if (!actingUserId) {
         return (
             `Unbacked Taxonomy Import ${label} '${input.TargetID}' is capped at 'Provisional' until backed by a ` +
             `document or ratified to 'Approved' by a second person distinct from the initial approver (D61).`
         );
     }
-    const priorApprovers = await collectInitialProvisionalApprovers(
-        input.TargetKind,
-        input.TargetID,
-        input.KnownApprovedByUserID,
-        originProposals,
-        readUser,
-        provider,
-    );
     if (priorApprovers.Size === 0) {
         return (
             `Unbacked Taxonomy Import ${label} '${input.TargetID}' cannot be ratified to 'Approved' because ` +
@@ -725,6 +1293,7 @@ export async function AssertUnbackedTaxonomyProposalTargetAllowed(
             {
                 TargetKind: 'Concept',
                 TargetID: proposal.AppliedGraphConceptID,
+                TargetGraphID: facts.GraphID,
                 ActingUser: actingUser,
                 DocumentReaderUser: docReaderUser,
                 ProposalHasExternalD61Backing: hasAuthoritativeEmployeeCorroboration,

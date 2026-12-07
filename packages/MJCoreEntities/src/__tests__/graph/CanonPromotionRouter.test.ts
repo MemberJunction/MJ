@@ -1441,6 +1441,13 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             IsActive: true,
             UserRoles: [],
         } as unknown as UserInfo;
+        const THIRD_USER = {
+            ID: '99999999-9999-4999-8999-999999999995',
+            Name: 'ThirdSteward',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        } as unknown as UserInfo;
         const UNREADABLE_ITEM_ID = 'item-secret-1';
         const READABLE_ITEM_ID = 'item-readable-1';
         const DISABLED_CS_ID = 'cs-disabled-1';
@@ -1449,6 +1456,10 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         const CONCEPT_TARGET_ID = '77777777-7777-4777-8777-777777777701';
         const ORIGIN_PROP_ID = '77777777-7777-4777-8777-777777777702';
         const RATIFY_PROP_ID = '77777777-7777-4777-8777-777777777703';
+        const PRE_IMPORT_ISO = '2026-12-07T00:30:00.000Z';
+        const ORIGIN_CREATED_ISO = '2026-12-07T00:50:00.000Z';
+        const ORIGIN_APPLIED_ISO = '2026-12-07T01:00:00.000Z';
+        const POST_IMPORT_ISO = '2026-12-07T01:30:00.000Z';
 
         let conceptRowStatus: MJAIAgentLearningCycleProposalEntity['Status'] | 'Provisional' | 'Proposed' | 'Approved' = 'Proposed';
         const conceptApprovedByUserId: string | null = null; // cleared when saved Provisional -> Proposed!
@@ -1458,6 +1469,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         let ratifyHasOtherGraphSource = false;
         let ratifyHasSystemUnreadableSource = false;
         let sourcedFromEdges: Array<Record<string, unknown>> = [];
+        let edgeRecordChangesByEdgeId: Record<string, Array<Record<string, unknown>>> = {};
 
         const recordChanges: Array<Record<string, unknown>> = [
             {
@@ -1517,7 +1529,15 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                     if (filter.includes("'Taxonomy Import'")) {
                         return {
                             Success: true,
-                            Results: [{ ID: ORIGIN_PROP_ID, ApprovalRequestID: null, UserID: PROPOSER_USER.ID }],
+                            Results: [
+                                {
+                                    ID: ORIGIN_PROP_ID,
+                                    ApprovalRequestID: null,
+                                    UserID: PROPOSER_USER.ID,
+                                    AppliedAt: ORIGIN_APPLIED_ISO,
+                                    __mj_CreatedAt: ORIGIN_CREATED_ISO,
+                                },
+                            ],
                         };
                     }
                     return {
@@ -1542,6 +1562,13 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                     };
                 }
                 if (p.EntityName === 'MJ: Record Changes') {
+                    if (filter.includes('e-MJ: Graph Edges')) {
+                        const matchedEdgeId = Object.keys(edgeRecordChangesByEdgeId).find((id) => filter.includes(id));
+                        return {
+                            Success: true,
+                            Results: matchedEdgeId ? edgeRecordChangesByEdgeId[matchedEdgeId] : [],
+                        };
+                    }
                     return { Success: true, Results: recordChanges };
                 }
                 if (p.EntityName === 'MJ: Graph Concepts') {
@@ -1750,8 +1777,371 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             ).toMatch(/second person distinct from the initial approver/i);
 
             sourcedFromEdges = [
-                { ID: 'sf-readable', GraphID: GRAPH_ID, TargetEntityID: 'e-MJ: Content Items', TargetRecordID: READABLE_ITEM_ID, Status: 'Provisional' },
+                {
+                    ID: 'sf-self-made',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Provisional',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: STEWARD_USER.ID,
+                    ApprovedAt: PRE_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: PRE_IMPORT_ISO,
+                },
             ];
+            edgeRecordChangesByEdgeId = {
+                'sf-self-made': [
+                    {
+                        ID: 'erc-self-1',
+                        UserID: STEWARD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Provisional', ApprovalMode: 'Person', ApprovedByUserID: STEWARD_USER.ID }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // 1367: Edge created by STEWARD_USER even if approved by another steward MUST refuse;
+            // human edge created AFTER origin Taxonomy Import MUST refuse;
+            // human edge missing MJ: Record Changes Create row MUST fail closed!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-creator-steward',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Provisional',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: SECOND_USER.ID,
+                    ApprovedAt: PRE_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: PRE_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-creator-steward': [
+                    {
+                        ID: 'erc-creator-1',
+                        UserID: STEWARD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Proposed' }),
+                    },
+                    {
+                        ID: 'erc-creator-2',
+                        UserID: SECOND_USER.ID,
+                        Type: 'Update',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: JSON.stringify({ Status: { oldValue: 'Proposed', newValue: 'Provisional' }, ApprovedByUserID: { oldValue: null, newValue: SECOND_USER.ID } }),
+                        FullRecordJSON: JSON.stringify({ Status: 'Provisional', ApprovalMode: 'Person', ApprovedByUserID: SECOND_USER.ID }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-post-import',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Provisional',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: THIRD_USER.ID,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                    __mj_UpdatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-post-import': [
+                    {
+                        ID: 'erc-post-1',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Provisional', ApprovalMode: 'Person', ApprovedByUserID: THIRD_USER.ID }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-no-create-audit',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Provisional',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: THIRD_USER.ID,
+                    ApprovedAt: PRE_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: PRE_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = { 'sf-no-create-audit': [] };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // Pro adversarial security cases on 1367:
+            // (a) Pre-import Person edge created by THIRD_USER as Proposed, then updated/approved AFTER import MUST refuse!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-pre-created-post-approved',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Provisional',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: THIRD_USER.ID,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-pre-created-post-approved': [
+                    {
+                        ID: 'erc-post-mod-1',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Proposed', TargetRecordID: 'other-old-item' }),
+                    },
+                    {
+                        ID: 'erc-post-mod-2',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Update',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: JSON.stringify({
+                            Status: { oldValue: 'Proposed', newValue: 'Provisional' },
+                            TargetRecordID: { oldValue: 'other-old-item', newValue: READABLE_ITEM_ID },
+                        }),
+                        FullRecordJSON: JSON.stringify({ Status: 'Provisional', ApprovalMode: 'Person', ApprovedByUserID: THIRD_USER.ID }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // (b) Cross-graph SourcedFrom edge on OTHER_GRAPH_ID MUST refuse even if readable!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-cross-graph',
+                    GraphID: OTHER_GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: 'item-other-graph',
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'Policy',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-cross-graph': [
+                    {
+                        ID: 'erc-cross-1',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'Policy', ApprovedByUserID: null }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // (c) Proposed Inferred SourcedFrom edge tampered by STEWARD_USER before AI Reviewer promotion MUST refuse!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-tampered-inferred',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'AI Reviewer',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-tampered-inferred': [
+                    {
+                        ID: 'erc-tamp-1',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Proposed', TargetRecordID: 'unrelated-doc' }),
+                    },
+                    {
+                        ID: 'erc-tamp-2',
+                        UserID: STEWARD_USER.ID,
+                        Type: 'Update',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: JSON.stringify({ TargetRecordID: { oldValue: 'unrelated-doc', newValue: READABLE_ITEM_ID } }),
+                        FullRecordJSON: JSON.stringify({ Status: 'Proposed', TargetRecordID: READABLE_ITEM_ID }),
+                    },
+                    {
+                        ID: 'erc-tamp-3',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Update',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: JSON.stringify({ Status: { oldValue: 'Proposed', newValue: 'Approved' }, ApprovalMode: { oldValue: null, newValue: 'AI Reviewer' } }),
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'AI Reviewer', ApprovedByUserID: null }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // (d) Missing MJ: Record Changes metadata fails CLOSED (with LogError) on pipeline Auto edges too!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-pipeline-no-audit-meta',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'Policy',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            const noAuditProvider = {
+                ...provider,
+                EntityByName: (name: string) => (name === 'MJ: Record Changes' ? undefined : { ID: `e-${name}`, Name: name }),
+            } as unknown as IMetadataProvider;
+            const auditMetaErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            try {
+                expect(
+                    await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                        {
+                            TargetKind: 'Concept',
+                            TargetID: CONCEPT_TARGET_ID,
+                            ActingUser: STEWARD_USER,
+                            KnownApprovedByUserID: STEWARD_USER.ID,
+                        },
+                        noAuditProvider,
+                    ),
+                ).toMatch(/second person distinct from the initial approver/i);
+                expect(auditMetaErrSpy).toHaveBeenCalledWith(expect.stringContaining('MJ: Record Changes'));
+            } finally {
+                auditMetaErrSpy.mockRestore();
+            }
+
+            // Pre-import independent human SourcedFrom edge AND Content Pipeline Policy edge BOTH succeed!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-pre-import-third',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: THIRD_USER.ID,
+                    ApprovedAt: PRE_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: PRE_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-pre-import-third': [
+                    {
+                        ID: 'erc-pre-1',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'Person', ApprovedByUserID: THIRD_USER.ID }),
+                    },
+                ],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toBeNull();
+
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-readable',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'Policy',
+                    ApprovedByUserID: null,
+                    Attributes: null,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-readable': [
+                    {
+                        ID: 'erc-pipe-1',
+                        // Pipeline can run under STEWARD_USER's caller identity with ApprovalMode = 'Policy'
+                        UserID: STEWARD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'Policy', ApprovedByUserID: null }),
+                    },
+                ],
+            };
             expect(
                 await EvaluateUnbackedTaxonomyImportRatificationRefusal(
                     { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
@@ -1759,6 +2149,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 ),
             ).toBeNull();
             sourcedFromEdges = [];
+            edgeRecordChangesByEdgeId = {};
 
             // 4. 1354: Second independent person succeeds on the downgraded Proposed -> Approved target!
             expect(
@@ -1810,7 +2201,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                         if (filter.includes("'Taxonomy Import'")) {
                             return {
                                 Success: true,
-                                Results: [{ ID: ORIGIN_PROP_ID, ApprovalRequestID: null, UserID: PROPOSER_USER.ID, Status: 'Applied', SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY }],
+                                Results: [{ ID: ORIGIN_PROP_ID, ApprovalRequestID: null, UserID: PROPOSER_USER.ID, Status: 'Applied', SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY, AppliedAt: ORIGIN_APPLIED_ISO, __mj_CreatedAt: ORIGIN_CREATED_ISO }],
                             };
                         }
                         return {
@@ -1859,7 +2250,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                         if (chunkUnreadableParentItem && filter.includes("IN ('Approved', 'Provisional')")) {
                             return {
                                 Success: true,
-                                Results: [{ ID: 'sf-chunk', GraphID: GRAPH_ID, TargetEntityID: 'e-MJ: Content Item Chunks', TargetRecordID: 'chunk-unreadable-parent', Status: 'Approved' }],
+                                Results: [{ ID: 'sf-chunk', GraphID: GRAPH_ID, TargetEntityID: 'e-MJ: Content Item Chunks', TargetRecordID: 'chunk-unreadable-parent', Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy', ApprovedByUserID: null }],
                             };
                         }
                         return { Success: true, Results: [] };
@@ -2025,7 +2416,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 useSpy.mockRestore();
             }
 
-            // 6. Should-fix #4: LogError emitted when RunView-capable provider lacks proposal ledger metadata.
+            // 6. Should-fix #3: Fails CLOSED and emits LogError when RunView-capable provider lacks proposal ledger metadata.
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             try {
                 const missingLedgerProvider = {
@@ -2037,7 +2428,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                         { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
                         missingLedgerProvider,
                     ),
-                ).toBeNull();
+                ).toMatch(/metadata or RunView is unavailable \(fail closed\)/i);
                 expect(errSpy).toHaveBeenCalledWith(
                     expect.stringContaining('EvaluateUnbackedTaxonomyImportRatificationRefusal: entity metadata'),
                 );
@@ -2047,6 +2438,295 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         } finally {
             sysSpy.mockRestore();
             approveSpy.mockRestore();
+        }
+    });
+
+    it('1366 & Should-fix #2/#3: scans 620-row history oldest-first without LOWER([RecordID]), batches promoteConceptSourcedFromEdges queries, and logs doc-read failures', async () => {
+        const CONCEPT_TARGET_ID = '77777777-7777-4777-8777-777777777766';
+        const ORIGIN_PROP_ID = '77777777-7777-4777-8777-777777777767';
+        const baseMs = Date.parse('2026-12-01T00:00:00.000Z');
+        // 620 rows all mentioning 'Provisional' so even server-side Provisional filtering yields >6 pages of 100,
+        // with rows 95..105 sharing the exact same millisecond across the first page boundary and STEWARD_USER ONLY in row 0!
+        const allHistoryRows = Array.from({ length: 620 }, (_, i) => {
+            const tsMs = i >= 95 && i <= 105 ? baseMs + 95_000 : baseMs + i * 1_000;
+            return {
+                ID: `RC-${String(i).padStart(4, '0')}`,
+                UserID: i === 0 ? STEWARD_USER.ID : PROPOSER_USER.ID,
+                Type: i === 0 ? 'Create' : 'Update',
+                ChangedAt: new Date(tsMs),
+                ChangesJSON:
+                    i === 0
+                        ? ''
+                        : JSON.stringify({ Note: { oldValue: `edit-${i - 1}`, newValue: `edit-${i}` }, Marker: 'Provisional-noise' }),
+                FullRecordJSON: JSON.stringify({
+                    ID: CONCEPT_TARGET_ID,
+                    Status: i === 0 ? 'Provisional' : 'Proposed',
+                    ApprovalMode: i === 0 ? 'Person' : null,
+                    ApprovedByUserID: i === 0 ? STEWARD_USER.ID : null,
+                }),
+            };
+        });
+
+        for (const platformKey of [undefined, 'postgresql'] as const) {
+            const rcCalls: Array<{ ExtraFilter?: string; OrderBy?: string; MaxRows?: number }> = [];
+            const provider1366 = {
+                PlatformKey: platformKey,
+                EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+                RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                    if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: ORIGIN_PROP_ID, ApprovalRequestID: null, UserID: PROPOSER_USER.ID, Status: 'Applied', SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY, AppliedAt: '2026-12-07T00:00:00.000Z', __mj_CreatedAt: '2026-12-07T00:00:00.000Z' }],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: Graph Concepts') {
+                        return { Success: true, Results: [{ ID: CONCEPT_TARGET_ID, ApprovedByUserID: null }] };
+                    }
+                    if (p.EntityName === 'MJ: Record Changes') {
+                        rcCalls.push({ ExtraFilter: String(p.ExtraFilter ?? ''), OrderBy: String(p.OrderBy ?? ''), MaxRows: p.MaxRows });
+                        const f = String(p.ExtraFilter ?? '');
+                        let matched = allHistoryRows;
+                        const tsMatch = f.match(/\[ChangedAt\] >= '([^']+)'/);
+                        if (tsMatch) {
+                            const minMs = Date.parse(tsMatch[1]);
+                            matched = matched.filter((r) => r.ChangedAt.getTime() >= minMs);
+                        }
+                        const notInMatch = f.match(/\[ID\] NOT IN \(([^)]+)\)/);
+                        if (notInMatch) {
+                            const excluded = new Set(
+                                notInMatch[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')),
+                            );
+                            matched = matched.filter((r) => !excluded.has(r.ID));
+                        }
+                        const maxRows = p.MaxRows ?? 100;
+                        return { Success: true, Results: matched.slice(0, maxRows) };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+            try {
+                const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER, KnownApprovedByUserID: null },
+                    provider1366,
+                );
+                expect(refusal).toMatch(/second person distinct from the initial approver/i);
+                expect(rcCalls.length).toBe(7); // 620 rows across pages of 100 -> 7 keyset calls, zero truncation at 500!
+                for (const call of rcCalls) {
+                    expect(call.OrderBy).toBe('ChangedAt ASC, ID ASC');
+                    expect(call.ExtraFilter).not.toMatch(/LOWER\(\[RecordID\]\)/i);
+                    expect(call.ExtraFilter).toMatch(/\[RecordID\] IN \(/i);
+                    if (platformKey === 'postgresql') {
+                        expect(call.ExtraFilter).toContain(`'id|${CONCEPT_TARGET_ID.toLowerCase()}'`);
+                        expect(call.ExtraFilter).toContain(`'ID|${CONCEPT_TARGET_ID.toUpperCase()}'`);
+                    }
+                }
+            } finally {
+                sysSpy.mockRestore();
+            }
+        }
+
+        // Should-fix #2: promoteConceptSourcedFromEdges batches AppliedGraphEdgeID lookup into ONE query for 3+ edges
+        const DOC_CONCEPT_ID = '77777777-7777-4777-8777-777777777780';
+        const DOC_PROP_ID = '77777777-7777-4777-8777-777777777781';
+        const edgeIds = [
+            '88888888-0000-4000-8000-000000000001',
+            '88888888-0000-4000-8000-000000000002',
+            '88888888-0000-4000-8000-000000000003',
+        ];
+        const edgeTaxOriginId = edgeIds[2];
+        const ledgerBatchQueries: string[] = [];
+        const perEdgeGuardChecks: string[] = [];
+        let singleEdgeQueries = 0;
+        let docConceptStatus: 'Proposed' | 'Approved' = 'Proposed';
+
+        const countedProvider: IMetadataProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+            RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                const f = String(p.ExtraFilter ?? '');
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    if (f.includes('[AppliedGraphEdgeID] =')) {
+                        singleEdgeQueries++;
+                        return { Success: true, Results: [] };
+                    }
+                    if (f.includes('[AppliedGraphEdgeID] IN (')) {
+                        ledgerBatchQueries.push(f);
+                        return { Success: true, Results: [{ ID: 'orig-edge-tax', AppliedGraphEdgeID: edgeTaxOriginId }] };
+                    }
+                    if (f.includes("'Taxonomy Import'")) {
+                        return { Success: true, Results: [] };
+                    }
+                    return {
+                        Success: true,
+                        Results: [{
+                            ID: DOC_PROP_ID,
+                            UserID: PROPOSER_USER.ID,
+                            Status: 'Awaiting Approval',
+                            ProposalType: 'Create Canon Concept',
+                            SamplerStrategy: 'Document Extraction',
+                            SourceTrustCeiling: 'Verified Active',
+                            DistinctUserCount: 0,
+                            AppliedGraphConceptID: DOC_CONCEPT_ID,
+                            AppliedGraphEdgeID: null,
+                            ApprovalRequestID: null,
+                            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, conceptId: DOC_CONCEPT_ID }),
+                            PrimaryScopeEntityID: 'e-MJ: Graphs',
+                            PrimaryScopeRecordID: GRAPH_ID,
+                        }],
+                    };
+                }
+                if (p.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: edgeIds.map((eid) => ({
+                            ID: eid,
+                            GraphID: GRAPH_ID,
+                            Status: 'Proposed',
+                            Save: vi.fn().mockImplementation(async () => {
+                                const ref = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                                    { TargetKind: 'Edge', TargetID: eid, ActingUser: STEWARD_USER },
+                                    countedProvider,
+                                );
+                                if (ref) {
+                                    return false;
+                                }
+                                perEdgeGuardChecks.push(eid);
+                                return true;
+                            }),
+                        })),
+                    };
+                }
+                if (p.EntityName === 'MJ: Graph Concepts') {
+                    return { Success: true, Results: [{ ID: DOC_CONCEPT_ID, GraphID: GRAPH_ID, Status: docConceptStatus }] };
+                }
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return { Success: true, Results: [{ ID: 'ps-doc', SourceEntityID: 'e-MJ: Content Items', SourceRecordID: 'doc-1' }] };
+                }
+                if (p.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'doc-1', ContentSourceID: 'cs-1' }] };
+                }
+                if (p.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'cs-1', GraphID: GRAPH_ID, Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }] };
+                }
+                if (p.EntityName === 'MJ: Users') {
+                    return { Success: true, Results: [{ ID: PROPOSER_USER.ID, Name: 'Proposer', Email: 'p@test.local', Type: 'User', IsActive: true }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') return propMock;
+                if (name === 'MJ: Graphs') return { ID: GRAPH_ID, Status: 'Active', InnerLoad: async () => true };
+                if (name === 'MJ: Graph Concepts') {
+                    return {
+                        ID: DOC_CONCEPT_ID,
+                        GraphID: GRAPH_ID,
+                        Status: docConceptStatus,
+                        InnerLoad: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn().mockImplementation(async function (this: Record<string, unknown>) {
+                            docConceptStatus = this['Status'] as typeof docConceptStatus;
+                            return true;
+                        }),
+                    };
+                }
+                throw new Error(`Unexpected ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const propMock = {
+            ID: DOC_PROP_ID,
+            ProposalType: 'Create Canon Concept',
+            SamplerStrategy: 'Document Extraction',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            PrimaryScopeEntityID: 'e-MJ: Graphs',
+            PrimaryScopeRecordID: GRAPH_ID,
+            AppliedGraphConceptID: DOC_CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            ApprovalRequestID: null,
+            Claim: 'Doc concept',
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, conceptId: DOC_CONCEPT_ID }),
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+
+        const sysSpy2 = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+        const appSpy2 = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        try {
+            const settledRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propMock, 'Approved', STEWARD_USER, countedProvider),
+            );
+            expect(settledRes.Settled).toBe(true);
+            expect(ledgerBatchQueries.length).toBe(1);
+            // Only the 1 taxonomy-origin edge queries AppliedGraphEdgeID = ...; the 2 non-taxonomy edges run ZERO ledger queries!
+            expect(singleEdgeQueries).toBe(1);
+            expect(perEdgeGuardChecks).toEqual(edgeIds);
+        } finally {
+            sysSpy2.mockRestore();
+            appSpy2.mockRestore();
+        }
+
+        // Should-fix #3: Document / chunk readability RunView failures emit LogError and fail closed
+        for (const failTarget of ['item', 'chunk', 'parentItem'] as const) {
+            const errSpyDoc = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const sysSpyDoc = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+            try {
+                const failDocProvider = {
+                    EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+                    RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                        const f = String(p.ExtraFilter ?? '');
+                        if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                            return { Success: true, Results: [{ ID: ORIGIN_PROP_ID, ApprovalRequestID: null, UserID: PROPOSER_USER.ID, AppliedAt: '2026-12-07T01:00:00.000Z', __mj_CreatedAt: '2026-12-07T00:50:00.000Z' }] };
+                        }
+                        if (p.EntityName === 'MJ: Graph Concepts') {
+                            return { Success: true, Results: [{ ID: CONCEPT_TARGET_ID, GraphID: GRAPH_ID, ApprovedByUserID: STEWARD_USER.ID }] };
+                        }
+                        if (p.EntityName === 'MJ: Graph Edges') {
+                            return {
+                                Success: true,
+                                Results: [{
+                                    ID: 'sf-err',
+                                    GraphID: GRAPH_ID,
+                                    TargetEntityID: failTarget === 'item' ? 'e-MJ: Content Items' : 'e-MJ: Content Item Chunks',
+                                    TargetRecordID: failTarget === 'item' ? 'doc-1' : 'chunk-1',
+                                    Status: 'Approved',
+                                    Origin: 'Inferred',
+                                    ApprovalMode: 'Policy',
+                                    ApprovedByUserID: null,
+                                }],
+                            };
+                        }
+                        if (p.EntityName === 'MJ: Content Item Chunks') {
+                            if (failTarget === 'chunk') {
+                                return { Success: false, ErrorMessage: 'chunk read error', Results: [] };
+                            }
+                            return { Success: true, Results: [{ ID: 'chunk-1', ContentItemID: 'doc-parent' }] };
+                        }
+                        if (p.EntityName === 'MJ: Content Items') {
+                            if (failTarget === 'item' || (failTarget === 'parentItem' && f.includes('doc-parent'))) {
+                                return { Success: false, ErrorMessage: `${failTarget} read error`, Results: [] };
+                            }
+                            return { Success: true, Results: [] };
+                        }
+                        return { Success: true, Results: [] };
+                    }),
+                } as unknown as IMetadataProvider;
+                const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    failDocProvider,
+                );
+                expect(refusal).toMatch(/second person distinct from the initial approver/i);
+                expect(errSpyDoc).toHaveBeenCalledWith(expect.stringContaining('CanonTaxonomyRatificationGuard: failed verifying readability'));
+            } finally {
+                errSpyDoc.mockRestore();
+                sysSpyDoc.mockRestore();
+            }
         }
     });
 });

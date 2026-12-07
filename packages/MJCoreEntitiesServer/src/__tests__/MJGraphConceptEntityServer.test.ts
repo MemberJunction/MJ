@@ -3,7 +3,7 @@
  * (`GraphConceptSaveNeedsApproval`, `EvaluateGraphConceptApproval`, `GraphConceptDeleteRefusal`),
  * Content Pipeline approval scope, client CRUD boundary masking, and `ValidateAsync` / `Delete`.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
@@ -160,24 +160,26 @@ function makeProvider(
     authorizations: AuthorizationInfo[] = [],
     contentSources: Array<{ ID: string; GraphID: string | null; Configuration: string | null }> = [],
 ): object {
+    const runView = async (params?: RunViewParams): Promise<RunViewResult> => {
+        const results = params?.EntityName === 'MJ: Content Sources' ? contentSources : [];
+        return {
+            Success: true,
+            Results: results,
+            RowCount: results.length,
+            TotalRowCount: results.length,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        };
+    };
     return {
         Entities: [],
         Authorizations: authorizations,
-        EntityByName: () => undefined,
+        EntityByName: (name: string) =>
+            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
         EntityByID: () => undefined,
-        RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
-            const results = params?.EntityName === 'MJ: Content Sources' ? contentSources : [];
-            return {
-                Success: true,
-                Results: results,
-                RowCount: results.length,
-                TotalRowCount: results.length,
-                ExecutionTime: 0,
-                ErrorMessage: '',
-                UserViewRunID: '',
-            };
-        },
-        RunViews: async (_params: RunViewParams[]): Promise<RunViewResult[]> => [],
+        RunView: runView,
+        RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => Promise.all(params.map((p) => runView(p))),
         RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
     };
 }
@@ -388,8 +390,15 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         );
     }
 
+    const mockSysUser = userWithRoles('00000000-0000-4000-8000-000000000001', [], 'Owner');
+
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(mockSysUser);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
     it('refuses creating Approved, Deprecated, or Provisional concepts without authorization and allows Draft/Proposed with populated dirty fields', async () => {
@@ -701,13 +710,14 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         expect(asInternal(notLoadedOrigin).DeleteCalls).toBe(0);
     });
 
-    it('gates TransactionGroup Use variables on Status, ID, or any governed field (including new columns) while allowing FK bindings on new Proposed concepts', async () => {
+    it('gates TransactionGroup Use variables uniformly across Status/ID/GraphID/stamps and governed fields while allowing link bindings on new unapproved concepts', async () => {
         for (const varField of ['Status', 'ID'] as const) {
             const createProposedWithVar = makeConcept('Proposed', staff);
             asInternal(createProposedWithVar).TransactionGroup = {
                 Variables: [{ EntityObject: createProposedWithVar, Type: 'Use', FieldName: varField }],
             };
             expect((await createProposedWithVar.ValidateAsync()).Success).toBe(false);
+            expect(createProposedWithVar.Validate().Success).toBe(false);
 
             const scopedCreateWithVar = makeConcept('Approved', staff);
             asInternal(scopedCreateWithVar).TransactionGroup = {
@@ -716,11 +726,13 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             const inScopeRes = await inConceptPipelineScope(staff, () => scopedCreateWithVar.ValidateAsync());
             expect(inScopeRes.Success).toBe(false);
 
+            // Unified rule (Should-fix #1): Status and ID cannot be bound via TransactionVariable even for curator creates.
             const curatorWithVar = makeConcept('Proposed', curator);
             asInternal(curatorWithVar).TransactionGroup = {
                 Variables: [{ EntityObject: curatorWithVar, Type: 'Use', FieldName: varField }],
             };
-            expect((await curatorWithVar.ValidateAsync()).Success).toBe(true);
+            expect((await curatorWithVar.ValidateAsync()).Success).toBe(false);
+            expect(curatorWithVar.Validate().Success).toBe(false);
         }
 
         // Creating a Proposed concept whose non-GraphID FK (ParentID) comes from a TransactionVariable remains allowed,
@@ -730,14 +742,16 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             Variables: [{ EntityObject: newProposedWithParentVar, Type: 'Use', FieldName: 'ParentID' }],
         };
         expect((await newProposedWithParentVar.ValidateAsync()).Success).toBe(true);
+        expect(newProposedWithParentVar.Validate().Success).toBe(true);
 
         const newProposedWithGraphIdVar = makeConcept('Proposed', staff);
         asInternal(newProposedWithGraphIdVar).TransactionGroup = {
             Variables: [{ EntityObject: newProposedWithGraphIdVar, Type: 'Use', FieldName: 'GraphID' }],
         };
         expect((await newProposedWithGraphIdVar.ValidateAsync()).Success).toBe(false);
+        expect(newProposedWithGraphIdVar.Validate().Success).toBe(false);
 
-        // Updating an Approved or Provisional concept via a TransactionVariable on any governed column (including a new one) is gated
+        // Updating any saved concept (even by curator) or creating Approved with a governed column TxVar is refused
         for (const fieldName of ['Description', 'Origin', 'HypotheticalNewColumn'] as const) {
             const approvedWithVar = makeConcept('Approved', staff);
             markSaved(approvedWithVar, 'Approved');
@@ -745,6 +759,7 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
                 Variables: [{ EntityObject: approvedWithVar, Type: 'Use', FieldName: fieldName }],
             };
             expect((await approvedWithVar.ValidateAsync()).Success).toBe(false);
+            expect(approvedWithVar.Validate().Success).toBe(false);
         }
     });
 
@@ -963,7 +978,8 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         const paginatedProvider = {
             Entities: [],
             Authorizations: auths,
-            EntityByName: () => undefined,
+            EntityByName: (name: string) =>
+            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
             EntityByID: () => undefined,
             RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
                 if (params?.EntityName === 'MJ: Content Sources') {
@@ -990,7 +1006,8 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         const flakyProvider = {
             Entities: [],
             Authorizations: auths,
-            EntityByName: () => undefined,
+            EntityByName: (name: string) =>
+            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
             EntityByID: () => undefined,
             RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
                 if (params?.EntityName === 'MJ: Content Sources') {
@@ -1131,11 +1148,15 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
                 expect(await txConcept.Save({ SkipAsyncValidation: true })).toBe(false);
             }
 
-            // Pro Finding #2 (MEDIUM): Even on unsaved creates (!IsSaved) by a curator where ValidateAsync()
-            // saw Status='Proposed', EnforceSyncValidateOnTransactionVariable + Validate() aborts the
-            // TransactionGroup if TransactionVariable resolves Status to a governed/rejected status.
+            // Should-fix #1: Even with an existing _serverStampedApproval snapshot on create (!IsSaved),
+            // EnforceSyncValidateOnTransactionVariable + Validate() refuses Status TransactionVariable unconditionally.
             const createResolvedConcept = makeConcept('Approved', curator, auths);
             expect(createResolvedConcept.EnforceSyncValidateOnTransactionVariable).toBe(true);
+            (createResolvedConcept as unknown as { _serverStampedApproval: unknown })._serverStampedApproval = {
+                ApprovalMode: 'Person',
+                ApprovedByUserID: curator.ID,
+                ApprovedAtMs: Date.now(),
+            };
             asInternal(createResolvedConcept).TransactionGroup = {
                 Variables: [{ EntityObject: createResolvedConcept, Type: 'Use', FieldName: 'Status' }],
             };
@@ -1143,8 +1164,80 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
                 createResolvedConcept.Status = resolvedStatus;
                 const syncVal = createResolvedConcept.Validate();
                 expect(syncVal.Success).toBe(false);
-                expect(syncVal.Errors.some((e) => /cannot resolve to Approved, Provisional, Deprecated, or Rejected/i.test(e.Message))).toBe(true);
+                expect(syncVal.Errors.some((e) => /cannot be bound via transaction variables/i.test(e.Message))).toBe(true);
             }
+
+            // 1366: 600-row oldest-first audit history scan finds Provisional approver ONLY in the oldest row!
+            const baseMs = Date.parse('2026-12-01T00:00:00.000Z');
+            const rows600 = Array.from({ length: 600 }, (_, i) => ({
+                ID: `RC-C-${String(i).padStart(4, '0')}`,
+                UserID: i === 0 ? curator.ID : staff.ID,
+                Type: i === 0 ? 'Create' : 'Update',
+                ChangedAt: new Date(baseMs + i * 1_000),
+                ChangesJSON: i === 0 ? '' : JSON.stringify({ Description: { oldValue: `d${i - 1}`, newValue: `d${i}` }, Marker: 'Provisional-noise' }),
+                FullRecordJSON: JSON.stringify({
+                    ID: conceptId,
+                    Status: i === 0 ? 'Provisional' : 'Proposed',
+                    ApprovalMode: i === 0 ? 'Person' : null,
+                    ApprovedByUserID: i === 0 ? curator.ID : null,
+                }),
+            }));
+            const rcAuditCalls: Array<{ OrderBy?: string; ExtraFilter?: string }> = [];
+            const deepHistoryProvider = {
+                ...provider,
+                RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                    if (params?.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'prop-tax-deep', ApprovalRequestID: null, UserID: staff.ID, AppliedAt: '2026-12-07T00:00:00.000Z', __mj_CreatedAt: '2026-12-07T00:00:00.000Z' }],
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            UserViewRunID: '',
+                        };
+                    }
+                    if (params?.EntityName === 'MJ: Record Changes') {
+                        rcAuditCalls.push({ OrderBy: params.OrderBy, ExtraFilter: params.ExtraFilter });
+                        const f = String(params.ExtraFilter ?? '');
+                        let matched = rows600;
+                        const tsMatch = f.match(/\[ChangedAt\] >= '([^']+)'/);
+                        if (tsMatch) {
+                            const minMs = Date.parse(tsMatch[1]);
+                            matched = matched.filter((r) => r.ChangedAt.getTime() >= minMs);
+                        }
+                        const notInMatch = f.match(/\[ID\] NOT IN \(([^)]+)\)/);
+                        if (notInMatch) {
+                            const excluded = new Set(
+                                notInMatch[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')),
+                            );
+                            matched = matched.filter((r) => !excluded.has(r.ID));
+                        }
+                        const slice = matched.slice(0, params.MaxRows ?? 100);
+                        return { Success: true, Results: slice, RowCount: slice.length, TotalRowCount: slice.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                },
+            };
+            const deepSameCurator = makeConcept('Approved', curator, auths);
+            deepSameCurator.ID = conceptId;
+            deepSameCurator.ApprovedByUserID = null;
+            asInternal(deepSameCurator).ProviderToUse = deepHistoryProvider;
+            markSaved(deepSameCurator, 'Proposed');
+            const deepSameRes = await deepSameCurator.ValidateAsync();
+            expect(deepSameRes.Success).toBe(false);
+            expect(deepSameRes.Errors.some((e) => /second person distinct from the initial approver/i.test(e.Message))).toBe(true);
+            expect(rcAuditCalls.length).toBe(7);
+            for (const c of rcAuditCalls) {
+                expect(c.OrderBy).toBe('ChangedAt ASC, ID ASC');
+                expect(c.ExtraFilter).not.toMatch(/LOWER\(\[RecordID\]\)/i);
+            }
+            const deepSecondCurator = makeConcept('Approved', secondCurator, auths);
+            deepSecondCurator.ID = conceptId;
+            deepSecondCurator.ApprovedByUserID = null;
+            asInternal(deepSecondCurator).ProviderToUse = deepHistoryProvider;
+            markSaved(deepSecondCurator, 'Proposed');
+            expect((await deepSecondCurator.ValidateAsync()).Success).toBe(true);
         } finally {
             sysSpy.mockRestore();
         }

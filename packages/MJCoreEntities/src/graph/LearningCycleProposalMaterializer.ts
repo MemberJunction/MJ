@@ -93,9 +93,13 @@ import {
 import {
     AssertUnbackedTaxonomyProposalTargetAllowed,
     BuildGraphEdgeEndpointMatchExpr,
+    FindAppliedTaxonomyImportProposalEdgeIDs,
 } from './CanonTaxonomyRatificationGuard';
 import { GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION, GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
-import { RunInBackedTaxonomyRatificationScope } from './canonProposalInternalScopes';
+import {
+    RunInBackedTaxonomyRatificationScope,
+    RunWithVerifiedNonTaxonomyEdgeSetScope,
+} from './canonProposalInternalScopes';
 
 const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
 const GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
@@ -1694,13 +1698,41 @@ async function promoteConceptSourcedFromEdges(
             `Failed loading ${fromStatus} SourcedFrom edges for concept '${concept.ID}' during proposal '${proposalID}' settlement: ${res.ErrorMessage}`,
         );
     }
-    for (const edge of res.Results ?? []) {
+    const edges = res.Results ?? [];
+    if (edges.length === 0) {
+        return;
+    }
+    const saveEdgeStatus = async (edge: MJGraphEdgeEntity): Promise<void> => {
         edge.Status = targetStatus;
         if (!(await edge.Save())) {
             throw new Error(
                 `Failed promoting SourcedFrom edge '${edge.ID}' to '${targetStatus}' for concept '${concept.ID}' in proposal '${proposalID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
         }
+    };
+    if (targetStatus === 'Approved') {
+        const taxonomyOriginEdgeIds = await FindAppliedTaxonomyImportProposalEdgeIDs(
+            edges.map((e) => e.ID),
+            provider,
+        );
+        const nonTaxonomyEdges = edges.filter((e) => !taxonomyOriginEdgeIds.Has(e.ID));
+        const taxonomyEdges = edges.filter((e) => taxonomyOriginEdgeIds.Has(e.ID));
+        await RunWithVerifiedNonTaxonomyEdgeSetScope(
+            nonTaxonomyEdges.map((e) => e.ID),
+            contextUser.ID,
+            async () => {
+                for (const edge of nonTaxonomyEdges) {
+                    await saveEdgeStatus(edge);
+                }
+            },
+        );
+        for (const edge of taxonomyEdges) {
+            await saveEdgeStatus(edge);
+        }
+        return;
+    }
+    for (const edge of edges) {
+        await saveEdgeStatus(edge);
     }
 }
 

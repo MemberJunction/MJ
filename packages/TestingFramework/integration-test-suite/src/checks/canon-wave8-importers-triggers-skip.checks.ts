@@ -1302,6 +1302,127 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             `W8_1 (Pro #2): expected Unbacked Taxonomy Import refusal from entity server (got: ${rawAutoAttempt.Message})`,
         );
 
+        // 1367: Steward A (approver) MUST NOT manufacture their own D61 SourcedFrom backing on an unbacked
+        // Taxonomy Import Provisional concept (neither adding & approving a Provisional SourcedFrom edge to
+        // a readable enabled Content Source chunk, even after settling)!
+        const selfBackedEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', approver);
+        selfBackedEdge.NewRecord();
+        selfBackedEdge.GraphID = targetGraph.ID;
+        selfBackedEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+        selfBackedEdge.SourceEntityID = lookups.ConceptsEntityID;
+        selfBackedEdge.SourceRecordID = settledNullTargetId;
+        selfBackedEdge.TargetEntityID = lookups.ChunksEntityID;
+        selfBackedEdge.TargetRecordID = backedProvSource.ChunkID;
+        selfBackedEdge.Origin = 'Declared';
+        selfBackedEdge.Status = 'Provisional';
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => selfBackedEdge.Save()),
+            `W8_1 (1367): approver saving Provisional SourcedFrom edge to enabled readable chunk must succeed (err: ${selfBackedEdge.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        const selfBackedEdgeId = selfBackedEdge.ID;
+        tracker.EdgeIDs.push(selfBackedEdgeId);
+        tracker.Cleanups.push(async () => {
+            const se = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+            if (await se.InnerLoad(CompositeKey.FromID(selfBackedEdgeId))) { // first-pk-ok: MJ: Graph Edges single PK ID
+                await se.Delete();
+            }
+        });
+        const conceptAfterSelfEdge = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', approver);
+        Assert(await conceptAfterSelfEdge.Load(settledNullTargetId), 'W8_1 (1367): unbacked Provisional concept must load');
+        conceptAfterSelfEdge.Status = 'Approved';
+        const selfBackedRatifySaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            conceptAfterSelfEdge.Save(),
+        );
+        AssertEqual(
+            selfBackedRatifySaved,
+            false,
+            'W8_1 (1367): initial approver who added & approved a SourcedFrom edge AFTER origin import MUST still be refused self-ratification',
+        );
+        Assert(
+            /second person distinct from the initial approver/i.test(conceptAfterSelfEdge.LatestResult?.CompleteMessage ?? ''),
+            `W8_1 (1367): expected second-person refusal after self-made SourcedFrom edge (got: ${conceptAfterSelfEdge.LatestResult?.CompleteMessage ?? ''})`,
+        );
+
+        // Should-fix #1: Unified TransactionGroup workflow creating a new Proposed concept AND its Proposed
+        // SourcedFrom edge (via TransactionVariable Define(ID) -> Use(SourceRecordID)) succeeds atomically!
+        const createBundleTg = await ctx.Provider.CreateTransactionGroup();
+        const tgConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', importerUser);
+        tgConcept.NewRecord();
+        tgConcept.GraphID = targetGraph.ID;
+        tgConcept.ConceptTypeID = lookups.TermConceptTypeID;
+        tgConcept.Name = `W8 TxGroup Concept ${suffix}`;
+        tgConcept.Description = 'Created atomically with its SourcedFrom edge via TransactionGroup.';
+        tgConcept.Status = 'Proposed';
+        tgConcept.TransactionGroup = createBundleTg;
+
+        const tgEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', importerUser);
+        tgEdge.NewRecord();
+        tgEdge.GraphID = targetGraph.ID;
+        tgEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+        tgEdge.SourceEntityID = lookups.ConceptsEntityID;
+        tgEdge.SourceRecordID = '';
+        tgEdge.TargetEntityID = lookups.ChunksEntityID;
+        tgEdge.TargetRecordID = backedProvSource.ChunkID;
+        tgEdge.Origin = 'Declared';
+        tgEdge.Status = 'Proposed';
+        tgEdge.TransactionGroup = createBundleTg;
+
+        createBundleTg.AddVariable(new TransactionVariable('newConceptId', tgConcept, 'ID', 'Define'));
+        createBundleTg.AddVariable(new TransactionVariable('newConceptId', tgEdge, 'SourceRecordID', 'Use'));
+
+        const txBundleSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () =>
+            (await tgConcept.Save()) && (await tgEdge.Save()) && (await createBundleTg.Submit()),
+        );
+        AssertEqual(
+            txBundleSaved,
+            true,
+            `W8_1 (Should-fix #1): creating a new Proposed concept + Proposed SourcedFrom edge in one TransactionGroup must succeed (concept: ${tgConcept.LatestResult?.CompleteMessage ?? ''}; edge: ${tgEdge.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        const tgConceptId = tgConcept.ID;
+        const tgEdgeId = tgEdge.ID;
+        tracker.ConceptIDs.push(tgConceptId);
+        tracker.EdgeIDs.push(tgEdgeId);
+        tracker.Cleanups.push(async () => {
+            const se = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+            if (await se.InnerLoad(CompositeKey.FromID(tgEdgeId))) { // first-pk-ok: MJ: Graph Edges single PK ID
+                await se.Delete();
+            }
+            const sc = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+            if (await sc.InnerLoad(CompositeKey.FromID(tgConceptId))) { // first-pk-ok: MJ: Graph Concepts single PK ID
+                await sc.Delete();
+            }
+        });
+        const reloadedTgEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+        Assert(await reloadedTgEdge.Load(tgEdgeId), 'W8_1 (Should-fix #1): atomically created Proposed SourcedFrom edge must load');
+        Assert(
+            UUIDsEqual(reloadedTgEdge.SourceRecordID, tgConceptId),
+            `W8_1 (Should-fix #1): edge SourceRecordID must match newly created concept ID '${tgConceptId}' (got '${reloadedTgEdge.SourceRecordID}')`,
+        );
+        AssertEqual(reloadedTgEdge.Status, 'Proposed', 'W8_1 (Should-fix #1): atomically created SourcedFrom edge status must be Proposed');
+
+        // Pro-audit security check on Should-fix #1: binding TargetEntityID via 'Use' TransactionVariable with a
+        // hardcoded non-existent TargetRecordID MUST be refused (cannot skip CheckGraphEdgeEndpointsExist!).
+        const sneakyTargetVarTg = await ctx.Provider.CreateTransactionGroup();
+        const sneakyEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', importerUser);
+        sneakyEdge.NewRecord();
+        sneakyEdge.GraphID = targetGraph.ID;
+        sneakyEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+        sneakyEdge.SourceEntityID = lookups.ConceptsEntityID;
+        sneakyEdge.SourceRecordID = tgConceptId;
+        sneakyEdge.TargetEntityID = '';
+        sneakyEdge.TargetRecordID = randomUUID();
+        sneakyEdge.Origin = 'Declared';
+        sneakyEdge.Status = 'Proposed';
+        sneakyEdge.TransactionGroup = sneakyTargetVarTg;
+        sneakyTargetVarTg.AddVariable(new TransactionVariable('spoofEntId', tgConcept, 'Description', 'Define'));
+        sneakyTargetVarTg.AddVariable(new TransactionVariable('spoofEntId', sneakyEdge, 'TargetEntityID', 'Use'));
+        const sneakyEdgeSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => sneakyEdge.Save());
+        AssertEqual(
+            sneakyEdgeSaved,
+            false,
+            'W8_1 (Should-fix #1 security): binding TargetEntityID via TransactionVariable MUST be refused',
+        );
+
         // 7. ADV-4: Reject one imported concept proposal and verify D68 suppresses re-import
         // even under a DIFFERENT ImportBatchKey AND a DIFFERENT importer format (Bundle -> SKOS)!
         const rejectedConceptName = `Gross Margin ${suffix}`;

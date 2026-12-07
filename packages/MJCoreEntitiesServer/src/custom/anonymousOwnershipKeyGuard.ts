@@ -1,8 +1,17 @@
-import { ValidationErrorInfo, ValidationErrorType, type TransactionVariable } from '@memberjunction/core';
+import { ValidationErrorInfo, ValidationErrorType } from '@memberjunction/core';
+
+/** Minimal transaction variable surface inspected by server guards (compatible with both full `TransactionVariable` and test mocks). */
+export interface GuardedTransactionVariable {
+    readonly Name?: string;
+    readonly EntityObject: object;
+    readonly Type: string;
+    readonly FieldName: string;
+    readonly IsProcessed?: boolean;
+}
 
 /** The slice of a transaction group the guard reads: its variables. */
 export interface GuardedTransactionGroup {
-    Variables: ReadonlyArray<Pick<TransactionVariable, 'EntityObject' | 'Type' | 'FieldName'>>;
+    Variables: ReadonlyArray<GuardedTransactionVariable>;
 }
 
 /**
@@ -95,6 +104,74 @@ export function IsSetByTransactionVariable(target: Pick<OwnershipKeyGuardTarget,
     return !!target.TransactionGroup?.Variables.some(
         (v) => v.EntityObject === target && v.Type === 'Use' && wanted.includes(v.FieldName.trim().toLowerCase()),
     );
+}
+
+/**
+ * Returns every `'Use'` {@link GuardedTransactionVariable} attached to `target`.
+ */
+export function GetUseTransactionVariables(
+    target: Pick<OwnershipKeyGuardTarget, 'TransactionGroup'>,
+): ReadonlyArray<GuardedTransactionVariable> {
+    return (target.TransactionGroup?.Variables ?? []).filter(
+        (v) => v.EntityObject === target && v.Type === 'Use',
+    );
+}
+
+/**
+ * Finds the matching `'Define'` variable for `useVar` inside `target.TransactionGroup?.Variables`, if present.
+ */
+export function FindDefineTransactionVariable(
+    target: Pick<OwnershipKeyGuardTarget, 'TransactionGroup'>,
+    useVar: GuardedTransactionVariable,
+): GuardedTransactionVariable | undefined {
+    const varNameLower = useVar.Name?.trim().toLowerCase();
+    if (!varNameLower) {
+        return undefined;
+    }
+    return target.TransactionGroup?.Variables.find(
+        (v) => v.Type === 'Define' && v.Name?.trim().toLowerCase() === varNameLower,
+    );
+}
+
+/**
+ * True when `fieldName` on `target` has a `'Use'` transaction variable whose `'Define'` source
+ * has not yet been processed (pre-`Submit()` save/validate phase). Once `TransactionGroupBase.SetEntityValuesFromVariables`
+ * processes the `'Define'` variable (`IsProcessed === true`), returns `false`.
+ */
+export function IsUnresolvedUseTransactionVariable(
+    target: Pick<OwnershipKeyGuardTarget, 'TransactionGroup'>,
+    fieldName: string,
+): boolean {
+    const wanted = fieldName.trim().toLowerCase();
+    const useVar = GetUseTransactionVariables(target).find(
+        (v) => v.FieldName.trim().toLowerCase() === wanted,
+    );
+    if (!useVar) {
+        return false;
+    }
+    const defineVar = FindDefineTransactionVariable(target, useVar);
+    return !defineVar || defineVar.IsProcessed !== true;
+}
+
+/**
+ * True when ANY `'Use'` variable for `target` (optionally restricted to `fieldNames`) has a processed
+ * matching `'Define'` variable (`IsProcessed === true`), indicating post-variable resolution sync `Validate()`.
+ */
+export function HasResolvedUseTransactionVariable(
+    target: Pick<OwnershipKeyGuardTarget, 'TransactionGroup'>,
+    fieldNames?: readonly string[],
+): boolean {
+    const wanted = fieldNames ? new Set(fieldNames.map((n) => n.trim().toLowerCase())) : null;
+    for (const useVar of GetUseTransactionVariables(target)) {
+        if (wanted && !wanted.has(useVar.FieldName.trim().toLowerCase())) {
+            continue;
+        }
+        const defineVar = FindDefineTransactionVariable(target, useVar);
+        if (defineVar?.IsProcessed === true) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**

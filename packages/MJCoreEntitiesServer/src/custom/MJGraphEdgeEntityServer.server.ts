@@ -28,7 +28,13 @@ import {
     MJGraphEdgeTypeEntity,
     type GraphDataProvider,
 } from '@memberjunction/core-entities';
-import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import {
+    FindDefineTransactionVariable,
+    GetUseTransactionVariables,
+    HasResolvedUseTransactionVariable,
+    IsSetByTransactionVariable,
+    IsUnresolvedUseTransactionVariable,
+} from './anonymousOwnershipKeyGuard';
 import { CheckInitialPipelineProvenanceSource, IsInitialPipelineProvenanceEdge } from './graphInitialProvenanceCheck';
 import {
     CheckGraphApproveAuthorization,
@@ -52,6 +58,7 @@ import {
     ParseGraphEdgeAttributeObject,
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
+    type ValidateGraphEdgeInvariantsOptions,
 } from './graphEdgeValidationHelpers';
 import {
     CheckRedactedGraphEdgeClientEditError,
@@ -70,6 +77,7 @@ export {
     MAX_GRAPH_EDGE_RECORD_ID_LENGTH,
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
+    type ValidateGraphEdgeInvariantsOptions,
 };
 
 /** Named authorization required for every approval decision on `MJ: Graph Edges` (see {@link EvaluateGraphEdgeApproval}). */
@@ -359,16 +367,21 @@ const IDENTITY_FIELDS = ['GraphID', 'EdgeTypeID', 'SourceEntityID', 'SourceRecor
 /** Columns whose change on an `Approved` edge re-approves different content. */
 const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confidence', 'AuthorityTierID', 'ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const;
 
-/** Governance-sensitive edge columns that cannot be assigned asynchronously via `TransactionVariable` ('Use'). */
-const EDGE_TX_VAR_GOVERNED_FIELDS = [
-    'Attributes',
-    'EdgeTypeID',
-    'SourceEntityID',
+/** Edge payload/link columns permitted via `'Use'` `TransactionVariable` ONLY when creating a new `Proposed` edge (`!IsSaved && Status === 'Proposed'`). */
+const EDGE_TX_VAR_CREATE_ALLOWED_FIELDS = [
     'SourceRecordID',
-    'TargetEntityID',
     'TargetRecordID',
+    'Weight',
+    'Confidence',
+    'Description',
     'Origin',
     'AuthorityTierID',
+] as const;
+
+/** Edge record-ID link columns allowed on `Proposed` creates that require matching PK `Define` and post-resolution validation in `Validate()`. */
+const EDGE_TX_VAR_ENDPOINT_LINK_FIELDS = [
+    'SourceRecordID',
+    'TargetRecordID',
 ] as const;
 
 /**
@@ -400,25 +413,72 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     }
 
     public override Validate(): ValidationResult {
-        const result = typeof super.Validate === 'function' ? super.Validate() : new ValidationResult();
-        if (
-            IsSetByTransactionVariable(this, [
-                'Status',
-                'ID',
-                'GraphID',
-                ...EDGE_TX_VAR_GOVERNED_FIELDS,
-                ...EDGE_APPROVAL_STAMP_FIELDS,
-            ])
-        ) {
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'Status',
-                    'Governed fields, ID, Status, Attributes, endpoints, and approval stamps on MJ: Graph Edges cannot be bound via transaction variables.',
-                    this.Status,
-                    ValidationErrorType.Failure,
-                ),
-            );
+        let result: ValidationResult;
+        if (typeof super.Validate === 'function') {
+            result = super.Validate();
+        } else {
+            result = new ValidationResult();
+            result.Success = true;
+        }
+        const txVarProvider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        const txVarError = this.evaluateEdgeTxVarPolicyError(txVarProvider);
+        if (txVarError) {
+            result.Errors.push(txVarError);
             result.Success = false;
+            return result;
+        }
+        const allowCreateVars = !this.IsSaved && this.Status === 'Proposed';
+        if (allowCreateVars) {
+            const suppressedNullFields = new Set<string>();
+            for (const fieldName of EDGE_TX_VAR_ENDPOINT_LINK_FIELDS) {
+                const rawVal = fieldName === 'SourceRecordID' ? this.SourceRecordID : this.TargetRecordID;
+                if ((rawVal == null || String(rawVal).trim().length === 0) && IsUnresolvedUseTransactionVariable(this, fieldName)) {
+                    suppressedNullFields.add(fieldName.toLowerCase());
+                }
+            }
+            if (suppressedNullFields.size > 0 && result.Errors.length > 0) {
+                const retained = result.Errors.filter(
+                    (err) => !(suppressedNullFields.has(err.Source.trim().toLowerCase()) && /cannot be null/i.test(err.Message)),
+                );
+                if (retained.length !== result.Errors.length) {
+                    result.Errors.length = 0;
+                    result.Errors.push(...retained);
+                    result.Success = result.Errors.length === 0;
+                }
+            }
+            // Once SetEntityValuesFromVariables populates a bound link/type field (IsProcessed === true),
+            // validate full edge invariants + undirected normalization synchronously before SQL execution.
+            if (HasResolvedUseTransactionVariable(this, [...EDGE_TX_VAR_CREATE_ALLOWED_FIELDS])) {
+                const edgeType = GraphEngine.Instance.Loaded ? this.resolveEdgeType(this.EdgeTypeID) : undefined;
+                this.canonicalizeUndirectedEndpoints(edgeType);
+                const invariantErrors = ValidateGraphEdgeInvariants(
+                    {
+                        GraphID: this.GraphID,
+                        EdgeTypeID: this.EdgeTypeID,
+                        SourceEntityID: this.SourceEntityID,
+                        SourceRecordID: this.SourceRecordID,
+                        TargetEntityID: this.TargetEntityID,
+                        TargetRecordID: this.TargetRecordID,
+                    },
+                    edgeType,
+                    undefined,
+                    { SkipEndpointTypeChecks: !GraphEngine.Instance.Loaded },
+                );
+                if (GraphEngine.Instance.Loaded && this.EdgeTypeID && !edgeType) {
+                    invariantErrors.push(
+                        new ValidationErrorInfo(
+                            'EdgeTypeID',
+                            `Edge type "${this.EdgeTypeID}" is not a known graph edge type.`,
+                            this.EdgeTypeID,
+                            ValidationErrorType.Failure,
+                        ),
+                    );
+                }
+                if (invariantErrors.length > 0) {
+                    result.Errors.push(...invariantErrors);
+                    result.Success = false;
+                }
+            }
         }
         return result;
     }
@@ -457,6 +517,11 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const edgeType = this.resolveEdgeType(this.EdgeTypeID);
         this.canonicalizeUndirectedEndpoints(edgeType);
 
+        const allowCreateVars = !this.IsSaved && this.Status === 'Proposed';
+        const skipSourceEmpty =
+            allowCreateVars && IsUnresolvedUseTransactionVariable(this, 'SourceRecordID') && !(this.SourceRecordID?.trim());
+        const skipTargetEmpty =
+            allowCreateVars && IsUnresolvedUseTransactionVariable(this, 'TargetRecordID') && !(this.TargetRecordID?.trim());
         const errors = ValidateGraphEdgeInvariants(
             {
                 GraphID: this.GraphID,
@@ -467,6 +532,11 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                 TargetRecordID: this.TargetRecordID,
             },
             edgeType,
+            undefined,
+            {
+                SkipSourceRecordEmptyCheck: skipSourceEmpty,
+                SkipTargetRecordEmptyCheck: skipTargetEmpty,
+            },
         );
         if (this.EdgeTypeID && !edgeType) {
             errors.push(new ValidationErrorInfo('EdgeTypeID', `Edge type "${this.EdgeTypeID}" is not a known graph edge type.`, this.EdgeTypeID, ValidationErrorType.Failure));
@@ -483,7 +553,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (fingerprintTamperError) {
             errors.push(fingerprintTamperError);
         }
-        const txVarError = this.evaluateClientGovernanceTxVarError();
+        const txVarError = this.evaluateEdgeTxVarPolicyError(provider);
         if (txVarError) {
             errors.push(txVarError);
         }
@@ -543,7 +613,23 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             const initialProv = { IsSaved: this.IsSaved, GraphID: this.GraphID, EdgeTypeName: edgeType?.Name, Origin: this.Origin, Status: this.Status, SourceEntityID: this.SourceEntityID, SourceRecordID: this.SourceRecordID };
             const useInitialProv = IsInitialPipelineProvenanceEdge(initialProv, provider, this.ContextCurrentUser);
             if (useInitialProv) { errors.push(...(await CheckInitialPipelineProvenanceSource(initialProv, provider, this.ContextCurrentUser))); }
-            errors.push(...(await CheckGraphEdgeEndpointsExist({ SourceEntityID: useInitialProv ? null : this.SourceEntityID, SourceRecordID: useInitialProv ? null : this.SourceRecordID, TargetEntityID: this.TargetEntityID, TargetRecordID: this.TargetRecordID }, provider, this.ContextCurrentUser)));
+            const skipSourceExistCheck =
+                useInitialProv ||
+                (allowCreateVars && IsUnresolvedUseTransactionVariable(this, 'SourceRecordID'));
+            const skipTargetExistCheck =
+                allowCreateVars && IsUnresolvedUseTransactionVariable(this, 'TargetRecordID');
+            errors.push(
+                ...(await CheckGraphEdgeEndpointsExist(
+                    {
+                        SourceEntityID: skipSourceExistCheck ? null : this.SourceEntityID,
+                        SourceRecordID: skipSourceExistCheck ? null : this.SourceRecordID,
+                        TargetEntityID: skipTargetExistCheck ? null : this.TargetEntityID,
+                        TargetRecordID: skipTargetExistCheck ? null : this.TargetRecordID,
+                    },
+                    provider,
+                    this.ContextCurrentUser,
+                )),
+            );
         }
 
         if (errors.length > 0) {
@@ -607,13 +693,13 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             if (fpTamperError) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', fpTamperError.Message);
             }
-            const txVarError = this.evaluateClientGovernanceTxVarError();
-            if (txVarError) {
-                return this.refuseOperation(this.IsSaved ? 'update' : 'create', txVarError.Message);
-            }
             const provider = this.ProviderToUse;
             if (!IsGraphDataProvider(provider)) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', 'Graph edges can only be validated against a metadata provider.');
+            }
+            const txVarError = this.evaluateEdgeTxVarPolicyError(provider);
+            if (txVarError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', txVarError.Message);
             }
             const edgeType = this.resolveEdgeType(this.EdgeTypeID);
             const approvalInput: GraphEdgeApprovalInput = {
@@ -857,16 +943,109 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         return fields.some((f) => this.GetFieldByName(f)?.Dirty === true) || IsSetByTransactionVariable(this, fields);
     }
 
-    private evaluateClientGovernanceTxVarError(): ValidationErrorInfo | null {
-        if (!IsSetByTransactionVariable(this, [...EDGE_TX_VAR_GOVERNED_FIELDS])) {
-            return null;
+    private evaluateEdgeTxVarPolicyError(provider?: GraphDataProvider): ValidationErrorInfo | null {
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return new ValidationErrorInfo(
+                'GraphID',
+                'GraphID on MJ: Graph Edges cannot be bound via transaction variables.',
+                this.GraphID,
+                ValidationErrorType.Failure,
+            );
         }
-        return new ValidationErrorInfo(
-            'Attributes',
-            'Attributes, EdgeTypeID, Source/Target endpoints, Origin, and AuthorityTierID on MJ: Graph Edges cannot be bound via transaction variables.',
-            this.Attributes,
-            ValidationErrorType.Failure,
+        if (IsSetByTransactionVariable(this, [...EDGE_APPROVAL_STAMP_FIELDS])) {
+            return new ValidationErrorInfo(
+                'ApprovalMode',
+                'ApprovalMode, ApprovedByUserID, and ApprovedAt on MJ: Graph Edges cannot be bound via transaction variables.',
+                this.ApprovalMode,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (IsSetByTransactionVariable(this, ['Attributes'])) {
+            return new ValidationErrorInfo(
+                'Attributes',
+                'Attributes on MJ: Graph Edges cannot be bound via transaction variables.',
+                this.Attributes,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (IsSetByTransactionVariable(this, ['Status', 'ID'])) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Status and ID on MJ: Graph Edges cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        const allowCreateVars = !this.IsSaved && this.Status === 'Proposed';
+        const useVars = GetUseTransactionVariables(this).filter(
+            (v) => !v.FieldName.trim().toLowerCase().startsWith('__mj'),
         );
+        if (!allowCreateVars && useVars.length > 0) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Identity and content fields on saved or non-Proposed MJ: Graph Edges cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (allowCreateVars && useVars.length > 0) {
+            const allowedLower = new Set(EDGE_TX_VAR_CREATE_ALLOWED_FIELDS.map((f) => f.toLowerCase()));
+            for (const useVar of useVars) {
+                const fieldLower = useVar.FieldName.trim().toLowerCase();
+                if (!allowedLower.has(fieldLower)) {
+                    return new ValidationErrorInfo(
+                        useVar.FieldName,
+                        `Field "${useVar.FieldName}" on MJ: Graph Edges cannot be bound via transaction variables.`,
+                        this.Status,
+                        ValidationErrorType.Failure,
+                    );
+                }
+                if (fieldLower === 'sourcerecordid' || fieldLower === 'targetrecordid') {
+                    const defineVar = FindDefineTransactionVariable(this, useVar);
+                    if (!defineVar) {
+                        return new ValidationErrorInfo(
+                            useVar.FieldName,
+                            `${useVar.FieldName} transaction variable "${useVar.Name ?? ''}" requires a matching Define variable in the TransactionGroup.`,
+                            null,
+                            ValidationErrorType.Failure,
+                        );
+                    }
+                    const defineEntity = defineVar.EntityObject as {
+                        readonly EntityInfo?: {
+                            readonly ID?: string;
+                            readonly PrimaryKeys?: ReadonlyArray<{ readonly Name: string }>;
+                        };
+                    };
+                    const pkFields = defineEntity.EntityInfo?.PrimaryKeys;
+                    const defineFieldLower = defineVar.FieldName.trim().toLowerCase();
+                    const isDeclaredSinglePk =
+                        pkFields && pkFields.length > 0
+                            ? pkFields.length === 1 && pkFields[0].Name.trim().toLowerCase() === defineFieldLower
+                            : defineFieldLower === 'id';
+                    if (!isDeclaredSinglePk) {
+                        return new ValidationErrorInfo(
+                            useVar.FieldName,
+                            `${useVar.FieldName} transaction variable must define the primary key field of the linked entity (refused non-PK Define field "${defineVar.FieldName}").`,
+                            null,
+                            ValidationErrorType.Failure,
+                        );
+                    }
+                    const endpointEntityField = fieldLower === 'sourcerecordid' ? 'SourceEntityID' : 'TargetEntityID';
+                    const edgeEndpointEntityId =
+                        fieldLower === 'sourcerecordid' ? this.SourceEntityID : this.TargetEntityID;
+                    if (!defineEntity.EntityInfo?.ID || !edgeEndpointEntityId || !UUIDsEqual(defineEntity.EntityInfo.ID, edgeEndpointEntityId)) {
+                        const expectedEntityName = (edgeEndpointEntityId ? provider?.EntityByID(edgeEndpointEntityId)?.Name : null) ?? edgeEndpointEntityId ?? '';
+                        return new ValidationErrorInfo(
+                            useVar.FieldName,
+                            `${useVar.FieldName} transaction variable entity "${defineEntity.EntityInfo?.ID ?? ''}" does not match ${endpointEntityField} ("${expectedEntityName}").`,
+                            edgeEndpointEntityId ?? null,
+                            ValidationErrorType.Failure,
+                        );
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private endpointsDirty(): boolean {

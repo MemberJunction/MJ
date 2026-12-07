@@ -30,14 +30,16 @@ export const INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY = 'canonDomainWriterVeri
 const SOURCE_RETRACTION_SCOPE_KEY = '__MJ_INTERNAL_CANON_SOURCE_RETRACTION_PROPOSAL__';
 const DOMAIN_WRITER_SCOPE_KEY = '__MJ_INTERNAL_CANON_DOMAIN_PROPOSAL_WRITER__';
 const BACKED_TAXONOMY_RATIFICATION_SCOPE_KEY = '__MJ_INTERNAL_CANON_BACKED_TAXONOMY_RATIFICATION__';
+const VERIFIED_NON_TAXONOMY_EDGE_SET_SCOPE_KEY = '__MJ_INTERNAL_CANON_VERIFIED_NON_TAXONOMY_EDGE_SET__';
 const CONCEPT_ENTITY_NAME = 'MJ: Graph Concepts';
 const EDGE_ENTITY_NAME = 'MJ: Graph Edges';
 const GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES = '___MJ_CANON_INTERNAL_PROPOSAL_SCOPES___';
 const GLOBAL_KEY_EXTRACTION_READ_MEMO_STORE = '___MJ_CANON_EXTRACTION_READ_MEMO_STORE___';
 
 interface InternalScopeRecord {
-    readonly kind: 'sourceRetraction' | 'domainWriter' | 'backedTaxonomyRatification';
+    readonly kind: 'sourceRetraction' | 'domainWriter' | 'backedTaxonomyRatification' | 'verifiedNonTaxonomyEdgeSet';
     readonly targetId: string;
+    readonly edgeIdsLower?: ReadonlySet<string>;
 }
 
 let internalScopeNonceCounter = 0;
@@ -165,6 +167,71 @@ export function IsInBackedTaxonomyRatificationScope(
         return false;
     }
     return UUIDsEqual(record.targetId, targetId.trim());
+}
+
+/**
+ * Opens a server-only scope carrying the exact set of `MJ: Graph Edges` IDs already verified in one
+ * batched `AppliedGraphEdgeID IN (...)` query not to originate from an `'Applied'` `'Taxonomy Import'`
+ * proposal (Should-fix #2 in `promoteConceptSourcedFromEdges`).
+ */
+export async function RunWithVerifiedNonTaxonomyEdgeSetScope<T>(
+    edgeIds: readonly string[],
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    if (edgeIds.length === 0) {
+        return fn();
+    }
+    const edgeIdsLower = new Set(edgeIds.map((id) => id.trim().toLowerCase()).filter((id) => id.length > 0));
+    if (edgeIdsLower.size === 0) {
+        return fn();
+    }
+    const nonce = `canon-non-tax-edges-${++internalScopeNonceCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const registry = getInternalScopeRegistry();
+    registry.set(nonce, { kind: 'verifiedNonTaxonomyEdgeSet', targetId: '', edgeIdsLower });
+    try {
+        return await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: VERIFIED_NON_TAXONOMY_EDGE_SET_SCOPE_KEY,
+                source: 'ServerEngine',
+                allowedEntities: [EDGE_ENTITY_NAME],
+                userId,
+                operationToken: nonce,
+            },
+            fn,
+        );
+    } finally {
+        registry.delete(nonce);
+    }
+}
+
+/**
+ * True ONLY while inside {@link RunWithVerifiedNonTaxonomyEdgeSetScope} for an `edgeId` included in
+ * the batch-verified non-taxonomy set and matching `userId`.
+ */
+export function IsVerifiedNonTaxonomyEdgeInScope(
+    edgeId: string | null | undefined,
+    userId?: string | null,
+): boolean {
+    const cleanId = edgeId?.trim().toLowerCase();
+    if (!cleanId) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [VERIFIED_NON_TAXONOMY_EDGE_SET_SCOPE_KEY],
+        EDGE_ENTITY_NAME,
+    );
+    if (!frame || frame.source !== 'ServerEngine' || !frame.operationToken) {
+        return false;
+    }
+    if (frame.userId && (!userId || !UUIDsEqual(frame.userId, userId))) {
+        return false;
+    }
+    const record = getInternalScopeRegistry().get(frame.operationToken);
+    if (!record || record.kind !== 'verifiedNonTaxonomyEdgeSet' || !record.edgeIdsLower) {
+        return false;
+    }
+    return record.edgeIdsLower.has(cleanId);
 }
 
 /**
