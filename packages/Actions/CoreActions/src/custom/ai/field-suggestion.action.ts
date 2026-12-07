@@ -26,7 +26,12 @@ import {
 import {
     BuildLinkedRecordIdCandidates,
     CollectISAFamilyEntityIds,
+    GetTrustedSuggestionConfidence,
+    GetTrustedSuggestionGroupID,
+    IsValidEvidencePassageRef,
+    MintSuggestionGroupID,
     RunWithTrustedSuggestionAutoApply,
+    RunWithTrustedSuggestionGroup,
 } from '@memberjunction/core-entities-server';
 import {
     AgentUserPolicyEngine,
@@ -36,7 +41,7 @@ import {
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OWN_TASK_USER_FIELDS = ['AssignedToUserID', 'AssigneeUserID', 'OwnerUserID', 'UserID'] as const;
+const ASSIGNEE_USER_FIELDS = ['AssignedToUserID', 'AssigneeUserID'] as const;
 
 type ActionOutputValue = string | number | boolean | object | null | undefined;
 
@@ -170,9 +175,12 @@ function buildCompositeKey(entityInfo: EntityInfo, recordId: string): CompositeK
 
 /**
  * Verifies server-side that the target record belongs to `contextUser` before auto-apply can ever
- * be considered. Checks standard task/record ownership columns (`AssignedToUserID`, `AssigneeUserID`,
- * `OwnerUserID`, `UserID`) directly on the loaded target record — never trusting an unverified
- * caller flag alone.
+ * be considered. Enforces explicit ownership precedence directly on the loaded target record —
+ * never trusting an unverified caller flag alone:
+ * 1. If any assignee field (`AssignedToUserID`, `AssigneeUserID`) is populated, all populated
+ *    assignee fields must match `contextUser.ID`.
+ * 2. Otherwise, if `OwnerUserID` is populated, it must match `contextUser.ID`.
+ * 3. Otherwise, `UserID` must be populated and match `contextUser.ID`.
  */
 async function verifyTargetRecordOwnedByUser(
     provider: IMetadataProvider,
@@ -190,25 +198,23 @@ async function verifyTargetRecordOwnedByUser(
         return false;
     }
 
-    let sawOwnershipField = false;
-    let matchedCurrentUser = false;
-    for (const fieldName of OWN_TASK_USER_FIELDS) {
-        const field = targetRecord.GetFieldByName(fieldName);
-        if (!field) {
-            continue;
-        }
-        const rawVal = field.Value;
-        if (typeof rawVal === 'string' && rawVal.trim().length > 0) {
-            sawOwnershipField = true;
-            if (UUIDsEqual(rawVal, contextUser.ID)) {
-                matchedCurrentUser = true;
-            } else if (fieldName === 'AssignedToUserID' || fieldName === 'AssigneeUserID') {
-                // Explicitly assigned to someone else — never treated as the caller's own task.
-                return false;
-            }
-        }
+    const readUserField = (fieldName: string): string | null => {
+        const rawVal = targetRecord.GetFieldByName(fieldName)?.Value;
+        return typeof rawVal === 'string' && rawVal.trim().length > 0 ? rawVal.trim() : null;
+    };
+
+    const populatedAssignees = ASSIGNEE_USER_FIELDS.map(readUserField).filter((v): v is string => v !== null);
+    if (populatedAssignees.length > 0) {
+        return populatedAssignees.every((assigneeId) => UUIDsEqual(assigneeId, contextUser.ID));
     }
-    return sawOwnershipField && matchedCurrentUser;
+
+    const ownerUserId = readUserField('OwnerUserID');
+    if (ownerUserId !== null) {
+        return UUIDsEqual(ownerUserId, contextUser.ID);
+    }
+
+    const userId = readUserField('UserID');
+    return userId !== null && UUIDsEqual(userId, contextUser.ID);
 }
 
 function extractContextAgentId(context: ActionRunContext | null | undefined): string | undefined {
@@ -217,6 +223,194 @@ function extractContextAgentId(context: ActionRunContext | null | undefined): st
     }
     const val = context.AgentID;
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+function hasActiveAgentContext(params: RunActionParams): boolean {
+    return Boolean(
+        AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() ??
+            extractContextAgentId(params.Context as ActionRunContext | null | undefined)
+    );
+}
+
+interface VerifiedAutoApplyConfidence {
+    confidence: number;
+    aiPromptRunId: string | null;
+}
+
+/**
+ * Resolves server-verified confidence provenance for auto-apply evaluation.
+ * Returns `null` whenever confidence was not established inside
+ * `RunWithTrustedSuggestionConfidence(...)` or when any bound scope field mismatches
+ * the current suggestion target, ensuring unverified agent-supplied confidence parameters
+ * can never trigger auto-apply.
+ */
+function resolveVerifiedConfidenceForAutoApply(
+    targetEntityInfo: EntityInfo,
+    recordId: string,
+    fieldName: string,
+    callerConfidence: number | null,
+    callerPromptRunId: string | null
+): VerifiedAutoApplyConfidence | null {
+    const trusted = GetTrustedSuggestionConfidence();
+    if (!trusted) {
+        return null;
+    }
+    if (
+        typeof trusted.Confidence !== 'number' ||
+        !Number.isFinite(trusted.Confidence) ||
+        trusted.Confidence < 0 ||
+        trusted.Confidence > 1
+    ) {
+        return null;
+    }
+    const boundEntity = typeof trusted.EntityName === 'string' ? trusted.EntityName.trim() : '';
+    const boundRecord = typeof trusted.RecordID === 'string' ? trusted.RecordID.trim() : '';
+    const boundField = typeof trusted.FieldName === 'string' ? trusted.FieldName.trim() : '';
+    if (!boundEntity || !boundRecord || !boundField) {
+        return null;
+    }
+    if (boundEntity.toLowerCase() !== targetEntityInfo.Name.trim().toLowerCase()) {
+        return null;
+    }
+    const expectedCandidates = new Set(
+        BuildLinkedRecordIdCandidates(targetEntityInfo, recordId).map((r) => r.toLowerCase())
+    );
+    const boundCandidates = BuildLinkedRecordIdCandidates(targetEntityInfo, boundRecord).map((r) =>
+        r.toLowerCase()
+    );
+    if (!boundCandidates.some((c) => expectedCandidates.has(c))) {
+        return null;
+    }
+    if (boundField.toLowerCase() !== fieldName.trim().toLowerCase()) {
+        return null;
+    }
+    if (
+        trusted.AIPromptRunID &&
+        callerPromptRunId &&
+        !UUIDsEqual(trusted.AIPromptRunID, callerPromptRunId)
+    ) {
+        return null;
+    }
+    const effectiveConfidence =
+        callerConfidence !== null ? Math.min(trusted.Confidence, callerConfidence) : trusted.Confidence;
+    return {
+        confidence: effectiveConfidence,
+        aiPromptRunId: callerPromptRunId ?? trusted.AIPromptRunID ?? null,
+    };
+}
+
+interface ExistingGroupVerificationRow {
+    ID: string;
+    LinkedEntityID: string | null;
+    LinkedRecordID: string | null;
+    UserID: string | null;
+    Outcome: MJFieldSuggestionEntity['Outcome'];
+}
+
+type GroupResolutionResult =
+    | { ok: true; groupId: string | null; wrapInTrustedScope: boolean }
+    | { ok: false; resultCode: string; message: string };
+
+/**
+ * Resolves and authorizes `SuggestionGroupID` for `SuggestFieldChangeAction`:
+ * - Active server `RunWithTrustedSuggestionGroup(...)` scope is authoritative.
+ * - `'new'` (or `CreateNewGroup = true`) mints a fresh server UUID.
+ * - Supplying an existing UUID is permitted for `System` or when a `contextUser`-scoped read
+ *   confirms an existing open group owned by `contextUser` on the exact same target record;
+ *   arbitrary client-forged UUIDs are rejected with a uniform non-oracle error.
+ */
+async function resolveAuthorizedSuggestionGroupId(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    targetEntityInfo: EntityInfo,
+    recordId: string,
+    rawGroupParam: string | undefined,
+    createNewGroup: boolean | undefined
+): Promise<GroupResolutionResult> {
+    const activeTrustedGroupId = GetTrustedSuggestionGroupID();
+    const isNewSentinel = rawGroupParam?.toLowerCase() === 'new';
+
+    if (activeTrustedGroupId) {
+        if (rawGroupParam && !isNewSentinel && !UUIDsEqual(rawGroupParam, activeTrustedGroupId)) {
+            return {
+                ok: false,
+                resultCode: 'GROUP_ID_MISMATCH',
+                message: 'SuggestionGroupID does not match the active server-stamped suggestion group.',
+            };
+        }
+        return { ok: true, groupId: activeTrustedGroupId, wrapInTrustedScope: false };
+    }
+
+    if (isNewSentinel || createNewGroup === true) {
+        if (rawGroupParam && !isNewSentinel) {
+            return {
+                ok: false,
+                resultCode: 'INVALID_GROUP_ID',
+                message: 'Cannot combine CreateNewGroup with an explicit SuggestionGroupID.',
+            };
+        }
+        return { ok: true, groupId: MintSuggestionGroupID(), wrapInTrustedScope: true };
+    }
+
+    if (!rawGroupParam) {
+        return { ok: true, groupId: null, wrapInTrustedScope: false };
+    }
+
+    if (!UUID_REGEX.test(rawGroupParam)) {
+        return {
+            ok: false,
+            resultCode: 'INVALID_GROUP_ID',
+            message: 'SuggestionGroupID must be a valid UUID or "new".',
+        };
+    }
+
+    if (WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+        return { ok: true, groupId: rawGroupParam, wrapInTrustedScope: true };
+    }
+
+    // Verify existing open group strictly under contextUser (zero System read) so callers
+    // can append only to groups they already own on the same record without any existence oracle.
+    const untrustedError: GroupResolutionResult = {
+        ok: false,
+        resultCode: 'UNTRUSTED_GROUP_ID',
+        message:
+            'SuggestionGroupID is server-stamped; pass "new" to start a group or supply an existing open SuggestionGroupID owned by you on this record.',
+    };
+    const rv = RunView.FromMetadataProvider(provider);
+    const existingRes = await rv.RunView<ExistingGroupVerificationRow>(
+        {
+            EntityName: 'MJ: Field Suggestions',
+            ExtraFilter: `SuggestionGroupID='${EscapeSQLString(rawGroupParam)}'`,
+            Fields: ['ID', 'LinkedEntityID', 'LinkedRecordID', 'UserID', 'Outcome'],
+            ResultType: 'simple',
+        },
+        contextUser
+    );
+    if (!existingRes.Success || !Array.isArray(existingRes.Results) || existingRes.Results.length === 0) {
+        return untrustedError;
+    }
+
+    const allowedEntityIds = new Set(
+        CollectISAFamilyEntityIds(targetEntityInfo, targetEntityInfo.ID).map((id) => NormalizeUUID(id))
+    );
+    const allowedRecordIds = new Set(
+        BuildLinkedRecordIdCandidates(targetEntityInfo, recordId).map((r) => r.toLowerCase())
+    );
+    for (const member of existingRes.Results) {
+        if (member.Outcome !== null) {
+            return untrustedError;
+        }
+        if (!member.UserID || !UUIDsEqual(member.UserID, contextUser.ID)) {
+            return untrustedError;
+        }
+        const memberEntityNorm = member.LinkedEntityID ? NormalizeUUID(member.LinkedEntityID) : '';
+        const memberRecordNorm = (member.LinkedRecordID ?? '').trim().toLowerCase();
+        if (!allowedEntityIds.has(memberEntityNorm) || !allowedRecordIds.has(memberRecordNorm)) {
+            return untrustedError;
+        }
+    }
+
+    return { ok: true, groupId: rawGroupParam, wrapInTrustedScope: true };
 }
 
 async function beginOuterEntityTransaction(
@@ -276,8 +470,21 @@ async function loadAndVerifyPendingSuggestionGroup(
 
     const visibleMembers = Array.isArray(visibleRes.Results) ? visibleRes.Results : [];
 
-    // Check total pending count under system user so FLS/RLS-hidden members abort the whole group
-    // rather than silently applying a partial group.
+    // Fail closed with GROUP_EMPTY BEFORE any System-user completeness check so callers with
+    // zero visible members never trigger a System read and cannot probe whether another user's
+    // private SuggestionGroupID exists or is pending.
+    if (visibleMembers.length === 0) {
+        return {
+            ok: false,
+            resultCode: 'GROUP_EMPTY',
+            message: `No pending field suggestions were found for SuggestionGroupID '${suggestionGroupId}'.`,
+        };
+    }
+
+    // Narrowly scoped System read justified: the caller already has >= 1 visible pending member
+    // in this group (proving read access to the group's target record). We compare ONLY the
+    // total pending ID count so FLS-hidden pending siblings on that same record abort the whole
+    // atomic group rather than silently applying a partial group. Zero row values are returned.
     const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
     if (!isSystem && provider.ProviderType === 'Database') {
         const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
@@ -304,8 +511,10 @@ async function loadAndVerifyPendingSuggestionGroup(
                 message: totalRes.ErrorMessage || 'Failed to verify complete suggestion group membership.',
             };
         }
-        const totalCount = Array.isArray(totalRes.Results) ? totalRes.Results.length : 0;
-        if (totalCount > visibleMembers.length) {
+        const totalRows = Array.isArray(totalRes.Results) ? totalRes.Results : [];
+        const visibleIds = new Set(visibleMembers.map((m) => NormalizeUUID(m.ID)));
+        const hasHiddenPendingSibling = totalRows.some((row) => !visibleIds.has(NormalizeUUID(row.ID)));
+        if (hasHiddenPendingSibling) {
             return {
                 ok: false,
                 resultCode: 'GROUP_ACCESS_DENIED',
@@ -313,14 +522,6 @@ async function loadAndVerifyPendingSuggestionGroup(
                     'One or more pending suggestions in this group are not accessible to you; the group cannot be partially disposed.',
             };
         }
-    }
-
-    if (visibleMembers.length === 0) {
-        return {
-            ok: false,
-            resultCode: 'GROUP_EMPTY',
-            message: `No pending field suggestions were found for SuggestionGroupID '${suggestionGroupId}'.`,
-        };
     }
 
     // Verify every member in the group targets the same record (IS-A family + normalized PK).
@@ -407,15 +608,25 @@ export class SuggestFieldChangeAction extends BaseAction {
                 };
             }
 
-            const suggestionGroupId = readStringParam(params, 'SuggestionGroupID') ?? null;
-            if (suggestionGroupId && !UUID_REGEX.test(suggestionGroupId)) {
+            const rawGroupParam = readStringParam(params, 'SuggestionGroupID');
+            const createNewGroup = readOptionalBooleanParam(params, 'CreateNewGroup');
+            const groupResolution = await resolveAuthorizedSuggestionGroupId(
+                provider,
+                contextUser,
+                targetEntityInfo,
+                recordId,
+                rawGroupParam,
+                createNewGroup
+            );
+            if (groupResolution.ok === false) {
                 return {
                     Success: false,
-                    ResultCode: 'INVALID_GROUP_ID',
-                    Message: 'SuggestionGroupID must be a valid UUID.',
+                    ResultCode: groupResolution.resultCode,
+                    Message: groupResolution.message,
                     Params: params.Params,
                 };
             }
+            const suggestionGroupId = groupResolution.groupId;
 
             const evidenceEntityName = readStringParam(params, 'EvidenceEntityName');
             const evidenceEntityIdParam = readStringParam(params, 'EvidenceEntityID');
@@ -434,6 +645,26 @@ export class SuggestFieldChangeAction extends BaseAction {
                 }
                 resolvedEvidenceEntityId = evidenceEntityInfo.ID;
             }
+            if (evidencePassageRef !== null) {
+                if (!IsValidEvidencePassageRef(evidencePassageRef)) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_EVIDENCE_PASSAGE_REF',
+                        Message:
+                            'EvidencePassageRef must be a structured positional locator only (e.g. seg:4, char:0-120, ms:12000-18500, 00:00:57-00:01:15, L12-L18, or UUID) and must not contain free text or quoted prose.',
+                        Params: params.Params,
+                    };
+                }
+                if (!resolvedEvidenceEntityId || !evidenceRecordId) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_EVIDENCE_PASSAGE_REF',
+                        Message:
+                            'EvidencePassageRef requires both EvidenceEntityName/EvidenceEntityID and EvidenceRecordID.',
+                        Params: params.Params,
+                    };
+                }
+            }
 
             const aiPromptRunId = readStringParam(params, 'AIPromptRunID') ?? null;
             const suggestedValue = readRawStringOrNullParam(params, 'SuggestedValue');
@@ -443,14 +674,18 @@ export class SuggestFieldChangeAction extends BaseAction {
             const explicitIsOwnTask = readOptionalBooleanParam(params, 'IsOwnTask');
 
             // Evaluate optional own-task auto-apply policy (strictly fail-closed).
-            // Security: always bind policy evaluation to the server-trusted executing agent
-            // context (AsyncLocalStorage or run context) — never allow a caller-supplied AgentID
-            // parameter to override an executing agent's identity to shop for a looser policy.
+            // Security:
+            // 1. Bind policy evaluation strictly to the server-trusted AsyncLocalStorage executing
+            //    agent context — never allow a caller-supplied AgentID or untrusted Context object
+            //    to override an executing agent's identity or shop for a looser policy.
+            // 2. Require server-verified confidence provenance (RunWithTrustedSuggestionConfidence)
+            //    so an agent's self-reported Confidence parameter can never bypass human review.
+            // 3. Enforce FieldName <-> ChangeType correspondence via EvaluateFieldSuggestionAutoApplyPolicy.
             let shouldAutoApply = false;
-            if (changeType && explicitIsOwnTask !== false && confidence !== null) {
-                const activeContextAgentId =
-                    AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() ??
-                    extractContextAgentId(params.Context as ActionRunContext | null | undefined);
+            let effectiveConfidence = confidence;
+            let effectivePromptRunId = aiPromptRunId;
+            if (changeType && explicitIsOwnTask !== false) {
+                const activeContextAgentId = AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
                 const paramAgentId = readStringParam(params, 'AgentID');
 
                 if (activeContextAgentId && paramAgentId && !UUIDsEqual(paramAgentId, activeContextAgentId)) {
@@ -464,10 +699,16 @@ export class SuggestFieldChangeAction extends BaseAction {
                 }
 
                 const untrustedOrigin = isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined);
-                const authoritativeAgentId = activeContextAgentId ?? null;
-                if (authoritativeAgentId && !untrustedOrigin) {
+                const verifiedAutoApply = resolveVerifiedConfidenceForAutoApply(
+                    targetEntityInfo,
+                    recordId,
+                    fieldName,
+                    confidence,
+                    aiPromptRunId
+                );
+                if (activeContextAgentId && verifiedAutoApply && !untrustedOrigin) {
                     const agentChain =
-                        AgentUserPolicyEngine.Instance.GetEffectivePolicyAgentChain(authoritativeAgentId);
+                        AgentUserPolicyEngine.Instance.GetEffectivePolicyAgentChain(activeContextAgentId);
                     if (agentChain.length > 0) {
                         const effectivePolicy =
                             await AgentUserPolicyEngine.Instance.GetEffectivePolicyForAgentChain(
@@ -486,11 +727,17 @@ export class SuggestFieldChangeAction extends BaseAction {
                             const evaluation = EvaluateFieldSuggestionAutoApplyPolicy({
                                 policy: effectivePolicy,
                                 isOwnTask: verifiedOwnTask,
-                                confidence,
+                                confidence: verifiedAutoApply.confidence,
+                                confidenceVerified: true,
                                 changeType,
+                                fieldName,
                                 entityName: targetEntityInfo.Name,
                             });
-                            shouldAutoApply = evaluation.allowed;
+                            if (evaluation.allowed) {
+                                shouldAutoApply = true;
+                                effectiveConfidence = verifiedAutoApply.confidence;
+                                effectivePromptRunId = verifiedAutoApply.aiPromptRunId;
+                            }
                         }
                     }
                 }
@@ -516,17 +763,23 @@ export class SuggestFieldChangeAction extends BaseAction {
             suggestion.AnchorKey = fieldName;
             suggestion.AnchorMetadata = JSON.stringify({ fieldName });
             suggestion.SuggestedValue = suggestedValue;
-            suggestion.Confidence = confidence;
-            suggestion.AIPromptRunID = aiPromptRunId;
+            suggestion.Confidence = effectiveConfidence;
+            suggestion.AIPromptRunID = effectivePromptRunId;
             suggestion.SuggestionGroupID = suggestionGroupId;
             suggestion.EvidenceEntityID = resolvedEvidenceEntityId;
             suggestion.EvidenceRecordID = evidenceRecordId;
             suggestion.EvidencePassageRef = evidencePassageRef;
             suggestion.Outcome = shouldAutoApply ? 'Auto Applied' : null;
 
-            const saved = shouldAutoApply
-                ? await RunWithTrustedSuggestionAutoApply(suggestion, () => suggestion.Save())
-                : await suggestion.Save();
+            const performSave = (): Promise<boolean> =>
+                shouldAutoApply
+                    ? RunWithTrustedSuggestionAutoApply(suggestion, () => suggestion.Save())
+                    : suggestion.Save();
+
+            const saved =
+                groupResolution.wrapInTrustedScope && suggestionGroupId
+                    ? await RunWithTrustedSuggestionGroup(suggestionGroupId, performSave)
+                    : await performSave();
 
             if (!saved) {
                 return {
@@ -617,10 +870,7 @@ export class AcceptFieldSuggestionAction extends BaseAction {
                 };
             }
 
-            if (
-                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() &&
-                !WellKnownUserSource.Instance.IsSystemUser(contextUser)
-            ) {
+            if (hasActiveAgentContext(params)) {
                 return {
                     Success: false,
                     ResultCode: 'AGENT_ACCEPT_FORBIDDEN',
@@ -909,10 +1159,7 @@ export class AcceptSuggestionGroupAction extends BaseAction {
                 };
             }
 
-            if (
-                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID() &&
-                !WellKnownUserSource.Instance.IsSystemUser(contextUser)
-            ) {
+            if (hasActiveAgentContext(params)) {
                 return {
                     Success: false,
                     ResultCode: 'AGENT_ACCEPT_FORBIDDEN',
