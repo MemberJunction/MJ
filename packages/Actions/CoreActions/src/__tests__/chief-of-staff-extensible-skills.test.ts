@@ -31,6 +31,7 @@ import {
     ListAvailableRhythmsAction,
     ManageAgentSuggestionsAction,
 } from '../custom/ai/chief-of-staff-rhythms-suggestions.action';
+import { ManageMyEmailInboxAction } from '../custom/ai/user-scoped-communication.action';
 import {
     GetAgentChannelAction,
     OpenAgentChannelAction,
@@ -1434,5 +1435,68 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
         });
         expect(siblingRes.Success).toBe(false);
         expect(siblingRes.ResultCode).toBe('APPROVAL_REQUIRED');
+
+        // 3. Unrelated executing agent passing AgentName="Chief of Staff" or AgentID=cosAgent.ID is REFUSED with PERMISSION_DENIED (no cross-agent fallback/spoofing)
+        const unrelatedAgent = {
+            ID: 'unrelated-agent-x',
+            Name: 'Marketing Helper',
+            BaseAgentID: null,
+            OwnerUserID: alice.ID,
+        };
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
+            cosAgent,
+            pepperAgent,
+            catoAgent,
+            unrelatedAgent,
+        ] as unknown as MJAIAgentEntityExtended[]);
+
+        const spoofWakeRes = await callAction(new ScheduleNextAgentWakeAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ScheduleMode', Type: 'Input', Value: 'Recurring' },
+                { Name: 'CronExpression', Type: 'Input', Value: '0 8 * * 1-5' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(spoofWakeRes.Success).toBe(false);
+        expect(spoofWakeRes.ResultCode).toBe('PERMISSION_DENIED');
+
+        const spoofRhythmRes = await callAction(new EnableAgentRhythmAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentID', Type: 'Input', Value: cosAgent.ID },
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(spoofRhythmRes.Success).toBe(false);
+        expect(spoofRhythmRes.ResultCode).toBe('PERMISSION_DENIED');
+
+        const spoofEmailRes = await callAction(new ManageMyEmailInboxAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'Operation', Type: 'Input', Value: 'Send' },
+                { Name: 'To', Type: 'Input', Value: 'exec@example.com' },
+                { Name: 'Subject', Type: 'Input', Value: 'Spoof attempt' },
+                { Name: 'Body', Type: 'Input', Value: 'Blocked' },
+            ],
+        });
+        expect(spoofEmailRes.Success).toBe(false);
+        expect(spoofEmailRes.ResultCode).toBe('PERMISSION_DENIED');
     });
 });

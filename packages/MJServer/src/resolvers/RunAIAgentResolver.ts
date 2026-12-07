@@ -19,6 +19,7 @@ import {
     ConversationUtility,
     EDGE_PRE_DISCOVERY_DATA_KEY,
     ExecuteAgentResult,
+    type FormResponseContent,
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     SanitizeEdgePreDiscoveryHint,
@@ -51,6 +52,9 @@ import { NotificationEngine } from '@memberjunction/notifications';
  * pre-existing per-call MAX_INLINE_ARTIFACT_CHARS / maxInlineChars constants.
  */
 const INLINE_SIZE_CAP = 100 * 1024;
+
+const UNLINKED_FEEDBACK_STATUS_FILTER =
+    "(Status='Requested' OR (Status IN ('Approved','Rejected','Responded') AND ResponseSource='Conversation' AND ResumingAgentRunID IS NULL))";
 
 /** Progress metadata is an untyped bag. A run is an object that carries an ID field. */
 function isAgentRunEntity(value: unknown): value is MJAIAgentRunEntityExtended {
@@ -512,7 +516,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 currentUser,
                 pubSub,
                 userPayload,
-                p
+                p,
+                agentEntity.ID,
+                conversationBranchId ?? null
             );
 
             let handoffPublishedFinal = false;
@@ -675,14 +681,30 @@ export class RunAIAgentResolver extends ResolverBase {
         currentUser: UserInfo,
         pubSub: PubSubEngine,
         userPayload: UserPayload,
-        provider: IMetadataProvider
+        provider: IMetadataProvider,
+        conversationAgentId?: string,
+        conversationBranchId?: string | null
     ): Promise<void> {
         const postExecutionOps: Promise<void>[] = [];
 
-        if (lastRunId && result.agentRun?.ID) {
-            postExecutionOps.push(
-                this.syncFeedbackRequestFromConversation(lastRunId, result.agentRun.ID, userMessage, currentUser, provider)
-            );
+        if (result.agentRun?.ID) {
+            if (lastRunId) {
+                postExecutionOps.push(
+                    this.syncFeedbackRequestFromConversation(lastRunId, result.agentRun.ID, userMessage, currentUser, provider)
+                );
+            } else if (conversationId && conversationAgentId) {
+                postExecutionOps.push(
+                    this.syncFeedbackRequestForUnchainedConversationTurn(
+                        conversationId,
+                        conversationAgentId,
+                        conversationBranchId ?? null,
+                        result.agentRun.ID,
+                        userMessage,
+                        currentUser,
+                        provider
+                    )
+                );
+            }
         }
 
         if (result.feedbackRequestId) {
@@ -1093,39 +1115,139 @@ export class RunAIAgentResolver extends ResolverBase {
                 // through the request itself; resumption and AgentWake skip those requests the same way.
                 // Also match inline-chat responses that already persisted Status + ResponseSource='Conversation'
                 // prior to emitting the follow-up message so ResumingAgentRunID still gets linked cleanly.
-                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND OriginatingTaskID IS NULL AND (Status='Requested' OR (Status IN ('Approved','Rejected','Responded') AND ResponseSource='Conversation' AND ResumingAgentRunID IS NULL))`,
+                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND OriginatingTaskID IS NULL AND ${UNLINKED_FEEDBACK_STATUS_FILTER}`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'entity_object'
             }, contextUser);
 
-            if (!result.Success || !result.Results || result.Results.length === 0) {
+            if (!result?.Success || !result.Results || result.Results.length === 0) {
                 return; // No pending or unlinked conversation-answered request for this run
             }
 
-            const request = result.Results[0];
-            if (request.Status === 'Requested') {
-                request.Status = 'Responded';
-                request.RespondedAt = new Date();
-                request.ResponseByUserID = contextUser.ID;
-                request.ResponseSource = 'Conversation';
-                if (userMessage) {
-                    request.Response = userMessage;
-                }
-            }
-            request.ResumingAgentRunID = newRunId;
-
-            // The user's own reply, made through this request: saved as their client request, so the server
-            // records them as the responder (`MJAIAgentRequestEntityServer`), as it does for a CRUD save.
-            const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
-            if (saved) {
-                LogStatus(`📋 Synced feedback request ${request.ID} → ${request.Status} (via conversation)`);
-            } else {
-                LogError(`Failed to save feedback request sync for ${request.ID}`);
-            }
+            await this.saveFeedbackRequestSync(result.Results[0], newRunId, userMessage, contextUser);
         } catch (error) {
             // Don't let sync failure break the agent execution
             LogError(`Error syncing feedback request: ${(error as Error).message}`);
+        }
+    }
+
+    /**
+     * Links `ResumingAgentRunID` (and syncs status if still `Requested`) on unchained
+     * `FinalStep === 'Chat'` conversation turns where `lastRunId` is intentionally unset.
+     */
+    private async syncFeedbackRequestForUnchainedConversationTurn(
+        conversationId: string,
+        agentId: string,
+        branchId: string | null,
+        newRunId: string,
+        userMessage: string | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const confirmedApprovalId = this.extractConfirmedApprovalRequestId(userMessage);
+            if (confirmedApprovalId) {
+                const byIdResult = await rv.RunView<MJAIAgentRequestEntity>({
+                    EntityName: 'MJ: AI Agent Requests',
+                    ExtraFilter: `ID='${EscapeSQLString(confirmedApprovalId)}' AND RequestForUserID='${EscapeSQLString(contextUser.ID)}' AND OriginatingTaskID IS NULL AND ResumingAgentRunID IS NULL AND ${UNLINKED_FEEDBACK_STATUS_FILTER}`,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'entity_object'
+                }, contextUser);
+
+                const candidateRequest = byIdResult?.Success ? byIdResult.Results?.[0] : undefined;
+                if (candidateRequest && await this.isFeedbackRequestScopedToConversation(candidateRequest, conversationId, agentId, contextUser, rv)) {
+                    await this.saveFeedbackRequestSync(candidateRequest, newRunId, userMessage, contextUser);
+                    return;
+                }
+            }
+
+            const branches = branchId ? await ConversationEngine.LoadBranchesFresh(conversationId, contextUser, provider) : [];
+            const priorChatRun = await rv.RunView<{ ID: string; FinalStep: string | null }>({
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `${MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(conversationId, agentId, branchId, branches)} AND ID <> '${EscapeSQLString(newRunId)}' AND FinalStep='Chat'`,
+                OrderBy: '__mj_CreatedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                Fields: ['ID', 'FinalStep'],
+                ResultType: 'simple',
+                BypassCache: true
+            }, contextUser);
+
+            const priorRunId = priorChatRun?.Success ? priorChatRun.Results?.[0]?.ID : undefined;
+            if (priorRunId && IsValidUUID(priorRunId)) {
+                await this.syncFeedbackRequestFromConversation(priorRunId, newRunId, userMessage, contextUser, provider);
+            }
+        } catch (error) {
+            LogError(`Error syncing unchained conversation feedback request: ${(error as Error).message}`);
+        }
+    }
+
+    private async isFeedbackRequestScopedToConversation(
+        request: MJAIAgentRequestEntity,
+        conversationId: string,
+        agentId: string,
+        contextUser: UserInfo,
+        rv: RunView
+    ): Promise<boolean> {
+        if (request.OriginatingAgentRunID) {
+            const runCheck = await rv.RunView<{ ID: string }>({
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `ID='${EscapeSQLString(request.OriginatingAgentRunID)}' AND ConversationID='${EscapeSQLString(conversationId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true
+            }, contextUser);
+            return Boolean(runCheck?.Success && runCheck.Results && runCheck.Results.length > 0);
+        }
+        return Boolean(request.AgentID && UUIDsEqual(request.AgentID, agentId));
+    }
+
+    private extractConfirmedApprovalRequestId(userMessage: string | undefined): string | null {
+        if (!userMessage || typeof userMessage !== 'string' || !ConversationUtility.ContainsFormResponse(userMessage)) {
+            return null;
+        }
+        const tokens = ConversationUtility.ParseSpecialContent(userMessage);
+        for (const token of tokens) {
+            if (token.mode === 'form' && typeof token.content === 'object' && token.content !== null) {
+                const formContent = token.content as FormResponseContent;
+                const candidate = formContent.approval?.ConfirmedApprovalRequestID;
+                if (typeof candidate === 'string' && IsValidUUID(candidate.trim())) {
+                    return candidate.trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private async saveFeedbackRequestSync(
+        request: MJAIAgentRequestEntity,
+        newRunId: string,
+        userMessage: string | undefined,
+        contextUser: UserInfo
+    ): Promise<void> {
+        if (request.Status === 'Requested') {
+            request.Status = 'Responded';
+            request.RespondedAt = new Date();
+            request.ResponseByUserID = contextUser.ID;
+            request.ResponseSource = 'Conversation';
+            if (typeof userMessage === 'string' && userMessage) {
+                request.Response = userMessage;
+            }
+        }
+        request.ResumingAgentRunID = newRunId;
+
+        // The user's own reply, made through this request: saved as their client request, so the server
+        // records them as the responder (`MJAIAgentRequestEntityServer`), as it does for a CRUD save.
+        const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+        if (saved) {
+            LogStatus(`📋 Synced feedback request ${request.ID} → ${request.Status} (via conversation)`);
+        } else {
+            LogError(`Failed to save feedback request sync for ${request.ID}`);
         }
     }
 

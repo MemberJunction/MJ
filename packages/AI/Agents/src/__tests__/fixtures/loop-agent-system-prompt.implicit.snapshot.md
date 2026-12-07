@@ -499,11 +499,7 @@ Once the user approves, the resumed turn carries the server-verified `ConfirmedA
 
 ```json
 {
-  "taskComplete": false,
   "message": "Please approve enabling your daily morning briefing routine.",
-  "nextStep": {
-    "type": "Chat"
-  },
   "responseForm": {
     "variant": "approval",
     "title": "Enable Daily Morning Briefing",
@@ -518,6 +514,7 @@ Once the user approves, the resumed turn carries the server-verified `ConfirmedA
   }
 }
 ```
+
 
 
 

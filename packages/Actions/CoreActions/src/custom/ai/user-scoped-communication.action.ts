@@ -33,9 +33,9 @@ import {
 } from './user-delegated-oauth-resolver';
 import { ReadProviderUserOAuthGates } from './communication-oauth-service';
 import {
-    DoesAgentMatchNameOrPrototype,
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
 
@@ -199,33 +199,37 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     protected async resolveAgentAndUserPolicy(
         params: RunActionParams,
         contextUser: UserInfo
-    ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null }> {
+    ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null; errorResult?: ActionResultSimple }> {
         await AIEngine.Instance.Config(false, contextUser);
-        const rawAgentId = this.getStringParam(params, 'AgentID');
-        const explicitAgentName = this.getStringParam(params, 'AgentName');
-        const rawAgentName = explicitAgentName ?? 'Chief of Staff';
         const callingAgentId = this.resolveCallingAgentId(params);
         const allAgents = AIEngine.Instance.Agents ?? [];
-
-        let agent = rawAgentId ? allAgents.find((a) => UUIDsEqual(a.ID, rawAgentId)) : undefined;
-        if (
-            !agent &&
-            callingAgentId &&
-            (!explicitAgentName || DoesAgentMatchNameOrPrototype(callingAgentId, explicitAgentName, allAgents))
-        ) {
-            agent = allAgents.find((a) => UUIDsEqual(a.ID, callingAgentId));
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: allAgents,
+            CallingAgentId: callingAgentId,
+            ExplicitAgentId: this.getStringParam(params, 'AgentID'),
+            ExplicitAgentName: this.getStringParam(params, 'AgentName'),
+            DefaultAgentName: 'Chief of Staff',
+            ResolveByName:
+                typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? (name) => AIEngine.Instance.ResolveAgentForUser(name, contextUser)
+                    : undefined,
+        });
+        if (resolution.Status === 'denied') {
+            return {
+                agentId: null,
+                policy: null,
+                errorResult: {
+                    Success: false,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
+                    Params: params.Params,
+                },
+            };
         }
-        if (!agent) {
-            agent =
-                (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
-                    ? AIEngine.Instance.ResolveAgentForUser(rawAgentName, contextUser)
-                    : undefined) ??
-                allAgents.find((a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase());
-        }
-
-        if (!agent) {
+        if (resolution.Status !== 'resolved') {
             return { agentId: null, policy: null };
         }
+        const agent = resolution.Agent;
 
         // Resolve the full BaseAgentID prototype inheritance chain (root -> ... -> leaf) so derived
         // instances like Pepper, Jarvis, and Cato enforce ancestor policy ceilings AND their own policy.
@@ -749,6 +753,51 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         return `No active communication provider is configured.${note}`;
     }
 
+    /**
+     * Returns an `APPROVAL_REQUIRED` result. When executing inside an active agent turn (`callingAgentId`
+     * is set), skips creating a standalone `MJ: AI Agent Requests` row so the Loop Agent's inline
+     * approval card (`responseForm` with `variant: 'approval'`) creates the single canonical row linked
+     * to `OriginatingAgentRunID` without leaving an orphaned duplicate in the Approvals queue.
+     */
+    protected async buildApprovalRequiredResult(
+        params: RunActionParams,
+        contextUser: UserInfo,
+        agentId: string | null,
+        callingAgentId: string | null,
+        summary: string,
+        payloadDetails: Record<string, unknown>,
+        buildLegacyMessage: (reqId: string | null) => string,
+        agentTurnMessage: string,
+        extraOutputs?: Array<{ Name: string; Value: unknown }>
+    ): Promise<ActionResultSimple> {
+        for (const extra of extraOutputs ?? []) {
+            this.setOutputParam(params, extra.Name, extra.Value);
+        }
+        if (callingAgentId) {
+            this.setOutputParam(params, 'ApprovalRequestID', null);
+            return {
+                Success: true,
+                ResultCode: 'APPROVAL_REQUIRED',
+                Message: agentTurnMessage,
+                Params: params.Params,
+            };
+        }
+        const reqId = await this.createApprovalRequest(
+            contextUser,
+            agentId,
+            summary,
+            payloadDetails,
+            params.Provider
+        );
+        this.setOutputParam(params, 'ApprovalRequestID', reqId);
+        return {
+            Success: true,
+            ResultCode: 'APPROVAL_REQUIRED',
+            Message: buildLegacyMessage(reqId),
+            Params: params.Params,
+        };
+    }
+
     protected async createApprovalRequest(
         contextUser: UserInfo,
         agentId: string | null,
@@ -812,7 +861,10 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
 
         try {
             await CommunicationEngine.Instance.Config(false, contextUser);
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, params.Provider);
 
             const providerReports: Array<{
@@ -951,7 +1003,10 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const calPolicy = AgentUserPolicyEngine.Instance.EvaluateCalendarOperation(policy, false);
             if (calPolicy.verdict === 'Deny') {
                 return {
@@ -1367,7 +1422,10 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const calEval = AgentUserPolicyEngine.Instance.EvaluateCalendarOperation(policy, true);
             if (calEval.verdict === 'Deny') {
                 return {
@@ -1490,9 +1548,11 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 }
 
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve calendar invite: "${subject}" (${startIso} - ${endIso})`,
                         {
                             Operation: 'CreateCalendarEvent',
@@ -1500,16 +1560,13 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                             EventPreview: res.Event,
                             AttendeeEmails: attendeeEmails,
                         },
-                        params.Provider
+                        (reqId) =>
+                            `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
+                        `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}'. ` +
+                            `Present an inline approval card (responseForm with variant: "approval") summarizing the event title, time, and attendees; ` +
+                            `once approved, re-invoke with ConfirmedApprovalRequestID.`,
+                        [{ Name: 'EventPreview', Value: res.Event }]
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    this.setOutputParam(params, 'EventPreview', res.Event);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
-                        Params: params.Params,
-                    };
                 }
 
                 this.setOutputParam(params, 'Event', res.Event);
@@ -1563,20 +1620,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     };
                 }
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve calendar update for event ${eventId}`,
                         { Operation: 'UpdateCalendarEvent', EventID: eventId, Updates: updateParams },
-                        params.Provider
+                        (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
+                        `Approval is required before updating calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
-                        Params: params.Params,
-                    };
                 }
                 this.setOutputParam(params, 'Event', res.Event);
                 return {
@@ -1612,20 +1665,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     };
                 }
                 if (requiresApproval) {
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve RSVP '${responseType}' for event ${eventId}`,
                         { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType, Comment: comment ?? null },
-                        params.Provider
+                        (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
+                        `Approval is required before responding '${responseType}' to calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
-                        Params: params.Params,
-                    };
                 }
                 return {
                     Success: true,
@@ -1655,20 +1704,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
             if (requiresApproval) {
-                const reqId = await this.createApprovalRequest(
+                return await this.buildApprovalRequiredResult(
+                    params,
                     contextUser,
                     agentId,
+                    callingAgentId,
                     `Approve cancellation of calendar event ${eventId}`,
                     { Operation: 'CancelCalendarEvent', EventID: eventId, Comment: cancelComment ?? null },
-                    params.Provider
+                    (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
+                    `Approval is required before cancelling calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                 );
-                this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                return {
-                    Success: true,
-                    ResultCode: 'APPROVAL_REQUIRED',
-                    Message: `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
-                    Params: params.Params,
-                };
             }
             return {
                 Success: true,
@@ -1764,7 +1809,10 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
         }
 
         try {
-            const { agentId, policy } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            const { agentId, policy, errorResult } = await this.resolveAgentAndUserPolicy(params, contextUser);
+            if (errorResult) {
+                return errorResult;
+            }
             const rawOperation = this.getStringParam(params, 'Operation');
             const operation = this.normalizeEmailOperation(rawOperation);
             if (!operation) {
@@ -1814,9 +1862,11 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             if (emailEval.verdict === 'RequireApproval') {
                 if (!confirmedApprovalId) {
                     const fromLabel = this.describeIntendedSender(policy, contextUser);
-                    const reqId = await this.createApprovalRequest(
+                    return await this.buildApprovalRequiredResult(
+                        params,
                         contextUser,
                         agentId,
+                        callingAgentId,
                         `Approve outbound email (${operation}) from ${fromLabel} to ${to}: ${subject}`,
                         {
                             Operation: operation,
@@ -1827,18 +1877,14 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                             Body: body,
                             MessageID: messageId || null,
                         },
-                        params.Provider
-                    );
-                    this.setOutputParam(params, 'ApprovalRequestID', reqId);
-                    return {
-                        Success: true,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message:
+                        (reqId) =>
                             `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
                             `Nothing has been sent. When it is approved, call this action again with the same ` +
                             `parameters plus ConfirmedApprovalRequestID='${reqId ?? '<request id>'}' to deliver it.`,
-                        Params: params.Params,
-                    };
+                        `Approval is required for ${operation} to ${to}. Nothing has been sent. ` +
+                            `Present an inline approval card (responseForm with variant: "approval") summarizing the recipient, subject, and message; ` +
+                            `once approved, re-invoke this action with the same parameters plus ConfirmedApprovalRequestID.`
+                    );
                 }
                 if (callingAgentId) {
                     const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);

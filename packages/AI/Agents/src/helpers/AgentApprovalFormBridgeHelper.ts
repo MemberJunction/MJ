@@ -31,7 +31,7 @@ export interface AgentRequestMessageSource {
 export function ValidateAndSanitizeAskUserResponseForm(
     form: unknown
 ): { form?: AgentResponseForm; retryError?: string } {
-    if (typeof form !== 'object' || Array.isArray(form)) {
+    if (!form || typeof form !== 'object' || Array.isArray(form)) {
         return {
             retryError: 'ask_user.responseForm must be an object (see the Response Forms section), or be omitted.',
         };

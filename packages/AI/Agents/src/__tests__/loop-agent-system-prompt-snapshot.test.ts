@@ -319,4 +319,18 @@ describe('Loop Agent Type system prompt — native-only control plane', () => {
         expect(asked).toBe(plain);
         expect(asked).toContain('LoopAgentResponse');
     });
+
+    it('in _IMPLICIT mode without NativeOnly, Inline Approval Cards instructs ask_user and omits envelope taskComplete/nextStep Chat keys', () => {
+        const implicit = renderSystemPromptWith(params(), {
+            ...rich,
+            _NATIVE_TOOL_CALLING: true,
+            _NATIVE_CONTROL_FLOW: 'implicit',
+        });
+        const approvalSectionStart = implicit.indexOf('### Inline Approval Cards');
+        const nextSectionStart = implicit.indexOf('## Record links in Chat messages', approvalSectionStart);
+        const approvalSection = implicit.slice(approvalSectionStart, nextSectionStart);
+        expect(approvalSection).toContain('via the `ask_user` tool');
+        expect(approvalSection).not.toContain('"taskComplete": false');
+        expect(approvalSection).not.toContain('"type": "Chat"');
+    });
 });

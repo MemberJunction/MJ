@@ -7,9 +7,9 @@ import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
-    DoesAgentMatchNameOrPrototype,
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
 
@@ -398,67 +398,37 @@ export class SendInterAgentRequestAction extends BaseAction {
     private resolveSenderAgent(
         params: RunActionParams
     ): { agent: (typeof AIEngine.Instance.Agents)[number] } | { errorResult: ActionResultSimple } {
-        const rawAgentId = this.getStringParam(params, 'AgentID');
-        const rawAgentName = this.getStringParam(params, 'AgentName');
-        const contextAgentId = (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() || null;
-
-        let agent: (typeof AIEngine.Instance.Agents)[number] | undefined;
-        let requestedLabel: string;
-        if (contextAgentId) {
-            requestedLabel = contextAgentId;
-            agent = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, contextAgentId));
-            if (agent) {
-                if (rawAgentId && !UUIDsEqual(rawAgentId, agent.ID)) {
-                    return {
-                        errorResult: {
-                            Success: false,
-                            ResultCode: 'PERMISSION_DENIED',
-                            Message: `Sender agent cannot spoof AgentID "${rawAgentId}" while running as "${agent.Name}".`,
-                            Params: params.Params,
-                        },
-                    };
-                }
-                if (
-                    rawAgentName &&
-                    !DoesAgentMatchNameOrPrototype(agent.ID, rawAgentName, AIEngine.Instance.Agents)
-                ) {
-                    return {
-                        errorResult: {
-                            Success: false,
-                            ResultCode: 'PERMISSION_DENIED',
-                            Message: `Sender agent cannot spoof AgentName "${rawAgentName}" while running as "${agent.Name}".`,
-                            Params: params.Params,
-                        },
-                    };
-                }
-            }
-        } else if (rawAgentName) {
-            requestedLabel = rawAgentName;
-            agent = AIEngine.Instance.Agents.find(
-                (a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase()
-            );
-        } else {
-            const byId = rawAgentId
-                ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, rawAgentId))
-                : undefined;
-            const defaultCos = AIEngine.Instance.Agents.find(
-                (a) => a.Name.trim().toLowerCase() === 'chief of staff'
-            );
-            agent = byId ?? defaultCos;
-            requestedLabel = rawAgentId ?? 'Chief of Staff';
+        const contextAgentId =
+            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+            GetSafeActiveExecutingAgentID();
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: AIEngine.Instance.Agents,
+            CallingAgentId: contextAgentId,
+            ExplicitAgentId: this.getStringParam(params, 'AgentID'),
+            ExplicitAgentName: this.getStringParam(params, 'AgentName'),
+            DefaultAgentName: 'Chief of Staff',
+        });
+        if (resolution.Status === 'resolved') {
+            return { agent: resolution.Agent };
         }
-
-        if (!agent) {
+        if (resolution.Status === 'denied') {
             return {
                 errorResult: {
                     Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: `Agent "${ requestedLabel }" not found.`,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
                     Params: params.Params,
                 },
             };
         }
-        return { agent };
+        return {
+            errorResult: {
+                Success: false,
+                ResultCode: 'AGENT_NOT_FOUND',
+                Message: `Agent "${resolution.RequestedLabel}" not found.`,
+                Params: params.Params,
+            },
+        };
     }
 
     private resolveRecipientAgent(

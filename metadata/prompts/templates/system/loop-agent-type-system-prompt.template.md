@@ -590,7 +590,7 @@ When an action requires human approval — an action returning `APPROVAL_REQUIRE
 
 Once the user approves, the resumed turn carries the server-verified `ConfirmedApprovalRequestID` — immediately re-invoke the gated action using that `ConfirmedApprovalRequestID`.
 
-{% if _NATIVE_ONLY %}```json
+{% if _IMPLICIT %}```json
 {
   "message": "Please approve enabling your daily morning briefing routine.",
   "responseForm": {

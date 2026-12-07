@@ -325,9 +325,15 @@ export class AgentRunFinalizationHelper {
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
         const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
         const shouldStampApprovalId =
             Boolean(sanitizedResponseForm) &&
             Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
             (sanitizedResponseForm!.variant === 'approval' ||
                 ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
         const resolvedResponseForm =

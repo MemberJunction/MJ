@@ -17,9 +17,9 @@ import {
 } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
-    DoesAgentMatchNameOrPrototype,
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
     VerifyActiveRhythmTemplate,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
@@ -84,40 +84,51 @@ function buildAgentIdInClause(agentIds: readonly string[]): string {
     return `AgentID IN (${agentIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`;
 }
 
-function resolveTargetAgent(params: RunActionParams): MJAIAgentEntityExtended | null {
+function resolveTargetAgentOrError(
+    params: RunActionParams
+): { agent: MJAIAgentEntityExtended } | { errorResult: ActionResultSimple } {
     const contextAgentId =
         extractContextAgentId(params.Context as ActionRunContext | null | undefined) ??
         GetSafeActiveExecutingAgentID() ??
         undefined;
-    const explicitId = readStringParam(params, 'AgentID');
-    const explicitName = readStringParam(params, 'AgentName');
-    const allAgents = AIEngine.Instance.Agents;
-
-    if (explicitId) {
-        const byId = allAgents.find((a) => UUIDsEqual(a.ID, explicitId));
-        if (byId) {
-            return byId;
-        }
+    const resolution = ResolveCallerAnchoredTargetAgent({
+        Agents: AIEngine.Instance.Agents,
+        CallingAgentId: contextAgentId,
+        ExplicitAgentId: readStringParam(params, 'AgentID'),
+        ExplicitAgentName: readStringParam(params, 'AgentName'),
+        DefaultAgentName: DEFAULT_AGENT_NAME,
+        ResolvePrototypeFallback: (found) => {
+            if (
+                !found.BaseAgentID &&
+                params.ContextUser?.ID &&
+                typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
+            ) {
+                return AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID) ?? found;
+            }
+            return found;
+        },
+    });
+    if (resolution.Status === 'resolved') {
+        return { agent: resolution.Agent };
     }
-    if (contextAgentId && (!explicitName || DoesAgentMatchNameOrPrototype(contextAgentId, explicitName, allAgents))) {
-        const byContext = allAgents.find((a) => UUIDsEqual(a.ID, contextAgentId));
-        if (byContext) {
-            return byContext;
-        }
+    if (resolution.Status === 'denied') {
+        return {
+            errorResult: {
+                Success: false,
+                ResultCode: resolution.ResultCode,
+                Message: resolution.Message,
+                Params: params.Params,
+            },
+        };
     }
-    const targetName = explicitName ?? DEFAULT_AGENT_NAME;
-    const found =
-        allAgents.find((a) => a.Name.trim().toLowerCase() === targetName.toLowerCase()) ??
-        null;
-    if (
-        found &&
-        !found.BaseAgentID &&
-        params.ContextUser?.ID &&
-        typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
-    ) {
-        return AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID) ?? found;
-    }
-    return found;
+    return {
+        errorResult: {
+            Success: false,
+            ResultCode: 'AGENT_NOT_FOUND',
+            Message: 'Could not resolve target AI Agent.',
+            Params: params.Params,
+        },
+    };
 }
 
 function setOutputParam(params: RunActionParams, name: string, value: ActionOutputValue): ActionParam[] {
@@ -169,15 +180,11 @@ export class ListAvailableRhythmsAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const offerAtFilter = readStringParam(params, 'OfferAt')?.toLowerCase();
             const includeEnabled = readBooleanParam(params, 'IncludeEnabled', true);
@@ -415,15 +422,11 @@ export class EnableAgentRhythmAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const callingAgentId =
@@ -685,15 +688,11 @@ export class ManageAgentSuggestionsAction extends BaseAction {
 
             const operation = (readStringParam(params, 'Operation') ?? 'List').toLowerCase();
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const rv = RunView.FromMetadataProvider(md);

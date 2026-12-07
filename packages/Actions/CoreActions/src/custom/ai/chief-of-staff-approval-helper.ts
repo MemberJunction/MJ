@@ -6,6 +6,25 @@ import {
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
+/** Input options for resolving a caller-anchored agent target without cross-agent spoofing. */
+export interface ResolveCallerAnchoredAgentInput<
+    TAgent extends { ID: string; Name?: string | null; BaseAgentID?: string | null }
+> {
+    Agents: ReadonlyArray<TAgent>;
+    CallingAgentId: string | null | undefined;
+    ExplicitAgentId?: string | null;
+    ExplicitAgentName?: string | null;
+    DefaultAgentName?: string;
+    ResolveByName?: (name: string) => TAgent | undefined;
+    ResolvePrototypeFallback?: (prototypeAgent: TAgent) => TAgent;
+}
+
+/** Result of resolving an agent with caller-context pinning and prototype inheritance checks. */
+export type ResolveCallerAnchoredAgentOutcome<TAgent> =
+    | { Status: 'resolved'; Agent: TAgent }
+    | { Status: 'denied'; ResultCode: 'PERMISSION_DENIED'; Message: string }
+    | { Status: 'not_found'; RequestedLabel: string };
+
 /**
  * Safely reads `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()`, returning `null`
  * if the singleton or method is absent (e.g. in partial unit-test mocks).
@@ -17,6 +36,70 @@ export function GetSafeActiveExecutingAgentID(): string | null {
         return typeof id === 'string' && id.trim().length > 0 ? id.trim() : null;
     }
     return null;
+}
+
+/**
+ * Resolves the target agent strictly anchored to `CallingAgentId` when executing inside an
+ * active agent context, refusing mismatched `ExplicitAgentId` or non-ancestor `ExplicitAgentName`
+ * parameters instead of falling through to another agent (e.g. Chief of Staff).
+ */
+export function ResolveCallerAnchoredTargetAgent<
+    TAgent extends { ID: string; Name?: string | null; BaseAgentID?: string | null }
+>(input: ResolveCallerAnchoredAgentInput<TAgent>): ResolveCallerAnchoredAgentOutcome<TAgent> {
+    const callingId = (input.CallingAgentId ?? '').trim() || null;
+    const explicitId = (input.ExplicitAgentId ?? '').trim() || null;
+    const explicitName = (input.ExplicitAgentName ?? '').trim() || null;
+    const agentsById = IndexByUUID(input.Agents);
+
+    if (callingId) {
+        const callingAgent = agentsById.Get(callingId);
+        if (!callingAgent) {
+            return { Status: 'not_found', RequestedLabel: callingId };
+        }
+        if (explicitId && !UUIDsEqual(explicitId, callingAgent.ID)) {
+            return {
+                Status: 'denied',
+                ResultCode: 'PERMISSION_DENIED',
+                Message: `Agent "${callingAgent.Name || callingAgent.ID}" cannot target AgentID "${explicitId}" while running in agent context.`,
+            };
+        }
+        if (explicitName && !DoesAgentMatchNameOrPrototype(callingAgent.ID, explicitName, input.Agents)) {
+            return {
+                Status: 'denied',
+                ResultCode: 'PERMISSION_DENIED',
+                Message: `Agent "${callingAgent.Name || callingAgent.ID}" cannot target AgentName "${explicitName}" while running in agent context.`,
+            };
+        }
+        return { Status: 'resolved', Agent: callingAgent };
+    }
+
+    if (explicitId) {
+        const byId = agentsById.Get(explicitId);
+        if (byId) {
+            return { Status: 'resolved', Agent: byId };
+        }
+    }
+
+    const nameLookup = explicitName ?? input.DefaultAgentName?.trim() ?? null;
+    if (nameLookup) {
+        const resolved =
+            input.ResolveByName?.(nameLookup) ??
+            input.Agents.find((a) => (a.Name ?? '').trim().toLowerCase() === nameLookup.toLowerCase());
+        if (resolved) {
+            return {
+                Status: 'resolved',
+                Agent: input.ResolvePrototypeFallback ? input.ResolvePrototypeFallback(resolved) : resolved,
+            };
+        }
+        if (explicitName) {
+            return { Status: 'not_found', RequestedLabel: explicitName };
+        }
+    }
+
+    return {
+        Status: 'not_found',
+        RequestedLabel: explicitId ?? explicitName ?? input.DefaultAgentName ?? 'unknown',
+    };
 }
 
 function deduplicateUUIDs(rawIds: ReadonlyArray<string | null | undefined>): { ids: string[]; set: UUIDSet } {

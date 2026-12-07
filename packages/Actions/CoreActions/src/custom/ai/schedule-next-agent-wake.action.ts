@@ -16,9 +16,9 @@ import {
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
-    DoesAgentMatchNameOrPrototype,
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
     VerifyActiveRhythmTemplate,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
@@ -318,49 +318,39 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
         const contextAgentId =
             (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
             GetSafeActiveExecutingAgentID();
-        const allAgents = AIEngine.Instance.Agents;
-        const byId = rawId ? allAgents.find((a) => UUIDsEqual(a.ID, rawId)) : undefined;
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: AIEngine.Instance.Agents,
+            CallingAgentId: contextAgentId,
+            ExplicitAgentId: rawId,
+            ExplicitAgentName: rawName,
+            DefaultAgentName: 'Chief of Staff',
+            ResolveByName:
+                typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? (name) => AIEngine.Instance.ResolveAgentForUser(name, params.ContextUser)
+                    : undefined,
+        });
 
-        let agent: (typeof allAgents)[number] | undefined;
-        let requestedLabel: string;
-
-        if (byId) {
-            requestedLabel = rawId!;
-            agent = byId;
-        } else if (
-            contextAgentId &&
-            (!rawName || DoesAgentMatchNameOrPrototype(contextAgentId, rawName, allAgents))
-        ) {
-            requestedLabel = rawName ?? contextAgentId;
-            agent = allAgents.find((a) => UUIDsEqual(a.ID, contextAgentId));
-        } else if (rawName) {
-            requestedLabel = rawName;
-            agent =
-                (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
-                    ? AIEngine.Instance.ResolveAgentForUser(rawName, params.ContextUser)
-                    : undefined) ??
-                allAgents.find((a) => a.Name.trim().toLowerCase() === rawName.trim().toLowerCase());
-        } else {
-            const defaultCos = !contextAgentId
-                ? (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
-                      ? AIEngine.Instance.ResolveAgentForUser('Chief of Staff', params.ContextUser)
-                      : undefined) ??
-                  allAgents.find((a) => a.Name.trim().toLowerCase() === 'chief of staff')
-                : undefined;
-            agent = defaultCos;
-            requestedLabel = rawId ?? contextAgentId ?? 'Chief of Staff';
-        }
-
-        if (!agent) {
+        if (resolution.Status === 'denied') {
             return {
                 errorResult: {
                     Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: `Target agent ${ requestedLabel } not found.`,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
                     Params: params.Params,
                 },
             };
         }
+        if (resolution.Status === 'not_found') {
+            return {
+                errorResult: {
+                    Success: false,
+                    ResultCode: 'AGENT_NOT_FOUND',
+                    Message: `Target agent ${resolution.RequestedLabel} not found.`,
+                    Params: params.Params,
+                },
+            };
+        }
+        const agent = resolution.Agent;
 
         if (!AIEngine.Instance.CanUserRunAgent(agent.ID, params.ContextUser)) {
             return {

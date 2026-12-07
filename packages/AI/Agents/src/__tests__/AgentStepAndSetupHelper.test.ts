@@ -23,6 +23,7 @@ import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHel
 import { BaseAgentRunSetupHelper } from '../helpers/setup/BaseAgentRunSetupHelper';
 import { AgentRunSetupHelper } from '../helpers/setup/AgentRunSetupHelper';
 import { AgentRunFinalizationHelper } from '../helpers/setup/AgentRunFinalizationHelper';
+import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
 import { CanonContextResolver } from '../canon/CanonContextResolver';
 import type {
     CanonContextResult,
@@ -1302,5 +1303,37 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(errRun.Status).toBe('Completed');
         expect(recordCitedSpy).toHaveBeenCalledTimes(1);
         expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('telemetry persistence failure'));
+    });
+
+    it('guards FinalizeAgentRun responseForm stamping when last step is Plan and handles null ask_user responseForm cleanly', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const planRun = makeRun({
+            ID: '20000000-0000-4000-8000-000000000599',
+            FinalStep: 'Chat',
+            Steps: [{ StepType: 'Plan' } as MJAIAgentRunStepEntityExtended],
+        });
+        const planCtx = CreateMockAgentRunContext({
+            AgentRun: planRun,
+            FeedbackRequestId: 'req-plan-599',
+        });
+
+        const res = await finalizer.FinalizeAgentRun(
+            planCtx,
+            {
+                step: 'Chat',
+                terminate: true,
+                responseForm: {
+                    variant: 'approval',
+                    title: 'Plan approval',
+                    approval: { agentRequestId: 'forged-plan-id' },
+                    questions: [],
+                },
+            },
+            undefined,
+            { ID: 'user-1', Name: 'Alice' } as unknown as UserInfo
+        );
+
+        expect(res.responseForm?.approval?.agentRequestId).toBeUndefined();
+        expect(ValidateAndSanitizeAskUserResponseForm(null).retryError).toContain('must be an object');
     });
 });
