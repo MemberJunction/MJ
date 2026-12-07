@@ -232,8 +232,11 @@ export {
 
 export {
     BuildAudioMeasurements,
+    ComputeShortfallPreGainDb,
     FinalizeRenderAudio,
     MIX_TAIL_PAD_SECONDS,
+    NeedsLoudnessShortfallRecovery,
+    ShouldSelectRecoveredAudio,
     type FinalizeRenderAudioParams,
     type FinalizeRenderAudioResult,
 } from './audio/audio-pipeline.js';

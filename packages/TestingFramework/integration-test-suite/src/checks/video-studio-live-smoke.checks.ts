@@ -292,7 +292,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
                     for (const id of await CollectRunTree(ctx.Provider, ctx.User, rootId)) {
                         allRunIds.add(id);
                     }
-                } catch {
+                } catch (err) {
+                    console.warn(`[${BUNDLE}] Teardown CollectRunTree failed for ${rootId}:`, err);
                     allRunIds.add(rootId);
                 }
             }
