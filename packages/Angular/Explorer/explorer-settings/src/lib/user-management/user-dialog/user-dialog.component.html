@@ -37,23 +37,23 @@
               </div>
               <div class="form-grid">
                 <div class="form-field">
-                  <label class="field-label required" for="name">Username/Email</label>
+                  <label class="field-label required" for="name">Username</label>
                   <input
                     id="name"
-                    type="email"
+                    type="text"
                     class="field-input"
                     formControlName="name"
-                    placeholder="john@company.com"
+                    placeholder="jsmith or john@company.com"
                     [class.error]="userForm.get('name')?.invalid && userForm.get('name')?.touched"
                     />
                   @if (userForm.get('name')?.invalid && userForm.get('name')?.touched) {
                     <div class="field-error">
                       <i class="fa-solid fa-exclamation-circle"></i>
                       @if (userForm.get('name')?.errors?.['required']) {
-                        Username/Email is required
+                        Username is required
                       }
-                      @if (userForm.get('name')?.errors?.['email']) {
-                        Please enter a valid email address
+                      @if (userForm.get('name')?.errors?.['maxlength']) {
+                        Username must be 100 characters or fewer
                       }
                     </div>
                   }

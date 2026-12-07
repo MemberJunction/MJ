@@ -96,10 +96,12 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   constructor() {
     super();
     this.UserForm = this.fb.group({
-      name: ['', [Validators.required, Validators.email]],
+      // Name is the account's username — often but not necessarily an email address; the
+      // database only requires it to be present and to fit NVARCHAR(100).
+      name: ['', [Validators.required, Validators.maxLength(100)]],
       firstName: [''],
       lastName: [''],
-      email: ['', [Validators.required, Validators.email]],
+      email: ['', [Validators.required, Validators.email, Validators.maxLength(100)]],
       title: [''],
       type: ['User', Validators.required],
       isActive: [true]

@@ -68,9 +68,16 @@ describe('UserDialogComponent (DOM)', () => {
 
   it('keeps the submit button disabled when the email is invalid', () => {
     const fixture = render(CREATE);
-    fixture.componentInstance.userForm.patchValue({ name: 'not-an-email', email: 'not-an-email' });
+    fixture.componentInstance.userForm.patchValue({ name: 'jane@co.com', email: 'not-an-email' });
     fixture.detectChanges();
     expect(submitBtn(fixture).disabled).toBe(true);
+  });
+
+  it('accepts a username that is not an email address', () => {
+    const fixture = render(CREATE);
+    fixture.componentInstance.userForm.patchValue({ name: 'jsmith', email: 'jane@co.com' });
+    fixture.detectChanges();
+    expect(submitBtn(fixture).disabled).toBe(false);
   });
 
   it('toggles selectedRoleIds and the .selected class when a role card is clicked', () => {
