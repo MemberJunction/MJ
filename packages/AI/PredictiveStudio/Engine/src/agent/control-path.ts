@@ -214,9 +214,13 @@ export class AgentControlPath {
   public static IsPlanComplete(payload: Partial<ModelingPlanSpec> | undefined): boolean {
     if (!payload) return false;
     const t = payload.TargetDefinition;
+    const experiments = payload.ProposedExperiments || [];
+    // F-023: experiments that use feature sets, none of them non-empty, train on nothing.
+    const usesSets = experiments.some((e) => Array.isArray(e.FeatureSet));
+    const trainable = !usesSets || experiments.some((e) => !Array.isArray(e.FeatureSet) || e.FeatureSet.length > 0);
     return Boolean(payload.Goal && t?.EntityName && t?.TargetVariable)
       && (payload.CandidateFeatures?.length ?? 0) > 0
-      && (payload.ProposedExperiments?.length ?? 0) > 0;
+      && experiments.length > 0 && trainable;
   }
 
   /**
@@ -360,6 +364,7 @@ export class AgentControlPath {
       return m ? Number(m[1]) : null;
     };
     const features = payload.CandidateFeatures || [];
+    const sources = payload.CandidateSources || [];
     const dropNames = new Set<string>();
     const dropSources = new Set<number>();
     const dropNotes = new Set<number>();
@@ -373,14 +378,29 @@ export class AgentControlPath {
       if (note !== null) dropNotes.add(note);
     }
     if (dropNames.size === 0 && dropSources.size === 0 && dropNotes.size === 0) return payload;
+    // F-023: a dropped source takes the features read from it (else they dangle as names the validator cannot resolve).
+    const droppedRefs = new Set([...dropSources].flatMap((i) => (sources[i] ? [sources[i].Ref.trim().toLowerCase()] : [])));
+    for (const f of features) if (droppedRefs.has((f.SourceRef || '').trim().toLowerCase())) dropNames.add(f.Name.trim().toLowerCase());
     const kept = (name: string): boolean => !dropNames.has(name.trim().toLowerCase());
     return {
       ...payload,
       CandidateFeatures: features.filter((f) => kept(f.Name)),
-      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
-      CandidateSources: (payload.CandidateSources || []).filter((_, i) => !dropSources.has(i)),
+      ProposedExperiments: AgentControlPath.experimentsKeeping(payload.ProposedExperiments || [], kept),
+      CandidateSources: sources.filter((_, i) => !dropSources.has(i)),
       LeakageNotes: (payload.LeakageNotes || []).filter((_, i) => !dropNotes.has(i)),
     };
+  }
+
+  /**
+   * The experiments with each feature set narrowed to the `kept` features; an experiment whose non-empty feature set
+   * this empties is dropped (F-023: it would train on nothing). An experiment with no feature set (all features) stays.
+   */
+  private static experimentsKeeping(experiments: ModelingPlanSpec['ProposedExperiments'], kept: (name: string) => boolean): ModelingPlanSpec['ProposedExperiments'] {
+    return experiments.flatMap((e) => {
+      if (!e.FeatureSet) return [e];
+      const set = e.FeatureSet.filter(kept);
+      return set.length === 0 && e.FeatureSet.length > 0 ? [] : [{ ...e, FeatureSet: set }];
+    });
   }
 
   private static excludeFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[], risk: (field: string) => string): T {
@@ -391,7 +411,7 @@ export class AgentControlPath {
     return {
       ...payload,
       CandidateFeatures: (payload.CandidateFeatures || []).filter((f) => kept(f.Name)),
-      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
+      ProposedExperiments: AgentControlPath.experimentsKeeping(payload.ProposedExperiments || [], kept),
       LeakageNotes: [...(payload.LeakageNotes || []).filter((n) => kept(n.Field)), ...notes],
     };
   }

@@ -616,3 +616,43 @@ describe('Task 14c: a feature whose name says it holds future or outcome informa
     expect(out.LeakageNotes).toEqual([expect.objectContaining({ Field: 'NextPeriodFlag', Action: 'exclude', Risk: expect.stringContaining('"Next"') })]);
   });
 });
+
+describe('F-023: dropping a source or a feature cascades through the plan', () => {
+  const plan = (): ModelingPlanSpec => ({
+    ...PLAN,
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Years', Why: 'rows' }, { Kind: 'Query', Ref: 'Invented Engagement Query', Why: 'engagement' }],
+    CandidateFeatures: [
+      { Name: 'Tenure', SourceRef: 'Years', Kind: 'numeric', Why: 'w' },
+      { Name: 'EventsPerYear', SourceRef: 'Invented Engagement Query', Kind: 'numeric', Why: 'w' },
+    ],
+    ProposedExperiments: [
+      { Label: 'both', AlgorithmName: 'logistic_regression', FeatureSet: ['Tenure', 'EventsPerYear'], Rationale: 'r', Priority: 1 },
+      { Label: 'query-only', AlgorithmName: 'lightgbm', FeatureSet: ['EventsPerYear'], Rationale: 'r', Priority: 2 },
+    ],
+  });
+  const QUERY_REF = { path: 'CandidateSources[1].Ref', name: 'Invented Engagement Query', kind: 'query' as const };
+
+  it('a dropped source takes the features read from it, and their uses in every feature set', () => {
+    const out = AgentControlPath.DropUnresolvedNames(plan(), [QUERY_REF]);
+    expect(out.CandidateSources.map((s) => s.Ref)).toEqual(['Years']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['Tenure']);
+    expect(out.ProposedExperiments.map((e) => e.FeatureSet)).toEqual([['Tenure']]);
+  });
+
+  it('an experiment whose feature set the drop empties is dropped; the others stay', () => {
+    expect(AgentControlPath.DropUnresolvedNames(plan(), [QUERY_REF]).ProposedExperiments.map((e) => e.Label)).toEqual(['both']);
+  });
+
+  it('an experiment whose feature set an exclusion empties is dropped', () => {
+    const out = AgentControlPath.ExcludeLeakSuspectFeatures(plan(), ['EventsPerYear']);
+    expect(out.ProposedExperiments.map((e) => e.Label)).toEqual(['both']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['Tenure']);
+  });
+
+  it('a plan whose experiments use feature sets and none is non-empty is not complete', () => {
+    const p: ModelingPlanSpec = { ...PLAN, ProposedExperiments: [{ ...PLAN.ProposedExperiments[0], FeatureSet: [] }] };
+    expect(AgentControlPath.IsPlanComplete(p)).toBe(false);
+    expect(AgentControlPath.IsPlanComplete({ ...p, ProposedExperiments: [...p.ProposedExperiments, { ...PLAN.ProposedExperiments[0], Label: 'x', FeatureSet: ['Tenure'] }] })).toBe(true);
+    expect(AgentControlPath.IsPlanComplete(PLAN)).toBe(true);
+  });
+});
