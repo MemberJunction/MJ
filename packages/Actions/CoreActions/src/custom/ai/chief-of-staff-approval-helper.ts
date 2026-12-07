@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { IMetadataProvider, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, RunView, ServerOperationScopeManager, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentRhythmTemplateEntity,
@@ -12,6 +13,7 @@ import {
 import {
     EscapeSQLString,
     IndexByUUID,
+    IsValidUUID,
     SafeJSONParse,
     UUIDMap,
     UUIDSet,
@@ -918,4 +920,58 @@ export async function VerifyAndConsumeBoundApprovalRequest(
             Message: `Verified and consumed ConfirmedApprovalRequestID '${trimmedId}'.`,
         };
     });
+}
+
+/**
+ * Resolves a target user's {@link UserInfo} (including role memberships) for template RBAC routing.
+ * Checks `contextUser`, then `UserCache`, then falls back to `MJ: User Roles` via `md`; returns
+ * `undefined` (failing closed) when the target user cannot be verified.
+ */
+export async function ResolveUserInfoForTemplateRouting(
+    userId: string,
+    contextUser: UserInfo | undefined,
+    md: IMetadataProvider | undefined,
+    queryUser?: UserInfo
+): Promise<UserInfo | undefined> {
+    if (!userId) {
+        return undefined;
+    }
+    if (contextUser && UUIDsEqual(contextUser.ID, userId)) {
+        return contextUser;
+    }
+    try {
+        if (typeof UserCache.Instance?.FindUser === 'function') {
+            const cached = await UserCache.Instance.FindUser({ ID: userId });
+            if (cached) {
+                return cached;
+            }
+        }
+    } catch {
+        // Ignore cache lookup errors and try DB fallback
+    }
+    try {
+        if (md && IsValidUUID(userId) && typeof (md as Partial<IRunViewProvider>).RunView === 'function') {
+            const rv = RunView.FromMetadataProvider(md);
+            const safeUser = EscapeSQLString(userId);
+            const rolesRes = await rv.RunView<{ RoleID: string }>(
+                {
+                    EntityName: 'MJ: User Roles',
+                    ExtraFilter: `UserID='${safeUser}'`,
+                    Fields: ['RoleID'],
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                queryUser ?? contextUser
+            );
+            if (rolesRes.Success && Array.isArray(rolesRes.Results)) {
+                return new UserInfo(md, {
+                    ID: userId,
+                    UserRoles: rolesRes.Results.map((r) => new UserRoleInfo({ UserID: userId, RoleID: r.RoleID })),
+                });
+            }
+        }
+    } catch {
+        // Fail closed when target user roles cannot be resolved
+    }
+    return undefined;
 }
