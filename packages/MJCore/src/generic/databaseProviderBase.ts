@@ -11,7 +11,7 @@ import { EntityTransactionScope } from "./entityTransactionScope";
 import { LogError } from "./logging";
 import { LocalCacheManager } from "./localCacheManager";
 import { AssertClientInputWritableForUser } from "./entityValueFieldSecurity";
-import { WriteErrorForCaller } from "./constraintViolationMessages";
+import { ApplyCallerSafeWriteFailure } from "./constraintViolationMessages";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
@@ -2660,7 +2660,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                     // item failed, so it gets the same treatment as a direct save.
                                     // TransactionGroupBase.Submit() logs the original.
                                     if (transactionResult instanceof Error) {
-                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'save');
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'save', true);
                                     } else {
                                         entityResult.Message = 'Transaction Failed';
                                     }
@@ -2985,7 +2985,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 if (!entityResult.Message) {
                                     // TransactionGroupBase.Submit() logs the original.
                                     if (transactionResult instanceof Error) {
-                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete');
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
                                     } else {
                                         entityResult.Message = 'Transaction failed to commit';
                                     }
@@ -3045,8 +3045,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**
      * Records a failed save or delete on `entityResult` in the form its caller may see: never the
      * executed SQL, a plain sentence for a unique-key or foreign-key violation (with the key's
-     * fields in `Errors`, so a form can highlight them), and the database's own message otherwise.
-     * The caller is responsible for logging the original error.
+     * fields in `Errors`, so a form can highlight them, and the typed `ConstraintViolation` for
+     * code that reacts to it), and the database's own message otherwise. `sharedFailure` marks a
+     * transaction group's error, which every item of the group receives. The caller is
+     * responsible for logging the original error.
      */
     private setCallerSafeWriteFailure(
         entityResult: BaseEntityResult,
@@ -3054,22 +3056,15 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         entity: BaseEntity,
         user: UserInfo,
         operation: 'save' | 'delete',
+        sharedFailure = false,
     ): void {
-        let message = String(error);
-        if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
-            message = error.message;
-        }
-        const safe = WriteErrorForCaller(message, {
+        ApplyCallerSafeWriteFailure(entityResult, error, {
             EntityInfo: entity.EntityInfo,
             User: user,
             Operation: operation,
             Entities: this.Entities ?? [],
+            SharedFailure: sharedFailure,
         });
-        entityResult.Message = safe.Message;
-        if (safe.Errors.length > 0) {
-            entityResult.Errors = safe.Errors;
-            entityResult.MessageIncludesErrors = true;
-        }
     }
 
     /**************************************************************************/

@@ -7,11 +7,17 @@
 import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '../generic/entityInfo';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
+import { BaseEntityResult } from '../generic/baseEntity';
 import {
+    ApplyCallerSafeWriteFailure,
     GENERIC_MISSING_REFERENCE_MESSAGE,
     GENERIC_UNIQUE_VIOLATION_MESSAGE,
+    IsConstraintViolation,
+    IsUniqueViolation,
     ParseConstraintViolation,
+    ReadConstraintViolation,
     SingularEntityDisplayName,
+    TRANSACTION_ROLLED_BACK_MESSAGE,
     WriteErrorForCaller,
     WriteErrorContext,
 } from '../generic/constraintViolationMessages';
@@ -68,14 +74,19 @@ function userRoles(): EntityInfo {
     ]);
 }
 
-/** Employees, under field-level security: the staff role may not read Salary; HR may read everything. */
+/**
+ * Employees, under field-level security: the staff role may not read Salary or RoleID (a foreign
+ * key to Roles); HR may read everything.
+ */
 function employees(): EntityInfo {
+    const denied = new Set(['Salary', 'RoleID']);
     const permissions = (name: string) => [
         { ID: `P-${name}-hr`, EntityFieldID: `E0000000-F-${name}`, RoleID: HR_ROLE, ReadAccess: 'Allow', UpdateAccess: 'Allow', CreateAccess: 'Allow' },
-        { ID: `P-${name}-staff`, EntityFieldID: `E0000000-F-${name}`, RoleID: STAFF_ROLE, ReadAccess: name === 'Salary' ? 'Deny' : 'Allow', UpdateAccess: 'No Access', CreateAccess: 'No Access' },
+        { ID: `P-${name}-staff`, EntityFieldID: `E0000000-F-${name}`, RoleID: STAFF_ROLE, ReadAccess: denied.has(name) ? 'Deny' : 'Allow', UpdateAccess: 'No Access', CreateAccess: 'No Access' },
     ];
-    const f = (i: number, name: string) => ({ ...field(EMPLOYEES_ID, i, name), ID: `E0000000-F-${name}`, EntityFieldPermissions: permissions(name) });
-    return entity(EMPLOYEES_ID, 'Employees', 'Employees', 'Employee', [f(1, 'ID'), f(2, 'Email'), f(3, 'Salary')], {
+    const f = (i: number, name: string, extra: Record<string, unknown> = {}) => ({ ...field(EMPLOYEES_ID, i, name, extra), ID: `E0000000-F-${name}`, EntityFieldPermissions: permissions(name) });
+    const fields = [f(1, 'ID'), f(2, 'Email'), f(3, 'Salary'), f(4, 'RoleID', { DisplayName: 'Role', RelatedEntityID: ROLES_ID })];
+    return entity(EMPLOYEES_ID, 'Employees', 'Employees', 'Employee', fields, {
         EnableFieldLevelSecurity: true,
         EntityUniqueKeys: [
             { ID: 'K2', EntityID: EMPLOYEES_ID, Name: 'UQ_Employee_Email', FieldNames: 'Email' },
@@ -94,6 +105,15 @@ function user(roleID: string): UserInfo {
 function context(target: EntityInfo, operation: 'save' | 'delete', caller: UserInfo | undefined = user(HR_ROLE)): WriteErrorContext {
     return { EntityInfo: target, User: caller, Operation: operation, Entities: [users(), roles(), userRoles(), target] };
 }
+
+/** The context of one item of a failed transaction group, whose error every item receives. */
+function groupItem(target: EntityInfo, operation: 'save' | 'delete'): WriteErrorContext {
+    return { ...context(target, operation), Entities: [users(), roles(), userRoles(), employees()], SharedFailure: true };
+}
+
+/** A missing Role on an Employee save (SQL Server names only the referenced table). */
+const SQLSERVER_EMPLOYEE_MISSING_ROLE =
+    'The INSERT statement conflicted with the FOREIGN KEY constraint "FK_Employee_Role". The conflict occurred in database "D", table "__mj.Role", column \'ID\'.';
 
 describe('WriteErrorForCaller', () => {
     describe('unique violations', () => {
@@ -166,6 +186,16 @@ describe('WriteErrorForCaller', () => {
             expect(out.Errors.map((e) => e.Source)).toEqual(['RoleID']);
         });
 
+        it('does not name a foreign-key field field-level security hides from the caller', () => {
+            expect(WriteErrorForCaller(SQLSERVER_EMPLOYEE_MISSING_ROLE, context(employees(), 'save', user(HR_ROLE))).Message).toBe(
+                'Role refers to a record that does not exist in Roles.',
+            );
+            const restricted = WriteErrorForCaller(SQLSERVER_EMPLOYEE_MISSING_ROLE, context(employees(), 'save', user(STAFF_ROLE)));
+            expect(restricted.Message).toBe(GENERIC_MISSING_REFERENCE_MESSAGE);
+            expect(restricted.Errors).toEqual([]);
+            expect(restricted.Violation).toEqual({ Kind: 'missing-reference', EntityName: 'Employees', FieldNames: [], RelatedEntityName: null });
+        });
+
         it('gives a generic sentence for a missing reference it cannot place', () => {
             const msg = 'insert or update on table "UserRole" violates foreign key constraint "FK_UserRole_Role"';
             expect(WriteErrorForCaller(msg, context(userRoles(), 'save')).Message).toBe(GENERIC_MISSING_REFERENCE_MESSAGE);
@@ -191,13 +221,166 @@ describe('WriteErrorForCaller', () => {
         it('leaves a message that is not a database error alone', () => {
             expect(WriteErrorForCaller('UPDATE not allowed for entity MJ: Users', context(users(), 'save')).Message).toBe('UPDATE not allowed for entity MJ: Users');
         });
+
+        it('does not read database wording inside the executed SQL as the error', () => {
+            // A truncation on a row whose own data (here an earlier error, also in the audit JSON)
+            // quotes a unique violation: the error is the truncation, not a duplicate.
+            const stored = "Violation of UNIQUE KEY constraint ''UQ_User_Email''. Cannot insert duplicate key in object ''__mj.User''.";
+            const msg = "Error executing SQL\n    Error: String or binary data would be truncated in table 'db.__mj.User', column 'Name'. Truncated value: 'x'.\n" +
+                `    Query: EXEC [__mj].spUpdateUser @Name=N'x', @Notes=N'${stored}'; EXEC [__mj].spCreateRecordChange_Internal @FullRecordJSON=N'{"Notes":"${stored}"}'\n    Parameters: None`;
+            const out = WriteErrorForCaller(msg, context(users(), 'save'));
+            expect(out.Message).toBe("String or binary data would be truncated in table 'db.__mj.User', column 'Name'. Truncated value: 'x'.");
+            expect(out.Message).not.toContain('already exists');
+            expect(out.Violation).toBeNull();
+        });
+    });
+
+    describe('the typed violation', () => {
+        it('names the entity and key fields of a unique violation', () => {
+            expect(WriteErrorForCaller(SQLSERVER_DUPLICATE_EMAIL, context(users(), 'save')).Violation).toEqual({
+                Kind: 'unique', EntityName: 'MJ: Users', FieldNames: ['Email'], RelatedEntityName: null,
+            });
+        });
+
+        it('keeps the kind but names no field field-level security hides', () => {
+            const msg = "Violation of UNIQUE KEY constraint 'UQ_Employee_Email_Salary'. The duplicate key value is (a@example.com, 90000).";
+            expect(WriteErrorForCaller(msg, context(employees(), 'save', user(STAFF_ROLE))).Violation).toEqual({
+                Kind: 'unique', EntityName: 'Employees', FieldNames: [], RelatedEntityName: null,
+            });
+        });
+
+        it('is still a unique violation when no key set matches (the generic sentence)', () => {
+            const msg = "Cannot insert duplicate key row in object '__mj.User' with unique index 'IX_Unlisted'. The duplicate key value is (secret).";
+            const out = WriteErrorForCaller(msg, context(users(), 'save'));
+            expect(out.Message).toBe(GENERIC_UNIQUE_VIOLATION_MESSAGE);
+            expect(out.Violation?.Kind).toBe('unique');
+        });
+
+        it('names the referencing entity of a blocked delete', () => {
+            expect(WriteErrorForCaller(SQLSERVER_ROLE_IN_USE, context(roles(), 'delete')).Violation).toEqual({
+                Kind: 'referenced', EntityName: 'MJ: Roles', FieldNames: [], RelatedEntityName: 'MJ: User Roles',
+            });
+        });
+
+        it('names the foreign-key field and target entity of a missing reference', () => {
+            const msg = 'The INSERT statement conflicted with the FOREIGN KEY constraint "FK_UserRole_Role". The conflict occurred in database "D", table "__mj.Role", column \'ID\'.';
+            expect(WriteErrorForCaller(msg, context(userRoles(), 'save')).Violation).toEqual({
+                Kind: 'missing-reference', EntityName: 'MJ: User Roles', FieldNames: ['RoleID'], RelatedEntityName: 'MJ: Roles',
+            });
+        });
+
+        it('is null for any other error', () => {
+            expect(WriteErrorForCaller('The INSERT statement conflicted with the CHECK constraint "CK_x".', context(users(), 'save')).Violation).toBeNull();
+        });
+    });
+
+    describe('in a transaction group, whose one error reaches every item', () => {
+        it('describes a blocked delete only to the item being deleted; the others were rolled back', () => {
+            expect(WriteErrorForCaller(SQLSERVER_ROLE_IN_USE, groupItem(roles(), 'delete')).Message).toBe(
+                "This Role can't be deleted because other records still reference it (User Roles via Role).",
+            );
+            const other = WriteErrorForCaller(SQLSERVER_ROLE_IN_USE, groupItem(employees(), 'delete'));
+            expect(other.Message).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+            expect(other.Violation).toBeNull();
+            expect(other.Errors).toEqual([]);
+        });
+
+        it('attributes a PostgreSQL blocked delete by the table it names', () => {
+            const msg = 'update or delete on table "Role" violates foreign key constraint "FK_UserRole_RoleName" on table "UserRole"';
+            expect(WriteErrorForCaller(msg, groupItem(roles(), 'delete')).Violation?.Kind).toBe('referenced');
+            expect(WriteErrorForCaller(msg, groupItem(users(), 'delete')).Message).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+        });
+
+        it('attributes a SQL Server unique violation by the table it names', () => {
+            expect(WriteErrorForCaller(SQLSERVER_DUPLICATE_EMAIL, groupItem(users(), 'save')).Message).toBe('A User with this Email already exists.');
+            expect(WriteErrorForCaller(SQLSERVER_DUPLICATE_EMAIL, groupItem(roles(), 'save')).Message).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+        });
+
+        it('attributes a PostgreSQL unique violation by the entity that declares the key', () => {
+            const msg = 'duplicate key value violates unique constraint "UQ_User_Email"';
+            expect(IsUniqueViolation({ ConstraintViolation: WriteErrorForCaller(msg, groupItem(users(), 'save')).Violation })).toBe(true);
+            expect(WriteErrorForCaller(msg, groupItem(employees(), 'save')).Message).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+        });
+
+        it('attributes a missing reference to the item with a foreign key to the table named', () => {
+            expect(WriteErrorForCaller(SQLSERVER_EMPLOYEE_MISSING_ROLE, groupItem(employees(), 'save')).Message).toBe(
+                'Role refers to a record that does not exist in Roles.',
+            );
+            expect(WriteErrorForCaller(SQLSERVER_EMPLOYEE_MISSING_ROLE, groupItem(users(), 'save')).Message).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+        });
+
+        it('describes the violation when the message does not say which item it concerns', () => {
+            const msg = 'duplicate key value violates unique constraint "uq_nobody_declares"';
+            expect(WriteErrorForCaller(msg, groupItem(roles(), 'save')).Message).toBe(GENERIC_UNIQUE_VIOLATION_MESSAGE);
+            const unmappedTable = "Cannot insert duplicate key row in object 'audit.Unmapped' with unique index 'IX_x'. The duplicate key value is (1).";
+            expect(WriteErrorForCaller(unmappedTable, groupItem(roles(), 'save')).Violation?.Kind).toBe('unique');
+        });
+
+        it('gives every item any other error as the database reported it', () => {
+            const msg = 'The INSERT statement conflicted with the CHECK constraint "CK_x".';
+            expect(WriteErrorForCaller(msg, groupItem(roles(), 'save')).Message).toBe(msg);
+        });
+    });
+});
+
+describe('ApplyCallerSafeWriteFailure', () => {
+    it('records the caller message, field errors and typed violation on the result', () => {
+        const result = new BaseEntityResult(false);
+        ApplyCallerSafeWriteFailure(result, new Error(SQLSERVER_DUPLICATE_EMAIL), context(users(), 'save'));
+        expect(result.Message).toBe('A User with this Email already exists.');
+        expect(result.CompleteMessage).toBe('A User with this Email already exists.');
+        expect(result.Errors?.map((e: { Source: string }) => e.Source)).toEqual(['Email']);
+        expect(IsUniqueViolation(result)).toBe(true);
+        expect(result.CompleteMessage).not.toMatch(/Query:|UQ_User_Email|qa-user-1/);
+    });
+
+    it('clears the typed violation for an error that is not one', () => {
+        const result = new BaseEntityResult(false);
+        ApplyCallerSafeWriteFailure(result, 'plain failure', context(users(), 'save'));
+        expect(result.Message).toBe('plain failure');
+        expect(result.ConstraintViolation).toBeNull();
+        expect(IsConstraintViolation(result)).toBe(false);
+    });
+});
+
+describe('IsConstraintViolation / IsUniqueViolation', () => {
+    const unique = { ConstraintViolation: { Kind: 'unique' as const, EntityName: 'MJ: Users', FieldNames: [], RelatedEntityName: null } };
+    it('reads the typed violation, of any kind or the kind asked for', () => {
+        expect(IsConstraintViolation(unique)).toBe(true);
+        expect(IsConstraintViolation(unique, 'unique')).toBe(true);
+        expect(IsConstraintViolation(unique, 'referenced')).toBe(false);
+        expect(IsUniqueViolation(unique)).toBe(true);
+    });
+
+    it('is false without one', () => {
+        expect(IsConstraintViolation(null)).toBe(false);
+        expect(IsConstraintViolation(undefined)).toBe(false);
+        expect(IsUniqueViolation({ ConstraintViolation: null })).toBe(false);
+        expect(IsUniqueViolation({})).toBe(false);
+    });
+});
+
+describe('ReadConstraintViolation', () => {
+    it('rebuilds a violation that crossed a wire', () => {
+        const wire = JSON.parse(JSON.stringify({ Kind: 'referenced', EntityName: 'MJ: Roles', FieldNames: [], RelatedEntityName: 'MJ: User Roles' }));
+        expect(ReadConstraintViolation(wire)).toEqual({ Kind: 'referenced', EntityName: 'MJ: Roles', FieldNames: [], RelatedEntityName: 'MJ: User Roles' });
+    });
+
+    it('drops anything that is not of the shape', () => {
+        expect(ReadConstraintViolation(null)).toBeNull();
+        expect(ReadConstraintViolation('unique')).toBeNull();
+        expect(ReadConstraintViolation({ Kind: 'check', EntityName: 'X' })).toBeNull();
+        expect(ReadConstraintViolation({ Kind: 'unique' })).toBeNull();
+        expect(ReadConstraintViolation({ Kind: 'unique', EntityName: 'X', FieldNames: ['A', 3], Extra: 'Query: x' })).toEqual({
+            Kind: 'unique', EntityName: 'X', FieldNames: ['A'], RelatedEntityName: null,
+        });
     });
 });
 
 describe('ParseConstraintViolation', () => {
     it('reads a SQL Server REFERENCE violation as the referencing table and column', () => {
         expect(ParseConstraintViolation(SQLSERVER_ROLE_IN_USE)).toEqual({
-            Kind: 'referenced', ConstraintName: 'FK_UserRole_RoleName', IsPrimaryKey: false,
+            Kind: 'referenced', ConstraintName: 'FK_UserRole_RoleName', IsPrimaryKey: false, Table: null,
             ReferencingTable: '__mj.UserRole', ReferencingColumn: 'RoleID', ReferencedTable: null,
         });
     });
