@@ -122,7 +122,7 @@
                     @for (account of ConnectedAccounts; track account.ID) {
                         <div class="cos-card">
                             <div class="cos-card__header">
-                                <strong>{{ account.Provider }}</strong>
+                                <strong>{{ account.Type || 'Connected Account' }}</strong>
                                 <span class="cos-pill">{{ account.Status }}</span>
                             </div>
                             <div class="cos-card__meta">

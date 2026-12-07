@@ -38,9 +38,12 @@ import {
     GetMessagesResult,
     GetSingleMessageParams,
     GetSingleMessageResult,
+    ListFoldersParams,
+    ListFoldersResult,
     MarkAsReadParams,
     MarkAsReadResult,
     MeetingTimeSuggestion,
+    MessageFolder,
     MessageRetrievalCapabilities,
     MessageResult,
     ProcessedMessage,
@@ -155,6 +158,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         return {
             FilterByReceivedDate: true,
             FilterByUnread: true,
+            FilterByFolder: true,
         };
     }
 
@@ -163,6 +167,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             'SendSingleMessage',
             'GetMessages',
             'GetSingleMessage',
+            'ListFolders',
             'DeleteMessage',
             'MarkAsRead',
             'ArchiveMessage',
@@ -480,6 +485,8 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             Subject: stored.Subject,
             ExternalSystemRecordID: stored.ID,
             ThreadID: stored.ThreadID,
+            FolderID: stored.Folder,
+            FolderName: stored.Folder,
             CreatedAt: new Date(stored.CreatedAt),
             LastModifiedAt: new Date(stored.CreatedAt),
             ReceivedAt: stored.ReceivedAt ? new Date(stored.ReceivedAt) : undefined,
@@ -603,6 +610,28 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         }
     }
 
+    private normalizeLocalFolderAlias(name: string): string {
+        const lower = name.trim().toLowerCase();
+        const aliases: Record<string, string> = {
+            'inbox': 'inbox',
+            'sent': 'sent',
+            'sent items': 'sent',
+            'sentitems': 'sent',
+            'draft': 'drafts',
+            'drafts': 'drafts',
+            'archive': 'archive',
+            'trash': 'trash',
+            'deleted': 'trash',
+            'deleted items': 'trash',
+            'deleteditems': 'trash',
+            'spam': 'spam',
+            'junk': 'spam',
+            'junk email': 'spam',
+            'junkemail': 'spam',
+        };
+        return aliases[lower] ?? lower;
+    }
+
     public override async GetMessages(
         params: GetMessagesParams,
         credentials?: ProviderCredentialsBase
@@ -614,7 +643,24 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
 
-            let filtered = state.Messages.filter((m) => m.Folder !== 'Drafts');
+            const includeSet = new Set(
+                (params.IncludeFolders ?? [])
+                    .map((f) => this.normalizeLocalFolderAlias(f))
+                    .filter((f) => f.length > 0)
+            );
+            const excludeSet = new Set(
+                (params.ExcludeFolders ?? [])
+                    .map((f) => this.normalizeLocalFolderAlias(f))
+                    .filter((f) => f.length > 0)
+            );
+
+            let filtered = includeSet.size > 0
+                ? state.Messages.filter((m) => includeSet.has(this.normalizeLocalFolderAlias(m.Folder)))
+                : state.Messages.filter((m) => m.Folder !== 'Drafts');
+
+            if (excludeSet.size > 0) {
+                filtered = filtered.filter((m) => !excludeSet.has(this.normalizeLocalFolderAlias(m.Folder)));
+            }
             if (params.UnreadOnly) {
                 filtered = filtered.filter((m) => !m.IsRead);
             }
@@ -642,12 +688,67 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                     ReceivedAfter: Boolean(params.ReceivedAfter),
                     ReceivedBefore: Boolean(params.ReceivedBefore),
                     UnreadOnly: Boolean(params.UnreadOnly),
+                    IncludeFolders: includeSet.size > 0,
+                    ExcludeFolders: excludeSet.size > 0,
                 },
             };
         } catch (error) {
             return {
                 Success: false,
                 Messages: [],
+                ErrorMessage: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    public override async ListFolders(
+        params: ListFoldersParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<ListFoldersResult> {
+        try {
+            const mailbox = this.resolveMailboxIdentifier(
+                null,
+                params.ContextData as MailboxContextData | undefined
+            );
+            const state = this.LoadOrSeedMailbox(mailbox, credentials);
+            const folderNames = new Set<string>(['Inbox', 'Sent', 'Drafts', 'Archive', 'Trash']);
+            for (const msg of state.Messages) {
+                if (msg.Folder && msg.Folder.trim().length > 0) {
+                    folderNames.add(msg.Folder);
+                }
+            }
+            const systemMap: Record<string, MessageFolder['SystemFolderType']> = {
+                'inbox': 'inbox',
+                'sent': 'sent',
+                'drafts': 'drafts',
+                'archive': 'archive',
+                'trash': 'trash',
+                'spam': 'spam',
+            };
+            const parentPrefix = params.ParentFolderID ? `${params.ParentFolderID.trim()}/`.toLowerCase() : null;
+            const folders: MessageFolder[] = [];
+            for (const name of folderNames) {
+                if (parentPrefix && !name.toLowerCase().startsWith(parentPrefix)) {
+                    continue;
+                }
+                const inFolder = state.Messages.filter((m) => m.Folder.toLowerCase() === name.toLowerCase());
+                const sysType = systemMap[name.toLowerCase()];
+                folders.push({
+                    ID: name,
+                    Name: name,
+                    MessageCount: params.IncludeCounts ? inFolder.length : undefined,
+                    UnreadCount: params.IncludeCounts ? inFolder.filter((m) => !m.IsRead).length : undefined,
+                    IsSystemFolder: Boolean(sysType),
+                    SystemFolderType: sysType ?? 'other',
+                });
+            }
+            return {
+                Success: true,
+                Folders: folders,
+            };
+        } catch (error) {
+            return {
+                Success: false,
                 ErrorMessage: error instanceof Error ? error.message : String(error),
             };
         }
