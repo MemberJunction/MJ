@@ -367,6 +367,7 @@ const NON_TS_CAMEL_OR_PASCAL_TOKENS = new Set([
     'FieldRules',
     'GovernedBy',
     'GraphID',
+    'GraphMaxSectionConcurrency',
     'GraphName',
     'GraphOverlay',
     'GraphRAG',
