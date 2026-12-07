@@ -325,6 +325,7 @@ export * from './resolvers/FileResolver.js';
 export * from './rest/MediaAccessKeys.js';
 export * from './rest/MediaStreamHandler.js';
 export * from './rest/UploadTokenManager.js';
+export * from './oauth/UserConnectedAccountOAuthHelpers.js';
 export * from './oauth/UserConnectedAccountOAuthStore.js';
 export * from './oauth/UserConnectedAccountOAuthService.js';
 export * from './oauth/UserConnectedAccountOAuthRoutes.js';
