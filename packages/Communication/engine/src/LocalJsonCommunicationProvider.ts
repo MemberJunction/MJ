@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ArchiveMessageParams,
     ArchiveMessageResult,
     BaseCommunicationProvider,
     BaseMessageResult,
+    BatchMessageOperationFailure,
     CalendarEvent,
     CalendarEventAttendee,
     CalendarEventResult,
@@ -15,11 +16,14 @@ import {
     CancelCalendarEventParams,
     CancelCalendarEventResult,
     CancelEventParams,
+    CommunicationStructuredError,
     CreateCalendarEventParams,
     CreateCalendarEventResult,
     CreateDraftParams,
     CreateDraftResult,
     CreateEventParams,
+    CreateFolderParams,
+    CreateFolderResult,
     DeleteMessageParams,
     DeleteMessageResult,
     FindMeetingTimesParams,
@@ -46,11 +50,14 @@ import {
     MessageFolder,
     MessageRetrievalCapabilities,
     MessageResult,
+    MoveMessageParams,
+    MoveMessageResult,
     ProcessedMessage,
     ProviderCredentialsBase,
     ProviderOperation,
     ReplyToMessageParams,
     ReplyToMessageResult,
+    ResolveBatchMessageIDs,
     RespondToCalendarEventParams,
     RespondToCalendarEventResult,
     SearchMessagesParams,
@@ -78,7 +85,7 @@ export interface LocalJsonCommunicationCredentials extends ProviderCredentialsBa
 export interface LocalJsonStoredMessage {
     ID: string;
     ThreadID: string;
-    Folder: 'Inbox' | 'Sent' | 'Drafts' | 'Archive';
+    Folder: string;
     Direction: 'Inbound' | 'Outbound';
     From: string;
     To: string;
@@ -123,6 +130,7 @@ export interface LocalJsonStoredEvent {
 export interface LocalJsonMailboxState {
     Mailbox: string;
     SeededAt: string;
+    Folders?: string[];
     Messages: LocalJsonStoredMessage[];
     Events: LocalJsonStoredEvent[];
 }
@@ -168,6 +176,8 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             'GetMessages',
             'GetSingleMessage',
             'ListFolders',
+            'CreateFolder',
+            'MoveMessage',
             'DeleteMessage',
             'MarkAsRead',
             'ArchiveMessage',
@@ -246,6 +256,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             return {
                 Mailbox: parsed.Mailbox || normalizedEmail,
                 SeededAt: parsed.SeededAt || new Date().toISOString(),
+                Folders: Array.isArray(parsed.Folders) ? parsed.Folders : [],
                 Messages: Array.isArray(parsed.Messages) ? parsed.Messages : [],
                 Events: Array.isArray(parsed.Events) ? parsed.Events : [],
             };
@@ -712,6 +723,11 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
             const folderNames = new Set<string>(['Inbox', 'Sent', 'Drafts', 'Archive', 'Trash']);
+            for (const custom of state.Folders ?? []) {
+                if (custom && custom.trim().length > 0) {
+                    folderNames.add(custom.trim());
+                }
+            }
             for (const msg of state.Messages) {
                 if (msg.Folder && msg.Folder.trim().length > 0) {
                     folderNames.add(msg.Folder);
@@ -1002,23 +1018,241 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         }
     }
 
-    public override async DeleteMessage(
-        params: DeleteMessageParams,
+    public override async CreateFolder(
+        params: CreateFolderParams,
         credentials?: ProviderCredentialsBase
-    ): Promise<DeleteMessageResult> {
+    ): Promise<CreateFolderResult> {
         try {
+            const folderName = (params.FolderName ?? '').trim();
+            if (!folderName) {
+                return { Success: false, ErrorMessage: 'CreateFolder requires a non-empty FolderName.' };
+            }
+            const mailbox = this.resolveMailboxIdentifier(
+                params.MailboxEmail ?? null,
+                params.ContextData as MailboxContextData | undefined
+            );
+            const state = this.LoadOrSeedMailbox(mailbox, credentials);
+            const parentPrefix = (params.ParentFolderID ?? params.ParentFolderName ?? '').trim().replace(/\/+$/, '');
+            const fullName = parentPrefix ? `${parentPrefix}/${folderName.replace(/^\/+/, '')}` : folderName;
+            const ifNotExists = params.IfNotExists !== false;
+
+            const existingSet = new Map<string, string>();
+            for (const base of ['Inbox', 'Sent', 'Drafts', 'Archive', 'Trash']) {
+                existingSet.set(base.toLowerCase(), base);
+            }
+            for (const custom of state.Folders ?? []) {
+                if (custom.trim()) {
+                    existingSet.set(custom.trim().toLowerCase(), custom.trim());
+                }
+            }
+            for (const msg of state.Messages) {
+                if (msg.Folder?.trim()) {
+                    existingSet.set(msg.Folder.trim().toLowerCase(), msg.Folder.trim());
+                }
+            }
+
+            const existingName = existingSet.get(fullName.toLowerCase());
+            if (existingName) {
+                if (!ifNotExists) {
+                    return {
+                        Success: false,
+                        ErrorMessage: `Folder '${existingName}' already exists.`
+                    };
+                }
+                return {
+                    Success: true,
+                    AlreadyExisted: true,
+                    Folder: {
+                        ID: existingName,
+                        Name: existingName,
+                        ParentFolderID: parentPrefix || undefined,
+                        IsSystemFolder: ['inbox', 'sent', 'drafts', 'archive', 'trash'].includes(existingName.toLowerCase()),
+                        SystemFolderType: 'other'
+                    }
+                };
+            }
+
+            if (!Array.isArray(state.Folders)) {
+                state.Folders = [];
+            }
+            state.Folders.push(fullName);
+            this.SaveMailbox(state, credentials);
+            return {
+                Success: true,
+                AlreadyExisted: false,
+                Folder: {
+                    ID: fullName,
+                    Name: fullName,
+                    ParentFolderID: parentPrefix || undefined,
+                    IsSystemFolder: false,
+                    SystemFolderType: 'other'
+                }
+            };
+        } catch (error) {
+            return {
+                Success: false,
+                ErrorMessage: error instanceof Error ? error.message : String(error)
+            };
+        }
+    }
+
+    public override async MoveMessage(
+        params: MoveMessageParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<MoveMessageResult> {
+        try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'MoveMessage requires MessageID or MessageIDs.' };
+            }
             const mailbox = this.resolveMailboxIdentifier(
                 null,
                 params.ContextData as MailboxContextData | undefined
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
-            const idx = state.Messages.findIndex((m) => UUIDsEqual(m.ID, params.MessageID));
-            if (idx < 0) {
-                return { Success: false, ErrorMessage: `Message '${params.MessageID}' not found.` };
+
+            let destFolderName = params.DestinationFolderID?.trim() || params.DestinationFolderName?.trim() || '';
+            if (!destFolderName) {
+                return { Success: false, ErrorMessage: 'MoveMessage requires DestinationFolderID or DestinationFolderName.' };
             }
-            state.Messages.splice(idx, 1);
-            this.SaveMailbox(state, credentials);
-            return { Success: true };
+
+            const knownFolders = new Map<string, string>();
+            for (const base of ['Inbox', 'Sent', 'Drafts', 'Archive', 'Trash']) {
+                knownFolders.set(base.toLowerCase(), base);
+            }
+            for (const custom of state.Folders ?? []) {
+                if (custom.trim()) {
+                    knownFolders.set(custom.trim().toLowerCase(), custom.trim());
+                }
+            }
+            for (const msg of state.Messages) {
+                if (msg.Folder?.trim()) {
+                    knownFolders.set(msg.Folder.trim().toLowerCase(), msg.Folder.trim());
+                }
+            }
+
+            const matchedFolder = knownFolders.get(destFolderName.toLowerCase());
+            if (matchedFolder) {
+                destFolderName = matchedFolder;
+            } else if (params.CreateFolderIfMissing) {
+                if (!Array.isArray(state.Folders)) {
+                    state.Folders = [];
+                }
+                state.Folders.push(destFolderName);
+            } else if (params.DestinationFolderName && !params.DestinationFolderID) {
+                const notFound: CommunicationStructuredError = {
+                    Code: 'FOLDER_NOT_FOUND',
+                    Message: `Folder '${destFolderName}' not found in Local JSON Mock mailbox.`,
+                    UserActionMessage: `Folder '${destFolderName}' does not exist. Create it first or pass CreateFolderIfMissing=true.`,
+                    HttpStatus: 404
+                };
+                return {
+                    Success: false,
+                    ErrorMessage: notFound.Message,
+                    StructuredError: notFound
+                };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            const messagesById = IndexByUUID(state.Messages, (m) => m.ID);
+            let movedCount = 0;
+            for (const id of messageIds) {
+                const msg = messagesById.Get(id);
+                if (!msg) {
+                    failures.push({ MessageID: id, ErrorMessage: `Message '${id}' not found.` });
+                    continue;
+                }
+                msg.Folder = destFolderName;
+                movedCount++;
+            }
+
+            if (movedCount > 0) {
+                this.SaveMailbox(state, credentials);
+            }
+            const destFolder: MessageFolder = {
+                ID: destFolderName,
+                Name: destFolderName,
+                IsSystemFolder: ['inbox', 'sent', 'drafts', 'archive', 'trash'].includes(destFolderName.toLowerCase()),
+                SystemFolderType: 'other'
+            };
+
+            if (movedCount === 0 && failures.length > 0) {
+                return {
+                    Success: false,
+                    MovedCount: 0,
+                    DestinationFolder: destFolder,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: failures[0].ErrorMessage
+                };
+            }
+
+            return {
+                Success: failures.length === 0,
+                NewMessageID: messageIds.length === 1 ? messageIds[0] : undefined,
+                MovedCount: movedCount,
+                DestinationFolder: destFolder,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${messageIds.length} message(s).` } : {})
+            };
+        } catch (error) {
+            return {
+                Success: false,
+                ErrorMessage: error instanceof Error ? error.message : String(error)
+            };
+        }
+    }
+
+    public override async DeleteMessage(
+        params: DeleteMessageParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<DeleteMessageResult> {
+        try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'DeleteMessage requires MessageID or MessageIDs.' };
+            }
+            const mailbox = this.resolveMailboxIdentifier(
+                null,
+                params.ContextData as MailboxContextData | undefined
+            );
+            const state = this.LoadOrSeedMailbox(mailbox, credentials);
+            const failures: BatchMessageOperationFailure[] = [];
+            const messagesById = IndexByUUID(state.Messages, (m) => m.ID);
+            const removedIds = new UUIDSet();
+            let deletedCount = 0;
+
+            for (const id of messageIds) {
+                const msg = messagesById.Get(id);
+                if (!msg) {
+                    failures.push({ MessageID: id, ErrorMessage: `Message '${id}' not found.` });
+                    continue;
+                }
+                if (params.PermanentDelete) {
+                    removedIds.Add(msg.ID);
+                } else {
+                    msg.Folder = 'Trash';
+                }
+                deletedCount++;
+            }
+            if (params.PermanentDelete && removedIds.Size > 0) {
+                state.Messages = state.Messages.filter((m) => !removedIds.Has(m.ID));
+            }
+
+            if (deletedCount > 0) {
+                this.SaveMailbox(state, credentials);
+            }
+            if (deletedCount === 0 && failures.length > 0) {
+                return {
+                    Success: false,
+                    DeletedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: failures[0].ErrorMessage
+                };
+            }
+            return {
+                Success: failures.length === 0,
+                DeletedCount: deletedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to delete ${failures.length} of ${messageIds.length} message(s).` } : {})
+            };
         } catch (error) {
             return {
                 Success: false,
@@ -1038,13 +1272,15 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
             const ids = new UUIDSet(params.MessageIDs);
+            let updatedCount = 0;
             for (const msg of state.Messages) {
                 if (ids.Has(msg.ID)) {
                     msg.IsRead = params.IsRead;
+                    updatedCount++;
                 }
             }
             this.SaveMailbox(state, credentials);
-            return { Success: true };
+            return { Success: true, UpdatedCount: updatedCount };
         } catch (error) {
             return {
                 Success: false,
@@ -1058,18 +1294,43 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         credentials?: ProviderCredentialsBase
     ): Promise<ArchiveMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'ArchiveMessage requires MessageID or MessageIDs.' };
+            }
             const mailbox = this.resolveMailboxIdentifier(
                 null,
                 params.ContextData as MailboxContextData | undefined
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
-            const msg = state.Messages.find((m) => UUIDsEqual(m.ID, params.MessageID));
-            if (!msg) {
-                return { Success: false, ErrorMessage: `Message '${params.MessageID}' not found.` };
+            const failures: BatchMessageOperationFailure[] = [];
+            const messagesById = IndexByUUID(state.Messages, (m) => m.ID);
+            let archivedCount = 0;
+            for (const id of messageIds) {
+                const msg = messagesById.Get(id);
+                if (!msg) {
+                    failures.push({ MessageID: id, ErrorMessage: `Message '${id}' not found.` });
+                    continue;
+                }
+                msg.Folder = 'Archive';
+                archivedCount++;
             }
-            msg.Folder = 'Archive';
-            this.SaveMailbox(state, credentials);
-            return { Success: true };
+            if (archivedCount > 0) {
+                this.SaveMailbox(state, credentials);
+            }
+            if (archivedCount === 0 && failures.length > 0) {
+                return {
+                    Success: false,
+                    ArchivedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: failures[0].ErrorMessage
+                };
+            }
+            return {
+                Success: failures.length === 0,
+                ArchivedCount: archivedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to archive ${failures.length} of ${messageIds.length} message(s).` } : {})
+            };
         } catch (error) {
             return {
                 Success: false,

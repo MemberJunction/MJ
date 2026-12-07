@@ -24,7 +24,7 @@ import type {
     ResolvedOAuthTypeAppConfig,
     VerifiedOAuthProfile,
 } from './UserConnectedAccountOAuthStore.js';
-import { NormalizeConnectedAccountProvider } from './connectedAccountCatalog.js';
+import { NormalizeConnectedAccountProvider, NormalizeTypeLookupKey } from './connectedAccountCatalog.js';
 
 /** Default Microsoft Entra ID multi-tenant segment when tenantId is unset. */
 const DEFAULT_MICROSOFT_TENANT_ID = 'common';
@@ -180,6 +180,133 @@ export function IsOAuthConfigSafe(cfg: ConnectedAccountOAuthConfig): boolean {
         }
     }
     return true;
+}
+
+/**
+ * Canonical per-provider allowlist of OAuth scopes accepted for incremental consent requests
+ * (`requestedScopes`), merged with `OAuthConfig.defaultScopes` and `OAuthConfig.availableScopes`.
+ */
+export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = Object.freeze({
+    microsoft365: Object.freeze([
+        'openid',
+        'profile',
+        'email',
+        'offline_access',
+        'User.Read',
+        'Mail.Read',
+        'Mail.ReadWrite',
+        'Mail.Send',
+        'Calendars.Read',
+        'Calendars.ReadWrite',
+        'OnlineMeetings.ReadWrite',
+        'OnlineMeetingTranscript.Read.All',
+        'ChannelMessage.Read.All',
+    ]),
+    google: Object.freeze([
+        'openid',
+        'email',
+        'profile',
+        'https://www.googleapis.com/auth/gmail.readonly',
+        'https://www.googleapis.com/auth/gmail.modify',
+        'https://www.googleapis.com/auth/gmail.compose',
+        'https://www.googleapis.com/auth/gmail.send',
+        'https://www.googleapis.com/auth/calendar',
+        'https://www.googleapis.com/auth/calendar.readonly',
+        'https://www.googleapis.com/auth/calendar.events',
+        'https://www.googleapis.com/auth/meetings.space.readonly',
+    ]),
+});
+
+/**
+ * Validates every entry in `RequestedScopes` strictly against the connected account type's
+ * allowlist (failing closed with 400 `invalid_scopes` on ANY disallowed scope), then returns
+ * the deduplicated union of existing granted scopes + default scopes + requested scopes.
+ */
+export function ResolveIncrementalOAuthScopes(params: {
+    TypeCode: string;
+    DefaultScopes?: string;
+    ScopeParam?: string;
+    AvailableScopes?: ReadonlyArray<{ scope: string }>;
+    ExistingGrantedScopes?: string | null;
+    RequestedScopes: readonly string[];
+}): string {
+    const delimiter = params.ScopeParam === 'user_scope' ? ',' : ' ';
+    const normalizedKey = NormalizeTypeLookupKey(params.TypeCode);
+    const allowedCanonicalByLower = new Map<string, string>();
+    const registerAllowed = (raw: string): void => {
+        const trimmed = raw.trim();
+        if (trimmed && !allowedCanonicalByLower.has(trimmed.toLowerCase())) {
+            allowedCanonicalByLower.set(trimmed.toLowerCase(), trimmed);
+        }
+    };
+
+    for (const s of (params.DefaultScopes ?? '').split(/[\s,]+/).filter(Boolean)) {
+        registerAllowed(s);
+    }
+    for (const opt of params.AvailableScopes ?? []) {
+        if (opt.scope?.trim()) {
+            registerAllowed(opt.scope);
+        }
+    }
+    for (const s of CANONICAL_PROVIDER_SCOPE_ALLOWLIST[normalizedKey] ?? []) {
+        registerAllowed(s);
+    }
+
+    const validatedRequested: string[] = [];
+    for (const rawScope of params.RequestedScopes) {
+        const trimmed = rawScope.trim();
+        const canonical = allowedCanonicalByLower.get(trimmed.toLowerCase());
+        if (!canonical) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                `Requested OAuth scope '${trimmed}' is not permitted for connected account type '${params.TypeCode}'.`
+            );
+        }
+        validatedRequested.push(canonical);
+    }
+
+    const union: string[] = [];
+    const seen = new Set<string>();
+    const addIfPermitted = (token: string): void => {
+        const canonical = allowedCanonicalByLower.get(token.trim().toLowerCase());
+        if (canonical && !seen.has(canonical.toLowerCase())) {
+            seen.add(canonical.toLowerCase());
+            union.push(canonical);
+        }
+    };
+
+    for (const s of (params.ExistingGrantedScopes ?? '').split(/[\s,]+/).filter(Boolean)) {
+        addIfPermitted(s);
+    }
+    for (const s of (params.DefaultScopes ?? '').split(/[\s,]+/).filter(Boolean)) {
+        addIfPermitted(s);
+    }
+    for (const s of validatedRequested) {
+        addIfPermitted(s);
+    }
+
+    return union.join(delimiter);
+}
+
+/** Merges two delimited OAuth scope strings into a deduplicated union preserving order. */
+export function MergeGrantedScopeStrings(
+    existing: string | null | undefined,
+    additional: string | null | undefined,
+    delimiter: string = ' '
+): string {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const source of [existing, additional]) {
+        for (const token of (source ?? '').split(/[\s,]+/).filter(Boolean)) {
+            const lower = token.toLowerCase();
+            if (!seen.has(lower)) {
+                seen.add(lower);
+                merged.push(token);
+            }
+        }
+    }
+    return merged.join(delimiter);
 }
 
 /**

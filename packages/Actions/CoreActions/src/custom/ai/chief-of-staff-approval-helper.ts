@@ -269,13 +269,13 @@ export async function VerifyActiveRhythmTemplate(
     return template;
 }
 
-/** Supported outbound email operations covered by canonical content-bound approvals. */
-export type EmailApprovalOperation = 'Send' | 'Reply' | 'Forward' | 'CreateDraft';
+/** Supported email operations covered by canonical content-bound approvals. */
+export type EmailApprovalOperation = 'Send' | 'Reply' | 'Forward' | 'CreateDraft' | 'DeleteMessage';
 
 /** Supported calendar write operations covered by canonical content-bound approvals. */
 export type CalendarApprovalOperation = 'CreateEvent' | 'UpdateEvent' | 'CancelEvent' | 'RespondToEvent';
 
-/** Canonical input fields bound into an outbound email approval digest. */
+/** Canonical input fields bound into an outbound email or trash-delete approval digest. */
 export interface EmailApprovalBindingInput {
     Channel: 'Email';
     Operation: EmailApprovalOperation;
@@ -287,6 +287,7 @@ export interface EmailApprovalBindingInput {
     Body?: string | null;
     IsHTML?: boolean | null;
     MessageID?: string | null;
+    MessageIDs?: ReadonlyArray<string> | null;
 }
 
 /** Canonical input fields bound into a calendar mutation approval digest. */
@@ -485,7 +486,7 @@ function normalizeTimestamp(value: string | Date | null | undefined): string {
 
 function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Record<string, unknown> {
     if (input.Channel === 'Email') {
-        return {
+        const base: Record<string, unknown> = {
             version: APPROVAL_BINDING_VERSION,
             channel: 'Email',
             operation: input.Operation,
@@ -498,6 +499,12 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
             isHtml: Boolean(input.IsHTML),
             messageId: (input.MessageID ?? '').trim(),
         };
+        if (input.MessageIDs && input.MessageIDs.length > 0) {
+            base['messageIds'] = Array.from(
+                new Set(input.MessageIDs.map((id) => id.trim()).filter((id) => id.length > 0))
+            ).sort();
+        }
+        return base;
     }
 
     return {

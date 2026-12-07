@@ -9,6 +9,14 @@
  * state between files would leak assertions across suites.
  */
 import { vi, type Mock } from 'vitest';
+import {
+    ComputeMissingScopes,
+    DEFAULT_MAILBOX_BATCH_CONCURRENCY,
+    NormalizeProviderError,
+    ParseScopeList,
+    ResolveBatchMessageIDs,
+    RunBoundedConcurrency,
+} from '../../../../base-types/src/StructuredError';
 
 /** One request the provider made, as the chain recorded it. */
 export type GraphCall = {
@@ -103,6 +111,12 @@ export function communicationTypesMock() {
                 if (!creds[key]) throw new Error(`${provider}: Missing required credential: ${key}`);
             }
         },
+        ComputeMissingScopes,
+        DEFAULT_MAILBOX_BATCH_CONCURRENCY,
+        NormalizeProviderError,
+        ParseScopeList,
+        ResolveBatchMessageIDs,
+        RunBoundedConcurrency,
     };
 }
 

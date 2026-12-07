@@ -42,6 +42,10 @@ const CSP_NONCE_BYTE_LENGTH = 16;
 const MAX_LABEL_LENGTH = 100;
 /** Maximum character length permitted for bounded optional OAuth scope strings. */
 const MAX_SCOPES_PARAM_LENGTH = 2000;
+/** Maximum number of incremental scopes accepted in a `requestedScopes` array payload. */
+const MAX_REQUESTED_SCOPES_COUNT = 50;
+/** Maximum character length permitted for a single OAuth scope token (e.g. Google full-URI scopes). */
+const MAX_SINGLE_SCOPE_LENGTH = 200;
 /** Maximum character length permitted for client frontend origin parameters (RFC-safe URL origin cap). */
 const MAX_ORIGIN_LENGTH = 512;
 /** Maximum character length matching `UserConnectedAccount.ID` (`uniqueidentifier` / key buffer). */
@@ -116,6 +120,50 @@ function readOptionalBoundedString(obj: Record<string, unknown>, key: string, ma
         throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' exceeds maximum allowed length.`);
     }
     return trimmed;
+}
+
+function readOptionalRequestedScopesArray(obj: Record<string, unknown>): string[] | null {
+    if (!Object.prototype.hasOwnProperty.call(obj, 'requestedScopes')) {
+        return null;
+    }
+    const raw = obj['requestedScopes'];
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (!Array.isArray(raw)) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            "Field 'requestedScopes' must be an array of OAuth scope strings."
+        );
+    }
+    if (raw.length > MAX_REQUESTED_SCOPES_COUNT) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            `Field 'requestedScopes' exceeds maximum of ${MAX_REQUESTED_SCOPES_COUNT} scopes.`
+        );
+    }
+    const scopes: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                "Every entry in 'requestedScopes' must be a non-empty string."
+            );
+        }
+        const trimmed = item.trim();
+        if (!trimmed || trimmed.length > MAX_SINGLE_SCOPE_LENGTH || /\s/.test(trimmed)) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                `Invalid OAuth scope token in 'requestedScopes'.`
+            );
+        }
+        scopes.push(trimmed);
+    }
+    return scopes.length > 0 ? scopes : null;
 }
 
 function readCookieValue(req: Request, cookieName: string): string | null {
@@ -550,11 +598,13 @@ export function CreateUserConnectedAccountOAuthRouters(
             }
             const label = readOptionalBoundedString(rawBody, 'label', MAX_LABEL_LENGTH);
             const scopes = readOptionalBoundedString(rawBody, 'scopes', MAX_SCOPES_PARAM_LENGTH);
+            const requestedScopes = readOptionalRequestedScopesArray(rawBody);
             const started = await service.StartConnectFlow(typeCode, user, {
                 Origin: originCheck.Origin,
                 Label: label,
                 AccountId: accountId,
                 Scopes: scopes,
+                RequestedScopes: requestedScopes,
             });
             const callbackPath = service.GetCallbackPath(started.TypeCode);
             const secureCookie = shouldSetSecureCookie(req, options.ResolveRedirectUri?.(started.TypeCode));
@@ -645,6 +695,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                 typeCode: result.TypeCode,
                 connectedAccountId: result.ConnectedAccountId,
                 externalEmail: result.ExternalEmail ?? null,
+                grantedScopes: result.GrantedScopes ?? null,
             });
         } catch (error) {
             handleRouteError(

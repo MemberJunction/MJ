@@ -96,6 +96,7 @@ import {
   ConnectedAccountsResourceComponent,
   LoadConnectedAccountsResource
 } from './ConnectedAccounts/connected-accounts-resource.component';
+import { LoadConnectedAccountOAuthConsentCommandHandler } from './ConnectedAccounts/connected-account-oauth-consent-handler';
 import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
 import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
 import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
@@ -377,6 +378,7 @@ export class AIDashboardsModule {
         LoadChiefOfStaffGovernance();
         LoadChiefOfStaffFollowedSurfaces();
         LoadConnectedAccountsResource();
+        LoadConnectedAccountOAuthConsentCommandHandler();
         LoadAIAgentActivityWidget();
     }
 }

@@ -22,6 +22,11 @@ import {
   ProviderOperation,
   GetSingleMessageParams,
   GetSingleMessageResult,
+  BatchMessageOperationFailure,
+  CommunicationStructuredError,
+  CreateFolderParams,
+  CreateFolderResult,
+  DEFAULT_MAILBOX_BATCH_CONCURRENCY,
   DeleteMessageParams,
   DeleteMessageResult,
   MoveMessageParams,
@@ -33,6 +38,9 @@ import {
   MarkAsReadResult,
   ArchiveMessageParams,
   ArchiveMessageResult,
+  NormalizeProviderError,
+  ResolveBatchMessageIDs,
+  RunBoundedConcurrency,
   SearchMessagesParams,
   SearchMessagesResult,
   ListAttachmentsParams,
@@ -1086,6 +1094,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       'DeleteMessage',
       'MoveMessage',
       'ListFolders',       // Gmail uses labels instead of folders
+      'CreateFolder',      // Gmail creates user labels
       'MarkAsRead',
       'ArchiveMessage',
       'SearchMessages',
@@ -1349,9 +1358,17 @@ export class GmailProvider extends BaseCommunicationProvider {
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError('Error creating calendar event via Google Calendar', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'CreateCalendarEvent',
+        Channel: 'Calendar',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/calendar.events']
+      });
       return {
         Success: false,
-        ErrorMessage: `Error creating calendar event: ${errorMessage}`
+        ErrorMessage: `Error creating calendar event: ${errorMessage}`,
+        StructuredError: structured
       };
     }
   }
@@ -1417,9 +1434,17 @@ export class GmailProvider extends BaseCommunicationProvider {
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError('Error updating calendar event via Google Calendar', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'UpdateCalendarEvent',
+        Channel: 'Calendar',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/calendar.events']
+      });
       return {
         Success: false,
-        ErrorMessage: `Error updating calendar event: ${errorMessage}`
+        ErrorMessage: `Error updating calendar event: ${errorMessage}`,
+        StructuredError: structured
       };
     }
   }
@@ -1486,9 +1511,17 @@ export class GmailProvider extends BaseCommunicationProvider {
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError('Error responding to calendar event via Google Calendar', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'RespondToCalendarEvent',
+        Channel: 'Calendar',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/calendar.events']
+      });
       return {
         Success: false,
-        ErrorMessage: `Error responding to calendar event: ${errorMessage}`
+        ErrorMessage: `Error responding to calendar event: ${errorMessage}`,
+        StructuredError: structured
       };
     }
   }
@@ -1522,9 +1555,17 @@ export class GmailProvider extends BaseCommunicationProvider {
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError('Error cancelling calendar event via Google Calendar', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'CancelCalendarEvent',
+        Channel: 'Calendar',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/calendar.events']
+      });
       return {
         Success: false,
-        ErrorMessage: `Error cancelling calendar event: ${errorMessage}`
+        ErrorMessage: `Error cancelling calendar event: ${errorMessage}`,
+        StructuredError: structured
       };
     }
   }
@@ -2027,9 +2068,22 @@ export class GmailProvider extends BaseCommunicationProvider {
     }
   }
 
+  /** Gmail API v1 `users.messages.batchModify` and `batchDelete` accept at most 1,000 IDs per request. */
+  private static readonly GMAIL_BATCH_API_MAX_IDS = 1000;
+
+  /** Inbox and category labels removed when moving messages into a destination label in Gmail. */
+  private static readonly GMAIL_MOVE_REMOVE_LABELS: readonly string[] = [
+    'INBOX',
+    'CATEGORY_PERSONAL',
+    'CATEGORY_SOCIAL',
+    'CATEGORY_PROMOTIONS',
+    'CATEGORY_UPDATES',
+    'CATEGORY_FORUMS'
+  ];
+
   /**
-   * Deletes a message from Gmail
-   * @param params - Parameters for deleting the message
+   * Deletes one or more messages from Gmail (trash by default, or permanent delete when `PermanentDelete: true`).
+   * @param params - Parameters for deleting the message(s)
    * @param credentials - Optional credentials override for this request
    */
   public override async DeleteMessage(
@@ -2037,41 +2091,181 @@ export class GmailProvider extends BaseCommunicationProvider {
     credentials?: GmailCredentials
   ): Promise<DeleteMessageResult> {
     try {
+      const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+      if (messageIds.length === 0) {
+        return { Success: false, ErrorMessage: 'DeleteMessage requires MessageID or MessageIDs.' };
+      }
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
 
-      if (params.PermanentDelete) {
-        // Permanently delete the message
-        await cached.client.users.messages.delete({
-          userId: 'me',
-          id: params.MessageID
-        });
-      } else {
-        // Move to trash (adds TRASH label, removes INBOX)
-        await cached.client.users.messages.trash({
-          userId: 'me',
-          id: params.MessageID
-        });
+      if (messageIds.length === 1) {
+        if (params.PermanentDelete) {
+          await cached.client.users.messages.delete({
+            userId: 'me',
+            id: messageIds[0]
+          });
+        } else {
+          await cached.client.users.messages.trash({
+            userId: 'me',
+            id: messageIds[0]
+          });
+        }
+        LogStatus(`Message ${messageIds[0]} deleted from Gmail (permanent: ${params.PermanentDelete})`);
+        return { Success: true, DeletedCount: 1 };
       }
 
-      LogStatus(`Message ${params.MessageID} deleted from Gmail (permanent: ${params.PermanentDelete})`);
+      if (params.PermanentDelete && typeof cached.client.users.messages.batchDelete === 'function') {
+        for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
+          const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
+          await cached.client.users.messages.batchDelete({
+            userId: 'me',
+            requestBody: { ids: chunk }
+          });
+        }
+        LogStatus(`Permanently deleted ${messageIds.length} message(s) from Gmail`);
+        return { Success: true, DeletedCount: messageIds.length };
+      }
+
+      const failures: BatchMessageOperationFailure[] = [];
+      let firstStructured: CommunicationStructuredError | undefined;
+      let deletedCount = 0;
+
+      await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (id) => {
+        try {
+          if (params.PermanentDelete) {
+            await cached.client.users.messages.delete({ userId: 'me', id });
+          } else {
+            await cached.client.users.messages.trash({ userId: 'me', id });
+          }
+          deletedCount++;
+        } catch (itemErr: unknown) {
+          const structured = NormalizeProviderError({
+            ProviderSlug: 'google',
+            Operation: 'DeleteMessage',
+            Channel: 'Mail',
+            Error: itemErr,
+            RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+          });
+          if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+            firstStructured = structured;
+          }
+          failures.push({
+            MessageID: id,
+            ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+          });
+        }
+      });
+
+      if (failures.length > 0 && deletedCount === 0) {
+        return {
+          Success: false,
+          DeletedCount: 0,
+          FailedMessageIDs: failures,
+          ErrorMessage: failures[0].ErrorMessage,
+          StructuredError: firstStructured
+        };
+      }
+
+      LogStatus(`Deleted ${deletedCount}/${messageIds.length} message(s) from Gmail (permanent: ${params.PermanentDelete})`);
       return {
-        Success: true
+        Success: failures.length === 0,
+        DeletedCount: deletedCount,
+        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to delete ${failures.length} of ${messageIds.length} message(s).` } : {}),
+        ...(firstStructured ? { StructuredError: firstStructured } : {})
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error deleting message';
-      LogError(`Error deleting message ${params.MessageID} from Gmail`, undefined, error);
+      LogError(`Error deleting message ${params.MessageID ?? ''} from Gmail`, undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'DeleteMessage',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+      });
       return {
         Success: false,
-        ErrorMessage: errorMessage
+        ErrorMessage: errorMessage,
+        StructuredError: structured
       };
     }
   }
 
   /**
-   * Moves a message to a different label (Gmail's equivalent of folders)
-   * In Gmail, moving is done by adding/removing labels
-   * @param params - Parameters for moving the message
+   * Resolves a Gmail destination label by ID or name (optionally creating it when `CreateFolderIfMissing: true`).
+   */
+  private async resolveDestinationLabel(
+    params: MoveMessageParams,
+    credentials?: GmailCredentials
+  ): Promise<{ Folder?: MessageFolder; LabelID?: string; ErrorResult?: MoveMessageResult }> {
+    if (params.DestinationFolderID?.trim()) {
+      return { LabelID: params.DestinationFolderID.trim() };
+    }
+    const rawName = params.DestinationFolderName?.trim();
+    if (!rawName) {
+      return {
+        ErrorResult: {
+          Success: false,
+          ErrorMessage: 'MoveMessage requires DestinationFolderID or DestinationFolderName.'
+        }
+      };
+    }
+
+    const listRes = await this.ListFolders({ ContextData: params.ContextData }, credentials);
+    if (!listRes.Success) {
+      return {
+        ErrorResult: {
+          Success: false,
+          ErrorMessage: listRes.ErrorMessage ?? `Failed to list Gmail labels while resolving '${rawName}'.`,
+          StructuredError: listRes.StructuredError
+        }
+      };
+    }
+    const match = (listRes.Folders ?? []).find(
+      (f) => f.Name.trim().toLowerCase() === rawName.toLowerCase() || f.ID.trim().toLowerCase() === rawName.toLowerCase()
+    );
+    if (match) {
+      return { Folder: match, LabelID: match.ID };
+    }
+    if (params.CreateFolderIfMissing) {
+      const created = await this.CreateFolder(
+        { FolderName: rawName, IfNotExists: true, ContextData: params.ContextData as Record<string, unknown> | undefined },
+        credentials
+      );
+      if (!created.Success || !created.Folder) {
+        return {
+          ErrorResult: {
+            Success: false,
+            ErrorMessage: created.ErrorMessage ?? `Failed to create Gmail label '${rawName}'.`,
+            StructuredError: created.StructuredError ?? created.ErrorInfo
+          }
+        };
+      }
+      return { Folder: created.Folder, LabelID: created.Folder.ID };
+    }
+
+    const notFound: CommunicationStructuredError = {
+      Code: 'FOLDER_NOT_FOUND',
+      Message: `Gmail label '${rawName}' was not found.`,
+      UserActionMessage: `Label '${rawName}' does not exist in Gmail. Create it first or pass CreateFolderIfMissing=true.`,
+      ProviderSlug: 'google',
+      AccountTypeCode: 'google',
+      HttpStatus: 404
+    };
+    return {
+      ErrorResult: {
+        Success: false,
+        ErrorMessage: notFound.Message,
+        StructuredError: notFound
+      }
+    };
+  }
+
+  /**
+   * Moves one or more messages to a different label (Gmail's equivalent of folders).
+   * Supports single `MessageID` or batch `MessageIDs[]` (using `users.messages.batchModify` when
+   * multiple IDs are supplied) and `DestinationFolderName` auto-resolution.
+   * @param params - Parameters for moving the message(s)
    * @param credentials - Optional credentials override for this request
    */
   public override async MoveMessage(
@@ -2079,48 +2273,238 @@ export class GmailProvider extends BaseCommunicationProvider {
     credentials?: GmailCredentials
   ): Promise<MoveMessageResult> {
     try {
+      const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+      if (messageIds.length === 0) {
+        return { Success: false, ErrorMessage: 'MoveMessage requires MessageID or MessageIDs.' };
+      }
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
 
-      // First get current labels on the message
-      const message = await cached.client.users.messages.get({
-        userId: 'me',
-        id: params.MessageID,
-        format: 'minimal'
-      });
+      const resolvedDest = await this.resolveDestinationLabel(params, credentials);
+      if (resolvedDest.ErrorResult || !resolvedDest.LabelID) {
+        return resolvedDest.ErrorResult ?? { Success: false, ErrorMessage: 'Could not resolve destination label.' };
+      }
+      const destinationLabelId = resolvedDest.LabelID;
 
-      const currentLabels = message.data.labelIds || [];
+      if (messageIds.length === 1) {
+        const messageId = messageIds[0];
+        const message = await cached.client.users.messages.get({
+          userId: 'me',
+          id: messageId,
+          format: 'minimal'
+        });
 
-      // Remove INBOX and other category labels, add the destination label
-      const labelsToRemove = currentLabels.filter(label =>
-        label === 'INBOX' ||
-        label === 'CATEGORY_PERSONAL' ||
-        label === 'CATEGORY_SOCIAL' ||
-        label === 'CATEGORY_PROMOTIONS' ||
-        label === 'CATEGORY_UPDATES' ||
-        label === 'CATEGORY_FORUMS'
-      );
+        const currentLabels = message.data.labelIds || [];
+        const labelsToRemove = currentLabels.filter((label) =>
+          GmailProvider.GMAIL_MOVE_REMOVE_LABELS.includes(label)
+        );
 
-      await cached.client.users.messages.modify({
-        userId: 'me',
-        id: params.MessageID,
-        requestBody: {
-          addLabelIds: [params.DestinationFolderID],
-          removeLabelIds: labelsToRemove
+        await cached.client.users.messages.modify({
+          userId: 'me',
+          id: messageId,
+          requestBody: {
+            addLabelIds: [destinationLabelId],
+            removeLabelIds: labelsToRemove
+          }
+        });
+
+        LogStatus(`Message ${messageId} moved to label ${destinationLabelId}`);
+        return {
+          Success: true,
+          NewMessageID: messageId, // Gmail doesn't change message ID on move
+          MovedCount: 1,
+          DestinationFolder: resolvedDest.Folder
+        };
+      }
+
+      if (typeof cached.client.users.messages.batchModify === 'function') {
+        const removeLabels = GmailProvider.GMAIL_MOVE_REMOVE_LABELS.filter((l) => l !== destinationLabelId);
+        for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
+          const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
+          await cached.client.users.messages.batchModify({
+            userId: 'me',
+            requestBody: {
+              ids: chunk,
+              addLabelIds: [destinationLabelId],
+              removeLabelIds: removeLabels
+            }
+          });
+        }
+        LogStatus(`Batch-moved ${messageIds.length} message(s) to Gmail label ${destinationLabelId}`);
+        return {
+          Success: true,
+          MovedCount: messageIds.length,
+          DestinationFolder: resolvedDest.Folder
+        };
+      }
+
+      const failures: BatchMessageOperationFailure[] = [];
+      let movedCount = 0;
+      const removeLabels = GmailProvider.GMAIL_MOVE_REMOVE_LABELS.filter((l) => l !== destinationLabelId);
+      await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (id) => {
+        try {
+          await cached.client.users.messages.modify({
+            userId: 'me',
+            id,
+            requestBody: {
+              addLabelIds: [destinationLabelId],
+              removeLabelIds: removeLabels
+            }
+          });
+          movedCount++;
+        } catch (itemErr: unknown) {
+          failures.push({
+            MessageID: id,
+            ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+          });
         }
       });
 
-      LogStatus(`Message ${params.MessageID} moved to label ${params.DestinationFolderID}`);
       return {
-        Success: true,
-        NewMessageID: params.MessageID // Gmail doesn't change message ID on move
+        Success: failures.length === 0,
+        MovedCount: movedCount,
+        DestinationFolder: resolvedDest.Folder,
+        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${messageIds.length} message(s).` } : {})
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error moving message';
-      LogError(`Error moving message ${params.MessageID} in Gmail`, undefined, error);
+      LogError(`Error moving message ${params.MessageID ?? ''} in Gmail`, undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'MoveMessage',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+      });
       return {
         Success: false,
-        ErrorMessage: errorMessage
+        ErrorMessage: errorMessage,
+        StructuredError: structured
+      };
+    }
+  }
+
+  /**
+   * Creates a Gmail user label (supporting nested `ParentFolderName/FolderName` hierarchy).
+   * When `IfNotExists` is true (default), checks `ListFolders` first and returns the existing label.
+   */
+  public override async CreateFolder(
+    params: CreateFolderParams,
+    credentials?: GmailCredentials
+  ): Promise<CreateFolderResult> {
+    try {
+      const folderName = (params.FolderName ?? '').trim();
+      if (!folderName) {
+        return { Success: false, ErrorMessage: 'CreateFolder requires a non-empty FolderName.' };
+      }
+      const creds = this.resolveCredentials(credentials);
+      const cached = this.getGmailClient(creds);
+      const ifNotExists = params.IfNotExists !== false;
+
+      let existingFolders: MessageFolder[] | null = null;
+      const loadExistingFolders = async (): Promise<ListFoldersResult> => {
+        const res = await this.ListFolders({ ContextData: params.ContextData }, credentials);
+        if (res.Success) {
+          existingFolders = res.Folders ?? [];
+        }
+        return res;
+      };
+
+      let parentPrefix = '';
+      if (params.ParentFolderID?.trim()) {
+        const listRes = await loadExistingFolders();
+        if (!listRes.Success) {
+          return {
+            Success: false,
+            ErrorMessage: listRes.ErrorMessage ?? 'Failed to look up parent Gmail label.',
+            StructuredError: listRes.StructuredError,
+            ErrorInfo: listRes.StructuredError
+          };
+        }
+        const parent = (existingFolders ?? []).find((f) => UUIDsEqual(f.ID, params.ParentFolderID));
+        if (!parent) {
+          const notFound: CommunicationStructuredError = {
+            Code: 'FOLDER_NOT_FOUND',
+            Message: `Parent Gmail label '${params.ParentFolderID}' was not found.`,
+            UserActionMessage: `Parent label '${params.ParentFolderID}' does not exist in Gmail.`,
+            ProviderSlug: 'google',
+            AccountTypeCode: 'google',
+            HttpStatus: 404
+          };
+          return {
+            Success: false,
+            ErrorMessage: notFound.Message,
+            StructuredError: notFound,
+            ErrorInfo: notFound
+          };
+        }
+        parentPrefix = parent.Name.trim();
+      } else if (params.ParentFolderName?.trim()) {
+        parentPrefix = params.ParentFolderName.trim().replace(/\/+$/, '');
+      }
+
+      const fullLabelName = parentPrefix ? `${parentPrefix}/${folderName.replace(/^\/+/, '')}` : folderName;
+
+      if (ifNotExists) {
+        if (existingFolders === null) {
+          const listRes = await loadExistingFolders();
+          if (!listRes.Success) {
+            return {
+              Success: false,
+              ErrorMessage: listRes.ErrorMessage ?? 'Failed to check existing Gmail labels.',
+              StructuredError: listRes.StructuredError,
+              ErrorInfo: listRes.StructuredError
+            };
+          }
+        }
+        const match = (existingFolders ?? []).find((f) => f.Name.trim().toLowerCase() === fullLabelName.toLowerCase());
+        if (match) {
+          return {
+            Success: true,
+            Folder: match,
+            AlreadyExisted: true
+          };
+        }
+      }
+
+      const response = await cached.client.users.labels.create({
+        userId: 'me',
+        requestBody: {
+          name: fullLabelName,
+          labelListVisibility: 'labelShow',
+          messageListVisibility: 'show'
+        }
+      });
+      const label = response.data;
+      const folder: MessageFolder = {
+        ID: label.id || '',
+        Name: label.name || fullLabelName,
+        ParentFolderID: params.ParentFolderID,
+        IsSystemFolder: label.type === 'system',
+        SystemFolderType: this.mapGmailLabelToSystemFolder(label.id || '')
+      };
+      LogStatus(`Created Gmail label '${folder.Name}' (${folder.ID})`);
+      return {
+        Success: true,
+        Folder: folder,
+        AlreadyExisted: false,
+        Result: label as Record<string, unknown>
+      };
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : 'Error creating label';
+      LogError(`Error creating Gmail label '${params.FolderName}'`, undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'CreateFolder',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+      });
+      return {
+        Success: false,
+        ErrorMessage: errorMessage,
+        StructuredError: structured,
+        ErrorInfo: structured
       };
     }
   }
@@ -2201,15 +2585,23 @@ export class GmailProvider extends BaseCommunicationProvider {
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error listing labels';
       LogError('Error listing labels from Gmail', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'ListFolders',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.readonly']
+      });
       return {
         Success: false,
-        ErrorMessage: errorMessage
+        ErrorMessage: errorMessage,
+        StructuredError: structured
       };
     }
   }
 
   /**
-   * Marks messages as read or unread
+   * Marks messages as read or unread (uses `users.messages.batchModify` for batches when available)
    * @param params - Parameters for marking messages
    * @param credentials - Optional credentials override for this request
    */
@@ -2218,39 +2610,66 @@ export class GmailProvider extends BaseCommunicationProvider {
     credentials?: GmailCredentials
   ): Promise<MarkAsReadResult> {
     try {
+      const messageIds = ResolveBatchMessageIDs(undefined, params.MessageIDs);
+      if (messageIds.length === 0) {
+        return { Success: true, UpdatedCount: 0 };
+      }
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
 
-      // Process all messages
-      await Promise.all(
-        params.MessageIDs.map(async (messageId) => {
-          await cached.client.users.messages.modify({
-            userId: 'me',
-            id: messageId,
-            requestBody: params.IsRead
-              ? { removeLabelIds: ['UNREAD'] }
-              : { addLabelIds: ['UNREAD'] }
-          });
-        })
-      );
+      const labelDelta = params.IsRead
+        ? { removeLabelIds: ['UNREAD'] }
+        : { addLabelIds: ['UNREAD'] };
 
-      LogStatus(`Marked ${params.MessageIDs.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+      if (messageIds.length > 1 && typeof cached.client.users.messages.batchModify === 'function') {
+        for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
+          const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
+          await cached.client.users.messages.batchModify({
+            userId: 'me',
+            requestBody: {
+              ids: chunk,
+              ...labelDelta
+            }
+          });
+        }
+        LogStatus(`Batch-marked ${messageIds.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+        return { Success: true, UpdatedCount: messageIds.length };
+      }
+
+      await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (messageId) => {
+        await cached.client.users.messages.modify({
+          userId: 'me',
+          id: messageId,
+          requestBody: labelDelta
+        });
+      });
+
+      LogStatus(`Marked ${messageIds.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
       return {
-        Success: true
+        Success: true,
+        UpdatedCount: messageIds.length
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error marking messages';
       LogError('Error marking messages as read/unread in Gmail', undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'MarkAsRead',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+      });
       return {
         Success: false,
-        ErrorMessage: errorMessage
+        ErrorMessage: errorMessage,
+        StructuredError: structured
       };
     }
   }
 
   /**
-   * Archives a message (removes INBOX label in Gmail)
-   * @param params - Parameters for archiving the message
+   * Archives one or more messages (removes INBOX label in Gmail; uses `batchModify` for batches)
+   * @param params - Parameters for archiving the message(s)
    * @param credentials - Optional credentials override for this request
    */
   public override async ArchiveMessage(
@@ -2258,28 +2677,64 @@ export class GmailProvider extends BaseCommunicationProvider {
     credentials?: GmailCredentials
   ): Promise<ArchiveMessageResult> {
     try {
+      const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+      if (messageIds.length === 0) {
+        return { Success: false, ErrorMessage: 'ArchiveMessage requires MessageID or MessageIDs.' };
+      }
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
 
-      // In Gmail, archiving is simply removing the INBOX label
-      await cached.client.users.messages.modify({
-        userId: 'me',
-        id: params.MessageID,
-        requestBody: {
-          removeLabelIds: ['INBOX']
+      if (messageIds.length === 1) {
+        await cached.client.users.messages.modify({
+          userId: 'me',
+          id: messageIds[0],
+          requestBody: {
+            removeLabelIds: ['INBOX']
+          }
+        });
+        LogStatus(`Message ${messageIds[0]} archived in Gmail`);
+        return { Success: true, ArchivedCount: 1 };
+      }
+
+      if (typeof cached.client.users.messages.batchModify === 'function') {
+        for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
+          const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
+          await cached.client.users.messages.batchModify({
+            userId: 'me',
+            requestBody: {
+              ids: chunk,
+              removeLabelIds: ['INBOX']
+            }
+          });
         }
+        LogStatus(`Batch-archived ${messageIds.length} message(s) in Gmail`);
+        return { Success: true, ArchivedCount: messageIds.length };
+      }
+
+      await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (id) => {
+        await cached.client.users.messages.modify({
+          userId: 'me',
+          id,
+          requestBody: { removeLabelIds: ['INBOX'] }
+        });
       });
 
-      LogStatus(`Message ${params.MessageID} archived in Gmail`);
-      return {
-        Success: true
-      };
+      LogStatus(`Archived ${messageIds.length} message(s) in Gmail`);
+      return { Success: true, ArchivedCount: messageIds.length };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error archiving message';
-      LogError(`Error archiving message ${params.MessageID} in Gmail`, undefined, error);
+      LogError(`Error archiving message ${params.MessageID ?? ''} in Gmail`, undefined, error);
+      const structured = NormalizeProviderError({
+        ProviderSlug: 'google',
+        Operation: 'ArchiveMessage',
+        Channel: 'Mail',
+        Error: error,
+        RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+      });
       return {
         Success: false,
-        ErrorMessage: errorMessage
+        ErrorMessage: errorMessage,
+        StructuredError: structured
       };
     }
   }
