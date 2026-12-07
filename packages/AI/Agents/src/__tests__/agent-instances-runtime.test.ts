@@ -487,6 +487,14 @@ describe('Agent Instances & Prototype Inheritance Runtime', () => {
             const missingUserRes = await AgentWakeTriggerService.Instance.ResolvePrimaryUserAgentInstance(L1_REQ_ID, CAROL_ID);
             expect(missingUserRes.ID).toBe(L1_REQ_ID);
             expect(missingUserRes.OnboardingRequired).toBeUndefined();
+
+            // Direct Optional L2 target MUST fail closed when targetUser cannot be resolved
+            const optUnresolvedUser = await AgentWakeTriggerService.Instance.ResolvePrimaryUserAgentInstance(L2_OPT_ID, CAROL_ID);
+            expect(optUnresolvedUser.PermissionDenied).toBe(true);
+            expect(optUnresolvedUser.OnboardingRequired).toBe(true);
+            expect(optUnresolvedUser.OnboardingRequiredMessage).toBe(
+                "User does not have permission to run template 'Org Optional Research'"
+            );
         });
 
         it('Scenario 5 (cold DB fallback): excludes templates, enforces RBAC, traverses 4-level hops, and gates direct Required L2', async () => {
@@ -522,11 +530,21 @@ describe('Agent Instances & Prototype Inheritance Runtime', () => {
                         return { Success: true, Results: filter.includes(CAROL_ID) ? [{ RoleID: SALES_ROLE_ID }] : [] };
                     }
                     // Name lookup for cold DB name-based target
-                    if (filter.includes("Name='Sales CoS'")) {
+                    if (filter.includes("'sales cos'")) {
                         return {
                             Success: true,
                             Results: [
                                 { ID: L3_DEPT_DB, Name: 'Sales CoS', BaseAgentID: L2_DB, RootBaseAgentID: L1_DB, OwnerUserID: USER_BOB_ID, InstantiationMode: 'Required' },
+                            ],
+                        };
+                    }
+                    // Name collision test: Bob's personal L3 named 'Core CoS' appears BEFORE L1 root 'Core CoS'
+                    if (filter.includes("'core cos'")) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: '66666666-0000-4000-8000-000000000099', Name: 'Core CoS', BaseAgentID: L2_DB, RootBaseAgentID: L1_DB, OwnerUserID: USER_BOB_ID, InstantiationMode: 'None' },
+                                { ID: L1_DB, Name: 'Core CoS', BaseAgentID: null, RootBaseAgentID: null, OwnerUserID: null, InstantiationMode: 'Optional' },
                             ],
                         };
                     }
@@ -616,6 +634,16 @@ describe('Agent Instances & Prototype Inheritance Runtime', () => {
             );
             expect(unknownResolved.ID).toBe(L1_DB);
             expect(unknownResolved.OnboardingRequired).toBeUndefined();
+
+            // Cold DB name collision: Bob's personal L3 named 'Core CoS' NEVER shadows L1 root catalog 'Core CoS' for Carol
+            const carolRootByName = await AgentWakeTriggerService.Instance.ResolvePrimaryUserAgentInstance(
+                'Core CoS',
+                CAROL_ID,
+                carolUser,
+                fakeProvider as unknown as import('@memberjunction/core').IMetadataProvider
+            );
+            expect(carolRootByName.ID).toBe(L3_DEPT_DB);
+            expect(carolRootByName.OnboardingRequired).toBe(true);
         });
     });
 

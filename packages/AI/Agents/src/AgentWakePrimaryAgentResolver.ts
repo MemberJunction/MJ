@@ -80,6 +80,7 @@ function buildPermissionDeniedTemplateResult(
     fallbackName?: string | null
 ): ResolvedPrimaryUserAgentResult {
     const label = template.Name ?? fallbackName ?? template.ID;
+    const kind = template.InstantiationMode === 'Required' ? 'required template' : 'template';
     return {
         ID: template.ID,
         Name: template.Name ?? fallbackName ?? null,
@@ -87,7 +88,7 @@ function buildPermissionDeniedTemplateResult(
         OnboardingRequired: true,
         RequiredTemplateID: template.ID,
         RequiredTemplateName: template.Name ?? null,
-        OnboardingRequiredMessage: `User does not have permission to run required template '${label}'`,
+        OnboardingRequiredMessage: `User does not have permission to run ${kind} '${label}'`,
     };
 }
 
@@ -201,14 +202,15 @@ async function resolveFromCache(
                 }
                 return buildTemplateFallbackResult(targetAgent, fallbackName);
             }
-            if (
-                targetAgent.BaseAgentID &&
-                targetAgent.InstantiationMode === 'Optional' &&
-                targetUser != null &&
-                typeof AIEngine.Instance.CanUserRunAgentSync === 'function' &&
-                !AIEngine.Instance.CanUserRunAgentSync(targetAgent, targetUser)
-            ) {
-                return buildPermissionDeniedTemplateResult(targetAgent, fallbackName);
+            if (targetAgent.BaseAgentID && targetAgent.InstantiationMode === 'Optional') {
+                const canRunTarget =
+                    targetUser != null &&
+                    (typeof AIEngine.Instance.CanUserRunAgentSync === 'function'
+                        ? AIEngine.Instance.CanUserRunAgentSync(targetAgent, targetUser)
+                        : true);
+                if (!canRunTarget) {
+                    return buildPermissionDeniedTemplateResult(targetAgent, fallbackName);
+                }
             }
             return { ID: targetAgent.ID, Name: targetAgent.Name ?? fallbackName ?? null };
         }
@@ -343,9 +345,8 @@ async function resolveFromDatabase(
             const byNameRes = await rv.RunView<AgentRoutingRow>(
                 {
                     EntityName: 'MJ: AI Agents',
-                    ExtraFilter: `Status='Active' AND Name='${EscapeSQLString(trimmed)}'`,
+                    ExtraFilter: `Status='Active' AND LOWER(LTRIM(RTRIM(Name)))='${EscapeSQLString(trimmed.toLowerCase())}'`,
                     Fields: ['ID', 'Name', 'BaseAgentID', 'RootBaseAgentID', 'OwnerUserID', 'InstantiationMode'],
-                    MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple',
                 },
@@ -354,7 +355,15 @@ async function resolveFromDatabase(
             if (!byNameRes.Success || !Array.isArray(byNameRes.Results) || byNameRes.Results.length === 0) {
                 return null;
             }
-            targetId = byNameRes.Results[0].ID;
+            const nameMatches = byNameRes.Results;
+            const preferredMatch =
+                nameMatches.find((r) => !r.BaseAgentID) ??
+                nameMatches.find((r) => (r.InstantiationMode ?? 'None') !== 'None') ??
+                nameMatches.find((r) => r.OwnerUserID != null && UUIDsEqual(r.OwnerUserID, userId));
+            if (!preferredMatch) {
+                return null;
+            }
+            targetId = preferredMatch.ID;
         }
 
         const safeRoot = EscapeSQLString(targetId);
@@ -480,7 +489,6 @@ async function resolveFromDatabase(
             targetRow &&
             targetRow.BaseAgentID &&
             targetRow.InstantiationMode === 'Optional' &&
-            targetUser != null &&
             !canUserRunAgentRowChain(targetRow, rowsById, permsByAgentId, targetUser, userRoleIds)
         ) {
             return buildPermissionDeniedTemplateResult(targetRow, fallbackName);
