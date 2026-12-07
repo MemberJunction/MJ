@@ -391,7 +391,7 @@ export async function PostCompoundBriefToHomeThread(params: {
     const saved = await detail.Save();
     if (!saved) {
         throw new Error(
-            `Failed to post compound escalation brief to Home Thread: ${
+            `Failed to post compound escalation brief to Primary Thread: ${
                 detail.LatestResult?.CompleteMessage ?? 'unknown error'
             }`
         );

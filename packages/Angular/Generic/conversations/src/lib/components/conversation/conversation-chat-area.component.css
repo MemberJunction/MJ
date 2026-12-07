@@ -1632,7 +1632,7 @@
   border-color: var(--mj-border-focus);
 }
 
-.home-thread-header-badge {
+.primary-thread-header-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1646,7 +1646,7 @@
   white-space: nowrap;
 }
 
-.home-thread-header-badge i {
+.primary-thread-header-badge i {
   font-size: 11px;
 }
 
