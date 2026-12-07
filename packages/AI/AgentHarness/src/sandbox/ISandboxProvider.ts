@@ -4,6 +4,8 @@ import {
     HarnessNetworkPolicy,
     HarnessSandboxProviderType,
     HarnessWorkspaceScope,
+    SubstrateCredentialInjectionRule,
+    SubstrateSandboxOptions,
 } from '../types.js';
 import { SandboxExecutor } from './SandboxExecutor.js';
 
@@ -79,6 +81,12 @@ export interface SandboxConfig {
     DropCapabilities?: boolean;
     /** Cloud-hosted sandbox runtime configuration when `provider === 'cloud'`. */
     cloud?: CloudSandboxOptions;
+    /** Agent Substrate runtime configuration when `provider === 'substrate'`. */
+    substrate?: SubstrateSandboxOptions;
+    /** Explicit egress allowlist hostnames when `NetworkPolicy === 'allowlist'`. */
+    AllowedHosts?: string[];
+    /** Out-of-band egress credential injection rules (used by `SubstrateSandboxProvider`). */
+    CredentialInjectionRules?: SubstrateCredentialInjectionRule[];
     /** Workspace mode and attach boundary configuration (honoured by local provider). */
     workspace?: SandboxWorkspaceOptions;
     /** Pre-resolved host path when `workspace.pathFromPayload` was evaluated by the caller. */
