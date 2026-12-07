@@ -23,6 +23,20 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     };
 });
 
+/**
+ * The last-Owner rule's database count is replaced here so the guard's Save()/Delete() wiring can
+ * be tested without a provider; the rule itself is covered in lastOwnerGuard.test.ts. By default
+ * no write leaves the Owner set, so the tests above are unaffected.
+ */
+const lastOwner = vi.hoisted(() => ({
+    leaves: vi.fn((_id: string, _before: unknown, _after: unknown) => false),
+    refusal: vi.fn(async (_id: string) => null as string | null),
+}));
+vi.mock('../custom/lastOwnerGuard', () => ({
+    LeavesActiveOwners: lastOwner.leaves,
+    LastOwnerRefusal: lastOwner.refusal,
+}));
+
 interface StubField {
     Name: string;
     Dirty: boolean;
@@ -413,5 +427,56 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
         });
 
         expect(e.Validate().Success).toBe(false);
+    });
+
+    describe('invariant 4c: a non-Owner may not repoint the links from their user to a business record', () => {
+        for (const field of ['EmployeeID', 'LinkedRecordType', 'LinkedEntityID', 'LinkedEntityRecordID']) {
+            it(`REJECTS a non-Owner changing their own ${field}`, () => {
+                const e = existingRow(ALICE.ID, ALICE);
+                e.SetFieldState(field, true, 'previous');
+                const result = e.Validate();
+                expect(result.Success).toBe(false);
+                expect(messages(result)).toContain(field);
+            });
+        }
+
+        it("ALLOWS an Owner to set another user's EmployeeID", () => {
+            const e = existingRow(ALICE.ID, OWNER);
+            e.SetFieldState('EmployeeID', true, null);
+            expect(e.Validate().Success).toBe(true);
+        });
+    });
+
+    describe('last-Owner rule: no write may leave the platform without an active non-system Owner', () => {
+        it('REFUSES an Owner demoting the last active Owner, before the write', async () => {
+            lastOwner.leaves.mockReturnValueOnce(true);
+            lastOwner.refusal.mockResolvedValueOnce('At least one active Owner other than the system user is required.');
+            const row = existingRow(OWNER.ID, OWNER);
+            row.SetFieldState('Type', true, 'Owner');
+            row.Type = 'User';
+
+            expect(await row.Save()).toBe(false);
+            expect(row.SuperSaveCalled).toBe(false);
+        });
+
+        it('ALLOWS the demotion when another active Owner exists', async () => {
+            lastOwner.leaves.mockReturnValueOnce(true);
+            lastOwner.refusal.mockResolvedValueOnce(null);
+            const row = existingRow(OWNER.ID, OWNER);
+            row.SetFieldState('Type', true, 'Owner');
+            row.Type = 'User';
+
+            expect(await row.Save()).toBe(true);
+            expect(row.SuperSaveCalled).toBe(true);
+        });
+
+        it('REFUSES an Owner deleting the last active Owner, before the delete', async () => {
+            lastOwner.leaves.mockReturnValueOnce(true);
+            lastOwner.refusal.mockResolvedValueOnce('At least one active Owner other than the system user is required.');
+            const row = existingRow(BOB.ID, OWNER);
+
+            expect(await row.Delete()).toBe(false);
+            expect(row.SuperDeleteCalled).toBe(false);
+        });
     });
 });
