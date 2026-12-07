@@ -48,11 +48,16 @@ export interface SQLServerRLSSessionStampBatch {
  * `mj.user_id` used on write paths when native RLS enforcement is `'off'` and at least one
  * loaded entity tracks CodeGen user-audit columns (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`).
  *
- * Explicitly binds `NULL` when `userId` is absent and provides `SuffixSQL` to clear `mj.user_id`
- * back to `NULL` after the statement so pooled SQL Server connections never leak a prior caller's
- * user ID onto subsequent writes.
+ * Explicitly binds `NULL` when `userId` is absent. When `wrapWithTryCatchCleanup` is `true` and
+ * `userId` is non-null, wraps the caller's statement in `BEGIN TRY ... END TRY BEGIN CATCH ...`
+ * so `mj.user_id` is reset back to `NULL` on BOTH normal completion and batch-aborting errors
+ * (`THROW`, `NOT NULL`/constraint violations, etc.), preventing pooled SQL Server connections
+ * from leaking a prior caller's user ID onto subsequent writes.
  */
-export function BuildSQLServerUserAuditStampPrefix(userId: string | null): SQLServerRLSSessionStampBatch {
+export function BuildSQLServerUserAuditStampPrefix(
+  userId: string | null,
+  wrapWithTryCatchCleanup: boolean = true
+): SQLServerRLSSessionStampBatch {
   if (userId !== null && userId.length > MAX_SQLSERVER_SESSION_CONTEXT_CHARS) {
     throw new Error(
       `User-audit session context value for key '${RLS_SESSION_KEYS.UserID}' exceeds SQL Server sql_variant limit ` +
@@ -64,9 +69,17 @@ export function BuildSQLServerUserAuditStampPrefix(userId: string | null): SQLSe
     Key: RLS_SESSION_KEYS.UserID,
     Value: userId,
   };
+  const setUserSQL = `EXEC sys.sp_set_session_context @key = N'${param.Key}', @value = @${param.Name}, @read_only = 0;`;
+  const clearUserSQL = `EXEC sys.sp_set_session_context @key = N'${param.Key}', @value = NULL, @read_only = 0;`;
+  if (userId !== null && wrapWithTryCatchCleanup) {
+    return {
+      PrefixSQL: `${setUserSQL}\nBEGIN TRY\n`,
+      SuffixSQL: `\nEND TRY\nBEGIN CATCH\n${clearUserSQL}\nTHROW;\nEND CATCH;\n${clearUserSQL}`,
+      Parameters: [param],
+    };
+  }
   return {
-    PrefixSQL: `EXEC sys.sp_set_session_context @key = N'${param.Key}', @value = @${param.Name}, @read_only = 0;\n`,
-    SuffixSQL: `\nEXEC sys.sp_set_session_context @key = N'${param.Key}', @value = NULL, @read_only = 0;`,
+    PrefixSQL: `${setUserSQL}\n`,
     Parameters: [param],
   };
 }
@@ -74,8 +87,9 @@ export function BuildSQLServerUserAuditStampPrefix(userId: string | null): SQLSe
 /**
  * Binds `@__mj_rls_user_id` and wraps `processedQuery` with the lightweight single-key
  * `mj.user_id` stamp when `processedQuery` is not a batch-first DDL or transaction-control
- * statement. When `clearAfter` is `true` and `userId` is non-null, appends a same-batch reset
- * to `NULL` so the connection leaves the statement with no lingering user identity.
+ * statement. When `clearAfter` is `true` and `userId` is non-null, wraps execution in
+ * `BEGIN TRY ... END TRY BEGIN CATCH` and resets `mj.user_id` to `NULL` on both normal
+ * completion and error so the connection leaves the batch with no lingering user identity.
  */
 export function ApplySQLServerUserAuditStamp(
   request: sql.Request,
@@ -86,7 +100,7 @@ export function ApplySQLServerUserAuditStamp(
   if (IsSQLServerBatchFirstDDL(processedQuery) || IsSQLServerTransactionControlSQL(processedQuery)) {
     return processedQuery;
   }
-  const { PrefixSQL, SuffixSQL, Parameters } = BuildSQLServerUserAuditStampPrefix(userId);
+  const { PrefixSQL, SuffixSQL, Parameters } = BuildSQLServerUserAuditStampPrefix(userId, clearAfter);
   BindSQLServerSessionStampParameters(request, Parameters);
   const suffix = clearAfter && userId !== null && SuffixSQL ? SuffixSQL : '';
   return `${PrefixSQL}${processedQuery}${suffix}`;

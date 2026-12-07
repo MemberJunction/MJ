@@ -136,13 +136,14 @@ describe('Lightweight write-path user-audit stamping when rlsEnforcement.mode ==
             expect(p.UserAuditBuildCalls).toHaveLength(0);
         });
 
-        it('stamps mj.user_id and appends pool-safety NULL reset on standalone writes with user', () => {
+        it('stamps mj.user_id with statement scope and appends pool-safety NULL reset on standalone writes with user', () => {
             const p = new FakeUserAuditProvider('same-batch');
             const alice = makeUser('11111111-1111-4111-8111-111111111111');
             const res = PrepareSameBatchRLSStampForProvider(p, 'EXEC spCreateFoo', alice, { isMutation: true }, false);
             expect(res.Stamped).toBe(true);
             expect(res.SQL).toBe(`/*AUDIT_SET:${alice.ID}*/\nEXEC spCreateFoo\n/*AUDIT_CLEAR:NULL*/`);
             expect(res.Parameters).toEqual([{ Name: '__mj_rls_user_id', Value: alice.ID }]);
+            expect(p.UserAuditBuildCalls).toEqual([{ userId: alice.ID, scope: 'statement' }]);
             expect(p.UnstampedWarnings).toEqual([]);
         });
 
@@ -155,13 +156,14 @@ describe('Lightweight write-path user-audit stamping when rlsEnforcement.mode ==
             expect(p.UnstampedWarnings).toEqual([]);
         });
 
-        it('stamps inside write transactions without post-clear suffix and skips tx-control / batch-first DDL', () => {
+        it('stamps inside write transactions with transaction-local scope (no post-clear suffix) and skips tx-control / batch-first DDL', () => {
             const p = new FakeUserAuditProvider('same-batch');
             const alice = makeUser('11111111-1111-4111-8111-111111111111');
 
             const txWrite = PrepareSameBatchRLSStampForProvider(p, 'UPDATE Foo SET A = 1', alice, {}, true);
             expect(txWrite.Stamped).toBe(true);
             expect(txWrite.SQL).toBe(`/*AUDIT_SET:${alice.ID}*/\nUPDATE Foo SET A = 1`);
+            expect(p.UserAuditBuildCalls).toEqual([{ userId: alice.ID, scope: 'transaction-local' }]);
 
             const savepoint = PrepareSameBatchRLSStampForProvider(p, 'SAVE TRANSACTION sp1', alice, {}, true);
             expect(savepoint.Stamped).toBe(false);

@@ -4,6 +4,7 @@
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/sqlserver-dataprovider": minor
 "@memberjunction/postgresql-dataprovider": minor
+"@memberjunction/graphql-dataprovider": minor
 "@memberjunction/codegen-lib": minor
 ---
 

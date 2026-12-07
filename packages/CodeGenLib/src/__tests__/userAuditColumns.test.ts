@@ -259,7 +259,11 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             expect(updateSQL).not.toContain('@__mj_CreatedByUserID');
             expect(updateSQL).not.toContain('@__mj_UpdatedByUserID');
             expect(updateSQL).toContain(`[__mj_UpdatedByUserID] = ${provider.SessionUserExpression}`);
-            expect(updateSQL).toContain('IF NOT UPDATE([__mj_UpdatedAt]) AND NOT UPDATE([__mj_UpdatedByUserID])');
+            // Trigger must guard only against self-recursion (TRIGGER_NESTLEVEL), never skip attribution
+            // when a direct SQL UPDATE supplies __mj_UpdatedAt or attempts to spoof __mj_UpdatedByUserID.
+            expect(updateSQL).toContain('IF TRIGGER_NESTLEVEL(@@PROCID) > 1');
+            expect(updateSQL).not.toContain('NOT UPDATE([__mj_UpdatedByUserID])');
+            expect(updateSQL).toContain('__mj_UpdatedAt = GETUTCDATE()');
 
             // Non-destructive opt-out: columns still exist on table, TrackUserAuditColumns flipped to false
             const optedOut = buildEntity({
@@ -276,7 +280,7 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             expect(optedOutUpdate).toContain('IF NOT UPDATE([__mj_UpdatedAt])\n');
         });
 
-        it('emits trigger for opted-in entity without __mj_UpdatedAt', () => {
+        it('emits recursion-guarded trigger for opted-in entity without __mj_UpdatedAt', () => {
             const noTimestamps = buildEntity({
                 config: { TrackUserAuditColumns: true },
                 includeUpdatedAt: false,
@@ -284,9 +288,28 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
                 platform: 'sqlserver',
             });
             const updateSQL = provider.generateCRUDUpdate(noTimestamps);
-            expect(updateSQL).toContain('IF NOT UPDATE([__mj_UpdatedByUserID])');
+            expect(updateSQL).toContain('IF TRIGGER_NESTLEVEL(@@PROCID) > 1');
+            expect(updateSQL).not.toContain('NOT UPDATE([__mj_UpdatedByUserID])');
             expect(updateSQL).toContain(`[__mj_UpdatedByUserID] = ${provider.SessionUserExpression}`);
             expect(updateSQL).not.toContain('__mj_UpdatedAt');
+        });
+
+        it('keeps addDefaultConstraintSQL constraint names bounded within SQL Server 128-char identifier limit', () => {
+            const longTable = 'EnterpriseMultiTenantOrganizationConfigurationVersionHistoryArchiveLedgerRecordTableExtraLongIdentifierName12345';
+            expect(longTable.length).toBeGreaterThan(110);
+
+            const createdSQL = provider.addDefaultConstraintSQL('__mj', longTable, '__mj_CreatedByUserID', `(${provider.SessionUserExpression})`);
+            const updatedSQL = provider.addDefaultConstraintSQL('__mj', longTable, '__mj_UpdatedByUserID', `(${provider.SessionUserExpression})`);
+            const createdMatch = createdSQL.match(/ADD CONSTRAINT \[([^\]]+)\]/);
+            const updatedMatch = updatedSQL.match(/ADD CONSTRAINT \[([^\]]+)\]/);
+
+            expect(createdMatch).not.toBeNull();
+            expect(updatedMatch).not.toBeNull();
+            expect(createdMatch![1].length).toBeLessThanOrEqual(128);
+            expect(updatedMatch![1].length).toBeLessThanOrEqual(128);
+            expect(createdMatch![1]).not.toBe(updatedMatch![1]);
+            expect(createdMatch![1].endsWith('__mj_CreatedByUserID')).toBe(true);
+            expect(updatedMatch![1].endsWith('__mj_UpdatedByUserID')).toBe(true);
         });
 
         it('marks user-audit columns AllowUpdateAPI = 0 in pending fields query and returns them in datestamps_only mode', () => {

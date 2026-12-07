@@ -126,13 +126,16 @@ function prepareLightweightUserAuditSameBatchStamp(
     }
 
     const userId = skipMode === 'clear-only' ? null : resolveUserAuditId(provider, contextUser);
-    const parts = provider.BuildUserAuditSessionStampSQL(userId, 'statement');
+    const scope: RLSStampScope = inTransaction ? 'transaction-local' : 'statement';
+    const parts = provider.BuildUserAuditSessionStampSQL(userId, scope);
     if (!parts.PrefixSQL || parts.PrefixSQL.trim().length === 0) {
         return { SQL: sql, Parameters: [], Stamped: false };
     }
-    // On SQL Server, SESSION_CONTEXT is session-scoped (not transaction-local). When we stamped a
-    // non-null UserID on a write, append the post-statement reset so the pooled connection returns
-    // clean and a subsequent raw/unattributed write cannot inherit a prior caller's UserID.
+    // On SQL Server, SESSION_CONTEXT is session-scoped (not transaction-local). On standalone
+    // statements (`scope === 'statement'`), the provider returns a TRY...CATCH + post-statement
+    // SuffixSQL that clears mj.user_id back to NULL on both success and error. Inside an open
+    // transaction (`inTransaction === true`), transaction teardown clears mj.user_id before the
+    // connection returns to the pool.
     const suffix = userId !== null && !inTransaction && parts.SuffixSQL ? parts.SuffixSQL : '';
     return {
         SQL: `${parts.PrefixSQL}${sql}${suffix}`,

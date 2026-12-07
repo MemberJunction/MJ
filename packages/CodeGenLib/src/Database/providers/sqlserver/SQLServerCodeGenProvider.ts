@@ -699,16 +699,13 @@ END;
 GO`;
         }
 
-        const guardConditions: string[] = [];
         const setLines: string[] = [];
         const headerFields: string[] = [];
         if (updatedAtField) {
-            guardConditions.push(`NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])`);
             setLines.push(`${EntityInfo.UpdatedAtFieldName} = GETUTCDATE()`);
             headerFields.push(EntityInfo.UpdatedAtFieldName);
         }
         if (updatedByField) {
-            guardConditions.push(`NOT UPDATE([${EntityInfo.UpdatedByUserIDFieldName}])`);
             setLines.push(`[${EntityInfo.UpdatedByUserIDFieldName}] = ${this.SessionUserExpression}`);
             headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
         }
@@ -726,18 +723,17 @@ AFTER UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF ${guardConditions.join(' AND ')}
-    BEGIN
-        UPDATE
-            [${entity.SchemaName}].[${entity.BaseTable}]
-        SET
-            ${setLines.join(',\n            ')}
-        FROM
-            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
-        INNER JOIN
-            INSERTED AS I ON
-            ${pkJoin};
-    END
+    IF TRIGGER_NESTLEVEL(@@PROCID) > 1
+        RETURN;
+    UPDATE
+        [${entity.SchemaName}].[${entity.BaseTable}]
+    SET
+        ${setLines.join(',\n        ')}
+    FROM
+        [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+    INNER JOIN
+        INSERTED AS I ON
+        ${pkJoin};
 END;
 GO`;
     }
@@ -1989,7 +1985,12 @@ WHERE s.name IN (${inList})`;
 
     /** @inheritdoc */
     addDefaultConstraintSQL(schema: string, tableName: string, columnName: string, defaultExpression: string): string {
-        const constraintName = `DF_${schema}_${CodeNameFromString(tableName)}_${columnName}`;
+        const constraintName = BuildBoundedConstraintName(
+            `DF_${schema}`,
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
         return `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${constraintName}] DEFAULT ${defaultExpression} FOR [${columnName}]`;
     }
 
