@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import {
     ConversationEngine,
+    type MJUserConnectedAccountBindingEntity,
     type MJUserConnectedAccountEntity,
+    type MJUserConnectedAccountTokenEntity,
     type MJUserWorkSurfacePreferenceEntity,
     type MJWorkActivityEntity,
     type MJWorkSurfaceTypeEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
@@ -18,6 +24,7 @@ import {
     BuildObservedActivityPromptEnvelope,
     DefaultWorkActivityAttentionEvaluator,
     DefaultWorkActivityHomeThreadPoster,
+    DefaultWorkSurfaceOAuthResolver,
     EvaluateWorkSurfaceExclusion,
     GmailSurface,
     GoogleCalendarSurface,
@@ -89,11 +96,12 @@ function makePreference(
     } as MJUserWorkSurfacePreferenceEntity;
 }
 
-function makeConnectedAccount(provider: MJUserConnectedAccountEntity['Provider']): MJUserConnectedAccountEntity {
+function makeConnectedAccount(typeName: string): MJUserConnectedAccountEntity {
     return {
         ID: ACCT_ID,
         UserID: ALICE_ID,
-        Provider: provider,
+        TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+        Type: typeName,
         Status: 'Connected',
     } as MJUserConnectedAccountEntity;
 }
@@ -733,5 +741,78 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
         expect(gmailRes.Status).toBe('Synced');
         expect(gmailRes.NextCursor).toBe('99999');
         expect(gmailStore.Rows.map((r) => r.Key)).toEqual(['gm-1']);
+    });
+
+    it('DefaultWorkSurfaceOAuthResolver resolves by Type and enforces MJ: User Connected Account Bindings fail-closed', async () => {
+        const user = makeUser(ALICE_ID);
+        const sysUser = makeUser('00000000-0000-0000-0000-000000000001');
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(sysUser);
+
+        const surface = makeSurfaceType({ ConnectedAccountProvider: 'Microsoft 365' });
+        const pref = makePreference();
+        const acct = makeConnectedAccount('Microsoft 365');
+        const tokenRow = {
+            ID: 'tok-ws-1',
+            UserConnectedAccountID: ACCT_ID,
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'ws-bound-token' }),
+        } as MJUserConnectedAccountTokenEntity;
+        const bindings: MJUserConnectedAccountBindingEntity[] = [
+            {
+                ID: 'bind-ws-1',
+                UserConnectedAccountID: ACCT_ID,
+                UserID: ALICE_ID,
+                TargetEntityID: 'ent-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-allowed-1',
+                IsEnabled: true,
+                AllowedScopesJSON: null,
+            } as MJUserConnectedAccountBindingEntity,
+        ];
+
+        let activeType = {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+        };
+        let activeBindings = bindings;
+
+        const rvSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                return { Success: true, Results: [activeType] } as RunViewResult;
+            }
+            if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                expect(params.ExtraFilter).toContain("Type='Microsoft 365'");
+                return { Success: true, Results: [acct] } as RunViewResult<MJUserConnectedAccountEntity>;
+            }
+            if (params.EntityName === USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME) {
+                return { Success: true, Results: activeBindings } as RunViewResult<MJUserConnectedAccountBindingEntity>;
+            }
+            if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                return { Success: true, Results: [tokenRow] } as RunViewResult<MJUserConnectedAccountTokenEntity>;
+            }
+            return { Success: true, Results: [] } as RunViewResult;
+        });
+
+        const resolver = new DefaultWorkSurfaceOAuthResolver();
+        const allowed = await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-allowed-1' });
+        expect(allowed?.AccessToken).toBe('ws-bound-token');
+
+        // Omitting bindingContext MUST fail closed by default (RequireExplicitBinding defaults true)
+        expect(await resolver.ResolveForPreference(pref, surface, user)).toBeNull();
+
+        const denied = await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-other-2' });
+        expect(denied).toBeNull();
+
+        // C1: zero bindings fails closed
+        activeBindings = [];
+        expect(await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-allowed-1' })).toBeNull();
+
+        // H5: org-disabled type immediately halts sync
+        activeBindings = bindings;
+        activeType = { ...activeType, IsEnabledForOrg: false };
+        expect(await resolver.ResolveForPreference(pref, surface, user, { AgentId: 'agent-allowed-1' })).toBeNull();
+        rvSpy.mockRestore();
     });
 });
