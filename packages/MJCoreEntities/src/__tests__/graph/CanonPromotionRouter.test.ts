@@ -1528,10 +1528,12 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 const filter = String(p.ExtraFilter ?? '');
                 if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                     if (filter.includes('[AppliedGraphEdgeID]')) {
-                        const matchedEdgeId = Object.keys(edgeProposalsByEdgeId).find((id) => filter.includes(id));
+                        const matchedRows = Object.entries(edgeProposalsByEdgeId)
+                            .filter(([id]) => filter.includes(id))
+                            .flatMap(([id, rows]) => rows.map((r) => ({ ...r, AppliedGraphEdgeID: id })));
                         return {
                             Success: true,
-                            Results: matchedEdgeId ? edgeProposalsByEdgeId[matchedEdgeId] : [],
+                            Results: matchedRows,
                         };
                     }
                     if (filter.includes("'Taxonomy Import'")) {
@@ -2126,6 +2128,84 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                     provider,
                 ),
             ).toMatch(/second person distinct from the initial approver/i);
+
+            // Multi-edge batch check: when a concept has multiple candidate SourcedFrom edges,
+            // linked proposal authors are checked in ONE batched [AppliedGraphEdgeID] IN (...) query!
+            const batchCheckBaseRunView = (
+                provider as unknown as { RunView: (params: RunViewParams, runAsUser?: UserInfo) => Promise<unknown> }
+            ).RunView;
+            const linkedProposalBatchFilters: string[] = [];
+            const batchCheckProvider = {
+                ...provider,
+                RunView: vi.fn().mockImplementation(async (p: RunViewParams, runAsUser?: UserInfo) => {
+                    const f = String(p.ExtraFilter ?? '');
+                    if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals' && f.includes('[AppliedGraphEdgeID] IN (')) {
+                        linkedProposalBatchFilters.push(f);
+                    }
+                    return batchCheckBaseRunView(p, runAsUser);
+                }),
+            } as unknown as IMetadataProvider;
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-batch-disallowed',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'AI Reviewer',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+                {
+                    ID: 'sf-batch-independent',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'AI Reviewer',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-batch-disallowed': [
+                    {
+                        ID: 'erc-batch-1',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'AI Reviewer', ApprovedByUserID: null }),
+                    },
+                ],
+                'sf-batch-independent': [
+                    {
+                        ID: 'erc-batch-2',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'AI Reviewer', ApprovedByUserID: null }),
+                    },
+                ],
+            };
+            edgeProposalsByEdgeId = {
+                'sf-batch-disallowed': [{ ID: 'prop-batch-bad', UserID: STEWARD_USER.ID }],
+                'sf-batch-independent': [{ ID: 'prop-batch-good', UserID: THIRD_USER.ID }],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    batchCheckProvider,
+                ),
+            ).toBeNull();
+            expect(linkedProposalBatchFilters).toHaveLength(1);
+            expect(linkedProposalBatchFilters[0]).toContain('sf-batch-disallowed');
+            expect(linkedProposalBatchFilters[0]).toContain('sf-batch-independent');
 
             // Linked proposal query failure MUST fail closed and emit LogError!
             const baseRunView = (

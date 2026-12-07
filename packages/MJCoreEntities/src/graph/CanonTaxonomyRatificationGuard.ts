@@ -355,6 +355,52 @@ async function loadAppliedTaxonomyImportOriginProposals(
     );
 }
 
+async function runAppliedGraphEdgeProposalBatches<TRow>(
+    edgeIds: readonly string[],
+    fields: readonly string[],
+    extraWhereClause: string | null,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<TRow[]> {
+    const uniqueEdgeIds = Array.from(
+        new UUIDSet(edgeIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id && id.length > 0))),
+    );
+    if (uniqueEdgeIds.length === 0) {
+        return [];
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        throw new Error(`'${PROPOSAL_LEDGER_ENTITY}' metadata or RunView unavailable; failing closed.`);
+    }
+    const rows: TRow[] = [];
+    for (let i = 0; i < uniqueEdgeIds.length; i += TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE) {
+        const batch = uniqueEdgeIds.slice(i, i + TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE);
+        const edgeIn = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const extraFilter = extraWhereClause
+            ? `[AppliedGraphEdgeID] IN (${edgeIn}) AND ${extraWhereClause}`
+            : `[AppliedGraphEdgeID] IN (${edgeIn})`;
+        const res = await rv.RunView<TRow>(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                Fields: [...fields],
+                ExtraFilter: extraFilter,
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!res.Success) {
+            throw new Error(res.ErrorMessage ?? 'unknown error');
+        }
+        for (const row of res.Results ?? []) {
+            rows.push(row);
+        }
+    }
+    return rows;
+}
+
 /**
  * Batched provenance query returning the subset of `edgeIds` created by an `'Applied'`
  * `'Taxonomy Import'` proposal (`AppliedGraphEdgeID IN (...)`) so `promoteConceptSourcedFromEdges`
@@ -364,53 +410,37 @@ export async function FindAppliedTaxonomyImportProposalEdgeIDs(
     edgeIds: readonly string[],
     provider: IMetadataProvider,
 ): Promise<UUIDSet> {
-    const uniqueEdgeIds = Array.from(
-        new UUIDSet(edgeIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id && id.length > 0))),
-    );
     const matches = new UUIDSet();
-    if (uniqueEdgeIds.length === 0) {
+    if (edgeIds.length === 0) {
         return matches;
     }
-    const rv = RunView.FromMetadataProvider(provider);
-    if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
-        const msg = `FindAppliedTaxonomyImportProposalEdgeIDs: '${PROPOSAL_LEDGER_ENTITY}' metadata or RunView unavailable; failing closed.`;
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    let rows: Array<
+        Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'Status' | 'SamplerStrategy'>
+    >;
+    try {
+        rows = await runAppliedGraphEdgeProposalBatches<
+            Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'Status' | 'SamplerStrategy'>
+        >(
+            edgeIds,
+            ['ID', 'AppliedGraphEdgeID', 'Status', 'SamplerStrategy'],
+            `[Status] = 'Applied' AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}' ` +
+                `AND [ProposalType] IN ('Create Canon Concept', 'Create Graph Edge')`,
+            readUser,
+            provider,
+        );
+    } catch (err) {
+        const msg = `FindAppliedTaxonomyImportProposalEdgeIDs: batched lookup failed: ${err instanceof Error ? err.message : String(err)}`;
         LogError(msg);
         throw new Error(msg);
     }
-    const readUser = await ResolveSystemReadUserOrThrow(provider);
-    for (let i = 0; i < uniqueEdgeIds.length; i += TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE) {
-        const batch = uniqueEdgeIds.slice(i, i + TAXONOMY_EDGE_PROVENANCE_BATCH_SIZE);
-        const edgeIn = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const res = await rv.RunView<
-            Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'Status' | 'SamplerStrategy'>
-        >(
-            {
-                EntityName: PROPOSAL_LEDGER_ENTITY,
-                Fields: ['ID', 'AppliedGraphEdgeID', 'Status', 'SamplerStrategy'],
-                ExtraFilter:
-                    `[AppliedGraphEdgeID] IN (${edgeIn}) AND [Status] = 'Applied' ` +
-                    `AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}' ` +
-                    `AND [ProposalType] IN ('Create Canon Concept', 'Create Graph Edge')`,
-                IgnoreMaxRows: true,
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            readUser,
-        );
-        if (!res.Success) {
-            const msg = `FindAppliedTaxonomyImportProposalEdgeIDs: batched lookup failed: ${res.ErrorMessage ?? 'unknown error'}`;
-            LogError(msg);
-            throw new Error(msg);
-        }
-        for (const row of res.Results ?? []) {
-            if (
-                row.AppliedGraphEdgeID?.trim() &&
-                (!row.Status || row.Status === 'Applied') &&
-                (!row.SamplerStrategy || row.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY)
-            ) {
-                matches.Add(row.AppliedGraphEdgeID.trim());
-            }
+    for (const row of rows) {
+        if (
+            row.AppliedGraphEdgeID?.trim() &&
+            (!row.Status || row.Status === 'Applied') &&
+            (!row.SamplerStrategy || row.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY)
+        ) {
+            matches.Add(row.AppliedGraphEdgeID.trim());
         }
     }
     return matches;
@@ -728,51 +758,43 @@ async function isHumanPreImportSourcedFromValid(
 }
 
 /**
- * Verifies no ledger proposal linked to `SourcedFrom` edge `edgeId` via `AppliedGraphEdgeID`
- * was authored by any user in `disallowedAuthors` (failing closed if proposal metadata is
- * unavailable or the query fails). Closed because `applyCreateEdgeProposal` (`LearningCycleProposalMaterializer.ts`)
- * sets `edge.Origin = 'Inferred'` and `ApplyAutomaticProposalPromotion` saves it as the system
- * user with `ApprovalMode = 'AI Reviewer'`, leaving the proposal author's `UserID` absent from
- * both `MJ: Graph Edges` and `MJ: Record Changes`.
+ * Batched lookup returning the subset of `edgeIds` linked via `[AppliedGraphEdgeID] IN (...)` to a
+ * ledger proposal authored by any user in `disallowedAuthors` (failing closed if proposal metadata is
+ * unavailable or any batch query fails).
+ *
+ * `MJ: AI Agent Learning Cycle Proposals` records the proposal author in `UserID` (there is no
+ * separate `CreatedByUserID` or `SubmittedByUserID` column on this entity). Checking `UserID` closes
+ * the gap where `applyCreateEdgeProposal` (`LearningCycleProposalMaterializer.ts`) creates an edge
+ * with `Origin = 'Inferred'` and `ApplyAutomaticProposalPromotion` saves it as the system user with
+ * `ApprovalMode = 'AI Reviewer'`, leaving the proposal author absent from `MJ: Graph Edges` and
+ * `MJ: Record Changes`.
  */
-async function hasLinkedProposalFromDisallowedAuthor(
-    edgeId: string,
+async function findDisallowedLinkedProposalEdgeIDs(
+    edgeIds: readonly string[],
     disallowedAuthors: UUIDSet,
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<boolean> {
-    if (!provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+): Promise<{ readonly Success: boolean; readonly DisallowedEdgeIds: UUIDSet }> {
+    const disallowedEdgeIds = new UUIDSet();
+    let rows: Array<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'UserID'>>;
+    try {
+        rows = await runAppliedGraphEdgeProposalBatches<
+            Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphEdgeID' | 'UserID'>
+        >(edgeIds, ['ID', 'AppliedGraphEdgeID', 'UserID'], null, readUser, provider);
+    } catch (err) {
         LogError(
-            `CanonTaxonomyRatificationGuard: '${PROPOSAL_LEDGER_ENTITY}' metadata unavailable while checking linked proposal author for SourcedFrom edge '${edgeId}'; failing closed.`,
+            `CanonTaxonomyRatificationGuard: failed checking linked proposal author for SourcedFrom edge batch: ${err instanceof Error ? err.message : String(err)}; failing closed.`,
         );
-        return true;
+        return { Success: false, DisallowedEdgeIds: disallowedEdgeIds };
     }
-    const rv = RunView.FromMetadataProvider(provider);
-    const propRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'UserID'>>(
-        {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'UserID'],
-            ExtraFilter: `[AppliedGraphEdgeID] = '${EscapeSQLString(edgeId)}'`,
-            IgnoreMaxRows: true,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        readUser,
-    );
-    if (!propRes.Success) {
-        LogError(
-            `CanonTaxonomyRatificationGuard: failed checking linked proposal author for SourcedFrom edge '${edgeId}': ${propRes.ErrorMessage ?? 'unknown error'}; failing closed.`,
-        );
-        return true;
-    }
-    for (const row of propRes.Results ?? []) {
+    for (const row of rows) {
+        const edgeId = row.AppliedGraphEdgeID?.trim();
         const proposerId = row.UserID?.trim();
-        if (proposerId && disallowedAuthors.Has(proposerId)) {
-            return true;
+        if (edgeId && proposerId && disallowedAuthors.Has(proposerId)) {
+            disallowedEdgeIds.Add(edgeId);
         }
     }
-    return false;
+    return { Success: true, DisallowedEdgeIds: disallowedEdgeIds };
 }
 
 /**
@@ -784,20 +806,21 @@ async function hasLinkedProposalFromDisallowedAuthor(
 async function isSourcedFromEdgeIndependentProvenanceValid(
     edge: SourcedFromEdgeRow,
     disallowedAuthors: UUIDSet,
+    disallowedLinkedProposalEdgeIds: UUIDSet,
     earliestOriginTimestampMs: number | null,
     edgeEntityId: string | null,
     readUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<boolean> {
+    if (disallowedLinkedProposalEdgeIds.Has(edge.ID)) {
+        return false;
+    }
     const reviewedBy = extractEdgeAttributesReviewedBy(edge.Attributes);
     if (reviewedBy && disallowedAuthors.Has(reviewedBy)) {
         return false;
     }
     const approvedBy = edge.ApprovedByUserID?.trim() || null;
     if (approvedBy && disallowedAuthors.Has(approvedBy)) {
-        return false;
-    }
-    if (await hasLinkedProposalFromDisallowedAuthor(edge.ID, disallowedAuthors, readUser, provider)) {
         return false;
     }
 
@@ -947,8 +970,23 @@ async function conceptHasIndependentBackedSourcedFromEdge(
         );
     }
     const earliestOriginTimestampMs = resolveEarliestOriginTimestampMs(originProposals);
-    for (const edge of edgeRes.Results ?? []) {
-        if (!edge.GraphID?.trim() || !UUIDsEqual(edge.GraphID, cleanGraphId)) {
+    const sameGraphEdges = (edgeRes.Results ?? []).filter(
+        (edge) => Boolean(edge.GraphID?.trim() && UUIDsEqual(edge.GraphID, cleanGraphId)),
+    );
+    if (sameGraphEdges.length === 0) {
+        return false;
+    }
+    const linkedProposalCheck = await findDisallowedLinkedProposalEdgeIDs(
+        sameGraphEdges.map((edge) => edge.ID),
+        disallowedSourceAuthors,
+        readUser,
+        provider,
+    );
+    if (!linkedProposalCheck.Success) {
+        return false;
+    }
+    for (const edge of sameGraphEdges) {
+        if (linkedProposalCheck.DisallowedEdgeIds.Has(edge.ID)) {
             continue;
         }
         if (!(await isSourcedFromEdgeReadableBackedDocument(edge, docReaderUser, readUser, provider))) {
@@ -958,6 +996,7 @@ async function conceptHasIndependentBackedSourcedFromEdge(
             await isSourcedFromEdgeIndependentProvenanceValid(
                 edge,
                 disallowedSourceAuthors,
+                linkedProposalCheck.DisallowedEdgeIds,
                 earliestOriginTimestampMs,
                 edgeEntityId,
                 readUser,
