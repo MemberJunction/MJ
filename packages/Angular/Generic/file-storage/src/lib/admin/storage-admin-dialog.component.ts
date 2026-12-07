@@ -11,6 +11,7 @@ import {
 import {
   Metadata,
   RunView,
+  TransactionGroupBase,
   type IMetadataProvider,
 } from '@memberjunction/core';
 import {
@@ -21,7 +22,7 @@ import {
   MJCredentialEntity,
   MJRoleEntity,
 } from '@memberjunction/core-entities';
-import { CountByUUID, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { CountByUUID, ExcludeByUUIDs, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CredentialDialogService } from '@memberjunction/ng-credentials';
 
@@ -210,8 +211,8 @@ export class StorageAdminDialogComponent implements OnInit {
     this.EditingAccountCredentialID = account.CredentialID || '';
     this.EditingAccountIncludeInGlobalSearch = !!account.IncludeInGlobalSearch;
 
-    const accountPerms = this.AccountPermissions.filter((p) => UUIDsEqual(p.FileStorageAccountID, account.ID));
-    this.EditingAccountSelectedRoleIDs = accountPerms
+    this.EditingAccountSelectedRoleIDs = this.AccountPermissions
+      .filter((p) => UUIDsEqual(p.FileStorageAccountID, account.ID) && this.isManagedRoleGrant(p))
       .map((p) => p.RoleID)
       .filter((roleId): roleId is string => roleId !== null && roleId !== undefined);
 
@@ -302,6 +303,9 @@ export class StorageAdminDialogComponent implements OnInit {
       if (!saved) {
         throw new Error(accountEntity.LatestResult?.Message || 'Failed to save storage account.');
       }
+      // The account now exists even if the role sync below fails; editing it from here on means a
+      // retry updates this record instead of creating a second account.
+      this.EditingAccount = accountEntity;
 
       // Sync Role Permissions
       await this.syncAccountPermissions(accountEntity.ID, this.EditingAccountSelectedRoleIDs);
@@ -324,40 +328,114 @@ export class StorageAdminDialogComponent implements OnInit {
     }
   }
 
+  /**
+   * Brings the account's Role-type grants in line with the roles checked in the editor.
+   *
+   * This dialog manages Role-type grants only. User-type and Everyone-type grants (and any other
+   * grant type) are created elsewhere and are never read, changed or removed here. Role-type grants
+   * that stay selected are left as they are, so their existing CanRead/CanWrite flags are kept.
+   *
+   * Every add and remove is submitted as one transaction group, so either all of them apply or none
+   * do. A record the client refuses to queue, or a failed submit, throws an Error whose message lists
+   * the reasons reported by the affected records.
+   */
   private async syncAccountPermissions(accountId: string, desiredRoleIds: string[]): Promise<void> {
+    const roleGrants = this.AccountPermissions.filter(
+      (p) => UUIDsEqual(p.FileStorageAccountID, accountId) && this.isManagedRoleGrant(p)
+    );
+    const grantsToRemove = ExcludeByUUIDs(roleGrants, desiredRoleIds, (p) => p.RoleID);
+    const roleIdsToAdd = ExcludeByUUIDs(desiredRoleIds, roleGrants.map((p) => p.RoleID), (roleId) => roleId);
+    if (grantsToRemove.length === 0 && roleIdsToAdd.length === 0) {
+      return;
+    }
+
+    const tg = await this.ProviderToUse.CreateTransactionGroup();
+    const queued: MJFileStorageAccountPermissionEntity[] = [];
+    try {
+      const refusals = await this.queueRoleGrantChanges(tg, accountId, grantsToRemove, roleIdsToAdd, queued);
+      if (refusals.length > 0) {
+        throw new Error(`Role access was not changed. ${refusals.join(' ')}`);
+      }
+      if (!(await tg.Submit())) {
+        throw new Error(`Role access was not changed. ${this.describeSubmitFailure(queued)}`);
+      }
+    } finally {
+      // A grant left attached to this group would queue its next Save/Delete into a group that is
+      // never submitted again, so later operations on it would silently do nothing.
+      for (const grant of queued) {
+        grant.TransactionGroup = null;
+      }
+    }
+  }
+
+  /**
+   * Queues the removals and additions into `tg`, appending every touched grant to `queued`.
+   * Returns one message per grant the client refused to queue; an empty array means all queued.
+   */
+  private async queueRoleGrantChanges(
+    tg: TransactionGroupBase,
+    accountId: string,
+    grantsToRemove: MJFileStorageAccountPermissionEntity[],
+    roleIdsToAdd: string[],
+    queued: MJFileStorageAccountPermissionEntity[]
+  ): Promise<string[]> {
+    const refusals: string[] = [];
+    for (const grant of grantsToRemove) {
+      grant.TransactionGroup = tg;
+      queued.push(grant);
+      if (!(await grant.Delete())) {
+        refusals.push(this.describeGrantFailure(grant, 'remove'));
+      }
+    }
+    for (const roleId of roleIdsToAdd) {
+      const grant = await this.createRoleGrant(accountId, roleId);
+      grant.TransactionGroup = tg;
+      queued.push(grant);
+      if (!(await grant.Save())) {
+        refusals.push(this.describeGrantFailure(grant, 'add'));
+      }
+    }
+    return refusals;
+  }
+
+  /** True for a grant this dialog manages: a Role-type grant that names a role. */
+  private isManagedRoleGrant(grant: MJFileStorageAccountPermissionEntity): boolean {
+    return grant.Type === 'Role' && !!grant.RoleID;
+  }
+
+  /** Builds an unsaved Role-type grant of `roleId` on the account. */
+  private async createRoleGrant(accountId: string, roleId: string): Promise<MJFileStorageAccountPermissionEntity> {
     const md = this.ProviderToUse;
-    const user = md.CurrentUser;
+    const grant = await md.GetEntityObject<MJFileStorageAccountPermissionEntity>(
+      'MJ: File Storage Account Permissions',
+      md.CurrentUser
+    );
+    grant.FileStorageAccountID = accountId;
+    grant.Type = 'Role';
+    grant.RoleID = roleId;
+    // The editor offers a role checklist and nothing else, so read + write is the only grant shape
+    // it can express: checking a role means "this role may use the account".
+    grant.CanRead = true;
+    grant.CanWrite = true;
+    return grant;
+  }
 
-    const existingPerms = this.AccountPermissions.filter((p) => UUIDsEqual(p.FileStorageAccountID, accountId));
-    const existingRoleMap = new Map<string, MJFileStorageAccountPermissionEntity>();
-    for (const p of existingPerms) {
-      if (p.RoleID) {
-        existingRoleMap.set(p.RoleID, p);
-      }
-    }
+  /** States which role grant could not be queued and why, in the record's own words. */
+  private describeGrantFailure(grant: MJFileStorageAccountPermissionEntity, action: 'add' | 'remove'): string {
+    const roleName = this.Roles.find((r) => UUIDsEqual(r.ID, grant.RoleID))?.Name ?? grant.RoleID;
+    const reason = grant.LatestResult?.CompleteMessage?.trim().replace(/\.+$/, '') || 'the record reported no reason';
+    return `Could not ${action} access for role "${roleName}": ${reason}.`;
+  }
 
-    // Delete permissions for unselected roles
-    for (const p of existingPerms) {
-      if (!p.RoleID || !desiredRoleIds.some((rId) => UUIDsEqual(rId, p.RoleID))) {
-        await p.Delete();
-      }
-    }
-
-    // Add permissions for newly selected roles
-    for (const roleId of desiredRoleIds) {
-      if (!existingRoleMap.has(roleId)) {
-        const newPerm = await md.GetEntityObject<MJFileStorageAccountPermissionEntity>(
-          'MJ: File Storage Account Permissions',
-          user
-        );
-        newPerm.FileStorageAccountID = accountId;
-        newPerm.Type = 'Role';
-        newPerm.RoleID = roleId;
-        newPerm.CanRead = true;
-        newPerm.CanWrite = true;
-        await newPerm.Save();
-      }
-    }
+  /** Collects the reasons the queued grants report after a failed transaction submit. */
+  private describeSubmitFailure(queued: MJFileStorageAccountPermissionEntity[]): string {
+    const reasons = queued
+      .map((grant) => grant.LatestResult?.CompleteMessage?.trim())
+      .filter((msg): msg is string => !!msg);
+    const unique = Array.from(new Set(reasons));
+    return unique.length > 0
+      ? `The server rejected the change: ${unique.join('; ')}`
+      : 'The server rejected the change and reported no reason for any of the affected grants.';
   }
 
   // ── Account Deletion ────────────────────────────────────────────────

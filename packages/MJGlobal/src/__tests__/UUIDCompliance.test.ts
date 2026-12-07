@@ -351,7 +351,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Generic/dashboard-viewer/src/lib/dashboard-card/dashboard-card.helpers.ts': 1,
     'Angular/Generic/entity-communication/src/lib/preview.component.ts': 1,
     'Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts': 2,
-    'Angular/Generic/file-storage/src/lib/admin/storage-admin-dialog.component.ts': 1,
     'Angular/Generic/file-storage/src/lib/record-attachments/record-attachments.component.ts': 3,
     'Angular/Generic/flow-editor/src/lib/agent-editor/flow-agent-editor.component.ts': 2,
     'Angular/Generic/flow-editor/src/lib/agent-editor/flow-run-check.ts': 1,
