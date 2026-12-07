@@ -72,7 +72,7 @@ export async function PurgeSessionRecordingShards(
             if (!deleted) {
                 throw new Error(
                     `Failed to delete recording shard '${shard.ID}' for session '${session.ID}': ${
-                        shard.LatestResult?.Message ?? 'Delete returned false'
+                        shard.LatestResult?.CompleteMessage || shard.LatestResult?.Message || 'Delete returned false'
                     }`
                 );
             }
@@ -92,7 +92,7 @@ export async function PurgeSessionRecordingShards(
     if (!(await session.Save())) {
         throw new Error(
             `Deleted ${purgedCount} shard(s) for session '${session.ID}' but failed to stamp ShardsPurgedAt: ${
-                session.LatestResult?.Message ?? 'Save returned false'
+                session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
             }`
         );
     }
@@ -172,7 +172,7 @@ export async function RunNotetakerAudioRetentionSweep(
                 stale.ConfigurationJSON = ClearNotetakerLease(stale.ConfigurationJSON);
                 stale.FailedShardRetentionUntil = ComputeNotetakerFailedShardRetentionUntil(now);
                 if (!(await stale.Save(staleOpts))) {
-                    throw new Error(stale.LatestResult?.Message ?? 'Save returned false');
+                    throw new Error(stale.LatestResult?.CompleteMessage || stale.LatestResult?.Message || 'Save returned false');
                 }
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);

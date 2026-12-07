@@ -17,6 +17,9 @@ import {
 } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
     VerifyActiveRhythmTemplate,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
@@ -81,24 +84,51 @@ function buildAgentIdInClause(agentIds: readonly string[]): string {
     return `AgentID IN (${agentIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`;
 }
 
-function resolveTargetAgent(params: RunActionParams): MJAIAgentEntityExtended | null {
-    const explicitId = readStringParam(params, 'AgentID') ?? extractContextAgentId(params.Context as ActionRunContext | null | undefined);
-    if (explicitId) {
-        return AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
+function resolveTargetAgentOrError(
+    params: RunActionParams
+): { agent: MJAIAgentEntityExtended } | { errorResult: ActionResultSimple } {
+    const contextAgentId =
+        extractContextAgentId(params.Context as ActionRunContext | null | undefined) ??
+        GetSafeActiveExecutingAgentID() ??
+        undefined;
+    const resolution = ResolveCallerAnchoredTargetAgent({
+        Agents: AIEngine.Instance.Agents,
+        CallingAgentId: contextAgentId,
+        ExplicitAgentId: readStringParam(params, 'AgentID'),
+        ExplicitAgentName: readStringParam(params, 'AgentName'),
+        DefaultAgentName: DEFAULT_AGENT_NAME,
+        ResolvePrototypeFallback: (found) => {
+            if (
+                !found.BaseAgentID &&
+                params.ContextUser?.ID &&
+                typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
+            ) {
+                return AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID) ?? found;
+            }
+            return found;
+        },
+    });
+    if (resolution.Status === 'resolved') {
+        return { agent: resolution.Agent };
     }
-    const explicitName = readStringParam(params, 'AgentName') ?? DEFAULT_AGENT_NAME;
-    const found =
-        AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()) ??
-        null;
-    if (
-        found &&
-        !found.BaseAgentID &&
-        params.ContextUser?.ID &&
-        typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
-    ) {
-        return AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID) ?? found;
+    if (resolution.Status === 'denied') {
+        return {
+            errorResult: {
+                Success: false,
+                ResultCode: resolution.ResultCode,
+                Message: resolution.Message,
+                Params: params.Params,
+            },
+        };
     }
-    return found;
+    return {
+        errorResult: {
+            Success: false,
+            ResultCode: 'AGENT_NOT_FOUND',
+            Message: 'Could not resolve target AI Agent.',
+            Params: params.Params,
+        },
+    };
 }
 
 function setOutputParam(params: RunActionParams, name: string, value: ActionOutputValue): ActionParam[] {
@@ -150,15 +180,11 @@ export class ListAvailableRhythmsAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const offerAtFilter = readStringParam(params, 'OfferAt')?.toLowerCase();
             const includeEnabled = readBooleanParam(params, 'IncludeEnabled', true);
@@ -396,27 +422,24 @@ export class EnableAgentRhythmAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const callingAgentId =
                 extractContextAgentId(params.Context) ||
-                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+                GetSafeActiveExecutingAgentID();
             if (callingAgentId) {
                 const confirmedApprovalRequestId = readStringParam(params, 'ConfirmedApprovalRequestID');
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agent.ID, callingAgentId);
                 const approved = confirmedApprovalRequestId
                     ? await VerifyApprovedAgentRequest(
                           confirmedApprovalRequestId,
                           contextUser.ID,
-                          agent.ID,
+                          allowedAgentIds,
                           contextUser,
                           md
                       )
@@ -665,15 +688,11 @@ export class ManageAgentSuggestionsAction extends BaseAction {
 
             const operation = (readStringParam(params, 'Operation') ?? 'List').toLowerCase();
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
-            if (!agent) {
-                return {
-                    Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: 'Could not resolve target AI Agent.',
-                    Params: params.Params,
-                };
+            const targetRes = resolveTargetAgentOrError(params);
+            if ('errorResult' in targetRes) {
+                return targetRes.errorResult;
             }
+            const agent = targetRes.agent;
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const rv = RunView.FromMetadataProvider(md);
