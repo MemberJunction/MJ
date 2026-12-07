@@ -2667,10 +2667,10 @@ export class GmailProvider extends BaseCommunicationProvider {
   }
 
   /**
-   * Formats a Gmail `label:"..."` query term with quotes escaped.
+   * Formats a Gmail `label:"..."` query term with backslashes and quotes escaped.
    */
   private formatGmailLabelTerm(labelName: string): string {
-    const escaped = labelName.replace(/"/g, '\\"');
+    const escaped = labelName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     return `label:"${escaped}"`;
   }
 

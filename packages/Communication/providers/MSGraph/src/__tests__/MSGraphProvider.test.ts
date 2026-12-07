@@ -424,6 +424,15 @@ describe('MSGraphProvider', () => {
         });
         expect(byPath.Success).toBe(true);
         expect(calls[1].path).toContain('/mailFolders/folder-github/messages');
+
+        // Handles repeated slashes and backslashes cleanly without regex backtracking
+        const bySlashes = await provider.GetMessages({
+          Identifier: 'user@example.com',
+          NumMessages: 5,
+          IncludeFolders: ['///Inbox\\\\GitHub///'],
+        });
+        expect(bySlashes.Success).toBe(true);
+        expect(calls[2].path).toContain('/mailFolders/folder-github/messages');
       });
 
       it('composes parentFolderId eq OR clause for multiple IncludeFolders', async () => {

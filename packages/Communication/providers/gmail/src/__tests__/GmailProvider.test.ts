@@ -536,6 +536,7 @@ describe('GmailProvider', () => {
       { id: 'Label_1', name: 'GitHub', type: 'user' },
       { id: 'Label_2', name: 'Work/Projects', type: 'user' },
       { id: 'Label_3', name: 'Newsletters', type: 'user' },
+      { id: 'Label_4', name: 'Team\\Ops "Alerts"', type: 'user' },
     ];
 
     beforeEach(() => {
@@ -673,6 +674,16 @@ describe('GmailProvider', () => {
       const ghOnly = await provider.GetMessages({ NumMessages: 10, IncludeFolders: ['GitHub'] });
       expect(ghOnly.Messages[0].FolderID).toBe('Label_1');
       expect(ghOnly.Messages[0].FolderName).toBe('GitHub');
+    });
+
+    it('escapes backslashes before double quotes in Gmail label query terms', async () => {
+      const result = await provider.GetMessages({
+        NumMessages: 10,
+        IncludeFolders: ['Team\\Ops "Alerts"'],
+      });
+      expect(result.Success).toBe(true);
+      const call = mockMessagesList.mock.calls.at(-1)?.[0] as { q: string };
+      expect(call.q).toBe('label:"Team\\\\Ops \\"Alerts\\""');
     });
   });
 });

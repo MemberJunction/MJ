@@ -3188,7 +3188,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return [exactById.id];
         }
 
-        const normalizedPath = trimmed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+        const normalizedPath = trimmed
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((segment) => segment.trim())
+            .filter((segment) => segment.length > 0)
+            .join('/')
+            .toLowerCase();
         const exactByPath = index.byPathLower.get(normalizedPath);
         if (exactByPath) {
             return [exactByPath.id];
