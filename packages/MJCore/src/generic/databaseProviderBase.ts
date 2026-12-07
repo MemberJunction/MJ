@@ -3912,7 +3912,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 if (!parent || parent.AllowMultipleSubtypes) continue;
 
                 const existing = survivorChildByParent.get(parent.ID);
-                if (existing && existing.ID !== loserSub.ID) {
+                if (existing && !UUIDsEqual(existing.ID, loserSub.ID)) {
                     throw new Error(
                         `Cannot merge record ${loserKey.ToString()} (subtype ${loserSub.Name}) into ${request.SurvivingRecordCompositeKey.ToString()} (subtype ${existing.Name}): parent entity ${parent.Name} does not allow multiple subtypes (AllowMultipleSubtypes = false)`,
                     );
@@ -3989,14 +3989,14 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Exclude IS-A child→parent shared-PK FK edges; those are handled by subtype reconciliation
             if (
                 depEntity &&
-                depEntity.ParentID === targetEntity.ID &&
-                depEntity.FirstPrimaryKey?.Name?.toLowerCase() === dependency.FieldName.toLowerCase()
+                UUIDsEqual(depEntity.ParentID, targetEntity.ID) &&
+                depEntity.PrimaryKeys.some(pk => pk.Name.toLowerCase() === dependency.FieldName.toLowerCase())
             ) {
                 continue;
             }
 
             // Skip self-referencing rows on the loser itself (the loser is about to be deleted)
-            if (depEntity && depEntity.ID === targetEntity.ID && dependency.PrimaryKey.Equals(loserKey)) {
+            if (depEntity && UUIDsEqual(depEntity.ID, targetEntity.ID) && dependency.PrimaryKey.Equals(loserKey)) {
                 continue;
             }
 
@@ -4006,7 +4006,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Prevent self-cycle when the survivor itself has a self-referencing FK pointing to the loser
             // (e.g., Organization.ParentID on survivor pointing to loser): clear the FK instead of
             // pointing survivor to itself.
-            if (depEntity && depEntity.ID === targetEntity.ID && dependency.PrimaryKey.Equals(survivorKey)) {
+            if (depEntity && UUIDsEqual(depEntity.ID, targetEntity.ID) && dependency.PrimaryKey.Equals(survivorKey)) {
                 relatedEntity.Set(dependency.FieldName, null);
             } else {
                 relatedEntity.Set(dependency.FieldName, this.ResolveMergeLinkValue(dependency, survivorKey));
