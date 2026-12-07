@@ -2300,16 +2300,6 @@ export class SQLServerDataProvider
   }
 
   /**
-   * Replay form of an UPDATE for the SQL log (never executed): `EXEC spUpdate` with only the
-   * fields this save changed, plus the primary key. The update procs keep every column whose
-   * parameter is not passed (`ISNULL(@p, [Col])`), so replaying the recording applies exactly
-   * the change that was made and leaves the target's other columns — including settings a
-   * consumer tuned on an MJ-owned row — alone. A field changed to NULL still carries its
-   * `_Clear` companion (derived from the same map). A save whose changes touch no proc
-   * parameter has nothing to replay, so it is logged as a comment. A hand-written update proc
-   * (spUpdateGenerated off) makes no ISNULL promise, so it keeps the full-row form.
-   */
-  /**
    * Reads the target record's physical columns from `[schema].[BaseTable] WITH (UPDLOCK, ROWLOCK)`
    * inside the save transaction so concurrent writers serialize on the target row lock before
    * `spUpdate*` executes, without propagating update locks to joined lookup tables in `BaseView`.
@@ -2327,6 +2317,16 @@ export class SQLServerDataProvider
     return `SELECT ${selectCols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${pkWhereClause}`;
   }
 
+  /**
+   * Replay form of an UPDATE for the SQL log (never executed): `EXEC spUpdate` with only the
+   * fields this save changed, plus the primary key. The update procs keep every column whose
+   * parameter is not passed (`ISNULL(@p, [Col])`), so replaying the recording applies exactly
+   * the change that was made and leaves the target's other columns — including settings a
+   * consumer tuned on an MJ-owned row — alone. A field changed to NULL still carries its
+   * `_Clear` companion (derived from the same map). A save whose changes touch no proc
+   * parameter has nothing to replay, so it is logged as a comment. A hand-written update proc
+   * (spUpdateGenerated off) makes no ISNULL promise, so it keeps the full-row form.
+   */
   protected override RenderReplayUpdateSQL(
     binding: SaveCallBinding,
     entity: BaseEntity,
