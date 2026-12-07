@@ -24,6 +24,7 @@ import {
     RunCanonTaxonomyImport,
     SkosCanonImporter,
 } from '../../graph';
+import * as CoreModule from '@memberjunction/core';
 import { RunView, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 
 describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apache Ossie 0.1.1)', () => {
@@ -711,7 +712,7 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
                         NewRecord: () => undefined,
                         Save: async () => {
                             if (forceFailNextCreate) {
-                                obj.LatestResult = { CompleteMessage: 'Injected proposal failure' };
+                                obj.LatestResult = { CompleteMessage: 'Injected secret hidden-concept-name failure' };
                                 return false;
                             }
                             storedLedger.push({
@@ -912,7 +913,9 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
                 Reason: 'Edge or endpoint exists, not visible to you.',
             });
 
-            // (d) Failed concept proposal creation must NOT allow downstream edge targeting it to proceed
+            // (d) Failed concept proposal creation logs server error, masks raw error message (1334),
+            //     and MUST NOT allow downstream edge targeting it to proceed
+            const errLogSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
             forceFailNextCreate = true;
             const failedConceptRes = await RunCanonTaxonomyImport(
                 new CanonBundleImporter(),
@@ -928,8 +931,13 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
                 userA,
                 mockProvider,
             );
+            forceFailNextCreate = false;
             expect(failedConceptRes.Success).toBe(false);
             expect(failedConceptRes.ConceptOutcomes[0].Status).toBe('Error');
+            expect(failedConceptRes.ConceptOutcomes[0].Reason).toBe('Failed recording concept proposal; see server logs for details.');
+            expect(failedConceptRes.ConceptOutcomes[0].Reason).not.toContain('secret hidden-concept-name');
+            expect(errLogSpy).toHaveBeenCalledWith(expect.stringContaining('Injected secret hidden-concept-name failure'));
+            errLogSpy.mockRestore();
             expect(failedConceptRes.EdgeOutcomes[0].Status).toBe('SkippedUnresolvedEndpoint');
 
             // (e) Finding #6 (Slice 5): Kind='Record' endpoint targeting a hidden MJ: Graph Concepts UUID masks

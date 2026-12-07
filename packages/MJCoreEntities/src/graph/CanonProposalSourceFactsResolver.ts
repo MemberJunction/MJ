@@ -1044,6 +1044,9 @@ async function resolveContentSourcesFromStage2OrThrow(
             trustTiers.push('Untrusted External');
             continue;
         }
+        if (!requireEnabledOverlayForDocBacking) {
+            readableDocCount++;
+        }
         if (row.ContentItemID?.trim()) {
             const itemId = row.ContentItemID.trim();
             chunkToItem.Set(chunkId, itemId);
@@ -1079,6 +1082,9 @@ async function resolveContentSourcesFromStage2OrThrow(
             trustTiers.push('Untrusted External');
             continue;
         }
+        if (!requireEnabledOverlayForDocBacking) {
+            readableDocCount++;
+        }
         if (row.ContentSourceID?.trim()) {
             contentSourceIds.Add(row.ContentSourceID.trim());
         } else {
@@ -1096,14 +1102,20 @@ async function resolveContentSourcesFromStage2OrThrow(
     const csEntryById = new UUIDMap<AuthorizedContentSourceEntry>();
     if (contentSourceIds.Size > 0 && provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
         const csSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
-        pushChunkedIdSpecs(csSpecs, 'contentSources', CONTENT_SOURCES_ENTITY, ['ID', 'GraphID', 'Configuration'], contentSourceIds);
+        const csFields = requireEnabledOverlayForDocBacking ? ['ID', 'GraphID', 'Configuration'] : ['ID', 'Configuration'];
+        pushChunkedIdSpecs(csSpecs, 'contentSources', CONTENT_SOURCES_ENTITY, csFields, contentSourceIds);
         const csBatch = await runBatchedViewsOrThrow(csSpecs, readUser, provider);
         for (const cs of collectChunkedBatchRows<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(csBatch, 'contentSources')) {
             if (cs.ID) {
                 csEntryById.Set(cs.ID, {
-                    Policy: ResolveGraphOverlaySourcePolicy(cs.Configuration, targetGraphId),
+                    Policy: ResolveGraphOverlaySourcePolicy(
+                        cs.Configuration,
+                        requireEnabledOverlayForDocBacking ? targetGraphId : null,
+                    ),
                     ActivationState: ResolveGraphOverlayActivationState(cs.Configuration),
-                    TargetGraphIDs: ResolveGraphOverlayTargetGraphIDs(cs.GraphID, cs.Configuration),
+                    TargetGraphIDs: requireEnabledOverlayForDocBacking
+                        ? ResolveGraphOverlayTargetGraphIDs(cs.GraphID, cs.Configuration)
+                        : [],
                 });
             }
         }
@@ -1112,6 +1124,8 @@ async function resolveContentSourcesFromStage2OrThrow(
     let strictestKind: CanonSourceKind | null = null;
     let approverUserId: string | null = null;
     let approverRoleId: string | null = null;
+    let legacyAuthorityTierId: string | null = null;
+    let legacyAuthorityTierName: string | null = null;
     const observedTiers: Array<{ readonly ID: string | null; readonly Name: string | null }> = [];
     const normTargetGraphId = targetGraphId?.trim() || null;
 
@@ -1120,27 +1134,27 @@ async function resolveContentSourcesFromStage2OrThrow(
         if (!entry) {
             return 'Untrusted External';
         }
-        if (
-            normTargetGraphId &&
-            entry.TargetGraphIDs.length > 0 &&
-            !entry.TargetGraphIDs.some((gid) => UUIDsEqual(gid, normTargetGraphId))
-        ) {
-            return 'Untrusted External';
-        }
-        if (entry.ActivationState === 'disabled' || entry.ActivationState === 'invalid') {
-            return 'Untrusted External';
-        }
-        if (entry.ActivationState === 'unconfigured') {
-            // Unconfigured Content Sources (no Configuration.GraphOverlay section) still count as
-            // stored readable document backing for manual/pipeline citations at Untrusted External
-            // ceiling, while Taxonomy Import requires an explicitly enabled GraphOverlay source so
-            // arbitrary unconfigured Content Sources cannot bypass the Q4 Provisional cap.
-            if (!requireEnabledOverlayForDocBacking) {
-                readableDocCount++;
+        if (requireEnabledOverlayForDocBacking) {
+            // Q3/Q4 strictness gated to Taxonomy Import only (pipeline & ProcessDocumentation keep pre-existing D61 policy):
+            // 1. Cross-graph Content Sources do not grant backing or tier in an unlisted target graph.
+            // 2. Disabled, invalid, or unconfigured GraphOverlay Content Sources stay Untrusted External with 0 doc backing.
+            // 3. Disagreement across multiple Content Sources clears SourceAuthorityTierID to null.
+            if (
+                normTargetGraphId &&
+                entry.TargetGraphIDs.length > 0 &&
+                !entry.TargetGraphIDs.some((gid) => UUIDsEqual(gid, normTargetGraphId))
+            ) {
+                return 'Untrusted External';
             }
-            return 'Untrusted External';
+            if (
+                entry.ActivationState === 'disabled' ||
+                entry.ActivationState === 'invalid' ||
+                entry.ActivationState === 'unconfigured'
+            ) {
+                return 'Untrusted External';
+            }
+            readableDocCount++;
         }
-        readableDocCount++;
         const policy = entry.Policy;
         if (
             policy.SourceKind &&
@@ -1154,8 +1168,17 @@ async function resolveContentSourcesFromStage2OrThrow(
         if (!approverRoleId && policy.SourceApproverRoleID) {
             approverRoleId = policy.SourceApproverRoleID;
         }
-        if (policy.AuthorityTierID || policy.AuthorityTier) {
-            observedTiers.push({ ID: policy.AuthorityTierID, Name: policy.AuthorityTier });
+        if (requireEnabledOverlayForDocBacking) {
+            if (policy.AuthorityTierID || policy.AuthorityTier) {
+                observedTiers.push({ ID: policy.AuthorityTierID, Name: policy.AuthorityTier });
+            }
+        } else {
+            if (!legacyAuthorityTierId && policy.AuthorityTierID) {
+                legacyAuthorityTierId = policy.AuthorityTierID;
+            }
+            if (!legacyAuthorityTierName && policy.AuthorityTier) {
+                legacyAuthorityTierName = policy.AuthorityTier;
+            }
         }
         return deriveContentSourceTrustTier(policy);
     };
@@ -1173,15 +1196,17 @@ async function resolveContentSourcesFromStage2OrThrow(
         }
     }
 
-    const consistentTier = resolveConsistentMultiSourceAuthorityTier(observedTiers);
+    const resolvedTier = requireEnabledOverlayForDocBacking
+        ? resolveConsistentMultiSourceAuthorityTier(observedTiers)
+        : { ID: legacyAuthorityTierId, Name: legacyAuthorityTierName };
 
     return {
         HasReadableDocumentSource: readableDocCount > 0,
         ExplicitSourceKind: strictestKind,
         SourceApproverUserID: approverUserId,
         SourceApproverRoleID: approverRoleId,
-        SourceAuthorityTierID: consistentTier.ID,
-        SourceAuthorityTierName: consistentTier.Name,
+        SourceAuthorityTierID: resolvedTier.ID,
+        SourceAuthorityTierName: resolvedTier.Name,
         TrustTiers: trustTiers,
         ChunkTrustMap: chunkTrustMap,
         ItemTrustMap: itemTrustMap,

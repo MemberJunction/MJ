@@ -752,8 +752,12 @@ export async function LookupLedgerClaimHashStates(
                 },
                 callerUser,
             );
-            // Fail closed on caller readability: only explicitly readable IDs are treated as caller-visible.
-            if (callerRes.Success) {
+            // Fail closed on caller readability: log error and treat unreadable IDs as non-visible.
+            if (!callerRes.Success) {
+                LogError(
+                    `LookupLedgerClaimHashStates: failed checking caller readability for ${matchedIds.Size} proposal(s): ${callerRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            } else {
                 for (const row of callerRes.Results ?? []) {
                     if (row.ID) {
                         callerVisible.Add(row.ID);
@@ -948,7 +952,6 @@ export async function RecordCanonProposal(
         SourceKind: facts.SourceKind,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
-        ProposalType: input.ProposalType,
         SamplerStrategy: input.SamplerStrategy,
     });
     const d61: InitialProposalOfferingDecision = {
@@ -1022,6 +1025,9 @@ async function persistProposalAndSourcesInTx(ctx: {
         provider,
     } = ctx;
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
+        // Sequential / intra-process duplicate protection via READ COMMITTED re-check; known gap:
+        // without row locking (UPDLOCK/HOLDLOCK) or a filtered unique index, two simultaneous
+        // first-time imports of the same file can race past this read before either commits.
         if (input.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY) {
             if (await HasOpenProposalWithClaimHash(claimHash, contextUser, provider)) {
                 throw new Error(

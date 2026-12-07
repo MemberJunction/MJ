@@ -260,20 +260,29 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
         }
 
-        // Load live graph settings (Status, IsCanon, PublishNonHumanApprovals) for Approved and
-        // Provisional Canon concepts so plain RunView calls work before GraphEngine.Config() runs
-        // and pick up live D31 PublishNonHumanApprovals toggles immediately.
-        const canonStatusGraphIds = Array.from(
-            new Set(
-                survivingConceptIds
-                    .map((id) => firstConceptMap.Get(id))
-                    .filter(
-                        (c): c is ConceptVisibilityRow =>
-                            c != null && (c.Status === 'Approved' || c.Status === 'Provisional') && Boolean(c.GraphID),
-                    )
-                    .map((c) => c.GraphID),
-            ),
-        );
+        // Zero-overhead gate (1333): collect Approved graph IDs AND ONLY Provisional candidates that match
+        // ApprovalMode='Person' + Origin='Inferred' with 0 SourcedFrom edges, so backed/Policy/non-Provisional
+        // concepts pay ZERO extra queries (no MJ: Graphs probe or system-user ledger lookup).
+        const zeroSourceProvisionalCandidates: ConceptVisibilityRow[] = [];
+        const graphFlagIds = new UUIDSet();
+        for (const id of survivingConceptIds) {
+            const c = firstConceptMap.Get(id);
+            if (!c || !c.GraphID) {
+                continue;
+            }
+            if (c.Status === 'Approved') {
+                graphFlagIds.Add(c.GraphID);
+                continue;
+            }
+            if (c.Status === 'Provisional' && c.ApprovalMode === 'Person' && c.Origin === 'Inferred') {
+                const sources = sourcesByConcept.Get(id);
+                if (!sources || sources.Refs.length + sources.Unresolved === 0) {
+                    zeroSourceProvisionalCandidates.push(c);
+                    graphFlagIds.Add(c.GraphID);
+                }
+            }
+        }
+        const canonStatusGraphIds = Array.from(graphFlagIds);
         const liveGraphResult = canonStatusGraphIds.length > 0
             ? await loadGraphCanonFlags(canonStatusGraphIds, ctx)
             : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
@@ -286,18 +295,12 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         // H5 / D28 / Q4: Only zero-source Person-approved Provisional Inferred Canon concepts whose
         // materialized ledger row is an unbacked Taxonomy Import qualify for Allowed visibility; retracted-source
         // ProcessDocumentation / Agent Note concepts with 0 remaining sources stay fail-closed Hidden.
-        const provisionalPersonZeroSourceIds = survivingConceptIds.filter((id) => {
-            const c = firstConceptMap.Get(id);
-            if (!c || c.Status !== 'Provisional' || c.ApprovalMode !== 'Person' || c.Origin !== 'Inferred') {
-                return false;
-            }
-            const sources = sourcesByConcept.Get(id);
-            if (sources && sources.Refs.length + sources.Unresolved > 0) {
-                return false;
-            }
-            const graphFlags = liveGraphInfo.Get(c.GraphID);
-            return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID);
-        });
+        const provisionalPersonZeroSourceIds = zeroSourceProvisionalCandidates
+            .filter((c) => {
+                const graphFlags = liveGraphInfo.Get(c.GraphID);
+                return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID);
+            })
+            .map((c) => c.ID);
         const unbackedTaxonomyProvisionalResult =
             provisionalPersonZeroSourceIds.length > 0
                 ? await resolveUnbackedTaxonomyProvisionalConceptIds(provisionalPersonZeroSourceIds, ctx)

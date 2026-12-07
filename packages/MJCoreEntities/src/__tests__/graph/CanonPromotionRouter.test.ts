@@ -37,7 +37,10 @@ import {
     ResolveGraphDecisionClassMode,
 } from '../../graph/CanonPromotionRouter';
 import { GraphEngine } from '../../graph/GraphEngine';
-import { SettleCanonProposal } from '../../graph/LearningCycleProposalMaterializer';
+import {
+    EvaluateUnbackedTaxonomyImportRatificationRefusal,
+    SettleCanonProposal,
+} from '../../graph/LearningCycleProposalMaterializer';
 import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import type {
     MJAIAgentLearningCycleProposalEntity,
@@ -1127,6 +1130,9 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
 
         const propUnbacked = makeProposal({ id: '44444444-4444-4444-8444-444444444451', hasContentSource: false });
         const propSourced = makeProposal({ id: '44444444-4444-4444-8444-444444444452', hasContentSource: true });
+        const propRatifyBackedId = '44444444-4444-4444-8444-444444444454';
+        let currentActingUser: UserInfo = STEWARD_USER;
+        let enforceSaveRatificationGuard = false;
 
         const tiers = [
             { ID: BYLAWS_TIER_ID, Name: 'Bylaws', Rank: 100, Status: 'Active' },
@@ -1146,6 +1152,13 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
                 const filter = String(p.ExtraFilter ?? '');
                 if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    if (filter.includes("[Status] = 'Applied'") && filter.includes(TAXONOMY_IMPORT_SAMPLER_STRATEGY)) {
+                        const targetMatch = savedConcepts.find((c) => filter.includes(String(c['ID'])));
+                        const appliedMatches = targetMatch && targetMatch['OriginProposalId']
+                            ? [{ ID: targetMatch['OriginProposalId'], ApprovalRequestID: null }]
+                            : [];
+                        return { Success: true, Results: appliedMatches };
+                    }
                     return {
                         Success: true,
                         Results: [
@@ -1167,8 +1180,12 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                         ],
                     };
                 }
+                if (p.EntityName === 'MJ: Graph Concepts') {
+                    const matchedConcept = savedConcepts.find((c) => filter.includes(String(c['ID'])));
+                    return { Success: true, Results: matchedConcept ? [matchedConcept] : [] };
+                }
                 if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
-                    if (filter.includes(propSourced.ID)) {
+                    if (filter.includes(propSourced.ID) || filter.includes(propRatifyBackedId)) {
                         return {
                             Success: true,
                             Results: [{ ID: 'ps-src', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-bylaws' }],
@@ -1218,10 +1235,46 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 if (name === 'MJ: Graph Concepts') {
                     const rec: Record<string, unknown> = {
                         ID: `concept-${savedConcepts.length + 1}`,
+                        ApprovedByUserID: null as string | null,
                         NewRecord: vi.fn(),
-                        InnerLoad: vi.fn().mockResolvedValue(true),
+                        InnerLoad: vi.fn().mockImplementation(async (key: CompositeKey) => {
+                            const lookupId = key?.KeyValuePairs?.[0]?.Value;
+                            const found = savedConcepts.find((c) => c['ID'] === lookupId);
+                            if (!found) return false;
+                            for (const [k, v] of Object.entries(found)) {
+                                if (typeof v !== 'function') {
+                                    rec[k] = v;
+                                }
+                            }
+                            return true;
+                        }),
                         Save: vi.fn().mockImplementation(async () => {
-                            savedConcepts.push({ ...rec });
+                            if (enforceSaveRatificationGuard && rec['Status'] === 'Approved') {
+                                const priorMatch = savedConcepts.find((c) => c['ID'] === rec['ID']);
+                                if (priorMatch?.['Status'] === 'Provisional') {
+                                    const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                                        {
+                                            TargetKind: 'Concept',
+                                            TargetID: String(rec['ID']),
+                                            ActingUser: currentActingUser,
+                                            KnownApprovedByUserID:
+                                                typeof priorMatch['ApprovedByUserID'] === 'string'
+                                                    ? priorMatch['ApprovedByUserID']
+                                                    : null,
+                                        },
+                                        provider,
+                                    );
+                                    if (refusal) {
+                                        throw new Error(refusal);
+                                    }
+                                }
+                            }
+                            const existingIdx = savedConcepts.findIndex((c) => c['ID'] === rec['ID']);
+                            if (existingIdx >= 0) {
+                                savedConcepts[existingIdx] = { ...rec };
+                            } else {
+                                savedConcepts.push({ ...rec });
+                            }
                             return true;
                         }),
                     };
@@ -1248,6 +1301,70 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             expect(provUnbacked.Settled).toBe(true);
             expect(savedConcepts[0]['Status']).toBe('Provisional');
             expect(savedConcepts[0]['AuthorityTierID']).toBeNull();
+            savedConcepts[0]['OriginProposalId'] = propUnbacked.ID;
+            savedConcepts[0]['ApprovedByUserID'] = STEWARD_USER.ID;
+
+            // (b2) 1332: Ratifying that unbacked Provisional Taxonomy Import concept to 'Approved'
+            //      without document backing REFUSES the SAME approver (STEWARD_USER), and SUCCEEDS with a second person!
+            const propRatifyUnbacked = makeProposal({
+                id: '44444444-4444-4444-8444-444444444453',
+                hasContentSource: false,
+            });
+            propRatifyUnbacked.AppliedGraphConceptID = String(savedConcepts[0]['ID']);
+            activeProp = propRatifyUnbacked;
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(propRatifyUnbacked, 'Approved', STEWARD_USER, provider),
+                ),
+            ).rejects.toThrow(/second person distinct from the initial approver/i);
+
+            const secondApprover = {
+                ID: '99999999-9999-4999-8999-999999999994',
+                Name: 'SecondSteward',
+                Type: 'User',
+                IsActive: true,
+                UserRoles: [],
+            } as unknown as UserInfo;
+            propRatifyUnbacked.Status = 'Awaiting Approval';
+            currentActingUser = secondApprover;
+            enforceSaveRatificationGuard = true;
+            const ratifiedBySecondHuman = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propRatifyUnbacked, 'Approved', secondApprover, provider),
+            );
+            expect(ratifiedBySecondHuman.Settled).toBe(true);
+            expect(ratifiedBySecondHuman.TargetStatus).toBe('Approved');
+            expect(savedConcepts[0]['Status']).toBe('Approved');
+
+            // (b3) Backed follow-up Ratify Provisional Item (carrying its own document source) SUCCEEDS even
+            //      when settled by the initial Provisional approver (STEWARD_USER) AND enforces EntityServer scope!
+            savedConcepts[0]['Status'] = 'Provisional';
+            const propRatifyBacked = makeProposal({
+                id: propRatifyBackedId,
+                hasContentSource: true,
+            });
+            propRatifyBacked.ProposalType = 'Ratify Provisional Item';
+            propRatifyBacked.AppliedGraphConceptID = String(savedConcepts[0]['ID']);
+            activeProp = propRatifyBacked;
+            currentActingUser = STEWARD_USER;
+            // Outside settlement scope, direct same-user ratification still fails closed:
+            const directRefusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                {
+                    TargetKind: 'Concept',
+                    TargetID: String(savedConcepts[0]['ID']),
+                    ActingUser: STEWARD_USER,
+                    KnownApprovedByUserID: STEWARD_USER.ID,
+                },
+                provider,
+            );
+            expect(directRefusal).toMatch(/second person distinct from the initial approver/i);
+            // Inside backed follow-up settlement scope, entity-server Save check sees the server scope and succeeds:
+            const ratifiedWithExternalDoc = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propRatifyBacked, 'Approved', STEWARD_USER, provider),
+            );
+            expect(ratifiedWithExternalDoc.Settled).toBe(true);
+            expect(savedConcepts[0]['Status']).toBe('Approved');
+            enforceSaveRatificationGuard = false;
+            activeProp = propUnbacked;
 
             // (c) Inactive/unknown approver authorityTierId is refused
             propUnbacked.Status = 'Awaiting Approval';

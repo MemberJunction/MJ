@@ -26,6 +26,7 @@ import {
 } from '@memberjunction/global';
 import {
     DetachProposalReferencesForGraphTarget,
+    EvaluateUnbackedTaxonomyImportRatificationRefusal,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphBuildingEnabled,
@@ -955,6 +956,22 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             globalDenial,
         );
         if (!denial) {
+            if (this.IsSaved && this.previousStatus() === 'Provisional' && this.Status === 'Approved') {
+                const oldApproverField = this.GetFieldByName('ApprovedByUserID')?.OldValue;
+                const oldApproverId = typeof oldApproverField === 'string' ? oldApproverField : null;
+                const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    {
+                        TargetKind: 'Concept',
+                        TargetID: this.ID,
+                        ActingUser: this.ContextCurrentUser,
+                        KnownApprovedByUserID: oldApproverId,
+                    },
+                    provider,
+                );
+                if (refusal) {
+                    return new ValidationErrorInfo('Status', refusal, approvalInput.NextStatus, ValidationErrorType.Failure);
+                }
+            }
             return null;
         }
         return new ValidationErrorInfo(

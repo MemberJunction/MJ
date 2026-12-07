@@ -390,7 +390,6 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         SourceKind: sourceKind,
         HasDocumentSource: input.HasDocumentSource,
         DistinctUserCount: input.DistinctUserCount,
-        ProposalType: input.ProposalType,
         SamplerStrategy: input.SamplerStrategy,
     });
     const d32Block = EvaluateD32AutoApprovalBlock(input);

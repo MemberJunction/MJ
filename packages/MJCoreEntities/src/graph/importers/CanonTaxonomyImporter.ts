@@ -21,6 +21,7 @@
 
 import {
     CompositeKey,
+    LogError,
     RunView,
     ServerOperationScopeManager,
     type IMetadataProvider,
@@ -1097,11 +1098,14 @@ async function tryRecordConceptProposal(params: {
             ProposalID: recorded.Proposal.ID,
         };
     } catch (err: unknown) {
+        LogError(
+            `CanonTaxonomyImporter: failed recording concept proposal for '${trimmedName}' in graph '${graphId}': ${err instanceof Error ? err.message : String(err)}`,
+        );
         return {
             Name: trimmedName,
             ConceptType: concept.ConceptType,
             Status: 'Error',
-            Reason: err instanceof Error ? err.message : String(err),
+            Reason: 'Failed recording concept proposal; see server logs for details.',
         };
     }
 }
@@ -1522,12 +1526,15 @@ async function tryRecordEdgeProposal(params: {
             ProposalID: recorded.Proposal.ID,
         };
     } catch (err: unknown) {
+        LogError(
+            `CanonTaxonomyImporter: failed recording edge proposal for ${sourceLabel} -[${edgeType.Name}]-> ${targetLabel} in graph '${graphId}': ${err instanceof Error ? err.message : String(err)}`,
+        );
         return {
             EdgeTypeName: edgeType.Name,
             SourceLabel: sourceLabel,
             TargetLabel: targetLabel,
             Status: 'Error',
-            Reason: err instanceof Error ? err.message : String(err),
+            Reason: 'Failed recording edge proposal; see server logs for details.',
         };
     }
 }

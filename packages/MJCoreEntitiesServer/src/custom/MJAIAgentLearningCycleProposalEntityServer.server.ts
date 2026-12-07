@@ -117,7 +117,6 @@ interface TargetGraphResolution {
  */
 export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'ProposalType',
-    'ProblemKey',
     'Title',
     'Claim',
     'TestablePrediction',
@@ -133,19 +132,6 @@ export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'AppliedEntityID',
     'AppliedRecordID',
 ] as const;
-
-const PROPOSAL_GOVERNANCE_TX_BLOCKED_FIELDS = Array.from(
-    new Set([
-        'ID',
-        'Status',
-        'UserID',
-        'ApprovalRequestID',
-        'ClaimHash',
-        'SamplerStrategy',
-        ...PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS,
-        ...PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL,
-    ]),
-);
 
 function isMetadataProvider(value: unknown): value is IMetadataProvider {
     return Boolean(value && typeof value === 'object' && 'ProviderType' in value && 'EntityByName' in value);
@@ -271,11 +257,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, PROPOSAL_GOVERNANCE_TX_BLOCKED_FIELDS)) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', 'SamplerStrategy'])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Governance, target, payload, strategy, and identity fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, ClaimHash, and SamplerStrategy on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),

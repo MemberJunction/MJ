@@ -18,6 +18,7 @@ import {
     CanonicalizeUndirectedEdgeEndpoints,
     DetachProposalReferencesForGraphTarget,
     EvaluateAuthorizationChecks,
+    EvaluateUnbackedTaxonomyImportRatificationRefusal,
     GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
@@ -732,6 +733,22 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         }
         const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
         const denial = await CheckGraphApproveAuthorization(approvalInput.User, CollectAffectedGraphIds(this), provider, globalDenial);
+        if (!denial && this.IsSaved && approvalInput.PreviousStatus === 'Provisional' && approvalInput.NextStatus === 'Approved') {
+            const oldApproverField = this.GetFieldByName('ApprovedByUserID')?.OldValue;
+            const oldApproverId = typeof oldApproverField === 'string' ? oldApproverField : null;
+            const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                {
+                    TargetKind: 'Edge',
+                    TargetID: this.ID,
+                    ActingUser: approvalInput.User,
+                    KnownApprovedByUserID: oldApproverId,
+                },
+                provider,
+            );
+            if (refusal) {
+                return { Error: new ValidationErrorInfo('Status', refusal, approvalInput.NextStatus, ValidationErrorType.Failure), ShouldStampReview: false };
+            }
+        }
         return denial ? { Error: approvalError(denial, approvalInput.NextStatus), ShouldStampReview: false } : { Error: null, ShouldStampReview: true };
     }
 

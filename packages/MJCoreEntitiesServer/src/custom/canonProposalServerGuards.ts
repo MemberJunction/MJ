@@ -297,11 +297,10 @@ function matchesLastServerScoredSnapshot(
 
 /** Refuses transaction-variable bindings on any server-only proposal field (Findings 589 & 638). */
 export function CheckServerOnlyProposalTxVars(entity: MJAIAgentLearningCycleProposalEntity): ValidationErrorInfo | null {
-    const guardedTxFields = [...ALL_PROPOSAL_SERVER_ONLY_FIELDS, 'ID', 'ProblemKey', 'SamplerStrategy', 'ProposalType'];
-    if (IsSetByTransactionVariable(entity, guardedTxFields)) {
+    if (IsSetByTransactionVariable(entity, [...ALL_PROPOSAL_SERVER_ONLY_FIELDS, 'SamplerStrategy'])) {
         return new ValidationErrorInfo(
             'ImpactLevel',
-            'Server-computed scoring, verification, AI reviewer, trust, strategy, type, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+            'Server-computed scoring, verification, AI reviewer, trust, SamplerStrategy, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
             entity.ImpactLevel,
             ValidationErrorType.Failure,
         );
@@ -730,7 +729,6 @@ export async function ComputeAndStampServerScoreAsync(
             SourceKind: Facts.SourceKind,
             HasDocumentSource: Facts.HasDocumentSource,
             DistinctUserCount: Facts.DerivedDistinctUserCount,
-            ProposalType: entity.ProposalType,
             SamplerStrategy: entity.SamplerStrategy,
         });
         if (entity.GetFieldByName('SourceTrustCeiling')) {

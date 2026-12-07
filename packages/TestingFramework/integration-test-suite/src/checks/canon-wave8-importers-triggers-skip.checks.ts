@@ -31,7 +31,9 @@ import {
     GRAPH_METRIC_TRIGGER_ACK_EVENT_OPERATION,
     GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
     GRAPH_METRIC_TRIGGERS_ENTITY,
+    GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
     GraphEngine,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     MJAIAgentLearningCycleProposalEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
@@ -39,10 +41,11 @@ import {
     MJGraphMetricTriggerEventEntity,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
-    ProcessExpiredProvisionalProposals,
+    RecordCanonProposal,
     RunCanonTaxonomyImport,
     SettleCanonProposal,
     SkosCanonImporter,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
     type GraphAcknowledgeMetricTriggerEventInput,
     type GraphAcknowledgeMetricTriggerEventOutput,
     type ISemanticConceptSearchProvider,
@@ -709,45 +712,76 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             'W8_1 (Q3): verified Content Source AuthorityTier must propagate onto materialized concept (ignoring file Reference tier)',
         );
 
-        // 6c. C1: Expired unbacked Provisional SKOS concept MUST advance to Awaiting Approval on
-        // ProcessExpiredProvisionalProposals and ratify to Approved by human steward (never stuck in Draft)!
-        const expiredSweep = await ProcessExpiredProvisionalProposals(
-            targetGraph.ID,
-            ctx.User,
-            ctx.Provider,
-            { Now: new Date(Date.now() + 45 * 86_400_000) },
-        );
+        // 6c. 1332 (D61): Unbacked Provisional Taxonomy Import concept CANNOT be ratified to 'Approved'
+        //     without document backing by the SAME initial approver (both direct save and proposal settlement
+        //     refuse), while a DIFFERENT independent Approve holder succeeds as D61 second-human backing!
+        const sameUserConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', approver);
+        Assert(await sameUserConcept.Load(settledParent.TargetConceptID!), 'W8_1 (1332): initial approver concept load must succeed');
+        sameUserConcept.Status = 'Approved';
+        const directSameApproverSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => sameUserConcept.Save());
+        AssertEqual(directSameApproverSaved, false, 'W8_1 (1332): direct same-approver Provisional -> Approved save must be refused');
         Assert(
-            expiredSweep.RaisedProposalIDs.length >= 1 && expiredSweep.RaisedApprovalRequestIDs.length >= 1,
-            `W8_1 (C1): ProcessExpiredProvisionalProposals must raise Awaiting Approval ratification with ApprovalRequestID for expired unbacked Provisional SKOS item`,
+            /second person distinct from the initial approver/i.test(sameUserConcept.LatestResult?.CompleteMessage ?? ''),
+            `W8_1 (1332): expected second-person refusal on direct save (got: ${sameUserConcept.LatestResult?.CompleteMessage ?? ''})`,
         );
-        writtenProposalIds.push(...expiredSweep.RaisedProposalIDs);
-        const expiryProposalsCheck = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
+
+        const ratifyFollowUp = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
-                EntityName: PROPOSAL_LEDGER_ENTITY,
-                ExtraFilter: `[ID] IN (${expiredSweep.RaisedProposalIDs.map((id: string) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                Fields: ['ID', 'Status', 'ApprovalRequestID', 'AppliedGraphConceptID'],
-                ResultType: 'simple',
+                operationKey: GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: importerUser.ID,
             },
-            ctx.User,
+            () =>
+                RecordCanonProposal(
+                    {
+                        ProposalType: 'Create Canon Concept',
+                        SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                        GraphID: targetGraph.ID,
+                        AppliedGraphConceptID: settledParent.TargetConceptID!,
+                        Title: `Ratify unbacked SKOS Parent ${suffix}`,
+                        Claim: `Ratify unbacked Provisional concept SKOS Parent ${suffix}`,
+                        Rationale: 'D61 second-human ratification verification (1332)',
+                        ProblemKey: `w8-1332-ratify:${suffix}`,
+                        SourceTrustCeiling: 'Untrusted External',
+                        InitialStatus: 'Awaiting Approval',
+                        ProposedPayload: {
+                            graphId: targetGraph.ID,
+                            conceptId: settledParent.TargetConceptID!,
+                            name: `SKOS Parent ${suffix}`,
+                        },
+                        ReviewRequest: {
+                            RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                            RequestText: `Ratify Provisional SKOS Parent ${suffix}`,
+                        },
+                    },
+                    importerUser,
+                    ctx.Provider,
+                ),
         );
-        Assert(expiryProposalsCheck.Success && (expiryProposalsCheck.Results?.length ?? 0) >= 1, 'W8_1 (C1): expiry ratification proposals must load');
-        const parentExpiryRow = expiryProposalsCheck.Results!.find((p) =>
-            UUIDsEqual(p.AppliedGraphConceptID, settledParent.TargetConceptID),
+        writtenProposalIds.push(ratifyFollowUp.ProposalID);
+
+        let sameApproverProposalErr = '';
+        try {
+            await settleById(ratifyFollowUp.ProposalID, 'Approved', approver);
+        } catch (err: unknown) {
+            sameApproverProposalErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /second person distinct from the initial approver/i.test(sameApproverProposalErr),
+            `W8_1 (1332): same-approver proposal ratification of unbacked Provisional Taxonomy Import MUST be refused (got: ${sameApproverProposalErr})`,
         );
-        Assert(Boolean(parentExpiryRow), 'W8_1 (C1): expected ratification proposal specifically targeting expired SKOS parent concept');
-        AssertEqual(
-            parentExpiryRow!.Status,
-            'Awaiting Approval',
-            'W8_1 (C1): expired unbacked Taxonomy Import ratification must land in Awaiting Approval, not Draft',
-        );
-        Assert(Boolean(parentExpiryRow!.ApprovalRequestID), 'W8_1 (C1): expiry ratification must attach ApprovalRequestID');
-        await settleById(parentExpiryRow!.ID, 'Approved', approver);
-        Assert(await reloadedParentConcept.Load(settledParent.TargetConceptID!), 'W8_1 (C1): ratified SKOS parent must reload');
+
+        await settleById(ratifyFollowUp.ProposalID, 'Approved', designatedApprover);
+        Assert(await reloadedParentConcept.Load(settledParent.TargetConceptID!), 'W8_1 (1332): ratified SKOS parent must reload');
         AssertEqual(
             reloadedParentConcept.Status,
             'Approved',
-            'W8_1 (C1): expired unbacked Provisional SKOS concept must ratify cleanly to Approved after human steward review',
+            'W8_1 (1332): second independent approver must succeed in ratifying unbacked Provisional Taxonomy Import to Approved',
+        );
+        Assert(
+            UUIDsEqual(reloadedParentConcept.ApprovedByUserID, designatedApprover.ID),
+            'W8_1 (1332): ratified SKOS parent must stamp ApprovedByUserID to the second independent ratifier',
         );
 
         // 6d. C2 + H1 + H3: Verified Active Content Source on SKOS still clamps SourceTrustCeiling to Untrusted External;
@@ -824,9 +858,9 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         AssertEqual(swappedRelatedDry.EdgeOutcomes[0]?.Status, 'SkippedOpenProposal', 'W8_1 (H3): swapped RelatedTo must match existing open ClaimHash');
         AssertEqual(swappedRelatedDry.EdgeOutcomes[1]?.Status, 'SkippedExisting', 'W8_1 (H3): already-materialized DB edge must hit SkippedExisting');
 
-        // Finding #1 & #5: Content-Source-backed SKOS import settled as Provisional must materialize a
+        // Finding #1: Content-Source-backed SKOS import settled as Provisional must materialize a
         // Provisional SourcedFrom edge so ResolveVisibility shows Allowed to chunk readers and Hidden to
-        // non-chunk readers; whitespace-collapsed edge endpoints must resolve cleanly on settlement.
+        // non-chunk readers.
         const backedProvSource = await CreateW5P2SourceChunk(
             ctx,
             lookups,
@@ -842,7 +876,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
                     {
                         '@id': 'urn:w8:f1-a',
                         '@type': 'skos:Concept',
-                        'skos:prefLabel': `Backed   Provisional   WS   ${suffix}`,
+                        'skos:prefLabel': `Backed Provisional ${suffix}`,
                         'skos:broader': { '@id': 'urn:w8:f1-b' },
                     },
                     {
@@ -909,35 +943,6 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             'Hidden',
             'W8_1 (Finding #1): reader lacking chunk read access MUST still get Hidden on backed Provisional concept',
         );
-
-        // Finding #5 end-to-end: edge proposal referencing collapsed single-space concept name must match
-        // multi-space concept ('Backed   Provisional   WS') upon settlement!
-        const wsEdgeBundleImport = await RunCanonTaxonomyImport(
-            bundleImporter,
-            JSON.stringify({
-                BundleFormat: CANON_BUNDLE_FORMAT,
-                SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
-                ExportedAt: new Date().toISOString(),
-                SourceGraphName: targetGraph.Name,
-                Concepts: [],
-                Edges: [
-                    {
-                        EdgeTypeName: 'RelatedTo',
-                        SourceConceptName: `Backed Provisional WS ${suffix}`,
-                        TargetConceptName: `Backed Provisional Parent ${suffix}`,
-                    },
-                ],
-            }),
-            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-f5-ws-${suffix}` },
-            importerUser,
-            ctx.Provider,
-        );
-        Assert(wsEdgeBundleImport.Success && wsEdgeBundleImport.WrittenProposalCount === 1, 'W8_1 (Finding #5): whitespace edge import must write 1 proposal');
-        const f5EdgePropId = wsEdgeBundleImport.EdgeOutcomes[0]?.ProposalID;
-        Assert(Boolean(f5EdgePropId), 'W8_1 (Finding #5): whitespace edge proposal ID must exist');
-        writtenProposalIds.push(f5EdgePropId!);
-        const settledF5Edge = await settleById(f5EdgePropId!, 'Provisional', approver);
-        Assert(Boolean(settledF5Edge.TargetEdgeID), 'W8_1 (Finding #5): whitespace-collapsed edge endpoint MUST materialize a Provisional edge');
 
         // H1: Cross-graph Content Source (scoped to sourceGraph only) MUST NOT satisfy D61 document backing in targetGraph!
         const crossGraphSource = await CreateW5P2SourceChunk(

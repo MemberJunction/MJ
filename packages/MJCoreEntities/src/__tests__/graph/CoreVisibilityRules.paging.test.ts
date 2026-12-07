@@ -235,19 +235,28 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
             makeEntity(ENT_PROPOSAL_SOURCES, 'MJ: AI Agent Learning Cycle Proposal Sources'),
         ];
 
+        const countsByEntity = new Map<string, number>();
+        let includeTaxonomyCandidate = true;
         const runView = async (params: RunViewParams, viewUser?: UserInfo): Promise<RunViewResult> => {
+            countsByEntity.set(params.EntityName, (countsByEntity.get(params.EntityName) ?? 0) + 1);
             if (params.EntityName === 'MJ: Graph Concepts') {
+                const baseRows = [
+                    { ID: CONCEPT_POLICY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'AI Reviewer' },
+                    { ID: CONCEPT_UNAPPROVED, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                ];
+                const taxonomyRows = includeTaxonomyCandidate
+                    ? [
+                          { ID: CONCEPT_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                          { ID: CONCEPT_RETRACTED_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                          { ID: CONCEPT_SOURCED_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                      ]
+                    : [];
+                const rows = baseRows.concat(taxonomyRows);
                 return {
                     Success: true,
-                    Results: [
-                        { ID: CONCEPT_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
-                        { ID: CONCEPT_POLICY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'AI Reviewer' },
-                        { ID: CONCEPT_UNAPPROVED, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
-                        { ID: CONCEPT_RETRACTED_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
-                        { ID: CONCEPT_SOURCED_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
-                    ],
-                    RowCount: 5,
-                    TotalRowCount: 5,
+                    Results: rows,
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
                     ExecutionTime: 0,
                     ErrorMessage: '',
                     UserViewRunID: '',
@@ -316,6 +325,26 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
 
         const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
         try {
+            // 1. Common path without zero-source Person Provisional Inferred candidates: ZERO ledger/source/graph queries!
+            includeTaxonomyCandidate = false;
+            const commonRefs = [CONCEPT_POLICY_PROV, CONCEPT_UNAPPROVED].map((id) => ({
+                EntityName: 'MJ: Graph Concepts',
+                EntityID: ENT_CONCEPTS,
+                RecordID: id,
+            }));
+            const commonDecisions = await ResolveVisibility(commonRefs, user, {
+                Provider: provider,
+                Caller: 'CoreVisibilityRules.common-path-cost.test',
+            });
+            expect(commonDecisions.get(FormatVisibilityNodeKey(commonRefs[0], provider))?.Outcome).toBe('Hidden');
+            expect(commonDecisions.get(FormatVisibilityNodeKey(commonRefs[1], provider))?.Outcome).toBe('Hidden');
+            expect(countsByEntity.get('MJ: Graphs') ?? 0).toBe(0);
+            expect(countsByEntity.get('MJ: AI Agent Learning Cycle Proposals') ?? 0).toBe(0);
+            expect(countsByEntity.get('MJ: AI Agent Learning Cycle Proposal Sources') ?? 0).toBe(0);
+
+            // 2. Candidate path with zero-source Person Provisional Inferred concepts: +2 batched ledger/source queries!
+            countsByEntity.clear();
+            includeTaxonomyCandidate = true;
             const refs = [
                 CONCEPT_TAXONOMY_PROV,
                 CONCEPT_POLICY_PROV,
@@ -336,6 +365,8 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
             expect(decisions.get(FormatVisibilityNodeKey(refs[2], provider))?.Outcome).toBe('Hidden');
             expect(decisions.get(FormatVisibilityNodeKey(refs[3], provider))?.Outcome).toBe('Hidden');
             expect(decisions.get(FormatVisibilityNodeKey(refs[4], provider))?.Outcome).toBe('Hidden');
+            expect(countsByEntity.get('MJ: AI Agent Learning Cycle Proposals') ?? 0).toBe(1);
+            expect(countsByEntity.get('MJ: AI Agent Learning Cycle Proposal Sources') ?? 0).toBe(1);
         } finally {
             sysSpy.mockRestore();
         }

@@ -29,11 +29,14 @@ export const INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY = 'canonDomainWriterVeri
 
 const SOURCE_RETRACTION_SCOPE_KEY = '__MJ_INTERNAL_CANON_SOURCE_RETRACTION_PROPOSAL__';
 const DOMAIN_WRITER_SCOPE_KEY = '__MJ_INTERNAL_CANON_DOMAIN_PROPOSAL_WRITER__';
+const BACKED_TAXONOMY_RATIFICATION_SCOPE_KEY = '__MJ_INTERNAL_CANON_BACKED_TAXONOMY_RATIFICATION__';
+const CONCEPT_ENTITY_NAME = 'MJ: Graph Concepts';
+const EDGE_ENTITY_NAME = 'MJ: Graph Edges';
 const GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES = '___MJ_CANON_INTERNAL_PROPOSAL_SCOPES___';
 const GLOBAL_KEY_EXTRACTION_READ_MEMO_STORE = '___MJ_CANON_EXTRACTION_READ_MEMO_STORE___';
 
 interface InternalScopeRecord {
-    readonly kind: 'sourceRetraction' | 'domainWriter';
+    readonly kind: 'sourceRetraction' | 'domainWriter' | 'backedTaxonomyRatification';
     readonly targetId: string;
 }
 
@@ -97,6 +100,68 @@ function isInternalScopeActive(
     }
     const record = getInternalScopeRegistry().get(frame.operationToken);
     if (!record || record.kind !== kind) {
+        return false;
+    }
+    return UUIDsEqual(record.targetId, targetId.trim());
+}
+
+/**
+ * Opens the server-only scope signaling that `SettleCanonProposal` already verified external D61
+ * backing (verified document source or >= 2 distinct EmployeeStatement users) on a follow-up proposal
+ * ratifying an unbacked Taxonomy Import target from `Provisional` -> `Approved` (D61 / Slice 5).
+ */
+export async function RunInBackedTaxonomyRatificationScope<T>(
+    targetKind: 'Concept' | 'Edge',
+    targetId: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    const allowedEntity = targetKind === 'Concept' ? CONCEPT_ENTITY_NAME : EDGE_ENTITY_NAME;
+    const nonce = `canon-backed-ratification-${++internalScopeNonceCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const registry = getInternalScopeRegistry();
+    registry.set(nonce, { kind: 'backedTaxonomyRatification', targetId });
+    try {
+        return await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: BACKED_TAXONOMY_RATIFICATION_SCOPE_KEY,
+                source: 'ServerEngine',
+                allowedEntities: [allowedEntity],
+                userId,
+                operationToken: nonce,
+                targetRecordId: targetId,
+            },
+            fn,
+        );
+    } finally {
+        registry.delete(nonce);
+    }
+}
+
+/**
+ * True ONLY while inside {@link RunInBackedTaxonomyRatificationScope} for the exact `(targetKind, targetId)`
+ * and matching `userId`.
+ */
+export function IsInBackedTaxonomyRatificationScope(
+    targetKind: 'Concept' | 'Edge',
+    targetId: string | null | undefined,
+    userId?: string | null,
+): boolean {
+    if (!targetId?.trim()) {
+        return false;
+    }
+    const entityName = targetKind === 'Concept' ? CONCEPT_ENTITY_NAME : EDGE_ENTITY_NAME;
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [BACKED_TAXONOMY_RATIFICATION_SCOPE_KEY],
+        entityName,
+    );
+    if (!frame || frame.source !== 'ServerEngine' || !frame.operationToken) {
+        return false;
+    }
+    if (frame.userId && (!userId || !UUIDsEqual(frame.userId, userId))) {
+        return false;
+    }
+    const record = getInternalScopeRegistry().get(frame.operationToken);
+    if (!record || record.kind !== 'backedTaxonomyRatification') {
         return false;
     }
     return UUIDsEqual(record.targetId, targetId.trim());

@@ -51,11 +51,7 @@ import {
     ResolveProposalSourceFactsOrThrow,
     type PendingProposalSourceRef,
 } from './CanonProposalSourceFactsResolver';
-import {
-    PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
-    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
-    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
-} from './CanonProposalOverrule';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from './CanonProposalOverrule';
 import { GetActiveCanonExtractionReadMemo, GetExtractionMemoProviderPrefix, IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
 import type { CanonSourceKind } from './GraphOverlayConfig';
 
@@ -122,8 +118,6 @@ export interface ApprovalOfferingEligibilityInput {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
-    /** Optional proposal type; server-only `'Ratify Provisional Item'` bypasses D61 Draft holding (D28). */
-    readonly ProposalType?: string | null;
     /** Optional proposal sampler strategy; `'Taxonomy Import'` is a steward-initiated import eligible for human approval (D48 / MJ#6811). */
     readonly SamplerStrategy?: string | null;
 }
@@ -290,20 +284,6 @@ export function IsUnbackedTaxonomyImport(input: {
 }
 
 /**
- * True when evaluating a server-authored `'Ratify Provisional Item'` / `'Provisional Expiry'`
- * proposal (clients are forbidden from creating or mutating either field by entity-server guards).
- */
-export function IsServerProvisionalExpiryRatification(input: {
-    readonly ProposalType?: string | null;
-    readonly SamplerStrategy?: string | null;
-}): boolean {
-    return (
-        input.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE &&
-        input.SamplerStrategy === PROVISIONAL_EXPIRY_SAMPLER_STRATEGY
-    );
-}
-
-/**
  * Pure D61 backing check: determines whether a proposal may be offered for approval.
  * `EmployeeStatement` proposals are proposal-only (`Eligible: false`) until backed by at least
  * one document source OR `DistinctUserCount >= MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS` (`2`).
@@ -318,17 +298,7 @@ export function IsProposalEligibleForApprovalOffering(
             Reason: `SourceKind '${input.SourceKind}' is eligible for approval offering.`,
         };
     }
-    // C1 / D28: Server-authored Provisional Expiry ratification proposals operate on existing
-    // Provisional concepts/edges (including unbacked Q4 Taxonomy Imports) and must reach stewards
-    // in Awaiting Approval so they can ratify, extend, or retire the item rather than stalling in Draft.
-    if (IsServerProvisionalExpiryRatification(input)) {
-        return {
-            Eligible: true,
-            RequiredBacking: 'None',
-            Reason: 'Server-authored Provisional Expiry ratification proposals require human steward review (D28).',
-        };
-    }
-    // ADV-13 + Q4: Only lift the EmployeeStatement backing requirement for source-less server-authored
+    // ADV-13 + Q4: Only lift the EmployeeStatement backing requirement for unbacked server-authored
     // Taxonomy Import proposals (guarded on create/update by GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION);
     // never override OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional) routes.
     if (IsUnbackedTaxonomyImport(input)) {
@@ -367,7 +337,6 @@ export function EvaluateD61ProposalPolicy(input: {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
-    readonly ProposalType?: string | null;
     readonly SamplerStrategy?: string | null;
 }): D61ProposalPolicyEvaluation {
     const offering = IsProposalEligibleForApprovalOffering(input);
@@ -382,13 +351,6 @@ export function EvaluateD61ProposalPolicy(input: {
         return {
             EligibleForApprovalOffering: true,
             DefaultPromotionRoute: 'Named Owner',
-            OfferingReason: offering.Reason,
-        };
-    }
-    if (IsServerProvisionalExpiryRatification(input)) {
-        return {
-            EligibleForApprovalOffering: true,
-            DefaultPromotionRoute: 'Human',
             OfferingReason: offering.Reason,
         };
     }

@@ -86,11 +86,16 @@ import {
 import {
     EvaluateD61ProposalPolicy,
     IsUnbackedTaxonomyImport,
+    MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS,
     ResolveAuthoritativeProposalFacts,
     ResolveSystemReadUserOrThrow,
     type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
 import { GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION, GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
+import {
+    IsInBackedTaxonomyRatificationScope,
+    RunInBackedTaxonomyRatificationScope,
+} from './canonProposalInternalScopes';
 
 const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
 const GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
@@ -269,6 +274,278 @@ interface SettlementGovernanceFacts {
     readonly StoredSamplerStrategy: MJAIAgentLearningCycleProposalEntity['SamplerStrategy'] | null;
 }
 
+/** Input to {@link EvaluateUnbackedTaxonomyImportRatificationRefusal}. */
+export interface UnbackedTaxonomyRatificationCheckInput {
+    readonly TargetKind: 'Concept' | 'Edge';
+    readonly TargetID: string;
+    readonly ActingUser: UserInfo | null | undefined;
+    readonly ProposalHasExternalD61Backing?: boolean;
+    readonly KnownApprovedByUserID?: string | null;
+}
+
+interface AppliedOriginProposalRow {
+    readonly ID: string;
+    readonly ApprovalRequestID: string | null;
+}
+
+async function loadAppliedTaxonomyImportOriginProposals(
+    targetKind: 'Concept' | 'Edge',
+    targetId: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<AppliedOriginProposalRow[]> {
+    const rv = RunView.FromMetadataProvider(provider);
+    if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        return [];
+    }
+    const targetCol = targetKind === 'Concept' ? 'AppliedGraphConceptID' : 'AppliedGraphEdgeID';
+    const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ApprovalRequestID'>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'ApprovalRequestID'],
+            ExtraFilter:
+                `[${targetCol}] = '${EscapeSQLString(targetId)}' AND [Status] = 'Applied' ` +
+                `AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}' ` +
+                `AND [ProposalType] IN ('Create Canon Concept', 'Create Graph Edge')`,
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success) {
+        throw new Error(
+            `Failed checking Taxonomy Import provenance for ${targetKind.toLowerCase()} '${targetId}': ${res.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
+    return (res.Results ?? []).filter((r): r is AppliedOriginProposalRow => Boolean(r.ID));
+}
+
+async function originTaxonomyProposalsHaveSourceBacking(
+    originProposals: readonly AppliedOriginProposalRow[],
+    targetKind: 'Concept' | 'Edge',
+    targetId: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const rv = RunView.FromMetadataProvider(provider);
+    if (provider.EntityByName?.(PROPOSAL_SOURCE_ENTITY) && originProposals.length > 0) {
+        const idIn = originProposals.map((p) => `'${EscapeSQLString(p.ID)}'`).join(', ');
+        const srcRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalSourceEntity, 'ID'>>(
+            {
+                EntityName: PROPOSAL_SOURCE_ENTITY,
+                Fields: ['ID'],
+                ExtraFilter: `[ProposalID] IN (${idIn})`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!srcRes.Success) {
+            throw new Error(
+                `Failed verifying proposal sources for ${targetKind.toLowerCase()} '${targetId}': ${srcRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        if ((srcRes.Results?.length ?? 0) > 0) {
+            return true;
+        }
+    }
+    if (targetKind === 'Concept' && provider.EntityByName?.(EDGE_ENTITY)) {
+        const conceptEntityId = provider.EntityByName?.(CONCEPT_ENTITY)?.ID ?? null;
+        const sourceEntityClause = conceptEntityId ? `[SourceEntityID] = '${EscapeSQLString(conceptEntityId)}' AND ` : '';
+        const edgeRes = await rv.RunView<Pick<MJGraphEdgeEntity, 'ID'>>(
+            {
+                EntityName: EDGE_ENTITY,
+                Fields: ['ID'],
+                ExtraFilter:
+                    `${sourceEntityClause}${endpointRecordMatchExpr(provider, 'SourceRecordID', targetId)} ` +
+                    `AND [EdgeType] = 'SourcedFrom' AND [Status] NOT IN ('Rejected', 'Deprecated')`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!edgeRes.Success) {
+            throw new Error(
+                `Failed checking SourcedFrom provenance on concept '${targetId}': ${edgeRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        if ((edgeRes.Results?.length ?? 0) > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function collectInitialProvisionalApprovers(
+    targetKind: 'Concept' | 'Edge',
+    targetId: string,
+    knownApprovedByUserId: string | null | undefined,
+    originProposals: readonly AppliedOriginProposalRow[],
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    const priorApprovers = new UUIDSet();
+    if (knownApprovedByUserId?.trim()) {
+        priorApprovers.Add(knownApprovedByUserId.trim());
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const targetEntity = targetKind === 'Concept' ? CONCEPT_ENTITY : EDGE_ENTITY;
+    if (priorApprovers.Size === 0 && provider.EntityByName?.(targetEntity)) {
+        const targetRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ApprovedByUserID'>>(
+            {
+                EntityName: targetEntity,
+                Fields: ['ID', 'ApprovedByUserID'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(targetId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!targetRes.Success) {
+            throw new Error(
+                `Failed resolving initial Provisional approver for ${targetKind.toLowerCase()} '${targetId}': ${targetRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        const rowApprover = targetRes.Results?.[0]?.ApprovedByUserID?.trim();
+        if (rowApprover) {
+            priorApprovers.Add(rowApprover);
+        }
+    }
+    const reqIds = Array.from(
+        new UUIDSet(originProposals.map((p) => p.ApprovalRequestID).filter((id): id is string => Boolean(id?.trim()))),
+    );
+    if (reqIds.length > 0 && provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
+        const reqIn = reqIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const reqRes = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
+            {
+                EntityName: AGENT_REQUESTS_ENTITY,
+                Fields: ['ID', 'ResponseByUserID'],
+                ExtraFilter: `[ID] IN (${reqIn})`,
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!reqRes.Success) {
+            throw new Error(
+                `Failed reading origin approval request approvers for ${targetKind.toLowerCase()} '${targetId}': ${reqRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        for (const req of reqRes.Results ?? []) {
+            if (req.ResponseByUserID?.trim()) {
+                priorApprovers.Add(req.ResponseByUserID.trim());
+            }
+        }
+    }
+    return priorApprovers;
+}
+
+/**
+ * Enforces D61 second-human backing on `'Provisional' -> 'Approved'` ratification of targets that
+ * originated from an unbacked `'Taxonomy Import'` (zero sources, Q4): without external document or
+ * cross-user backing, the ratifier (`ActingUser`) MUST be a different person from the initial
+ * `'Provisional'` approver (returns `null` when allowed, or a refusal message string).
+ */
+export async function EvaluateUnbackedTaxonomyImportRatificationRefusal(
+    input: UnbackedTaxonomyRatificationCheckInput,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (
+        input.ProposalHasExternalD61Backing ||
+        IsInBackedTaxonomyRatificationScope(input.TargetKind, input.TargetID, input.ActingUser?.ID)
+    ) {
+        return null;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    if (typeof rv.RunView !== 'function' || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        return null;
+    }
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    const originProposals = await loadAppliedTaxonomyImportOriginProposals(
+        input.TargetKind,
+        input.TargetID,
+        readUser,
+        provider,
+    );
+    if (originProposals.length === 0) {
+        return null;
+    }
+    if (await originTaxonomyProposalsHaveSourceBacking(originProposals, input.TargetKind, input.TargetID, readUser, provider)) {
+        return null;
+    }
+    const label = input.TargetKind.toLowerCase();
+    const priorApprovers = await collectInitialProvisionalApprovers(
+        input.TargetKind,
+        input.TargetID,
+        input.KnownApprovedByUserID,
+        originProposals,
+        readUser,
+        provider,
+    );
+    const actingUserId = input.ActingUser?.ID?.trim();
+    if (!actingUserId || priorApprovers.Size === 0) {
+        return (
+            `Unbacked Taxonomy Import ${label} '${input.TargetID}' cannot be ratified to 'Approved' because ` +
+            `the initial Provisional approver could not be verified and no document backing exists (D61).`
+        );
+    }
+    if (priorApprovers.Has(actingUserId)) {
+        return (
+            `Unbacked Taxonomy Import ${label} '${input.TargetID}' is capped at 'Provisional' until backed by a ` +
+            `document or ratified to 'Approved' by a second person distinct from the initial approver (D61).`
+        );
+    }
+    return null;
+}
+
+async function assertUnbackedTaxonomyRatificationAllowedForProposal(
+    proposal: Pick<MJAIAgentLearningCycleProposalEntity, 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>,
+    facts: AuthoritativeProposalFacts,
+    actingUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const hasExternalBacking =
+        facts.HasDocumentSource || facts.DerivedDistinctUserCount >= MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS;
+    if (facts.TargetConceptStatus === 'Provisional' && proposal.AppliedGraphConceptID) {
+        const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+            {
+                TargetKind: 'Concept',
+                TargetID: proposal.AppliedGraphConceptID,
+                ActingUser: actingUser,
+                ProposalHasExternalD61Backing: hasExternalBacking,
+            },
+            provider,
+        );
+        if (refusal) {
+            throw new Error(refusal);
+        }
+    }
+    if (facts.TargetEdgeStatus === 'Provisional' && proposal.AppliedGraphEdgeID) {
+        const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+            {
+                TargetKind: 'Edge',
+                TargetID: proposal.AppliedGraphEdgeID,
+                ActingUser: actingUser,
+                ProposalHasExternalD61Backing: hasExternalBacking,
+            },
+            provider,
+        );
+        if (refusal) {
+            throw new Error(refusal);
+        }
+    }
+}
+
 /**
  * Authorizes `contextUser` to settle `proposal` strictly from server-derived targets via the
  * shared {@link ResolveAuthoritativeProposalTargetGraphIDs} resolver (Findings 416/A34, 463, 539).
@@ -321,7 +598,6 @@ async function authorizeProposalSettlement(
             SourceKind: facts.SourceKind,
             HasDocumentSource: facts.HasDocumentSource,
             DistinctUserCount: facts.DerivedDistinctUserCount,
-            ProposalType: storedProposal.ProposalType,
             SamplerStrategy: storedProposal.SamplerStrategy,
         });
         if (d61.DefaultPromotionRoute === 'Named Owner' || storedProposal.PromotionRoute === 'Named Owner') {
@@ -364,6 +640,14 @@ async function authorizeProposalSettlement(
                     isTaxonomyImport
                         ? `Taxonomy Import proposal '${proposal.ID}' follows the D61 Provisional cap (unbacked import) and must be settled as 'Provisional' before ratification to 'Approved'.`
                         : `ProcessDocumentation proposal '${proposal.ID}' follows the D61 Provisional route and must be settled as 'Provisional' before ratification to 'Approved'.`,
+                );
+            }
+            if (decision === 'Approved' && targetAlreadyProvisional) {
+                await assertUnbackedTaxonomyRatificationAllowedForProposal(
+                    storedProposal,
+                    facts,
+                    contextUser,
+                    provider,
                 );
             }
         }
@@ -1380,21 +1664,33 @@ async function settleApprovedOrProvisional(
         );
     }
 
-    // Q4 defense-in-depth inside transaction lock: unbacked Taxonomy Import proposals are capped at 'Provisional'.
-    if (
-        decision === 'Approved' &&
-        (lockedStoredProposal.ProposalType === 'Create Canon Concept' ||
-            lockedStoredProposal.ProposalType === 'Create Graph Edge') &&
-        settlementGovernance.AuthoritativeFacts &&
-        IsUnbackedTaxonomyImport({
-            SamplerStrategy: effectiveSamplerStrategy,
-            HasDocumentSource: settlementGovernance.AuthoritativeFacts.HasDocumentSource,
-            DistinctUserCount: settlementGovernance.AuthoritativeFacts.DerivedDistinctUserCount,
-        })
-    ) {
-        throw new Error(
-            `Taxonomy Import proposal '${proposal.ID}' lacks external D61 backing and cannot settle directly as 'Approved' (capped at 'Provisional').`,
-        );
+    // Q4 + 1332 defense-in-depth inside transaction lock: unbacked Taxonomy Import proposals are
+    // capped at 'Provisional', and ratifying an existing unbacked Taxonomy Import Provisional target
+    // to 'Approved' without document backing requires a second independent person distinct from the initial approver.
+    const facts = settlementGovernance.AuthoritativeFacts;
+    const hasExistingTarget = facts != null && (facts.TargetConceptStatus != null || facts.TargetEdgeStatus != null);
+    const targetAlreadyProvisional =
+        hasExistingTarget &&
+        (facts.TargetConceptStatus == null || facts.TargetConceptStatus === 'Provisional') &&
+        (facts.TargetEdgeStatus == null || facts.TargetEdgeStatus === 'Provisional');
+    if (decision === 'Approved' && facts) {
+        if (
+            !targetAlreadyProvisional &&
+            (lockedStoredProposal.ProposalType === 'Create Canon Concept' ||
+                lockedStoredProposal.ProposalType === 'Create Graph Edge') &&
+            IsUnbackedTaxonomyImport({
+                SamplerStrategy: effectiveSamplerStrategy,
+                HasDocumentSource: facts.HasDocumentSource,
+                DistinctUserCount: facts.DerivedDistinctUserCount,
+            })
+        ) {
+            throw new Error(
+                `Taxonomy Import proposal '${proposal.ID}' lacks external D61 backing and cannot settle directly as 'Approved' (capped at 'Provisional').`,
+            );
+        }
+        if (targetAlreadyProvisional) {
+            await assertUnbackedTaxonomyRatificationAllowedForProposal(proposal, facts, contextUser, provider);
+        }
     }
 
     const approverAuthorityTierId =
@@ -1442,16 +1738,45 @@ async function settleApprovedOrProvisional(
         ratificationExtensionReason = trimmedReason;
     }
 
-    const dispatched = await dispatchProposalTargetSettlement(
-        proposal,
-        lockedStoredProposal.ProposalType,
-        decision,
-        rawPayload,
-        responseData,
-        tierSettlementInfo,
-        contextUser,
-        provider,
-    );
+    const proposalHasExternalD61Backing =
+        facts != null &&
+        (facts.HasDocumentSource || facts.DerivedDistinctUserCount >= MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS);
+    const runTargetSettlement = (): ReturnType<typeof dispatchProposalTargetSettlement> =>
+        dispatchProposalTargetSettlement(
+            proposal,
+            lockedStoredProposal.ProposalType,
+            decision,
+            rawPayload,
+            responseData,
+            tierSettlementInfo,
+            contextUser,
+            provider,
+        );
+    const dispatchWithBackedRatificationScope = (): ReturnType<typeof dispatchProposalTargetSettlement> => {
+        if (decision !== 'Approved' || !targetAlreadyProvisional || !proposalHasExternalD61Backing) {
+            return runTargetSettlement();
+        }
+        const withEdgeScope =
+            facts?.TargetEdgeStatus === 'Provisional' && proposal.AppliedGraphEdgeID
+                ? () =>
+                      RunInBackedTaxonomyRatificationScope(
+                          'Edge',
+                          proposal.AppliedGraphEdgeID!,
+                          contextUser.ID,
+                          runTargetSettlement,
+                      )
+                : runTargetSettlement;
+        if (facts?.TargetConceptStatus === 'Provisional' && proposal.AppliedGraphConceptID) {
+            return RunInBackedTaxonomyRatificationScope(
+                'Concept',
+                proposal.AppliedGraphConceptID,
+                contextUser.ID,
+                withEdgeScope,
+            );
+        }
+        return withEdgeScope();
+    };
+    const dispatched = await dispatchWithBackedRatificationScope();
 
     const overruleReason = resolveAuthoritativeOverruleReason(
         lockedStoredProposal,
@@ -2029,8 +2354,7 @@ async function applyCreateEdgeProposal(
                 UUIDsEqual(payload.targetEntityId, conceptsEntityId),
         );
         if (needSourceLookup || needTargetLookup) {
-            const collapseWhitespaceLower = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, ' ');
-            const exactWantedNamesLower = Array.from(
+            const wantedNamesLower = Array.from(
                 new Set(
                     [
                         needSourceLookup ? payload.sourceConceptName!.trim().toLowerCase() : null,
@@ -2038,113 +2362,38 @@ async function applyCreateEdgeProposal(
                     ].filter((n): n is string => Boolean(n)),
                 ),
             );
-            const inList = exactWantedNamesLower.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
+            const inList = wantedNamesLower.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
             const rv = RunView.FromMetadataProvider(provider);
-            const activeConceptFilter = `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] NOT IN ('Rejected', 'Deprecated')`;
             const res = await rv.RunView<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>(
                 {
                     EntityName: CONCEPT_ENTITY,
-                    ExtraFilter: `${activeConceptFilter} AND LOWER([Name]) IN (${inList})`,
+                    ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND [Status] <> 'Rejected' AND LOWER([Name]) IN (${inList})`,
                     Fields: ['ID', 'Name', 'Status'],
-                    OrderBy: '[Status] ASC, __mj_CreatedAt DESC', // Alphabetical puts Approved ahead of Draft/Proposed/Provisional
+                    OrderBy: '[Status] ASC, __mj_CreatedAt DESC', // Alphabetical puts Approved ahead of Deprecated/Draft/Proposed/Provisional
                     MaxRows: 100, // Generous cap for at most 2 endpoint concept names while avoiding full-graph scans
                     ResultType: 'simple',
                     BypassCache: true,
                 },
                 contextUser,
             );
-            if (!res.Success) {
-                throw new Error(
-                    `Failed loading edge endpoint concepts for graph '${targetGraphId}': ${res.ErrorMessage ?? 'unknown error'}`,
-                );
-            }
             const statusRank: Record<string, number> = {
                 Approved: 0,
                 Provisional: 1,
                 Proposed: 2,
                 Draft: 3,
+                Deprecated: 4,
             };
-            const pickBestMatch = (
-                rows: ReadonlyArray<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>,
-                wantedCollapsedLower: string,
-            ): string | null => {
-                const matches = rows
-                    .filter((r) => collapseWhitespaceLower(r.Name) === wantedCollapsedLower && r.Status in statusRank)
+            const pickBestMatch = (wantedLower: string): string | null => {
+                const matches = (res.Results ?? [])
+                    .filter((r) => r.Name.trim().toLowerCase() === wantedLower)
                     .sort((a, b) => (statusRank[a.Status] ?? 99) - (statusRank[b.Status] ?? 99));
                 return matches[0]?.ID ?? null;
             };
-            const exactRows = res.Results ?? [];
             if (needSourceLookup) {
-                resolvedSourceRecordId = pickBestMatch(exactRows, collapseWhitespaceLower(payload.sourceConceptName!));
+                resolvedSourceRecordId = pickBestMatch(payload.sourceConceptName!.trim().toLowerCase());
             }
             if (needTargetLookup) {
-                resolvedTargetRecordId = pickBestMatch(exactRows, collapseWhitespaceLower(payload.targetConceptName!));
-            }
-            const missingNames: string[] = [];
-            if (needSourceLookup && !resolvedSourceRecordId) {
-                missingNames.push(payload.sourceConceptName!);
-            }
-            if (needTargetLookup && !resolvedTargetRecordId) {
-                missingNames.push(payload.targetConceptName!);
-            }
-            if (missingNames.length > 0) {
-                // Only filter by ASCII prefix when EVERY unresolved endpoint produces a non-empty ASCII prefix,
-                // so a non-ASCII/punctuation name (e.g., "Über   Margin") is never masked by another name's prefix.
-                const perNamePrefixes = missingNames.map((n) =>
-                    collapseWhitespaceLower(n)
-                        .replace(/[^a-z0-9].*$/, '')
-                        .slice(0, 24),
-                );
-                const uniquePrefixes = Array.from(new Set(perNamePrefixes));
-                const prefixClause =
-                    perNamePrefixes.every((p) => p.length > 0)
-                        ? ` AND (${uniquePrefixes.map((p) => `LOWER([Name]) LIKE '${EscapeSQLString(p)}%'`).join(' OR ')})`
-                        : '';
-                const pageSize = 200;
-                const wsRows: Array<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }> = [];
-                let afterKey: CompositeKey | undefined;
-                let lastIdLower: string | null = null;
-                let hasMorePages = true;
-                while (hasMorePages) {
-                    const wsRes = await rv.RunView<{ ID: string; Name: string; Status: MJGraphConceptEntity['Status'] }>(
-                        {
-                            EntityName: CONCEPT_ENTITY,
-                            ExtraFilter: `${activeConceptFilter}${prefixClause}`,
-                            Fields: ['ID', 'Name', 'Status'],
-                            OrderBy: '[ID] ASC',
-                            AfterKey: afterKey,
-                            MaxRows: pageSize,
-                            SkipTotalRowCount: true,
-                            ResultType: 'simple',
-                            BypassCache: true,
-                        },
-                        contextUser,
-                    );
-                    if (!wsRes.Success) {
-                        throw new Error(
-                            `Failed scanning active concepts for edge endpoint resolution in graph '${targetGraphId}': ${wsRes.ErrorMessage ?? 'unknown error'}`,
-                        );
-                    }
-                    const page = wsRes.Results ?? [];
-                    wsRows.push(...page);
-                    if (page.length < pageSize) {
-                        hasMorePages = false;
-                        break;
-                    }
-                    const lastRowId = String(page[page.length - 1]?.ID ?? '').trim();
-                    const lastRowLower = lastRowId.toLowerCase();
-                    if (!lastRowId || lastRowLower === lastIdLower) {
-                        throw new Error(`Keyset pagination stalled while resolving edge endpoint concepts in graph '${targetGraphId}'.`);
-                    }
-                    lastIdLower = lastRowLower;
-                    afterKey = CompositeKey.FromID(lastRowId); // first-pk-ok: MJ: Graph Concepts single PK ID
-                }
-                if (needSourceLookup && !resolvedSourceRecordId) {
-                    resolvedSourceRecordId = pickBestMatch(wsRows, collapseWhitespaceLower(payload.sourceConceptName!));
-                }
-                if (needTargetLookup && !resolvedTargetRecordId) {
-                    resolvedTargetRecordId = pickBestMatch(wsRows, collapseWhitespaceLower(payload.targetConceptName!));
-                }
+                resolvedTargetRecordId = pickBestMatch(payload.targetConceptName!.trim().toLowerCase());
             }
         }
 
@@ -2156,52 +2405,6 @@ async function applyCreateEdgeProposal(
             !resolvedTargetRecordId
         ) {
             throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphEdgeID and complete edge creation payload.`);
-        }
-
-        // Guard pre-resolved or name-resolved concept endpoints against Rejected, Deprecated, missing, or cross-graph records.
-        const conceptEndpointIdsToCheck = Array.from(
-            new Set(
-                [
-                    conceptsEntityId && UUIDsEqual(payload.sourceEntityId, conceptsEntityId) ? resolvedSourceRecordId : null,
-                    conceptsEntityId && UUIDsEqual(payload.targetEntityId, conceptsEntityId) ? resolvedTargetRecordId : null,
-                ].filter((id): id is string => Boolean(id)),
-            ),
-        );
-        if (conceptEndpointIdsToCheck.length > 0) {
-            const rv = RunView.FromMetadataProvider(provider);
-            const idList = conceptEndpointIdsToCheck.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-            const checkRes = await rv.RunView<{ ID: string; GraphID: string; Status: MJGraphConceptEntity['Status'] }>(
-                {
-                    EntityName: CONCEPT_ENTITY,
-                    ExtraFilter: `[ID] IN (${idList})`,
-                    Fields: ['ID', 'GraphID', 'Status'],
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                contextUser,
-            );
-            if (!checkRes.Success) {
-                throw new Error(
-                    `Failed verifying edge endpoint concepts for proposal '${proposal.ID}': ${checkRes.ErrorMessage ?? 'unknown error'}`,
-                );
-            }
-            const loadedById = IndexByUUID(checkRes.Results ?? [], (r) => r.ID);
-            for (const endpointId of conceptEndpointIdsToCheck) {
-                const conceptRow = loadedById.Get(endpointId);
-                if (!conceptRow) {
-                    throw new Error(`Edge endpoint concept '${endpointId}' does not exist or is not visible for proposal '${proposal.ID}'.`);
-                }
-                if (!UUIDsEqual(conceptRow.GraphID, targetGraphId)) {
-                    throw new Error(
-                        `Edge endpoint concept '${endpointId}' belongs to graph '${conceptRow.GraphID}', not proposal graph '${targetGraphId}'.`,
-                    );
-                }
-                if (conceptRow.Status === 'Rejected' || conceptRow.Status === 'Deprecated') {
-                    throw new Error(
-                        `Edge endpoint concept '${endpointId}' has Status='${conceptRow.Status}' and cannot receive new edges.`,
-                    );
-                }
-            }
         }
         edge = await provider.GetEntityObject<MJGraphEdgeEntity>(EDGE_ENTITY, contextUser);
         edge.NewRecord();

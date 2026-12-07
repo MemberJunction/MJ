@@ -1010,11 +1010,12 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
         };
 
         try {
-            // Disabled GraphOverlay cannot grant document backing or Bylaws tier
+            // Disabled GraphOverlay cannot grant document backing or Bylaws tier for Taxonomy Import
             const disabledFacts = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalType: 'Create Canon Concept',
                     GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
                     PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
                     ProposerUser: proposerUser,
                 },
@@ -1025,11 +1026,26 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             expect(disabledFacts.SourceAuthorityTierID).toBeNull();
             expect(disabledFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
 
-            // Cross-graph Content Source (TargetGraphIDs=[otherGraph]) cannot grant backing in targetGraph
+            // 1333 gate verification: non-Taxonomy-Import (pipeline / ProcessDocumentation) retains document backing
+            const pipelineDisabledFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Document Extraction',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ disabledSource: true }),
+            );
+            expect(pipelineDisabledFacts.HasDocumentSource).toBe(true);
+            expect(pipelineDisabledFacts.SourceKind).toBe('OrganizingPolicy');
+
+            // Cross-graph Content Source (TargetGraphIDs=[otherGraph]) cannot grant backing in targetGraph on Taxonomy Import
             const crossGraphFacts = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalType: 'Create Canon Concept',
                     GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
                     PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
                     ProposerUser: proposerUser,
                 },
@@ -1039,11 +1055,12 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             expect(crossGraphFacts.SourceKind).toBe('EmployeeStatement');
             expect(crossGraphFacts.SourceAuthorityTierID).toBeNull();
 
-            // Multi-source tier conflict (Bylaws vs Executive SOP) clears SourceAuthorityTierID to null
+            // Multi-source tier conflict (Bylaws vs Executive SOP) clears SourceAuthorityTierID to null on Taxonomy Import
             const conflictFacts = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalType: 'Create Canon Concept',
                     GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
                     PendingSources: [
                         { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA },
                         { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkB },
@@ -1056,11 +1073,29 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             expect(conflictFacts.SourceAuthorityTierID).toBeNull();
             expect(conflictFacts.DerivedSourceTrustCeiling).toBe('Verified Active');
 
+            // 1333 gate verification: pipeline multi-source keeps first-seen tier rather than nulling it
+            const pipelineMultiFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Document Extraction',
+                    PendingSources: [
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA },
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkB },
+                    ],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ conflictingMultiSourceTiers: true }),
+            );
+            expect(pipelineMultiFacts.HasDocumentSource).toBe(true);
+            expect(pipelineMultiFacts.SourceAuthorityTierID).toBe('tier-bylaws');
+
             // Inactive AuthorityTier row is rejected when resolving Content Source tier
             const inactiveTierFacts = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalType: 'Create Canon Concept',
                     GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
                     PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
                     ProposerUser: proposerUser,
                 },
