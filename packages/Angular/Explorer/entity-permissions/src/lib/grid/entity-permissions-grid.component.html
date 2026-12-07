@@ -4,6 +4,10 @@
   }
   <button [disabled]="NumDirtyPermissions === 0" mjButton (click)="savePermissions()">Save</button>
   <button [disabled]="NumDirtyPermissions === 0" mjButton (click)="cancelEdit()">Cancel</button>
+  @if (SaveStatus) {
+    <mj-alert class="save-status" [Variant]="SaveStatus.Success ? 'success' : 'error'" [Message]="SaveStatus.Message"
+      [Dismissible]="true" (Dismissed)="SaveStatus = null" />
+  }
   @if (!isLoading) {
     <table class="grid">
       <thead>

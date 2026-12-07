@@ -20,7 +20,7 @@
   } @else if (LoadError) {
     <div class="sim-error"><i class="fa-solid fa-triangle-exclamation"></i> {{ LoadError }}</div>
   } @else {
-    <select class="mj-input sim-user-select" [value]="SelectedUserID ?? ''" (change)="OnUserPicked($any($event.target).value)" aria-label="Simulate as user">
+    <select class="mj-input sim-user-select" [value]="SelectedUserID ?? ''" (change)="OnUserSelectChange($event)" aria-label="Simulate as user">
       <option value="">Choose a user…</option>
       @for (u of Users; track u.ID) {
         <option [value]="u.ID">{{ u.Name }}</option>

@@ -93,3 +93,10 @@ table tr.dirty-row {
     border: 1px solid var(--mj-border-default);
 }
 
+
+/* Outcome of the last save; pre-line keeps one refused row per line. */
+.save-status {
+  display: block;
+  margin-top: var(--mj-space-2);
+  white-space: pre-line;
+}

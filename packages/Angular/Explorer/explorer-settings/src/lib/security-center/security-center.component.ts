@@ -4,7 +4,7 @@ import { MJEntityEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
-import { FieldPermissionsGridComponent, FieldPermissionSaveResult } from '@memberjunction/ng-entity-permissions';
+import { FieldAccessSimulatorComponent, FieldPermissionsGridComponent, FieldPermissionSaveResult } from '@memberjunction/ng-entity-permissions';
 
 /** One schema group in the entity browser. */
 interface EntityBrowserGroup {
@@ -45,6 +45,12 @@ export class SecurityCenterComponent extends BaseDashboard {
     public IsSaving = false;
     public IsTogglingFLS = false;
     public StatusMessage: { Kind: 'success' | 'error'; Text: string } | null = null;
+    /**
+     * The field grid's current working set, for the simulator. Read off the grid when it reports a
+     * (re)load rather than bound to the @ViewChild in the template: a view child resolves after the
+     * parent's bindings are checked, so binding it directly changes the value mid-check.
+     */
+    public SimulatorRuleSource: FieldAccessSimulatorComponent['RuleSource'] = null;
 
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Security Center';
@@ -70,6 +76,7 @@ export class SecurityCenterComponent extends BaseDashboard {
         const entityName = params['entity'] || null;
         if (entityName && entityName !== this.SelectedEntityName) {
             this.SelectedEntityName = entityName;
+            this.SimulatorRuleSource = null;
             this.cdr.markForCheck();
         }
     }
@@ -118,6 +125,7 @@ export class SecurityCenterComponent extends BaseDashboard {
         }
         this.dismissStatus();
         this.SelectedEntityName = entity.Name;
+        this.SimulatorRuleSource = null;
         this.ActiveTab = 'fields';
         this.PendingCount = 0;
         this.UpdateQueryParams({ entity: entity.Name });
@@ -134,7 +142,7 @@ export class SecurityCenterComponent extends BaseDashboard {
         const confirmed = await this.confirm.Confirm({
             title: enabling ? `Enable field-level security on ${entity.Name}?` : `Disable field-level security on ${entity.Name}?`,
             message: enabling
-                ? `MemberJunction will snapshot ${entity.Name}'s current entity-level permissions into per-field rules. Every role keeps exactly the access it already has — nothing changes until you tighten a specific field.`
+                ? `MemberJunction will snapshot the current entity-level permissions of ${entity.Name} into per-field rules. Every role keeps exactly the access it already has — nothing changes until you tighten a specific field.`
                 : `Field rules on ${entity.Name} are kept but go inactive. Re-enabling later restores them and reconciles any schema changes.`,
             confirmText: enabling ? 'Enable & snapshot' : 'Disable',
             type: enabling ? 'info' : 'warning',
@@ -179,6 +187,8 @@ export class SecurityCenterComponent extends BaseDashboard {
 
     public OnPendingCountChanged(count: number): void {
         this.PendingCount = count;
+        // The grid emits after every load (with 0) and edit, so this always tracks its newest working set.
+        this.SimulatorRuleSource = this.FieldGrid?.WorkingSet ?? null;
         this.cdr.markForCheck();
     }
 

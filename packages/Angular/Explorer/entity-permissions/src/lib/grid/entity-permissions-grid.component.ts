@@ -1,4 +1,4 @@
-import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges } from '@angular/core';
+import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges, ChangeDetectorRef, inject } from '@angular/core';
 
 import { Metadata, RowLevelSecurityFilterInfo, RunView } from '@memberjunction/core';
 import { MJEntityPermissionEntity, MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
@@ -116,7 +116,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
       throw new Error("Role not found: " + this.RoleName)
 
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const filter: string = this.Mode === 'Entity' ? `EntityID='${entity!.ID}'` : `RoleName='${r?.Name}'`;
+    const filter: string = this.Mode === 'Entity' ? `EntityID='${entity!.ID}'` : `RoleID='${r!.ID}'`;
     const result = await rv.RunView({
       EntityName: 'MJ: Entity Permissions',
       ExtraFilter: filter,
@@ -162,6 +162,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
             ID: null,
             Entity: e.Name,
             EntityID: e.ID,
+            RoleID: r!.ID,
             RoleName: r!.Name,
             CanRead: false,
             CanCreate: false,
@@ -203,26 +204,47 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     return this.GetRoleName(roleID);
   }
   
-  public async SavePermissions() {
-    if (this.NumDirtyPermissions > 0) {
-      // iterate through each permisison and for the ones that are dirty, add to transaction group then commit at once
-      const md = this.ProviderToUse;
-      const tg = await md.CreateTransactionGroup();
-      let itemCount: number = 0;
-      for (const p of this.Permissions) {
-        if (this.IsPermissionReallyDirty(p)) {
-          p.TransactionGroup = tg;
-          itemCount++;
-          await p.Save();  
-        }
-      }
-      if (itemCount > 0)
-        await tg.Submit();
+  /** The outcome of the last Save, shown beside the Save/Cancel buttons; null before any save. */
+  public SaveStatus: { Success: boolean; Message: string } | null = null;
+  private cdr = inject(ChangeDetectorRef);
+
+  /** Records a save outcome and asks for a render: it settles after an await, outside any template event. */
+  private setSaveStatus(success: boolean, message: string): void {
+    this.SaveStatus = { Success: success, Message: message };
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Saves every changed permission in one transaction group. Inside a group Save() only enrols the
+   * row, so a false return is a client-side refusal that leaves it out; any refusal aborts before
+   * Submit() so nothing is written partially, and a refused Submit() reports the server's reasons.
+   */
+  public async SavePermissions(): Promise<boolean> {
+    const dirty = this.Permissions.filter(p => this.IsPermissionReallyDirty(p));
+    if (dirty.length === 0) return true;
+
+    const tg = await this.ProviderToUse.CreateTransactionGroup();
+    const refusals: string[] = [];
+    for (const p of dirty) {
+      p.TransactionGroup = tg;
+      if (!await p.Save()) refusals.push(this.describeRefusal(p));
     }
+    if (refusals.length === 0 && await tg.Submit()) {
+      this.setSaveStatus(true, `Saved ${dirty.length} permission${dirty.length === 1 ? '' : 's'}.`);
+      return true;
+    }
+    const reasons = refusals.length > 0 ? refusals : dirty.map(p => this.describeRefusal(p));
+    this.setSaveStatus(false, `Nothing was saved.\n${reasons.join('\n')}`);
+    return false;
+  }
+
+  private describeRefusal(p: MJEntityPermissionEntity): string {
+    const who = this.Mode === 'Entity' ? this.GetRoleName(p.RoleID) : p.Entity;
+    return `${who}: ${p.LatestResult?.CompleteMessage || 'refused without a reason'}`;
   }
 
   /** @deprecated Use {@link SavePermissions}. */
-  public async savePermissions() {
+  public async savePermissions(): Promise<boolean> {
     return this.SavePermissions();
   }
 

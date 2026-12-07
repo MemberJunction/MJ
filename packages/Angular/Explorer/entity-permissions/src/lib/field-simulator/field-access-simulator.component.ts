@@ -1,4 +1,4 @@
-import { Component, Input } from '@angular/core';
+import { ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
 import { EntityFieldInfo, EntityInfo, RunView, UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -36,12 +36,13 @@ export interface SimulatedFieldOutcome {
     templateUrl: './field-access-simulator.component.html',
     styleUrls: ['./field-access-simulator.component.css'],
 })
-export class FieldAccessSimulatorComponent extends BaseAngularComponent {
+export class FieldAccessSimulatorComponent extends BaseAngularComponent implements OnInit {
     private _entityName = '';
     private _users: SimulatorUser[] = [];
     private _usersLoaded = false;
 
     public Mode: 'user' | 'roles' = 'user';
+    private cdr = inject(ChangeDetectorRef);
     public IsLoadingUsers = false;
     public LoadError: string | null = null;
     public SelectedUserID: string | null = null;
@@ -64,10 +65,18 @@ export class FieldAccessSimulatorComponent extends BaseAngularComponent {
         return this._entityName ? (this.ProviderToUse.EntityByName(this._entityName) ?? null) : null;
     }
 
-    public get Users(): SimulatorUser[] {
+    /**
+     * Loads the user list once, up front. Starting the load from the `Users` getter flipped
+     * `IsLoadingUsers` during change detection, so the template's loading/list branch changed
+     * mid-check.
+     */
+    ngOnInit(): void {
         if (!this._usersLoaded && !this.IsLoadingUsers) {
             void this.loadUsers();
         }
+    }
+
+    public get Users(): SimulatorUser[] {
         return this._users;
     }
 
@@ -118,6 +127,13 @@ export class FieldAccessSimulatorComponent extends BaseAngularComponent {
 
     public OnUserPicked(userID: string): void {
         this.SelectedUserID = userID || null;
+    }
+
+    public OnUserSelectChange(event: Event): void {
+        const select = event.target;
+        if (select instanceof HTMLSelectElement) {
+            this.OnUserPicked(select.value);
+        }
     }
 
     // ------------------------------------------------------------------ internals
@@ -198,6 +214,8 @@ export class FieldAccessSimulatorComponent extends BaseAngularComponent {
             this.LoadError = e instanceof Error ? e.message : String(e);
         } finally {
             this.IsLoadingUsers = false;
+            // The load settles outside any template event, so request a render explicitly.
+            this.cdr.markForCheck();
         }
     }
 

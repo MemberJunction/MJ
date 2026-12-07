@@ -74,8 +74,8 @@
         </div>
         <div class="sc-detail__fls">
           <mj-switch [ngModel]="entity.EnableFieldLevelSecurity" (ngModelChange)="ToggleFieldSecurity()" [disabled]="IsTogglingFLS"
-                     OnLabel="" OffLabel=""></mj-switch>
-          <span class="sc-detail__fls-label">
+                     OnLabel="" OffLabel="" AriaLabelledBy="sc-fls-label"></mj-switch>
+          <span class="sc-detail__fls-label" id="sc-fls-label">
             Field-level security {{ entity.EnableFieldLevelSecurity ? 'enabled' : 'disabled' }}
             <span class="sc-detail__fls-hint">{{ entity.EnableFieldLevelSecurity ? 'disable keeps rules inactive' : 'enabling snapshots current access' }}</span>
           </span>
@@ -115,7 +115,7 @@
     <mj-field-access-simulator
       [Provider]="Provider"
       [EntityName]="SelectedEntityName ?? ''"
-      [RuleSource]="FieldGrid?.WorkingSet ?? null">
+      [RuleSource]="SimulatorRuleSource">
     </mj-field-access-simulator>
   </aside>
 </div>
