@@ -11,7 +11,7 @@ import { EntityTransactionScope } from "./entityTransactionScope";
 import { LogError } from "./logging";
 import { LocalCacheManager } from "./localCacheManager";
 import { AssertClientInputWritableForUser } from "./entityValueFieldSecurity";
-import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
+import { WriteErrorForCaller } from "./constraintViolationMessages";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
@@ -2657,11 +2657,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 entityResult.Success = false;
                                 if (!entityResult.Message) {
                                     // The group's failure carries the database message of whichever
-                                    // item failed, so it gets the same redaction as a direct save.
-                                    entityResult.Message =
-                                        transactionResult instanceof Error
-                                            ? SaveErrorMessageForUser(transactionResult.message, entity.EntityInfo, user)
-                                            : 'Transaction Failed';
+                                    // item failed, so it gets the same treatment as a direct save.
+                                    // TransactionGroupBase.Submit() logs the original.
+                                    if (transactionResult instanceof Error) {
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'save');
+                                    } else {
+                                        entityResult.Message = 'Transaction Failed';
+                                    }
                                 }
                             }
                         },
@@ -2827,11 +2829,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
             resumeRefresh();
             entityResult.EndedAt = new Date();
-            // A constraint error can echo column values, including the stored value of a column
-            // this user may not read (a unique index spanning it). The caller gets the message
-            // without them. logSaveFailure writes the original to the server log, except for a
-            // duplicate key, which it logs as one line without the key values.
-            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
+            // The caller gets the failure without the executed SQL (and, under field-level
+            // security, without echoed constraint values). logSaveFailure writes the original to
+            // the server log, except for a duplicate key, which it logs as one line without the
+            // key values.
+            this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'save');
             this.logSaveFailure(e, entity);
             throw e;
         } finally {
@@ -2981,10 +2983,12 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             } else {
                                 entityResult.Success = false;
                                 if (!entityResult.Message) {
-                                    entityResult.Message =
-                                        transactionResult instanceof Error
-                                            ? SaveErrorMessageForUser(transactionResult.message, entity.EntityInfo, user)
-                                            : 'Transaction failed to commit';
+                                    // TransactionGroupBase.Submit() logs the original.
+                                    if (transactionResult instanceof Error) {
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete');
+                                    } else {
+                                        entityResult.Message = 'Transaction failed to commit';
+                                    }
                                 }
                             }
                         },
@@ -3026,8 +3030,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         } catch (e) {
             LogError(e);
             // A delete's SQL writes the full record to the audit trail, and a constraint error can
-            // echo stored values, so the caller gets the same redaction as a failed save.
-            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
+            // echo stored values, so the caller gets the same treatment as a failed save.
+            this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'delete');
             entityResult.Success = false;
             entityResult.EndedAt = new Date();
             return false;
@@ -3035,6 +3039,36 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (transactionPreprocessingRegistered && !transactionReadyRaised) {
                 entity.RaiseReadyForTransaction();
             }
+        }
+    }
+
+    /**
+     * Records a failed save or delete on `entityResult` in the form its caller may see: never the
+     * executed SQL, a plain sentence for a unique-key or foreign-key violation (with the key's
+     * fields in `Errors`, so a form can highlight them), and the database's own message otherwise.
+     * The caller is responsible for logging the original error.
+     */
+    private setCallerSafeWriteFailure(
+        entityResult: BaseEntityResult,
+        error: unknown,
+        entity: BaseEntity,
+        user: UserInfo,
+        operation: 'save' | 'delete',
+    ): void {
+        let message = String(error);
+        if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+            message = error.message;
+        }
+        const safe = WriteErrorForCaller(message, {
+            EntityInfo: entity.EntityInfo,
+            User: user,
+            Operation: operation,
+            Entities: this.Entities ?? [],
+        });
+        entityResult.Message = safe.Message;
+        if (safe.Errors.length > 0) {
+            entityResult.Errors = safe.Errors;
+            entityResult.MessageIncludesErrors = true;
         }
     }
 
