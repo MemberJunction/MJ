@@ -73,6 +73,8 @@ interface PaginatedFetchResult {
     NextPage?: number;
     NextOffset?: number;
     NextCursor?: string;
+    /** Updated watermark (e.g. HTTP ETag) returned by the fetch, when applicable. */
+    NewWatermark?: string;
     /** The object's total as the API last stated it (`PaginationState.TotalRecords`); absent when it never said. */
     TotalRecords?: number;
 }
@@ -558,6 +560,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             NextPage: result.NextPage,
             NextOffset: result.NextOffset,
             NextCursor: result.NextCursor,
+            ...(result.NewWatermark !== undefined ? { NewWatermark: result.NewWatermark } : {}),
             // Carried out so the engine can check a clean scan against it (FETCH_SHORT_OF_SOURCE_TOTAL).
             // Flat endpoints only: a per-parent fetch's total counts one parent's children, not the object.
             SourceTotalRecords: result.TotalRecords,
@@ -624,7 +627,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         // child no longer routes through here — the REST DiscoverySampleRecordStream override drives it via
         // StreamRecordsForDiscovery (which fetches parents live), so FetchWithTemplateVars is sync-exclusive
         // and an unsynced parent correctly yields ZERO_PARENTS ("sync the parent first").
-        const allParentIDs = this.sortIdsStable(await this.loadParentIDs(top.parentObjectID, ctx.ContextUser, []));
+        const allParentIDs = this.sortIdsStable(await this.loadParentIDs(top.parentObjectID, ctx.ContextUser, [], obj, ctx));
         if (allParentIDs.length === 0) {
             const parentObj = IntegrationEngineBase.Instance.GetIntegrationObjectByID(top.parentObjectID);
             return { Records: [], HasMore: false, Warnings: [{
@@ -1117,7 +1120,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             const fkCol = this.findFKColumnToParent(res.parentObjectID, prior.objectID);
             if (fkCol) filters.push({ column: fkCol, value: prior.idValue });
         }
-        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters);
+        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters, obj, ctx);
 
         for (const parentID of parentIDs) {
             const nextPath = this.substituteTemplateVars(path, res.templateVar, parentID);
@@ -1252,6 +1255,46 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     }
 
     /**
+     * Optional SQL `ExtraFilter` applied when loading synced parent IDs for a template-variable
+     * child object (e.g. skipping closed/past events on incremental runs for hot/cold parent tiering).
+     *
+     * Defaults to `Configuration.parentExtraFilter` on the child `IntegrationObject` metadata when set;
+     * concrete connectors may override for dynamic filters (e.g. rolling date cutoffs).
+     */
+    protected GetParentExtraFilter(
+        _parentObj: MJIntegrationObjectEntity,
+        childObj: MJIntegrationObjectEntity,
+        _ctx: FetchContext
+    ): string | undefined {
+        return this.readObjectConfigString(childObj, 'parentExtraFilter') ?? undefined;
+    }
+
+    /**
+     * True when this object uses HTTP conditional GET (`If-None-Match` → `304 Not Modified`)
+     * for change detection. Enabled when `Configuration.useETag === true` or when
+     * `IncrementalWatermarkField` is `'ETag'` (case-insensitive); connectors may also override.
+     */
+    protected SupportsConditionalETag(obj: MJIntegrationObjectEntity): boolean {
+        if ((obj.IncrementalWatermarkField ?? '').trim().toLowerCase() === 'etag') {
+            return true;
+        }
+        const cfg = this.parseObjectConfiguration(obj);
+        return cfg?.useETag === true;
+    }
+
+    private parseObjectConfiguration(obj: MJIntegrationObjectEntity): Record<string, unknown> | null {
+        if (!obj.Configuration) return null;
+        try {
+            const parsed = JSON.parse(obj.Configuration) as unknown;
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? parsed as Record<string, unknown>
+                : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * Loads parent record IDs from the local MJ database.
      * Uses IntegrationEngineBase cache for object/field metadata lookups,
      * then queries the MJ entity via RunView for actual synced record IDs.
@@ -1259,7 +1302,9 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     private async loadParentIDs(
         parentObjectID: string,
         contextUser: UserInfo,
-        filters?: Array<{ column: string; value: string }>
+        filters?: Array<{ column: string; value: string }>,
+        childObj?: MJIntegrationObjectEntity,
+        ctx?: FetchContext
     ): Promise<string[]> {
         // Use engine cache for metadata lookups
         const parentObj = IntegrationEngineBase.Instance.GetIntegrationObjectByID(parentObjectID);
@@ -1287,11 +1332,17 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
 
         const entityName = entityMapResult.Results[0].Entity;
-        // Constrain to the rows satisfying every prior-layer FK (AND). Bare identifiers →
-        // the PG provider auto-quotes them; values are single-quote-escaped.
-        const extraFilter = filters && filters.length > 0
-            ? filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`).join(' AND ')
-            : undefined;
+        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter.
+        // Bare identifiers → the PG provider auto-quotes them; values are single-quote-escaped.
+        const clauses: string[] = [];
+        if (filters && filters.length > 0) {
+            clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
+        }
+        const parentExtra = childObj && ctx ? this.GetParentExtraFilter(parentObj, childObj, ctx)?.trim() : undefined;
+        if (parentExtra) {
+            clauses.push(`(${parentExtra})`);
+        }
+        const extraFilter = clauses.length > 0 ? clauses.join(' AND ') : undefined;
         const idResult = await rv.RunView<Record<string, unknown>>({
             EntityName: entityName,
             Fields: [pkFieldName],
@@ -1316,23 +1367,37 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         ctx: FetchContext
     ): Promise<PaginatedFetchResult> {
         if (!obj.SupportsPagination || obj.PaginationType === 'None') {
-            return this.fetchSinglePage(auth, basePath, obj);
+            return this.fetchSinglePage(auth, basePath, obj, ctx);
         }
 
         return this.fetchPaginatedLoop(auth, basePath, obj, ctx);
     }
 
     /**
-     * Fetches a single non-paginated page.
+     * Fetches a single non-paginated page, honoring HTTP ETag conditional GET
+     * (`If-None-Match` → `304 Not Modified`) when {@link SupportsConditionalETag} is enabled.
      */
     private async fetchSinglePage(
         auth: RESTAuthContext,
         url: string,
-        obj: MJIntegrationObjectEntity
+        obj: MJIntegrationObjectEntity,
+        ctx: FetchContext
     ): Promise<PaginatedFetchResult> {
         const requestURL = this.AppendDefaultQueryParams(url, obj);
         const headers = this.BuildHeaders(auth);
+        const useETag = this.SupportsConditionalETag(obj);
+        if (useETag && ctx.WatermarkValue) {
+            headers['If-None-Match'] = ctx.WatermarkValue;
+        }
         const response = await this.MakeHTTPRequest(auth, requestURL, 'GET', headers);
+
+        if (useETag && response.Status === 304) {
+            return {
+                Records: [],
+                HasMore: false,
+                NewWatermark: ctx.WatermarkValue ?? undefined,
+            };
+        }
 
         if (response.Status === 403) {
             console.warn(
@@ -1345,7 +1410,12 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
 
         this.validateHTTPResponse(response, requestURL);
         const records = this.NormalizeResponse(response.Body, obj.ResponseDataKey);
-        return { Records: records, HasMore: false };
+        const responseETag = useETag ? (response.Headers['etag'] ?? response.Headers['ETag']) : undefined;
+        return {
+            Records: records,
+            HasMore: false,
+            ...(responseETag ? { NewWatermark: responseETag } : {}),
+        };
     }
 
     /**
