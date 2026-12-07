@@ -2741,9 +2741,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 FieldMap: request.FieldMap?.map(fm => {
                     return {
                         FieldName: fm.FieldName,
-                        Value: fm.Value.toString() // turn the value into a string, since that is what the server expects
+                        Value: fm.Value != null ? fm.Value.toString() : '' // turn the value into a string, since that is what the server expects
                     }
                 }),
+                ...(request.SubtypeFieldMaps ? {
+                    SubtypeFieldMaps: request.SubtypeFieldMaps.map(sm => ({
+                        EntityName: sm.EntityName,
+                        FieldMap: sm.FieldMap.map(fm => ({
+                            FieldName: fm.FieldName,
+                            Value: fm.Value != null ? fm.Value.toString() : ''
+                        }))
+                    }))
+                } : {}),
                 RecordsToMerge: request.RecordsToMerge.map(r => {
                     return r.Copy();
                 })

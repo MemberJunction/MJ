@@ -136,6 +136,15 @@ class FieldMappingOutput {
 }
 
 @InputType()
+class SubtypeFieldMapping {
+  @Field(() => String)
+  EntityName: string;
+
+  @Field(() => [FieldMapping])
+  FieldMap: FieldMapping[];
+}
+
+@InputType()
 export class RecordMergeRequest {
   @Field(() => String)
   EntityName: string;
@@ -148,6 +157,9 @@ export class RecordMergeRequest {
 
   @Field(() => [FieldMapping], { nullable: true })
   FieldMap?: FieldMapping[];
+
+  @Field(() => [SubtypeFieldMapping], { nullable: true })
+  SubtypeFieldMaps?: SubtypeFieldMapping[];
 }
 
 @ObjectType()
@@ -225,6 +237,14 @@ export class RecordMergeResolver extends ResolverBase {
         SurvivingRecordCompositeKey: new CompositeKey(request.SurvivingRecordCompositeKey.KeyValuePairs),
         RecordsToMerge: request.RecordsToMerge.map((k) => new CompositeKey(k.KeyValuePairs)),
         ...(request.FieldMap ? { FieldMap: request.FieldMap.map((f) => ({ FieldName: f.FieldName, Value: f.Value })) } : {}),
+        ...(request.SubtypeFieldMaps
+          ? {
+              SubtypeFieldMaps: request.SubtypeFieldMaps.map((s) => ({
+                EntityName: s.EntityName,
+                FieldMap: s.FieldMap.map((f) => ({ FieldName: f.FieldName, Value: f.Value })),
+              })),
+            }
+          : {}),
       };
       const result = await md.MergeRecords(mergeRequest, userPayload.userRecord, options);
       return result;
