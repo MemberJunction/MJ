@@ -8188,6 +8188,20 @@ export class MJAIAgentPermissionEntity extends BaseEntity<MJAIAgentPermissionEnt
     }
 
     /**
+    * * Field Name: CanInstantiate
+    * * Display Name: Can Instantiate
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.
+    */
+    get CanInstantiate(): boolean {
+        return this.Get('CanInstantiate');
+    }
+    set CanInstantiate(value: boolean) {
+        this.Set('CanInstantiate', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent
     * * SQL Data Type: nvarchar(255)
