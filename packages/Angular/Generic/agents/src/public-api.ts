@@ -29,3 +29,6 @@ export * from './lib/components/agent-invocations.model';
 export * from './lib/components/agent-invocations.component';
 export * from './lib/components/agent-rubrics.model';
 export * from './lib/components/agent-rubrics.component';
+
+// Agent-level access summaries (root vs derived defaults, ancestor run gates)
+export * from './lib/components/agent-access-summary.model';

@@ -5,6 +5,8 @@
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-entity-permissions": minor
 "@memberjunction/ng-explorer-settings": minor
+"@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/ng-agents": minor
 "@memberjunction/ng-file-storage": minor
 ---
 

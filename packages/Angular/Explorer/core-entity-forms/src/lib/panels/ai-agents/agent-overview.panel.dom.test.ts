@@ -47,6 +47,8 @@ async function renderOverview(options: {
     uiFormSectionKey?: string | null;
     editMode?: boolean;
     flowSteps?: Array<Record<string, unknown>>;
+    /** Host form's access state; the legacy boolean is derived from it the way the host does. */
+    accessBadgeState?: 'loading' | 'open' | 'private' | 'restricted' | 'unknown';
 }): Promise<{
     fixture: ComponentFixture<AgentOverviewPanel>;
     setActiveGroup: ReturnType<typeof vi.fn>;
@@ -118,7 +120,8 @@ async function renderOverview(options: {
         EditMode: options.editMode ?? false,
         AgentType: agentType,
         AgentTypeChanged$: new Subject<MJAIAgentTypeEntity | null>(),
-        IsOpenToEveryone: true,
+        AccessBadgeState: options.accessBadgeState ?? 'open',
+        IsOpenToEveryone: (options.accessBadgeState ?? 'open') === 'open',
         ShowPermissionsDialog: false,
         OpenPermissionsDialog: vi.fn(),
         OnPermissionsDialogClosed: vi.fn(),
@@ -179,6 +182,24 @@ describe('AgentOverviewPanel (DOM)', () => {
         expect(text).toContain('Realtime Voice & Bridge Pipeline');
         expect(text).toContain('1 Pairing');
         expect(text).toContain('1 Identity');
+    });
+
+    it('labels the access badge "Open to everyone" only when the host confirmed it', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'open' });
+        expect(query(fixture, '.ao-meta-link')?.textContent).toContain('Open to everyone');
+    });
+
+    it('shows "Access unknown", not "Open to everyone", when the permission check failed', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'unknown' });
+        const badge = query(fixture, '.ao-meta-link');
+        expect(badge?.textContent).toContain('Access unknown');
+        expect(badge?.textContent).not.toContain('Open to everyone');
+        expect(badge?.getAttribute('title')).toContain("couldn't be loaded");
+    });
+
+    it('labels a derived agent with no permission rows as private to its owner', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'private' });
+        expect(query(fixture, '.ao-meta-link')?.textContent).toContain('Private to owner');
     });
 
     it('switches hero identity fields to inline inputs in EditMode', async () => {
