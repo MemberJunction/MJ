@@ -1080,7 +1080,11 @@ export interface HostScheduledTranscriptFetchSummary {
 }
 
 /**
- * F22: Host-owned scheduled transcript retrieval sweep.
+ * F22: Host-owned scheduled transcript retrieval sweep (library entry point ready for scheduled-job wiring).
+ *
+ * NOTE: This function is currently a reusable library entry point in `@memberjunction/core-actions`
+ * with no built-in scheduled job driver invoking it yet; scheduling drivers or host applications can
+ * invoke it per host user to poll pending meetings asynchronously.
  *
  * Executes each pending meeting transcript fetch strictly under the owning `hostUser`'s
  * authenticated identity (preferring `hostUser`'s per-user OAuth connection first, or org

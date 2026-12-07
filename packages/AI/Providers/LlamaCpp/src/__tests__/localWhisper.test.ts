@@ -111,13 +111,17 @@ describe('LocalWhisperSpeechToText', () => {
             'http://127.0.0.1.evil.example/inference',
         ];
         for (const badUrl of disallowedUrls) {
-            expect(
-                () =>
-                    new LocalWhisperSpeechToText('local', {
-                        EndpointUrl: badUrl,
-                        FetchFn: vi.fn(),
-                    })
-            ).toThrow(/loopback/i);
+            const blockedFetch = vi.fn();
+            const driver = new LocalWhisperSpeechToText('local', {
+                EndpointUrl: badUrl,
+                FetchFn: blockedFetch,
+            });
+            const badParams = new SpeechToTextParams();
+            badParams.audioData = Buffer.from('RIFF....WAVE');
+            const blocked = await driver.SpeechToText(badParams);
+            expect(blocked.success).toBe(false);
+            expect(blocked.errorMessage).toMatch(/loopback/i);
+            expect(blockedFetch).not.toHaveBeenCalled();
         }
 
         const fetchMock = vi.fn(async () =>

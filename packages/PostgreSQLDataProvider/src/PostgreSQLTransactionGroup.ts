@@ -198,7 +198,6 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
             try {
                 const numValueSet = this.SetEntityValuesFromVariables(item.BaseEntity);
                 if (numValueSet > 0 && item.OperationType !== 'Delete') {
-                    await this.ValidateEntityAfterVariablesAsync(item.BaseEntity);
                     // Values changed — regenerate the SQL instruction
                     const bCreate = item.OperationType === 'Create';
                     const newSqlResult = await pgProvider.GetSaveSQL(item.BaseEntity, bCreate, item.BaseEntity.ContextCurrentUser, client);

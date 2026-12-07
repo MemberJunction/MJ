@@ -1899,4 +1899,138 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
             return true;
         });
     });
+
+    it('F22: Zoom excludes auto-approval (approval_type: 0) self-registrants and paginates manual-approval (approval_type: 1) registrants', async () => {
+        const provider = makeProvider({ ID: MEETING_PROVIDER_IDS.ZOOM });
+        const selfRegUser = makeUser('66666666-6666-4666-8666-666666666666', 'selfreg@corp.example', 'SelfReg');
+        const manualRegUser = makeUser('77777777-7777-4777-8777-777777777777', 'manualreg@corp.example', 'ManualReg');
+        const resolver: IMeetingCredentialResolver = {
+            ResolveForProvider: async () => ({
+                Mode: 'OrgCredential',
+                Provider: provider,
+                OrgCredentialValues: { account_id: 'acc-1', client_id: 'cid-1', client_secret: 'sec-1' },
+            }),
+        };
+
+        // 1) approval_type: 0 (auto-approval) -> /registrants MUST NOT be fetched and selfRegUser MUST be refused!
+        ClearZoomTranscriptTokenCache();
+        let registrantsCalledForAuto = false;
+        globalThis.fetch = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('zoom.us/oauth/token')) {
+                return new Response(JSON.stringify({ access_token: 'tok-auto', expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes('/meetings/99911122233/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 99911122233,
+                        uuid: 'uuid-auto-1',
+                        host_email: 'alice@corp.example',
+                        recording_files: [
+                            { id: 'f-vtt', file_type: 'TRANSCRIPT', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/vtt-auto' },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/past_meetings/uuid-auto-1/participants')) {
+                return new Response(JSON.stringify({ participants: [{ user_email: 'alice@corp.example' }] }), { status: 200 });
+            }
+            if (url.includes('/past_meetings/uuid-auto-1')) {
+                return new Response(JSON.stringify({ uuid: 'uuid-auto-1', user_email: 'alice@corp.example' }), { status: 200 });
+            }
+            if (url.includes('/meetings/99911122233/registrants')) {
+                registrantsCalledForAuto = true;
+                return new Response(JSON.stringify({ registrants: [{ email: 'selfreg@corp.example' }] }), { status: 200 });
+            }
+            if (url.endsWith('/meetings/99911122233')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 99911122233,
+                        type: 2,
+                        host_email: 'alice@corp.example',
+                        settings: { approval_type: 0, meeting_invitees: [] },
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response('Not found', { status: 404 });
+        }) as typeof fetch;
+
+        const zoomAuto = new ZoomTranscriptSource();
+        const store = new InMemoryTranscriptStore();
+        await expect(
+            zoomAuto.RetrieveAndPersist(
+                { ExternalMeetingID: '99911122233' },
+                provider,
+                selfRegUser,
+                { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(TranscriptAuthorizationError);
+        expect(registrantsCalledForAuto).toBe(false);
+
+        // 2) approval_type: 1 (manual approval) -> paginates registrants and authorizes manualRegUser on page 2!
+        ClearZoomTranscriptTokenCache();
+        globalThis.fetch = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('zoom.us/oauth/token')) {
+                return new Response(JSON.stringify({ access_token: 'tok-man', expires_in: 3600 }), { status: 200 });
+            }
+            if (url.includes('/meetings/99911122244/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 99911122244,
+                        uuid: 'uuid-man-1',
+                        host_email: 'alice@corp.example',
+                        recording_files: [
+                            { id: 'f-vtt', file_type: 'TRANSCRIPT', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/vtt-man' },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/past_meetings/uuid-man-1/participants')) {
+                return new Response(JSON.stringify({ participants: [{ user_email: 'alice@corp.example' }] }), { status: 200 });
+            }
+            if (url.includes('/past_meetings/uuid-man-1')) {
+                return new Response(JSON.stringify({ uuid: 'uuid-man-1', user_email: 'alice@corp.example' }), { status: 200 });
+            }
+            if (url.includes('/meetings/99911122244/registrants')) {
+                if (url.includes('next_page_token=p2')) {
+                    return new Response(
+                        JSON.stringify({ registrants: [{ id: 'reg-2', email: 'manualreg@corp.example', first_name: 'Manual', last_name: 'Reg' }] }),
+                        { status: 200 }
+                    );
+                }
+                return new Response(
+                    JSON.stringify({ next_page_token: 'p2', registrants: [{ id: 'reg-1', email: 'other@corp.example' }] }),
+                    { status: 200 }
+                );
+            }
+            if (url.endsWith('/meetings/99911122244')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 99911122244,
+                        type: 2,
+                        host_email: 'alice@corp.example',
+                        settings: { approval_type: 1, meeting_invitees: [] },
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url.includes('/rec/download/vtt-man')) {
+                return new Response('WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nAlice: Approved.\n', { status: 200 });
+            }
+            return new Response('Not found', { status: 404 });
+        }) as typeof fetch;
+
+        const zoomManual = new ZoomTranscriptSource();
+        const manualRes = await zoomManual.RetrieveAndPersist(
+            { ExternalMeetingID: '99911122244' },
+            provider,
+            manualRegUser,
+            { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+        );
+        expect(manualRes.Status).toBe('Ready');
+    });
 });

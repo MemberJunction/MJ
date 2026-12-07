@@ -27,6 +27,8 @@ const ZOOM_PMI_MEETING_TYPE = 4;
 const ZOOM_RECURRING_NO_FIXED_TIME_TYPE = 3;
 /** Zoom recurring meeting with fixed time (8); excluded from master-level invitee fallback. */
 const ZOOM_RECURRING_FIXED_TIME_TYPE = 8;
+/** Zoom manual registration approval type (1); auto-approval (0) is excluded because anyone with the link can self-register (F22). */
+const ZOOM_MANUAL_APPROVAL_TYPE = 1;
 
 interface ZoomTokenResponse {
     access_token?: string;
@@ -99,6 +101,7 @@ interface ZoomScheduledMeetingDetailsResponse {
 }
 
 interface ZoomRegistrantsResponse {
+    next_page_token?: string;
     registrants?: Array<{
         id?: string;
         email?: string;
@@ -455,19 +458,31 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
                 }
             }
         }
-        if (details.settings?.approval_type === 0 || details.settings?.approval_type === 1) {
-            const regResp = await fetch(
-                `${ZOOM_API_BASE}/meetings/${encodeURIComponent(meetingId)}/registrants?status=approved&page_size=300`,
-                {
-                    method: 'GET',
-                    headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        Accept: 'application/json',
-                    },
-                    signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+        // F22: Only include host-approved registrants when manual approval (approval_type === 1)
+        // is enabled. Auto-approval (approval_type === 0) allows uninvited self-registration via
+        // link and MUST NOT be treated as an invitation. Paginates up to ZOOM_MAX_PARTICIPANT_PAGES
+        // (10 * 300 = 3,000 registrants) to bound API fan-out.
+        if (details.settings?.approval_type === ZOOM_MANUAL_APPROVAL_TYPE) {
+            let nextRegToken: string | undefined;
+            for (let page = 0; page < ZOOM_MAX_PARTICIPANT_PAGES; page++) {
+                const regQuery = new URLSearchParams({ status: 'approved', page_size: '300' });
+                if (nextRegToken) {
+                    regQuery.set('next_page_token', nextRegToken);
                 }
-            );
-            if (regResp.ok) {
+                const regResp = await fetch(
+                    `${ZOOM_API_BASE}/meetings/${encodeURIComponent(meetingId)}/registrants?${regQuery.toString()}`,
+                    {
+                        method: 'GET',
+                        headers: {
+                            Authorization: `Bearer ${accessToken}`,
+                            Accept: 'application/json',
+                        },
+                        signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+                    }
+                );
+                if (!regResp.ok) {
+                    break;
+                }
                 const regData = (await regResp.json()) as ZoomRegistrantsResponse;
                 for (const reg of regData.registrants ?? []) {
                     const email = reg.email?.trim() || null;
@@ -481,6 +496,10 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
                         });
                     }
                 }
+                if (!regData.next_page_token) {
+                    break;
+                }
+                nextRegToken = regData.next_page_token;
             }
         }
         return invited;

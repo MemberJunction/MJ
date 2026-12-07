@@ -1,4 +1,4 @@
-import { CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { BuildValidatedHostRecordWhereClause, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     MJNotetakerSessionEntity,
     MJNotetakerSessionParticipantEntity,
@@ -20,9 +20,13 @@ export const MAX_NOTETAKER_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 export const MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS = 24 * 60 * 60 * 1000;
 /** Maximum past age (7 days) permitted for offline mobile recording shards synced after reconnect (F26). */
 export const MAX_NOTETAKER_SHARD_PAST_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Maximum temporary audio retention horizon (90 days) so `Retain Temporarily` cannot pin raw audio indefinitely. */
+export const MAX_NOTETAKER_TEMP_AUDIO_RETENTION_DAYS = 90;
+/** Milliseconds in one day (24 * 60 * 60 * 1000) for temporary audio retention bounds. */
+const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const CALENDAR_EVENT_LINK_ENTITY = 'MJ: Calendar Event Links';
-const NUMERIC_LITERAL_PATTERN = /^-?\d+(\.\d+)?$/;
+const UNIFIED_SESSION_ACCESS_ERROR = 'Notetaker session was not found or caller is not authorized to access it.';
 
 /**
  * Validates and bounds a client-supplied timestamp against server time (F26):
@@ -57,80 +61,38 @@ export function ValidateAndBoundNotetakerTimestamp(
 }
 
 /**
- * Parses `hostRecordId` strictly against `entityInfo.PrimaryKeys` and builds a safe SQL WHERE
- * clause using ONLY server-metadata column names and escaped/typed values (F25).
- * Returns `null` if the key does not match the entity's primary key structure 1:1.
+ * Validates `AudioDeleteAfterAt` for `Retain Temporarily` sessions so callers cannot set an
+ * already-expired timestamp or pin raw audio indefinitely beyond {@link MAX_NOTETAKER_TEMP_AUDIO_RETENTION_DAYS}.
  */
-export function BuildValidatedHostRecordFilter(entityInfo: EntityInfo, hostRecordId: string): string | null {
-    const primaryKeys = entityInfo.PrimaryKeys ?? [];
-    if (primaryKeys.length === 0) {
-        return null;
+export function ValidateNotetakerAudioDeleteAfterAt(audioDeleteAfterAt: Date, serverNow: Date): Date {
+    const deleteMs = audioDeleteAfterAt.getTime();
+    const nowMs = serverNow.getTime();
+    if (!Number.isFinite(deleteMs) || deleteMs <= nowMs) {
+        throw new NotetakerPolicyError(
+            'INVALID_STATE',
+            'AudioDeleteAfterAt must be a valid future timestamp.'
+        );
     }
-
-    const pairs: Array<{ field: EntityFieldInfo; value: string }> = [];
-    if (!hostRecordId.includes(CompositeKey.DefaultValueDelimiter)) {
-        if (primaryKeys.length !== 1) {
-            return null;
-        }
-        const trimmed = hostRecordId.trim();
-        if (!trimmed) {
-            return null;
-        }
-        for (const pk of primaryKeys) {
-            pairs.push({ field: pk, value: trimmed });
-        }
-    } else {
-        const pkByLower = new Map<string, EntityFieldInfo>();
-        for (const pk of primaryKeys) {
-            pkByLower.set(pk.Name.trim().toLowerCase(), pk);
-        }
-        const segments = hostRecordId.split(CompositeKey.DefaultFieldDelimiter);
-        if (segments.length !== primaryKeys.length) {
-            return null;
-        }
-        const seen = new Set<string>();
-        for (const seg of segments) {
-            const delimIdx = seg.indexOf(CompositeKey.DefaultValueDelimiter);
-            if (delimIdx <= 0) {
-                return null;
-            }
-            const rawName = seg.slice(0, delimIdx).trim().toLowerCase();
-            const rawValue = seg.slice(delimIdx + 1).trim();
-            if (!rawValue || seen.has(rawName)) {
-                return null;
-            }
-            const pkField = pkByLower.get(rawName);
-            if (!pkField) {
-                return null;
-            }
-            seen.add(rawName);
-            pairs.push({ field: pkField, value: rawValue });
-        }
+    const maxAllowedMs = nowMs + MAX_NOTETAKER_TEMP_AUDIO_RETENTION_DAYS * MILLISECONDS_PER_DAY;
+    if (deleteMs > maxAllowedMs) {
+        throw new NotetakerPolicyError(
+            'INVALID_STATE',
+            `AudioDeleteAfterAt cannot exceed ${MAX_NOTETAKER_TEMP_AUDIO_RETENTION_DAYS} days from session start.`
+        );
     }
+    return audioDeleteAfterAt;
+}
 
-    if (pairs.length !== primaryKeys.length) {
-        return null;
-    }
-
-    const predicates: string[] = [];
-    for (const { field, value } of pairs) {
-        const sqlType = (field.Type ?? '').trim().toLowerCase();
-        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
-            if (!IsValidUUID(value)) {
-                return null;
-            }
-        }
-        if (field.NeedsQuotes === false) {
-            if (!NUMERIC_LITERAL_PATTERN.test(value)) {
-                return null;
-            }
-            predicates.push(`${field.Name} = ${value}`);
-        } else {
-            predicates.push(`${field.Name} = '${EscapeSQLString(value)}'`);
-        }
-    }
-
-    return predicates.join(' AND ');
+/**
+ * Parses `hostRecordId` strictly against `entityInfo.PrimaryKeys` via the shared `@memberjunction/core`
+ * helper using server-metadata primary-key column names and escaped/typed values (F25).
+ */
+export function BuildValidatedHostRecordFilter(
+    entityInfo: EntityInfo,
+    hostRecordId: string,
+    quoteIdentifier?: (name: string) => string
+): string | null {
+    return BuildValidatedHostRecordWhereClause(entityInfo, hostRecordId, quoteIdentifier);
 }
 
 /**
@@ -165,7 +127,10 @@ export async function VerifyNotetakerCallerCanReadHostRecord(
         return;
     }
 
-    const entityInfo = (provider.Entities ?? []).find((e) => UUIDsEqual(e.ID, hostEntityId));
+    const entityInfo =
+        typeof provider.EntityByID === 'function'
+            ? provider.EntityByID(hostEntityId)
+            : (provider.Entities ?? []).find((e) => UUIDsEqual(e.ID, hostEntityId));
     if (!entityInfo || typeof entityInfo.GetUserPermisions !== 'function') {
         throw new NotetakerPolicyError(
             'UNAUTHORIZED',
@@ -181,7 +146,12 @@ export async function VerifyNotetakerCallerCanReadHostRecord(
         );
     }
 
-    const extraFilter = BuildValidatedHostRecordFilter(entityInfo, hostRecordId);
+    const maybeQuoter = provider as { QuoteIdentifier?: (name: string) => string };
+    const quoteIdentifier =
+        typeof maybeQuoter.QuoteIdentifier === 'function'
+            ? (name: string) => maybeQuoter.QuoteIdentifier!(name)
+            : undefined;
+    const extraFilter = BuildValidatedHostRecordFilter(entityInfo, hostRecordId, quoteIdentifier);
     if (!extraFilter) {
         throw new NotetakerPolicyError(
             'UNAUTHORIZED',
@@ -258,15 +228,15 @@ export async function LoadOwnedNotetakerSession(
     systemUser: UserInfo
 ): Promise<MJNotetakerSessionEntity> {
     if (!IsValidUUID(sessionId)) {
-        throw new NotetakerPolicyError('INVALID_STATE', `Invalid NotetakerSession ID '${sessionId}'.`);
+        throw new NotetakerPolicyError('UNAUTHORIZED', UNIFIED_SESSION_ACCESS_ERROR);
     }
     const session = await provider.GetEntityObject<MJNotetakerSessionEntity>(NOTETAKER_SESSION_ENTITY, systemUser);
     if (!(await session.Load(sessionId))) {
-        throw new NotetakerPolicyError('INVALID_STATE', `NotetakerSession '${sessionId}' not found.`);
+        throw new NotetakerPolicyError('UNAUTHORIZED', UNIFIED_SESSION_ACCESS_ERROR);
     }
     const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
     if (!isSystem && !UUIDsEqual(session.OwnerUserID, contextUser.ID)) {
-        throw new NotetakerPolicyError('UNAUTHORIZED', 'Caller is not the owner of this NotetakerSession.');
+        throw new NotetakerPolicyError('UNAUTHORIZED', UNIFIED_SESSION_ACCESS_ERROR);
     }
     return session;
 }
@@ -287,8 +257,26 @@ export async function LoadReadableNotetakerTemplate(
 }
 
 /**
- * Persists initial participants for a newly started `MJ: Notetaker Sessions` record, verifying
- * caller Read access on any supplied `(ParticipantEntityID, ParticipantRecordID)` polymorphic links.
+ * Validates caller Read access on all initial participant polymorphic `(ParticipantEntityID, ParticipantRecordID)`
+ * links BEFORE the session is saved as `'Recording'`, ensuring a refused participant never leaves an
+ * orphaned `'Recording'` session behind.
+ */
+export async function ValidateInitialNotetakerParticipants(
+    provider: IMetadataProvider,
+    participants: ReadonlyArray<NotetakerInitialParticipant>,
+    contextUser: UserInfo
+): Promise<void> {
+    for (const participant of participants) {
+        const pEntityId = participant.ParticipantEntityID?.trim() || null;
+        const pRecordId = participant.ParticipantRecordID?.trim() || null;
+        if (pEntityId || pRecordId) {
+            await VerifyNotetakerCallerCanReadHostRecord(provider, pEntityId, pRecordId, contextUser);
+        }
+    }
+}
+
+/**
+ * Persists pre-validated initial participants for a newly started `MJ: Notetaker Sessions` record.
  */
 export async function PersistInitialNotetakerParticipants(
     provider: IMetadataProvider,
@@ -297,12 +285,10 @@ export async function PersistInitialNotetakerParticipants(
     contextUser: UserInfo,
     systemUser: UserInfo
 ): Promise<void> {
+    await ValidateInitialNotetakerParticipants(provider, participants, contextUser);
     for (const participant of participants) {
         const pEntityId = participant.ParticipantEntityID?.trim() || null;
         const pRecordId = participant.ParticipantRecordID?.trim() || null;
-        if (pEntityId || pRecordId) {
-            await VerifyNotetakerCallerCanReadHostRecord(provider, pEntityId, pRecordId, contextUser);
-        }
         const row = await provider.GetEntityObject<MJNotetakerSessionParticipantEntity>(
             NOTETAKER_PARTICIPANT_ENTITY,
             systemUser

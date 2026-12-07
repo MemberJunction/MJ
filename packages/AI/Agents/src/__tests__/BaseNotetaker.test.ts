@@ -1087,5 +1087,71 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
                 caller
             )
         ).rejects.toThrow(/RecordingOffsetMs/i);
+
+        // 5) Refused initial participant link MUST fail BEFORE session.Save() (no orphaned Recording session!)
+        saveSpy.mockClear();
+        await expect(
+            nt.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                    Participants: [
+                        {
+                            DisplayName: 'Confidential Contact',
+                            ParticipantEntityID: hostEntityId,
+                            ParticipantRecordID: hostRecordId,
+                        },
+                    ],
+                },
+                caller
+            )
+        ).rejects.toThrow(/cannot read the specified host record/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 6) AudioDeleteAfterAt exceeding 90-day retention ceiling or in the past is rejected
+        await expect(
+            nt.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                    AudioRetentionPolicy: 'Retain Temporarily',
+                    AudioDeleteAfterAt: new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000),
+                },
+                caller
+            )
+        ).rejects.toThrow(/90 days/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 7) Unified LoadOwnedNotetakerSession error message (no existence oracle between missing vs non-owner)
+        const oracleProvider = {
+            GetEntityObject: vi.fn(async () => ({
+                ID: SESSION_ID,
+                OwnerUserID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                Load: vi.fn(async (id: string) => id === SESSION_ID),
+            })),
+        } as unknown as IMetadataProvider;
+        const oracleNt = new StandardNotetaker({ Provider: oracleProvider, Now: () => now });
+        let missingMsg = '';
+        let nonOwnerMsg = '';
+        try {
+            await oracleNt.AppendScratchpadAnchor(
+                { SessionID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', NoteLine: 'x', RecordingOffsetMs: 0 },
+                caller
+            );
+        } catch (err) {
+            missingMsg = err instanceof Error ? err.message : String(err);
+        }
+        try {
+            await oracleNt.AppendScratchpadAnchor(
+                { SessionID: SESSION_ID, NoteLine: 'x', RecordingOffsetMs: 0 },
+                caller
+            );
+        } catch (err) {
+            nonOwnerMsg = err instanceof Error ? err.message : String(err);
+        }
+        expect(missingMsg).toBeTruthy();
+        expect(missingMsg).toBe(nonOwnerMsg);
     });
 });

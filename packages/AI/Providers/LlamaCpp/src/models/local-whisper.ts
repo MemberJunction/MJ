@@ -117,8 +117,9 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
     constructor(apiKey: string = 'local', config?: LocalWhisperConfig) {
         super(apiKey || 'local');
         const envUrl = typeof process !== 'undefined' ? process.env['MJ_LOCAL_WHISPER_URL'] : undefined;
-        const rawEndpoint = (config?.EndpointUrl || envUrl || DEFAULT_LOCAL_WHISPER_ENDPOINT).trim();
-        this.endpointUrl = AssertLoopbackLocalWhisperUrl(rawEndpoint);
+        // Validate strictly at call time in SpeechToText() so ClassFactory construction never crashes
+        // startup in environments where MJ_LOCAL_WHISPER_URL is unset or set to a sidecar address.
+        this.endpointUrl = (config?.EndpointUrl || envUrl || DEFAULT_LOCAL_WHISPER_ENDPOINT).trim();
         this.defaultModel = (config?.DefaultModel || DEFAULT_LOCAL_WHISPER_MODEL).trim();
         this.fetchFn = config?.FetchFn ?? ((url, init) => fetch(url, init));
     }
@@ -126,6 +127,7 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
     public async SpeechToText(params: SpeechToTextParams): Promise<SpeechResult> {
         const result = new SpeechResult();
         try {
+            const trustedEndpoint = AssertLoopbackLocalWhisperUrl(this.endpointUrl);
             const audio = this.resolveAudio(params);
             const model = params.model || this.defaultModel;
             const form = new FormData();
@@ -155,7 +157,6 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
                 headers['Authorization'] = `Bearer ${this.apiKey}`;
             }
 
-            const trustedEndpoint = AssertLoopbackLocalWhisperUrl(this.endpointUrl);
             const response = await this.fetchFn(trustedEndpoint, {
                 method: 'POST',
                 headers,

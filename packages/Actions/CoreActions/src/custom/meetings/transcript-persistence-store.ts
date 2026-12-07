@@ -1,7 +1,5 @@
 import {
-    CompositeKey,
-    EntityFieldInfo,
-    EntityInfo,
+    BuildValidatedHostRecordWhereClause,
     LogError,
     Metadata,
     RunView,
@@ -475,7 +473,10 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             );
         }
 
-        const entityInfo = (md.Entities ?? []).find((e) => UUIDsEqual(e.ID, hostEntityId));
+        const entityInfo =
+            typeof md.EntityByID === 'function'
+                ? md.EntityByID(hostEntityId)
+                : (md.Entities ?? []).find((e) => UUIDsEqual(e.ID, hostEntityId));
         if (!entityInfo || typeof entityInfo.GetUserPermisions !== 'function') {
             throw new TranscriptAuthorizationError(
                 'Unable to link transcript: target host entity was not found or cannot be verified.',
@@ -491,7 +492,12 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             );
         }
 
-        const extraFilter = buildValidatedHostRecordWhereClause(entityInfo, hostRecordId);
+        const maybeQuoter = md as { QuoteIdentifier?: (name: string) => string };
+        const quoteIdentifier =
+            typeof maybeQuoter.QuoteIdentifier === 'function'
+                ? (name: string) => maybeQuoter.QuoteIdentifier!(name)
+                : undefined;
+        const extraFilter = BuildValidatedHostRecordWhereClause(entityInfo, hostRecordId, quoteIdentifier);
         if (!extraFilter) {
             throw new TranscriptAuthorizationError(
                 'Unable to link transcript: HostRecordID does not match the target host entity primary key structure.',
@@ -528,83 +534,4 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             LogError(`Failed to mark MJ: Transcripts '${transcript.ID}' as Failed: ${error}`);
         }
     }
-}
-
-const NUMERIC_PK_LITERAL_PATTERN = /^-?\d+(\.\d+)?$/;
-
-/**
- * Parses `hostRecordId` strictly 1:1 against `entityInfo.PrimaryKeys` and builds a SQL WHERE
- * clause using ONLY server-metadata column names and typed/escaped values (F25).
- * Returns `null` if any unknown/extra/missing key name or invalid typed literal is supplied.
- */
-function buildValidatedHostRecordWhereClause(entityInfo: EntityInfo, hostRecordId: string): string | null {
-    const primaryKeys = entityInfo.PrimaryKeys ?? [];
-    if (primaryKeys.length === 0) {
-        return null;
-    }
-
-    const pairs: Array<{ field: EntityFieldInfo; value: string }> = [];
-    if (!hostRecordId.includes(CompositeKey.DefaultValueDelimiter)) {
-        if (primaryKeys.length !== 1) {
-            return null;
-        }
-        const trimmed = hostRecordId.trim();
-        if (!trimmed) {
-            return null;
-        }
-        for (const pk of primaryKeys) {
-            pairs.push({ field: pk, value: trimmed });
-        }
-    } else {
-        const pkByLower = new Map<string, EntityFieldInfo>();
-        for (const pk of primaryKeys) {
-            pkByLower.set(pk.Name.trim().toLowerCase(), pk);
-        }
-        const segments = hostRecordId.split(CompositeKey.DefaultFieldDelimiter);
-        if (segments.length !== primaryKeys.length) {
-            return null;
-        }
-        const seen = new Set<string>();
-        for (const seg of segments) {
-            const delimIdx = seg.indexOf(CompositeKey.DefaultValueDelimiter);
-            if (delimIdx <= 0) {
-                return null;
-            }
-            const rawName = seg.slice(0, delimIdx).trim().toLowerCase();
-            const rawValue = seg.slice(delimIdx + 1).trim();
-            if (!rawValue || seen.has(rawName)) {
-                return null;
-            }
-            const pkField = pkByLower.get(rawName);
-            if (!pkField) {
-                return null;
-            }
-            seen.add(rawName);
-            pairs.push({ field: pkField, value: rawValue });
-        }
-    }
-
-    if (pairs.length !== primaryKeys.length) {
-        return null;
-    }
-
-    const predicates: string[] = [];
-    for (const { field, value } of pairs) {
-        const sqlType = (field.Type ?? '').trim().toLowerCase();
-        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
-            if (!IsValidUUID(value)) {
-                return null;
-            }
-        }
-        if (field.NeedsQuotes === false) {
-            if (!NUMERIC_PK_LITERAL_PATTERN.test(value)) {
-                return null;
-            }
-            predicates.push(`${field.Name} = ${value}`);
-        } else {
-            predicates.push(`${field.Name} = '${EscapeSQLString(value)}'`);
-        }
-    }
-
-    return predicates.join(' AND ');
 }

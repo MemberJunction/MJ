@@ -29,8 +29,8 @@ const GOOGLE_USERINFO_EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.em
 const GOOGLE_REQUEST_TIMEOUT_MS = 15000;
 /** Safety buffer (60s) subtracted from Google DWD OAuth token TTL before cache expiry. */
 const GOOGLE_TOKEN_SAFETY_MARGIN_MS = 60000;
-/** Maximum window (24h) between a Google Calendar event start time and a conferenceRecord start time to count as the same occurrence. */
-const GOOGLE_CALENDAR_EVENT_MATCH_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Maximum window (2h) between a Google Calendar event start time and a conferenceRecord start time to count as the same occurrence; wide enough for early join / late start / overruns while narrow enough not to collide with adjacent days in a daily recurring series. */
+const GOOGLE_CALENDAR_EVENT_MATCH_WINDOW_MS = 2 * 60 * 60 * 1000;
 /** Upper bound on Google Meet participant pagination calls (25 * 100 = 2,500 participants). */
 const GOOGLE_MAX_PARTICIPANT_PAGES = 25;
 /** Upper bound on Google Meet transcript entry pagination calls (100 * 100 = 10,000 utterances); refuses truncation if exceeded. */

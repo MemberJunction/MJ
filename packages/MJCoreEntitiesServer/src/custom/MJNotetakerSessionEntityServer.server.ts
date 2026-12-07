@@ -129,6 +129,11 @@ export function ValidateNotetakerSessionClientMutation(params: {
  * 1. Prevents client-side forgery of server-managed fields (`OwnerUserID`, `AudioRetentionPolicy`,
  *    `VisibilityScope`, mandatory disclosure fields, lifecycle timestamps) and active status
  *    transitions regardless of provider type (B3 / F23 / F24).
+ *    Because `OwnerUserID` is required and strictly server-managed, new sessions are created
+ *    exclusively through the `Notetaker.StartSession` Remote Operation (which derives
+ *    `OwnerUserID` from the authenticated request user under System authority), while non-System
+ *    CRUD updates remain limited to owner-writable fields (`ScratchpadMarkdown`, `Title`, or
+ *    cancelling a session via `Status = 'Cancelled'`).
  * 2. Ensures transitions past `'Preparing'` through client-facing paths occur exclusively through
  *    the server Notetaker Remote Operations.
  * 3. Verifies that any `TranscriptID` linked by a non-`System` caller belongs to a transcript
@@ -136,6 +141,10 @@ export function ValidateNotetakerSessionClientMutation(params: {
  */
 @RegisterClass(BaseEntity, 'MJ: Notetaker Sessions')
 export class MJNotetakerSessionEntityServer extends MJNotetakerSessionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const syncRefusal = this.validateSessionSync();

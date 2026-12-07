@@ -52,6 +52,8 @@ import {
     MAX_NOTETAKER_SHARD_PAST_AGE_MS,
     PersistInitialNotetakerParticipants,
     ValidateAndBoundNotetakerTimestamp,
+    ValidateInitialNotetakerParticipants,
+    ValidateNotetakerAudioDeleteAfterAt,
     VerifyNotetakerCallerCanReadCalendarEventLink,
     VerifyNotetakerCallerCanReadHostRecord,
 } from './notetaker-validation';
@@ -73,8 +75,6 @@ import {
     NOTETAKER_TYPE_ENTITY,
     NotetakerDomainContext,
     NotetakerLoadedSegment,
-    NotetakerLoadedTemplate,
-    NotetakerLoadedType,
     NotetakerPolicyError,
     PublishNotetakerNoteResult,
     StartNotetakerSessionInput,
@@ -190,9 +190,11 @@ export abstract class BaseNotetaker {
 
         const retentionPolicy = input.AudioRetentionPolicy ?? 'Delete After Transcription';
         let audioDeleteAfterAt: Date | null = input.AudioDeleteAfterAt ?? null;
-        if (retentionPolicy === 'Retain Temporarily' && !audioDeleteAfterAt) {
-            audioDeleteAfterAt = new Date(serverNow.getTime() + DEFAULT_TEMP_AUDIO_RETENTION_DAYS * 24 * 60 * 60 * 1000);
-        } else if (retentionPolicy !== 'Retain Temporarily') {
+        if (retentionPolicy === 'Retain Temporarily') {
+            audioDeleteAfterAt = audioDeleteAfterAt
+                ? ValidateNotetakerAudioDeleteAfterAt(audioDeleteAfterAt, serverNow)
+                : new Date(serverNow.getTime() + DEFAULT_TEMP_AUDIO_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+        } else {
             audioDeleteAfterAt = null;
         }
 
@@ -249,6 +251,10 @@ export abstract class BaseNotetaker {
             if (template?.ScratchpadPlaceholderMarkdown) {
                 session.ScratchpadMarkdown = template.ScratchpadPlaceholderMarkdown;
             }
+        }
+
+        if (input.Participants && input.Participants.length > 0) {
+            await ValidateInitialNotetakerParticipants(provider, input.Participants, contextUser);
         }
 
         session.DisclosureMethod = input.DisclosureMethod;
@@ -959,9 +965,7 @@ export abstract class BaseNotetaker {
     }
 
     // ── Narrow virtual domain hooks for subclasses ────────────────────────────────────────────
-    protected async resolveDomainContext(_session: MJNotetakerSessionEntity, _contextUser: UserInfo): Promise<NotetakerDomainContext> {
-        return {};
-    }
+    protected async resolveDomainContext(_session: MJNotetakerSessionEntity, _contextUser: UserInfo): Promise<NotetakerDomainContext> { return {}; }
     protected async afterSessionTranscribed(_session: MJNotetakerSessionEntity, _transcriptId: string, _contextUser: UserInfo): Promise<void> {}
     protected async afterNotesGenerated(_session: MJNotetakerSessionEntity, _note: MJNotetakerNoteEntity, _contextUser: UserInfo): Promise<void> {}
     protected async afterSessionCompleted(_session: MJNotetakerSessionEntity, _note: MJNotetakerNoteEntity, _contextUser: UserInfo): Promise<void> {}
@@ -972,26 +976,12 @@ export abstract class BaseNotetaker {
     protected async resolveSystemUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
         return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallback;
     }
-
-    protected loadOwnedSession(
-        provider: IMetadataProvider,
-        sessionId: string,
-        contextUser: UserInfo,
-        systemUser: UserInfo
-    ): Promise<MJNotetakerSessionEntity> {
+    protected loadOwnedSession(provider: IMetadataProvider, sessionId: string, contextUser: UserInfo, systemUser: UserInfo): Promise<MJNotetakerSessionEntity> {
         return LoadOwnedNotetakerSession(provider, sessionId, contextUser, systemUser);
     }
-
-    private async decodeChannelShards(
-        shards: ReadonlyArray<MJNotetakerRecordingShardEntity>
-    ): Promise<{ Wav: Buffer; DurationMs: number }> {
-        if (this.deps.DecodeChannelShards) {
-            return this.deps.DecodeChannelShards(shards);
-        }
-        const parsedShards = shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data)));
-        const decoder = CreateLibopusDecoder();
-        const assembled = AssembleOpusRecordingPcm(parsedShards, null, null, decoder);
-        const durationMs = Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000);
-        return { Wav: assembled.Wav, DurationMs: durationMs };
+    private async decodeChannelShards(shards: ReadonlyArray<MJNotetakerRecordingShardEntity>): Promise<{ Wav: Buffer; DurationMs: number }> {
+        if (this.deps.DecodeChannelShards) return this.deps.DecodeChannelShards(shards);
+        const assembled = AssembleOpusRecordingPcm(shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data))), null, null, CreateLibopusDecoder());
+        return { Wav: assembled.Wav, DurationMs: Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000) };
     }
 }

@@ -22,11 +22,7 @@ describe('PostgreSQLTransactionGroup — variables path', () => {
         group.executeItem = async () => [{ ID: 'w-1' }];
         const client = { query: vi.fn(), release: vi.fn() };
         const provider = { GetSaveSQL: vi.fn(async () => ({ fullSQL: '-- regenerated' })) };
-        const entity = {
-            EntityInfo: { Name: 'Widgets' },
-            ContextCurrentUser: { ID: 'u-1' },
-            ValidateAsync: vi.fn(async () => ({ Success: true, Errors: [] })),
-        };
+        const entity = { EntityInfo: { Name: 'Widgets' }, ContextCurrentUser: { ID: 'u-1' } };
         const item = { BaseEntity: entity, Instruction: '-- original', OperationType: 'Update', ExtraData: {} } as unknown as TransactionItem;
 
         await group.executeWithVariables([item], client, provider, []);

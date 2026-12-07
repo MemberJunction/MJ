@@ -1,6 +1,7 @@
 import {
     BaseRemotableOperation,
     type IMetadataProvider,
+    LogError,
     RemoteOperationError,
     type RemoteOpServerContext,
     type UserInfo,
@@ -255,14 +256,21 @@ function parseOptionalIsoDate(raw: unknown, fieldName: string): Date | null {
     return parseRequiredIsoDate(raw, fieldName);
 }
 
-function mapNotetakerError(error: unknown): never {
+function mapNotetakerError(error: unknown, operationKey: string): never {
     if (error instanceof RemoteOperationError) {
         throw error;
     }
     if (error instanceof NotetakerPolicyError) {
         throw new RemoteOperationError(error.Code, error.message);
     }
-    throw error;
+    // Log full server-side failure details (e.g. LatestResult.Message) without echoing raw internal errors to callers.
+    LogError(
+        `${operationKey} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    throw new RemoteOperationError(
+        'ERROR',
+        `An internal error occurred while executing '${operationKey}'.`
+    );
 }
 
 async function resolveNotetakerDriver(
@@ -405,7 +413,7 @@ export class NotetakerStartSessionOperation extends BaseRemotableOperation<
                 VisibilityScope: session.VisibilityScope,
             };
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }
@@ -460,7 +468,7 @@ export class NotetakerIngestShardOperation extends BaseRemotableOperation<
                 user
             );
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }
@@ -512,7 +520,7 @@ export class NotetakerAppendScratchpadAnchorOperation extends BaseRemotableOpera
                 user
             );
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }
@@ -556,7 +564,7 @@ export class NotetakerFinalizeAndTranscribeOperation extends BaseRemotableOperat
             const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
             return await driver.FinalizeAndTranscribe(sessionId, user);
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }
@@ -611,7 +619,7 @@ export class NotetakerGenerateEnhancedNotesOperation extends BaseRemotableOperat
                 user
             );
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }
@@ -650,10 +658,13 @@ export class NotetakerPublishNoteToArtifactOperation extends BaseRemotableOperat
     ): Promise<NotetakerPublishNoteToArtifactOpOutput> {
         try {
             const noteId = assertRequiredUuid(input?.NoteID, 'NoteID');
-            const driver = await resolveNotetakerDriver(provider, user, {});
+            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
+            const note = await provider.GetEntityObject<MJNotetakerNoteEntity>(NOTETAKER_NOTE_ENTITY, systemUser);
+            const sessionId = (await note.Load(noteId)) ? note.NotetakerSessionID : undefined;
+            const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
             return await driver.PublishNoteToArtifact(noteId, user);
         } catch (error) {
-            mapNotetakerError(error);
+            mapNotetakerError(error, this.OperationKey);
         }
     }
 }

@@ -231,6 +231,10 @@ export async function PurgeNotetakerSessionShards(
  */
 @RegisterClass(BaseEntity, 'MJ: Notetaker Recording Shards')
 export class MJNotetakerRecordingShardEntityServer extends MJNotetakerRecordingShardEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         if (!this.NotetakerSessionID) {
