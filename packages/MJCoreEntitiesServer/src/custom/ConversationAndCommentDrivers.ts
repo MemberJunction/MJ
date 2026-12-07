@@ -27,25 +27,26 @@ import {
 import { EscapeSQLString, NormalizeUUID, RegisterClass, RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
 
 /**
- * Suggestion IDs currently mid-`OnAccept` target-record `Save()`, used by
- * `FieldSuggestionPostSaveHook` so accepting suggestion `S` does not mark `S` itself
- * as `'Superseded'` when `targetRecord.Save()` commits, while any *other* pending
- * suggestions for the same field still transition to `'Superseded'`.
+ * Operation kinds tracked in request-scoped `AsyncLocalStorage` while a field suggestion
+ * accept, undo, disposition, or post-save supersede is executing (P6).
  */
-const IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS = new Map<string, number>();
+export type SuggestionInFlightOperation = 'accept' | 'disposition' | 'undo' | 'supersede';
+
+interface SuggestionInFlightEntry {
+    readonly Operation: SuggestionInFlightOperation;
+    readonly SuggestionId: string;
+    readonly AuthorizedRootEntity: BaseEntity | null;
+}
 
 /**
- * Suggestion IDs currently mid-disposition (`OnReject` / `OnSupersede` + IS-A `Save()`),
- * used by `MJConversationEntityServer` so a non-author reviewer with target-record write
- * permissions can resolve the parent conversation without opening arbitrary anchored edits.
+ * Request-scoped async-local context tracking in-flight field suggestion operations
+ * (`accept`, `disposition`, `undo`, `supersede`). Scoped strictly to the active async
+ * execution context and bound to the exact authorized entity chain so concurrent requests
+ * in the same Node process cannot inherit an in-flight exemption (P6).
  */
-const IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS = new Map<string, number>();
-
-/**
- * Suggestion IDs currently mid-`OnUndo` target-record `Save()`, used by
- * `MJConversationEntityServer` and `FieldSuggestionPostSaveHook`.
- */
-const IN_FLIGHT_UNDO_SUGGESTION_COUNTS = new Map<string, number>();
+const IN_FLIGHT_SUGGESTION_OPERATIONS_STORAGE = new AsyncLocalStorage<
+    ReadonlyArray<SuggestionInFlightEntry>
+>();
 
 /**
  * Async-local scope binding server-trusted auto-apply authorization to the exact
@@ -90,94 +91,130 @@ export interface TrustedSuggestionConfidenceContext {
  */
 const TRUSTED_SUGGESTION_CONFIDENCE_STORAGE = new AsyncLocalStorage<TrustedSuggestionConfidenceContext>();
 
-/**
- * Suggestion IDs currently being marked `'Superseded'` to prevent re-entrant loops.
- */
-const IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS = new Set<string>();
-
-export function IsSuggestionAcceptInFlight(suggestionId: string | null | undefined): boolean {
-    if (!suggestionId) {
-        return false;
+function isEntityInAuthorizedISAChain(authorizedRoot: BaseEntity, targetEntity: BaseEntity): boolean {
+    if (authorizedRoot === targetEntity) {
+        return true;
     }
-    return (IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.get(NormalizeUUID(suggestionId)) ?? 0) > 0;
-}
-
-export function BeginSuggestionAcceptInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.set(key, (IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.get(key) ?? 0) + 1);
+    const root = authorizedRoot.RootEntity;
+    if (root && root === targetEntity) {
+        return true;
     }
-}
-
-export function EndSuggestionAcceptInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        const next = (IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.get(key) ?? 0) - 1;
-        if (next <= 0) {
-            IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.delete(key);
-        } else {
-            IN_FLIGHT_ACCEPTED_SUGGESTION_COUNTS.set(key, next);
+    const visited = new Set<BaseEntity>([authorizedRoot]);
+    let cursor = authorizedRoot.ISAParent;
+    while (cursor && !visited.has(cursor)) {
+        if (cursor === targetEntity) {
+            return true;
         }
+        visited.add(cursor);
+        cursor = cursor.ISAParent;
     }
+    return false;
 }
 
-export function IsSuggestionDispositionInFlight(suggestionId: string | null | undefined): boolean {
+function runWithSuggestionOperationInFlight<T>(
+    operation: SuggestionInFlightOperation,
+    suggestionId: string | null | undefined,
+    fn: () => Promise<T>,
+    authorizedEntity?: BaseEntity | null
+): Promise<T> {
+    if (!suggestionId) {
+        return fn();
+    }
+    const normalizedId = NormalizeUUID(suggestionId);
+    const current = IN_FLIGHT_SUGGESTION_OPERATIONS_STORAGE.getStore() ?? [];
+    const nextEntry: SuggestionInFlightEntry = {
+        Operation: operation,
+        SuggestionId: normalizedId,
+        AuthorizedRootEntity: authorizedEntity ?? null,
+    };
+    return IN_FLIGHT_SUGGESTION_OPERATIONS_STORAGE.run([...current, nextEntry], fn);
+}
+
+function isSuggestionOperationInFlight(
+    operation: SuggestionInFlightOperation,
+    suggestionId: string | null | undefined,
+    targetEntity?: BaseEntity | null
+): boolean {
     if (!suggestionId) {
         return false;
     }
-    return (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(NormalizeUUID(suggestionId)) ?? 0) > 0;
-}
-
-export function BeginSuggestionDispositionInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.set(key, (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(key) ?? 0) + 1);
+    const entries = IN_FLIGHT_SUGGESTION_OPERATIONS_STORAGE.getStore();
+    if (!entries || entries.length === 0) {
+        return false;
     }
-}
-
-export function EndSuggestionDispositionInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        const next = (IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.get(key) ?? 0) - 1;
-        if (next <= 0) {
-            IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.delete(key);
-        } else {
-            IN_FLIGHT_DISPOSITION_SUGGESTION_COUNTS.set(key, next);
+    const normalizedId = NormalizeUUID(suggestionId);
+    return entries.some((entry) => {
+        if (entry.Operation !== operation || entry.SuggestionId !== normalizedId) {
+            return false;
         }
-    }
-}
-
-export function IsSuggestionSupersedeInFlight(suggestionId: string | null | undefined): boolean {
-    if (!suggestionId) {
-        return false;
-    }
-    return IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS.has(NormalizeUUID(suggestionId));
-}
-
-export function IsSuggestionUndoInFlight(suggestionId: string | null | undefined): boolean {
-    if (!suggestionId) {
-        return false;
-    }
-    return (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(NormalizeUUID(suggestionId)) ?? 0) > 0;
-}
-
-export function BeginSuggestionUndoInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        IN_FLIGHT_UNDO_SUGGESTION_COUNTS.set(key, (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(key) ?? 0) + 1);
-    }
-}
-
-export function EndSuggestionUndoInFlight(suggestionId: string | null | undefined): void {
-    if (suggestionId) {
-        const key = NormalizeUUID(suggestionId);
-        const next = (IN_FLIGHT_UNDO_SUGGESTION_COUNTS.get(key) ?? 0) - 1;
-        if (next <= 0) {
-            IN_FLIGHT_UNDO_SUGGESTION_COUNTS.delete(key);
-        } else {
-            IN_FLIGHT_UNDO_SUGGESTION_COUNTS.set(key, next);
+        if (targetEntity) {
+            return (
+                entry.AuthorizedRootEntity !== null &&
+                isEntityInAuthorizedISAChain(entry.AuthorizedRootEntity, targetEntity)
+            );
         }
-    }
+        return true;
+    });
+}
+
+export function IsSuggestionAcceptInFlight(
+    suggestionId: string | null | undefined,
+    targetEntity?: BaseEntity | null
+): boolean {
+    return isSuggestionOperationInFlight('accept', suggestionId, targetEntity);
+}
+
+export function RunWithSuggestionAcceptInFlight<T>(
+    suggestionId: string | null | undefined,
+    fn: () => Promise<T>,
+    authorizedEntity?: BaseEntity | null
+): Promise<T> {
+    return runWithSuggestionOperationInFlight('accept', suggestionId, fn, authorizedEntity);
+}
+
+export function IsSuggestionDispositionInFlight(
+    suggestionId: string | null | undefined,
+    targetEntity?: BaseEntity | null
+): boolean {
+    return isSuggestionOperationInFlight('disposition', suggestionId, targetEntity);
+}
+
+export function RunWithSuggestionDispositionInFlight<T>(
+    suggestionId: string | null | undefined,
+    fn: () => Promise<T>,
+    authorizedEntity?: BaseEntity | null
+): Promise<T> {
+    return runWithSuggestionOperationInFlight('disposition', suggestionId, fn, authorizedEntity);
+}
+
+export function IsSuggestionSupersedeInFlight(
+    suggestionId: string | null | undefined,
+    targetEntity?: BaseEntity | null
+): boolean {
+    return isSuggestionOperationInFlight('supersede', suggestionId, targetEntity);
+}
+
+export function RunWithSuggestionSupersedeInFlight<T>(
+    suggestionId: string | null | undefined,
+    fn: () => Promise<T>,
+    authorizedEntity?: BaseEntity | null
+): Promise<T> {
+    return runWithSuggestionOperationInFlight('supersede', suggestionId, fn, authorizedEntity);
+}
+
+export function IsSuggestionUndoInFlight(
+    suggestionId: string | null | undefined,
+    targetEntity?: BaseEntity | null
+): boolean {
+    return isSuggestionOperationInFlight('undo', suggestionId, targetEntity);
+}
+
+export function RunWithSuggestionUndoInFlight<T>(
+    suggestionId: string | null | undefined,
+    fn: () => Promise<T>,
+    authorizedEntity?: BaseEntity | null
+): Promise<T> {
+    return runWithSuggestionOperationInFlight('undo', suggestionId, fn, authorizedEntity);
 }
 
 export function IsTrustedSuggestionAutoApplyActive(
@@ -621,19 +658,20 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         const previousValueSnapshot = SerializeFieldValueForSuggestionSnapshot(recordField.Value);
         recordField.Value = coercedValue;
 
-        BeginSuggestionAcceptInFlight(suggestion.ID);
-        try {
-            const savedTarget = await targetRecord.Save();
-            if (!savedTarget) {
-                const detail =
-                    targetRecord.LatestResult?.CompleteMessage ||
-                    targetRecord.LatestResult?.Message ||
-                    `Failed to save '${targetEntityInfo.DisplayNameOrName}' record while accepting field suggestion.`;
-                throw new Error(detail);
-            }
-        } finally {
-            EndSuggestionAcceptInFlight(suggestion.ID);
-        }
+        await RunWithSuggestionAcceptInFlight(
+            suggestion.ID,
+            async () => {
+                const savedTarget = await targetRecord.Save();
+                if (!savedTarget) {
+                    const detail =
+                        targetRecord.LatestResult?.CompleteMessage ||
+                        targetRecord.LatestResult?.Message ||
+                        `Failed to save '${targetEntityInfo.DisplayNameOrName}' record while accepting field suggestion.`;
+                    throw new Error(detail);
+                }
+            },
+            suggestion
+        );
 
         const appliedAt = new Date();
         suggestion.PreviousValue = previousValueSnapshot;
@@ -747,19 +785,20 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
 
         recordField.Value = coercedPrevious;
 
-        BeginSuggestionUndoInFlight(suggestion.ID);
-        try {
-            const savedTarget = await targetRecord.Save();
-            if (!savedTarget) {
-                const detail =
-                    targetRecord.LatestResult?.CompleteMessage ||
-                    targetRecord.LatestResult?.Message ||
-                    `Failed to save '${targetEntityInfo.DisplayNameOrName}' record while undoing field suggestion.`;
-                throw new Error(detail);
-            }
-        } finally {
-            EndSuggestionUndoInFlight(suggestion.ID);
-        }
+        await RunWithSuggestionUndoInFlight(
+            suggestion.ID,
+            async () => {
+                const savedTarget = await targetRecord.Save();
+                if (!savedTarget) {
+                    const detail =
+                        targetRecord.LatestResult?.CompleteMessage ||
+                        targetRecord.LatestResult?.Message ||
+                        `Failed to save '${targetEntityInfo.DisplayNameOrName}' record while undoing field suggestion.`;
+                    throw new Error(detail);
+                }
+            },
+            suggestion
+        );
 
         suggestion.UndoneAt = new Date();
         suggestion.UndoneByUserID = user.ID;
@@ -830,7 +869,7 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         }
 
         const isSystem = WellKnownUserSource.Instance.IsSystemUser(user);
-        const inFlightHook = IsSuggestionSupersedeInFlight(suggestion.ID);
+        const inFlightHook = IsSuggestionSupersedeInFlight(suggestion.ID, suggestion);
         if (!isSystem && !inFlightHook) {
             const isAuthor = Boolean(suggestion.UserID && UUIDsEqual(user.ID, suggestion.UserID));
             const linkedEntityId = suggestion.LinkedEntityID;
@@ -921,37 +960,40 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
             ) {
                 continue;
             }
-            IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS.add(normId);
-            try {
-                const entityToUpdate = await Provider.GetEntityObject<MJFieldSuggestionEntity>(
-                    'MJ: Field Suggestions',
-                    actingUser
-                );
-                const loaded = await entityToUpdate.Load(pending.ID);
-                if (!loaded || entityToUpdate.Outcome !== null) {
-                    continue;
-                }
-                entityToUpdate.Outcome = 'Superseded';
-                entityToUpdate.IsResolved = true;
-                entityToUpdate.ResolvedByUserID = resolvedByUserId;
-                entityToUpdate.ResolvedAt = now;
-                const saved = await entityToUpdate.Save();
-                if (!saved) {
+            await RunWithSuggestionSupersedeInFlight(normId, async () => {
+                try {
+                    const entityToUpdate = await Provider.GetEntityObject<MJFieldSuggestionEntity>(
+                        'MJ: Field Suggestions',
+                        actingUser
+                    );
+                    const loaded = await entityToUpdate.Load(pending.ID);
+                    if (!loaded || entityToUpdate.Outcome !== null) {
+                        return;
+                    }
+                    entityToUpdate.Outcome = 'Superseded';
+                    entityToUpdate.IsResolved = true;
+                    entityToUpdate.ResolvedByUserID = resolvedByUserId;
+                    entityToUpdate.ResolvedAt = now;
+                    const saved = await RunWithSuggestionSupersedeInFlight(
+                        normId,
+                        () => entityToUpdate.Save(),
+                        entityToUpdate
+                    );
+                    if (!saved) {
+                        LogError(
+                            `FieldSuggestionCommentDriver.OnRecordChanged failed to supersede suggestion ${pending.ID}: ${
+                                entityToUpdate.LatestResult?.CompleteMessage ?? 'unknown error'
+                            }`
+                        );
+                    }
+                } catch (err) {
                     LogError(
-                        `FieldSuggestionCommentDriver.OnRecordChanged failed to supersede suggestion ${pending.ID}: ${
-                            entityToUpdate.LatestResult?.CompleteMessage ?? 'unknown error'
+                        `FieldSuggestionCommentDriver.OnRecordChanged error superseding ${pending.ID}: ${
+                            err instanceof Error ? err.message : String(err)
                         }`
                     );
                 }
-            } catch (err) {
-                LogError(
-                    `FieldSuggestionCommentDriver.OnRecordChanged error superseding ${pending.ID}: ${
-                        err instanceof Error ? err.message : String(err)
-                    }`
-                );
-            } finally {
-                IN_FLIGHT_SUPERSEDING_SUGGESTION_IDS.delete(normId);
-            }
+            });
         }
     }
 

@@ -679,8 +679,90 @@ describe('EntitySubClassGeneratorBase', () => {
             const without = await emit();
             expect(without).toContain('import { RegisterClass } from "@memberjunction/global";');
             expect(without).not.toContain('UUIDsEqual');
+            expect(without).not.toContain('TryBase64ToBytes');
             expect(without).not.toContain('import { z } from "zod";');
             expect(without).toContain("export * from '../schemas/app.js';");
+        });
+
+        it('rewrites .length on binary fields to TryBase64ToBytes decoded byte length and imports TryBase64ToBytes in the file header', async () => {
+            const writeMock = vi.mocked(fs.writeFileSync);
+            const binaryEntity = () => ({
+                ...entity(),
+                Name: 'Shards',
+                ClassName: 'Shard',
+                BaseTable: 'Shard',
+                BaseView: 'vwShards',
+                Fields: [
+                    ...entity().Fields,
+                    {
+                        Name: 'Data',
+                        CodeName: 'Data',
+                        Type: 'varbinary',
+                        SQLFullType: 'varbinary(MAX)',
+                        AllowsNull: false,
+                        ReadOnly: false,
+                        IsPrimaryKey: false,
+                        AutoIncrement: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: true,
+                        ValueListType: '',
+                        ValueListTypeEnum: 'None',
+                        EntityFieldValues: [],
+                        Status: 'Active',
+                        NeedsQuotes: true,
+                        IsUniqueIdentifier: false,
+                        IsBinaryFieldType: true,
+                    },
+                    {
+                        Name: 'Bytes',
+                        CodeName: 'Bytes',
+                        Type: 'int',
+                        SQLFullType: 'int',
+                        AllowsNull: false,
+                        ReadOnly: false,
+                        IsPrimaryKey: false,
+                        AutoIncrement: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: true,
+                        ValueListType: '',
+                        ValueListTypeEnum: 'None',
+                        EntityFieldValues: [],
+                        Status: 'Active',
+                        NeedsQuotes: false,
+                        IsUniqueIdentifier: false,
+                        IsBinaryFieldType: false,
+                    },
+                ],
+            });
+
+            setValidators([
+                validator({
+                    entityName: 'Shards',
+                    fieldName: undefined,
+                    sourceCheckConstraint: '(datalength([Data])=[Bytes])',
+                    functionName: 'ValidateDataLengthMatchesBytes',
+                    functionText: [
+                        'public ValidateDataLengthMatchesBytes(result: ValidationResult) {',
+                        '\tif (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {',
+                        '\t\tresult.Errors.push(new ValidationErrorInfo("Bytes", "Mismatch", this.Bytes, ValidationErrorType.Failure));',
+                        '\t}',
+                        '}',
+                    ].join('\n'),
+                }),
+            ]);
+
+            writeMock.mockClear();
+            await generator.generateAllEntitySubClasses(
+                {} as Parameters<typeof generator.generateAllEntitySubClasses>[0],
+                [binaryEntity()] as Parameters<typeof generator.generateAllEntitySubClasses>[1],
+                '/out',
+                true,
+            );
+            const emitted = String(writeMock.mock.calls.find((c) => String(c[0]).endsWith('app.ts'))![1]);
+            expect(emitted).toContain('import { RegisterClass, TryBase64ToBytes } from "@memberjunction/global";');
+            expect(emitted).toContain('(TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes');
+            expect(emitted).not.toContain('this.Data.length');
+            expect(SyntaxErrors(emitted)).toEqual([]);
         });
 
         it('emits one method for two stored rows of the same field-level CHECK and logs the dropped row (#5834)', () => {

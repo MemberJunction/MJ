@@ -53,6 +53,7 @@ import {
     QuoteTable,
     type SecurityCleanupFn,
 } from './canon-wave2-security.fixtures';
+import { CheckSensitiveEntityDatabasePrivileges } from './sensitive-entity-grants.helpers';
 
 const BUNDLE = 'work-surfaces-security';
 
@@ -872,6 +873,11 @@ export const WorkSurfacesSecurityChecks: NamedCheck[] = [
         Id: `${BUNDLE}.WS3`,
         Name: 'Work Surfaces Remote Operations end-to-end R1 lifecycle, B3 sticky opt-out survival & B4 disconnect purge',
         Fn: checkRemoteOperationsAndR1Lifecycle,
+    },
+    {
+        Id: `${BUNDLE}.WS4`,
+        Name: 'Sensitive RLS & owner-only entity database-role grant audit (zero excess cdp_Developer/cdp_Integration/PUBLIC grants, P4)',
+        Fn: CheckSensitiveEntityDatabasePrivileges,
     },
 ];
 
