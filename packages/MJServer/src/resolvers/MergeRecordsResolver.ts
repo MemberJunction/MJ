@@ -122,8 +122,8 @@ class FieldMapping {
   @Field(() => String)
   FieldName: string;
 
-  @Field(() => String)
-  Value: string;
+  @Field(() => String, { nullable: true })
+  Value?: string | null;
 }
 
 @ObjectType()
@@ -131,8 +131,8 @@ class FieldMappingOutput {
   @Field(() => String)
   FieldName: string;
 
-  @Field(() => String)
-  Value: string;
+  @Field(() => String, { nullable: true })
+  Value?: string | null;
 }
 
 @InputType()
@@ -227,6 +227,16 @@ export class RecordMergeResolver extends ResolverBase {
 
     try {
       const md = GetReadWriteProvider(providers);
+      // When merging via an IS-A subtype, MergeRecords normalizes to the root entity,
+      // so verify the API key is also authorized to merge the root entity.
+      let rootEntity = md.EntityByName(request.EntityName);
+      while (rootEntity?.ParentEntityInfo) {
+        rootEntity = rootEntity.ParentEntityInfo;
+      }
+      if (rootEntity && rootEntity.Name.toLowerCase() !== request.EntityName.toLowerCase()) {
+        await this.CheckAPIKeyScopeAuthorization('entity:merge', rootEntity.Name, userPayload);
+      }
+
       const options = {};
       // Rehydrate the GraphQL input's plain { KeyValuePairs } objects into CompositeKey
       // class instances — the provider calls CompositeKey methods (.Values(), .GetValueByIndex())

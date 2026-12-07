@@ -6616,7 +6616,7 @@ export class RecordMergeSubtypeFieldMap {
     /**
      * Field name/value overrides to apply to the surviving record's row in this subtype
      */
-    FieldMap: {FieldName: string, Value: any}[]
+    FieldMap: {FieldName: string, Value: unknown}[]
 }
 
 /**

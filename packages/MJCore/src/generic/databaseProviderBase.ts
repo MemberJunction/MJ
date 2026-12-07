@@ -3666,6 +3666,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 if (!subEntity) {
                     throw new Error(`Subtype entity ${subMap.EntityName} in SubtypeFieldMaps not found in metadata`);
                 }
+                const subRoot = this.resolveISARootEntity(subEntity);
+                if (!UUIDsEqual(subRoot.ID, rootEntity.ID) || UUIDsEqual(subEntity.ID, rootEntity.ID)) {
+                    throw new Error(`Entity ${subMap.EntityName} in SubtypeFieldMaps is not an IS-A subtype of ${rootEntity.Name}`);
+                }
                 if (subMap.FieldMap?.length) {
                     const values = Object.fromEntries(subMap.FieldMap.map(f => [f.FieldName, f.Value]));
                     AssertClientInputWritableForUser(subEntity, values, contextUser);
@@ -3698,7 +3702,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Step 2 - update the surviving record if field map provided
             if (request.FieldMap && request.FieldMap.length > 0) {
                 const survivor: BaseEntity = await this.GetEntityObject(request.EntityName, contextUser);
-                await survivor.InnerLoad(request.SurvivingRecordCompositeKey);
+                if (!(await survivor.InnerLoad(request.SurvivingRecordCompositeKey))) {
+                    result.OverallStatus = `Error loading surviving record ${request.SurvivingRecordCompositeKey.ToString()} for entity ${request.EntityName}.`;
+                    throw new Error(result.OverallStatus);
+                }
                 for (const fieldMap of request.FieldMap) {
                     survivor.Set(fieldMap.FieldName, fieldMap.Value);
                 }
@@ -3714,7 +3721,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 const overrides = subtypeFieldMapLookup.get(sub.Name.toLowerCase());
                 if (overrides?.length) {
                     const survivorSub: BaseEntity = await this.GetEntityObject(sub.Name, contextUser);
-                    await survivorSub.InnerLoad(request.SurvivingRecordCompositeKey);
+                    if (!(await survivorSub.InnerLoad(request.SurvivingRecordCompositeKey))) {
+                        result.OverallStatus = `Error loading survivor subtype record (${sub.Name}) ${request.SurvivingRecordCompositeKey.ToString()}.`;
+                        throw new Error(result.OverallStatus);
+                    }
                     for (const fm of overrides) {
                         survivorSub.Set(fm.FieldName, fm.Value);
                     }
@@ -3779,6 +3789,16 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                         await leafToDelete.InnerLoad(pksToDelete);
                         if (!(await leafToDelete.Delete())) {
                             newRecStatus.Message = `Error deleting IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
+                            throw new Error(newRecStatus.Message);
+                        }
+                    }
+                    // Guard against overlapping-subtype cascades that preserve the parent row when
+                    // soft-deleted sibling rows are still counted (e.g. includeDeleted sibling checks):
+                    // if the loser's root row is still live, delete it explicitly.
+                    const loserRootCheck: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
+                    if (await loserRootCheck.InnerLoad(pksToDelete)) {
+                        if (!(await loserRootCheck.Delete())) {
+                            newRecStatus.Message = `Error deleting remaining IS-A root record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
                             throw new Error(newRecStatus.Message);
                         }
                     }
@@ -3885,13 +3905,17 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             for (const s of list) allTouched.set(s.ID, s);
         }
 
+        // Only require DeleteType = 'Soft' when subtype rows are actually involved in this merge;
+        // a hard-delete IS-A parent merging bare records with no subtype rows keeps pre-existing behavior.
+        const hasAnySubtypes = allTouched.size > 1;
+
         for (const entity of allTouched.values()) {
             if (!entity.AllowRecordMerge) {
                 throw new Error(
                     `Entity ${entity.Name} in the IS-A hierarchy of ${rootEntity.Name} does not allow record merging, check the AllowRecordMerge property in the entity metadata`,
                 );
             }
-            if (entity.DeleteType !== 'Soft') {
+            if (hasAnySubtypes && entity.DeleteType !== 'Soft') {
                 throw new Error(
                     `Entity ${entity.Name} in the IS-A hierarchy of ${rootEntity.Name} must use DeleteType = 'Soft' to participate in IS-A record merging`,
                 );
