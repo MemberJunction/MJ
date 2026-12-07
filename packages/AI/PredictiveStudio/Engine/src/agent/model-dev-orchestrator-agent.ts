@@ -51,7 +51,7 @@ import {
 import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator, type TargetNearMiss } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -686,12 +686,15 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
     const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
     const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
+    const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !identifiers.includes(f) && !leaks.includes(f));
     const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
-      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '');
+      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
+      + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
     const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
+    if (named.length > 0) calls.push({ action: EXCLUDE_NAME_FLAGGED_CALL, paramsHash: hash, result: { Fields: named } });
     // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
     const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
     const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));

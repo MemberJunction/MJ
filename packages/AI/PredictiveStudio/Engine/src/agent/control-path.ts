@@ -285,6 +285,60 @@ export class AgentControlPath {
       `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
   }
 
+  /**
+   * The words that mark a feature's name as holding future or outcome information (Task 14c, A7b C4 `NextPeriodFlag`),
+   * by where they stand among the name's words (split at `_` and at camel-case boundaries, compared case-insensitively):
+   * `leading` — the name's first word (`NextPeriodFlag`, `FutureSpend`); `inner` — any word but the first
+   * (`DaysAfterRenewal`, never `AfterHours`, an hour of the day); `any` — anywhere (`RenewalOutcome`, `LastTestResult`).
+   * A small fixed list: a name-flagged leak is one the profile cannot see (its strength alone is plausible).
+   */
+  public static readonly TIME_LEAK_NAME_WORDS: readonly { readonly Word: string; readonly At: 'leading' | 'inner' | 'any' }[] = [
+    { Word: 'next', At: 'leading' }, { Word: 'future', At: 'leading' },
+    { Word: 'after', At: 'inner' },
+    { Word: 'outcome', At: 'any' }, { Word: 'outcomes', At: 'any' }, { Word: 'result', At: 'any' }, { Word: 'results', At: 'any' },
+  ];
+
+  /**
+   * The plan's candidate features whose name says they hold future or outcome information ({@link TIME_LEAK_NAME_WORDS})
+   * and that the person's request does not explicitly keep. Keeping is an explicit sentence about the field — "keep X",
+   * "retain X", "do not exclude X", "X is not a leak" — never naming it as a feature ("using X", "including X").
+   */
+  public static NameFlaggedFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures'>, personRequest: string | null): string[] {
+    return (payload.CandidateFeatures || [])
+      .filter((f) => AgentControlPath.TimeLeakWordOf(f.Name) !== null && !AgentControlPath.personKeeps(personRequest, f.Name))
+      .map((f) => f.Name);
+  }
+
+  /** The {@link TIME_LEAK_NAME_WORDS} word that flags `name`, or null. */
+  public static TimeLeakWordOf(name: string): string | null {
+    const words = (name || '').split(/_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map((w) => w.trim().toLowerCase()).filter((w) => w.length > 0);
+    for (const flag of AgentControlPath.TIME_LEAK_NAME_WORDS) {
+      const at = words.map((w, i) => (w === flag.Word ? i : -1)).filter((i) => i >= 0);
+      if (at.some((i) => flag.At === 'any' || (flag.At === 'leading' ? i === 0 : i > 0))) return flag.Word;
+    }
+    return null;
+  }
+
+  /** True when `request` explicitly keeps the field `name` (see {@link NameFlaggedFeatures}). */
+  private static personKeeps(request: string | null, name: string): boolean {
+    if (!request) return false;
+    const n = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const field = `(?:the\\s+)?[\`'"]?${n}[\`'"]?(?:\\s+(?:column|field|feature))?`;
+    return new RegExp(`\\b(?:keep|retain|do\\s+not\\s+exclude|don['’]t\\s+exclude|never\\s+exclude)\\s+${field}(?![A-Za-z0-9_])`, 'i').test(request)
+      || new RegExp(`(?<![A-Za-z0-9_])${field}\\s+is\\s+not\\s+a\\s+leak`, 'i').test(request);
+  }
+
+  /** The plan without the name-flagged `fields`, each with an `exclude` leakage note naming the word (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeNameFlaggedFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field}'s name ("${AgentControlPath.displayWord(AgentControlPath.TimeLeakWordOf(field))}") says it holds information from after the prediction is made or the outcome itself, so it is excluded as a leakage suspect; say "keep ${field}" to use it.`);
+  }
+
+  /** A flag word as the note shows it (`Next`), or `?` for none. */
+  private static displayWord(word: string | null): string {
+    return word ? word.charAt(0).toUpperCase() + word.slice(1) : '?';
+  }
+
   /** The plan paths whose unresolved names code drops (D6-T14b-15); a target or unit name keeps the repair-then-decline rule. */
   public static readonly DROPPABLE_PATHS: readonly string[] = ['CandidateFeatures[', 'ProposedExperiments[', 'CandidateSources[', 'LeakageNotes['];
 

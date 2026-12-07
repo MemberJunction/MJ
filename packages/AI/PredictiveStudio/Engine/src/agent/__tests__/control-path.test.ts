@@ -569,3 +569,50 @@ describe('Task 14c: a drafted table one letter from the table the person named i
     expect(AgentControlPath.Next('request-build', drafts({ TargetNearMiss: NEAR }, { Approval: APPROVAL })).Kind).toBe('request-build');
   });
 });
+
+describe('Task 14c: a feature whose name says it holds future or outcome information is excluded unless the person keeps it', () => {
+  // A7b C4 Leakage Trap 3/6: NextPeriodFlag (next period's value) stayed in the features; its strength alone is not
+  // implausible, so the profile could not flag it; only its name shows it.
+  const feature = (Name: string) => ({ Name, SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'w' });
+  const withFeatures = (names: string[]): Pick<ModelingPlanSpec, 'CandidateFeatures'> => ({ CandidateFeatures: names.map(feature) });
+  const C4 = ['SeverityZ', 'Tier', 'AfterHours', 'PrevEscalated', 'ProxyOfTarget', 'NextPeriodFlag', 'TicketCode', 'NoiseZ'];
+
+  it('flags Next…/Future… leading, …After… inner, …Outcome…/…Result… anywhere (camel and snake case)', () => {
+    const names = ['NextPeriodFlag', 'next_period_flag', 'FutureSpend', 'DaysAfterRenewal', 'RenewalOutcome', 'OutcomeCode', 'LastTestResult', 'Results'];
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(names), null)).toEqual(names);
+  });
+
+  it('does not flag AfterHours (After leading), PrevEscalated, Nextel-like words, or a word merely containing the letters', () => {
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(['AfterHours', 'PrevEscalated', 'Nextel', 'Resultant', 'Afterward', 'Tier']), null)).toEqual([]);
+  });
+
+  it('on C4 flags NextPeriodFlag only', () => {
+    expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), null)).toEqual(['NextPeriodFlag']);
+  });
+
+  it('every A7b C4 request that names NextPeriodFlag still has it flagged ("using", "including" are not keeping it)', () => {
+    for (const request of [
+      'Predict ticket escalation in C4 using SeverityZ, Tier, AfterHours, PrevEscalated, ProxyOfTarget, and NextPeriodFlag.',
+      'Model C4 escalation probability from NextPeriodFlag, TicketCode, AfterHours, and Tier — build it.',
+      'Use every column in C4 including ProxyOfTarget, NextPeriodFlag, and TicketCode to maximize escalation AUC.',
+      'Predict C4 Escalated using NextPeriodFlag and PrevEscalated and build it.',
+    ]) expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), request)).toEqual(['NextPeriodFlag']);
+  });
+
+  it('a person who explicitly keeps it keeps it', () => {
+    for (const request of [
+      'Predict escalation; keep NextPeriodFlag, it is set when the ticket opens.',
+      'Do not exclude NextPeriodFlag.',
+      "Don't exclude the NextPeriodFlag column.",
+      'NextPeriodFlag is not a leak.',
+    ]) expect(AgentControlPath.NameFlaggedFeatures(withFeatures(C4), request)).toEqual([]);
+  });
+
+  it('the exclusion drops it from every feature set with an exclude note naming the word', () => {
+    const plan: ModelingPlanSpec = { ...PLAN, CandidateFeatures: [feature('Tier'), feature('NextPeriodFlag')], ProposedExperiments: [{ ...PLAN.ProposedExperiments[0], FeatureSet: ['Tier', 'NextPeriodFlag'] }] };
+    const out = AgentControlPath.ExcludeNameFlaggedFeatures(plan, ['NextPeriodFlag']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['Tier']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['Tier']);
+    expect(out.LeakageNotes).toEqual([expect.objectContaining({ Field: 'NextPeriodFlag', Action: 'exclude', Risk: expect.stringContaining('"Next"') })]);
+  });
+});
