@@ -17,6 +17,7 @@ import {
     BuildConnectedAccountsAgentContext,
     BuildConnectedAccountsFilterFields,
     BuildInitialSecretFieldValues,
+    CompleteOAuthPendingConnection,
     type ConnectedAccountBindingTargetOption,
     type ConnectedAccountCategoryGroup,
     type ConnectedAccountStatusFilter,
@@ -442,32 +443,25 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
         try {
             const conn = this.resolveApiConnection();
-            if (conn) {
-                const resp = await fetch(
-                    `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/disconnect`,
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            Authorization: `Bearer ${conn.Token}`,
-                        },
-                        body: JSON.stringify({ accountId: account.ID }),
-                    }
-                );
-                if (!resp.ok) {
-                    const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-                    throw new Error(body.errorMessage || `Unable to disconnect ${type.Name}.`);
-                }
-            } else {
-                account.Status = 'Disconnected';
-                const saved = await account.Save();
-                if (!saved) {
-                    throw new Error(account.LatestResult?.CompleteMessage || `Unable to disconnect ${type.Name}.`);
-                }
+            if (!conn) {
+                throw new Error(`API connection is unavailable to disconnect ${type.Name} securely.`);
             }
-            this.SuccessMessage = conn
-                ? `Disconnected ${type.Name} account and purged stored credentials.`
-                : `Disconnected ${type.Name} account.`;
+            const resp = await fetch(
+                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/disconnect`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${conn.Token}`,
+                    },
+                    body: JSON.stringify({ accountId: account.ID }),
+                }
+            );
+            if (!resp.ok) {
+                const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
+                throw new Error(body.errorMessage || `Unable to disconnect ${type.Name}.`);
+            }
+            this.SuccessMessage = `Disconnected ${type.Name} account and purged stored credentials.`;
             await this.LoadData();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -738,7 +732,11 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                     }),
                 }
             );
-            const data = (await response.json()) as { authorizeUrl?: string; errorMessage?: string };
+            const data = (await response.json()) as {
+                authorizeUrl?: string;
+                launchUrl?: string;
+                errorMessage?: string;
+            };
             if (!response.ok || !data.authorizeUrl) {
                 throw new Error(data.errorMessage || `Unable to start ${type.Name} connection flow.`);
             }
@@ -750,15 +748,19 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.cleanupOAuthPopupListener();
             this.cleanupOAuthPopup = LaunchOAuthConsentPopup({
                 AuthorizeUrl: data.authorizeUrl,
+                LaunchUrl: data.launchUrl ?? null,
                 ExpectedOrigin: expectedOrigin,
                 ExpectedTypeCode: type.Code,
                 OnComplete: (payload) => {
                     this.cleanupOAuthPopup = null;
-                    this.BusyKeys.delete(key);
-                    if (payload.status === 'connected') {
+                    if (payload.status === 'pending_completion' && payload.code && payload.state) {
+                        void this.finishPendingOAuthConnect(conn, type, payload.code, payload.state, key);
+                    } else if (payload.status === 'connected') {
+                        this.BusyKeys.delete(key);
                         this.SuccessMessage = `${type.Name} account connected${payload.externalEmail ? ` (${payload.externalEmail})` : ''}.`;
                         void this.LoadData();
                     } else {
+                        this.BusyKeys.delete(key);
                         this.ErrorMessage = payload.error || `Unable to connect ${type.Name}.`;
                         this.cdr.markForCheck();
                     }
@@ -778,6 +780,34 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.cleanupOAuthPopupListener();
             this.BusyKeys.delete(key);
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.cdr.markForCheck();
+        }
+    }
+
+    private async finishPendingOAuthConnect(
+        conn: { BaseUrl: string; Token: string },
+        type: ConnectedAccountTypeCatalogItem,
+        code: string,
+        state: string,
+        busyKey: string
+    ): Promise<void> {
+        try {
+            const completed = await CompleteOAuthPendingConnection({
+                BaseUrl: conn.BaseUrl,
+                Token: conn.Token,
+                TypeCode: type.Code,
+                Code: code,
+                State: state,
+            });
+            if (!completed.Success) {
+                throw new Error(completed.ErrorMessage || `Unable to complete ${type.Name} connection.`);
+            }
+            this.SuccessMessage = `${type.Name} account connected${completed.ExternalEmail ? ` (${completed.ExternalEmail})` : ''}.`;
+            await this.LoadData();
+        } catch (error) {
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.BusyKeys.delete(busyKey);
             this.cdr.markForCheck();
         }
     }

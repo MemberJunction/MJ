@@ -105,6 +105,8 @@ import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
+import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
+import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
@@ -650,8 +652,36 @@ const setupComplete$ = new ReplaySubject(1);
     await wireRealtimeSessionEventFanOut(sharedCache);
     ArtifactCollaborationServer.Instance.SetRoomRelay(new RedisYjsRoomRelay(sharedCache));
     ArtifactCollaborationServer.Instance.SetTicketReplayStore(new RedisTicketReplayStore(sharedCache));
+    SetDelegatedOAuthRefreshLeaseProvider(sharedCache);
+    const oauthReplayRedisTimeoutMs = 3000;
+    SetConnectedAccountOAuthReplayStore({
+      TryConsumeNonce: async (nonce: string, ttlMs: number): Promise<boolean> => {
+        const client = sharedCache.Client;
+        const safeTtlMs = Math.max(1000, Math.floor(ttlMs));
+        if (client && typeof client.set === 'function') {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const setResult = await Promise.race<unknown>([
+              client.set(`mj:oauth:nonce:${nonce}`, '1', 'PX', safeTtlMs, 'NX'),
+              new Promise<never>((_resolve, reject) => {
+                timerId = setTimeout(() => reject(new Error('Redis replay check timed out')), oauthReplayRedisTimeoutMs);
+              }),
+            ]);
+            return setResult === 'OK';
+          } finally {
+            if (timerId !== undefined) {
+              clearTimeout(timerId);
+            }
+          }
+        }
+        return await sharedCache.TryAcquireLease(`mj:oauth:nonce:${nonce}`, safeTtlMs);
+      },
+    });
     const safeRedisUrl = (process.env.REDIS_URL ?? '').replace(/:\/\/[^@]+@/, '://***@');
     startupLog.LogIf('verbose', `Redis cache provider connected: ${safeRedisUrl}`);
+    ValidateConnectedAccountClusterConfiguration(true);
+  } else {
+    ValidateConnectedAccountClusterConfiguration(false);
   }
   const effectiveStorageProvider = sharedCache
     ? WrapSharedCacheWithL1(sharedCache, configInfo.cacheSettings)
@@ -1914,7 +1944,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (corsOwnedExtensionRoots.length > 0) {
     LogStatus(`Global CORS skips extension-owned roots: ${corsOwnedExtensionRoots.join(', ')}`);
   }
-  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots));
+  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts')]));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
   // Slack uses HMAC signature verification, Teams uses Bot Framework JWT validation.

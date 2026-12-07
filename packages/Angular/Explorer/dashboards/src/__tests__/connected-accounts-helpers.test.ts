@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
@@ -6,17 +6,20 @@ import type {
 import {
     BuildConnectedAccountsAgentContext,
     BuildInitialSecretFieldValues,
+    CompleteOAuthPendingConnection,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     FormatTokenExpiryRelative,
     GroupConnectedAccountCards,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
+    LaunchOAuthConsentPopup,
     ParseBindingAllowedScopes,
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
     SerializeBindingAllowedScopes,
     ValidateOAuthAuthorizeUrl,
+    ValidateOAuthLaunchUrl,
     ValidateSecretFormInputs,
     type ConnectedAccountTypeCatalogItem,
 } from '../ConnectedAccounts/connected-accounts-helpers';
@@ -233,5 +236,93 @@ describe('connected-accounts-helpers', () => {
                 {}
             )
         ).toMatch(/Invalid credential schema/);
+    });
+
+    it('validates same-origin launchUrl (M-1) and completes H-1 OAuth pending_completion securely', async () => {
+        expect(
+            ValidateOAuthLaunchUrl(
+                'https://api.example.com/oauth/connected-accounts/google/start-redirect?ticket=t1',
+                'https://api.example.com',
+                'google'
+            )
+        ).toBe('https://api.example.com/oauth/connected-accounts/google/start-redirect?ticket=t1');
+        expect(
+            ValidateOAuthLaunchUrl(
+                'https://evil.example/oauth/connected-accounts/google/start-redirect?ticket=t1',
+                'https://api.example.com',
+                'google'
+            )
+        ).toBeNull();
+        expect(
+            ValidateOAuthLaunchUrl(
+                'https://api.example.com/oauth/connected-accounts/slack/start-redirect?ticket=t1',
+                'https://api.example.com',
+                'google'
+            )
+        ).toBeNull();
+
+        const listeners: Array<(e: MessageEvent) => void> = [];
+        const popupStub = { closed: false };
+        const openSpy = vi.fn().mockReturnValue(popupStub);
+        vi.stubGlobal('window', {
+            screen: { width: 1440, height: 900 },
+            open: openSpy,
+            addEventListener: vi.fn((_ev: string, fn: (e: MessageEvent) => void) => listeners.push(fn)),
+            removeEventListener: vi.fn((_ev: string, fn: (e: MessageEvent) => void) => {
+                const idx = listeners.indexOf(fn);
+                if (idx >= 0) listeners.splice(idx, 1);
+            }),
+        });
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({ success: true, externalEmail: 'alice@gmail.com' }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        try {
+            const onComplete = vi.fn();
+            const cleanup = LaunchOAuthConsentPopup({
+                AuthorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s1',
+                LaunchUrl: 'https://api.example.com/oauth/connected-accounts/google/start-redirect?ticket=t1',
+                AllowedAuthorizeHosts: ['accounts.google.com'],
+                ExpectedOrigin: 'https://api.example.com',
+                ExpectedTypeCode: 'google',
+                OnComplete: onComplete,
+                OnManualClose: vi.fn(),
+            });
+            expect(cleanup).not.toBeNull();
+            expect(openSpy).toHaveBeenCalledWith(
+                'https://api.example.com/oauth/connected-accounts/google/start-redirect?ticket=t1',
+                expect.any(String),
+                expect.any(String)
+            );
+            listeners[0]({
+                origin: 'https://api.example.com',
+                source: popupStub as unknown as Window,
+                data: {
+                    type: 'mj-connected-account-oauth-complete',
+                    typeCode: 'google',
+                    status: 'pending_completion',
+                    code: 'auth-code-1',
+                    state: 'signed-state-1',
+                },
+            } as MessageEvent);
+            expect(onComplete).toHaveBeenCalledWith(
+                expect.objectContaining({ status: 'pending_completion', code: 'auth-code-1', state: 'signed-state-1' })
+            );
+
+            const completed = await CompleteOAuthPendingConnection({
+                BaseUrl: 'https://api.example.com',
+                Token: 'jwt-123',
+                TypeCode: 'google',
+                Code: 'auth-code-1',
+                State: 'signed-state-1',
+            });
+            expect(completed).toEqual({ Success: true, ExternalEmail: 'alice@gmail.com' });
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

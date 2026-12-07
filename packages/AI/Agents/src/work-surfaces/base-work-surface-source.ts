@@ -460,7 +460,8 @@ export abstract class BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        ownerUser: UserInfo
+        ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch>;
 
     /** Fetches a single item on demand (e.g. from a push notification or on-demand read). */
@@ -580,7 +581,8 @@ export abstract class BaseWorkSurfaceSource {
                 preference,
                 preference.SyncCursor,
                 maxItems,
-                ownerUser
+                ownerUser,
+                now
             );
             itemsFetched = batch.Items.length;
 

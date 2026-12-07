@@ -1,4 +1,11 @@
 import crypto from 'node:crypto';
+import { type IMetadataProvider, LogError } from '@memberjunction/core';
+import {
+    IsMultiTenantEntraAuthority,
+    IsValidMicrosoftTenantId,
+    RedactOAuthSecrets,
+    ResolveConnectedAccountOAuthAppCredentials,
+} from '@memberjunction/core-actions';
 import {
     type ConnectedAccountAuthFlow,
     type ConnectedAccountFieldSchema,
@@ -9,10 +16,21 @@ import {
     ValidateConnectedAccountOAuthUrl,
     ValidateConnectedAccountTenantId,
 } from '@memberjunction/core-entities';
-import type { VerifiedOAuthProfile } from './UserConnectedAccountOAuthStore.js';
+import type { ConnectedAccountRevocationToken } from '@memberjunction/core-entities-server';
+import { SafeOAuthHttpsFetch } from '@memberjunction/core-entities-server/safe-oauth-fetch';
+import { SafeJSONParse } from '@memberjunction/global';
+import type {
+    ConnectedAccountTypeDescriptor,
+    ResolvedOAuthTypeAppConfig,
+    VerifiedOAuthProfile,
+} from './UserConnectedAccountOAuthStore.js';
+import { NormalizeConnectedAccountProvider } from './connectedAccountCatalog.js';
 
-/** 32 bytes (256 bits) of CSPRNG entropy for PKCE code_verifier per RFC 7636 §4.1. */
-const PKCE_VERIFIER_BYTE_LENGTH = 32;
+/** Default Microsoft Entra ID multi-tenant segment when tenantId is unset. */
+const DEFAULT_MICROSOFT_TENANT_ID = 'common';
+const CREDENTIAL_SUBSYSTEM = 'UserConnectedAccountOAuth';
+/** Maximum OAuth HTTP request timeout (15s) aligned with outbound SSRF guard. */
+export const OAUTH_HTTP_TIMEOUT_MS = 15_000;
 /** Maximum character length permitted for any single user-supplied API key / PAT form input field. */
 const MAX_SECRET_FIELD_LENGTH = 4096;
 /** Milliseconds per second for converting OAuth `expires_in` response values into timestamps. */
@@ -33,13 +51,6 @@ export class ConnectedAccountOAuthError extends Error {
         this.HttpStatus = httpStatus;
         this.ErrorCode = errorCode;
     }
-}
-
-/** Generates a cryptographic RFC 7636 PKCE `S256` verifier/challenge pair. */
-export function GeneratePkcePair(): { CodeVerifier: string; CodeChallenge: string } {
-    const codeVerifier = crypto.randomBytes(PKCE_VERIFIER_BYTE_LENGTH).toString('base64url');
-    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
-    return { CodeVerifier: codeVerifier, CodeChallenge: codeChallenge };
 }
 
 /** Returns true when the given account type uses an OAuth2 authorization-code flow. */
@@ -130,18 +141,6 @@ export function InterpolateTenantUrlTemplate(template: string, tenantId: string)
         throw new ConnectedAccountOAuthError(400, 'invalid_oauth_endpoint', urlErr);
     }
     return interpolated;
-}
-
-/** Hashes an opaque browser-session nonce with SHA-256 for state binding comparison. */
-export function HashSessionNonce(nonce: string): string {
-    return crypto.createHash('sha256').update(nonce, 'utf8').digest('base64url');
-}
-
-/** Signs an OAuth state payload object with HMAC-SHA256 using base64url encoding. */
-export function SignOAuthStatePayload(payload: object, hmacSecret: string): string {
-    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-    const sig = crypto.createHmac('sha256', hmacSecret).update(encoded).digest('base64url');
-    return `${encoded}.${sig}`;
 }
 
 /** Validates an entire `ConnectedAccountOAuthConfig` block against SSRF, env-exfiltration, and key-injection rules. */
@@ -295,31 +294,51 @@ export function ParseOAuthTokenExchangeResponse(params: {
 } {
     const { TypeName, OAuthConfig, Status, Ok, Data, NowMs } = params;
     if (!Ok || Data['ok'] === false || typeof Data['error'] === 'string') {
-        const errDesc =
+        const rawErr =
             (typeof Data['error_description'] === 'string' && Data['error_description']) ||
             (typeof Data['error'] === 'string' && Data['error']) ||
             'unknown error';
-        throw new Error(`OAuth token exchange failed (${Status}): ${errDesc}`);
+        throw new Error(`OAuth token exchange failed (${Status}): ${RedactOAuthSecrets(rawErr)}`);
     }
 
     const rootKey = OAuthConfig.tokenResponseRoot?.trim();
-    const nested =
-        rootKey &&
-        !FORBIDDEN_PROTOTYPE_KEYS.has(rootKey) &&
-        Object.prototype.hasOwnProperty.call(Data, rootKey) &&
-        Data[rootKey] &&
-        typeof Data[rootKey] === 'object'
-            ? (Data[rootKey] as OAuthJsonObject)
-            : null;
+    if (rootKey) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(rootKey)) {
+            throw new Error(`Unsafe tokenResponseRoot '${rootKey}' rejected.`);
+        }
+        const nested =
+            Object.prototype.hasOwnProperty.call(Data, rootKey) &&
+            Data[rootKey] &&
+            typeof Data[rootKey] === 'object'
+                ? (Data[rootKey] as OAuthJsonObject)
+                : null;
+        // Security (L-5): Never fall back to top-level access_token when tokenResponseRoot (e.g. Slack authed_user) is configured.
+        const userAccessToken = ReadNestedString(nested, 'access_token') ?? '';
+        if (!userAccessToken) {
+            throw new Error(`OAuth token exchange for ${TypeName} returned no user access_token in '${rootKey}'.`);
+        }
+        const rawUserExpires = nested?.['expires_in'] as number | undefined;
+        return {
+            AccessToken: userAccessToken,
+            RefreshToken: ReadNestedString(nested, 'refresh_token'),
+            TokenType: ReadNestedString(nested, 'token_type') ?? 'Bearer',
+            GrantedScopes: ReadNestedString(nested, 'scope') ?? '',
+            ExpiresAt:
+                typeof rawUserExpires === 'number' && Number.isFinite(rawUserExpires) && rawUserExpires > 0
+                    ? new Date(NowMs + rawUserExpires * MS_PER_SECOND)
+                    : null,
+            RawResponse: Data,
+        };
+    }
 
-    const accessToken = (ReadNestedString(nested, 'access_token') ?? ReadNestedString(Data, 'access_token')) ?? '';
+    const accessToken = ReadNestedString(Data, 'access_token') ?? '';
     if (!accessToken) {
         throw new Error(`OAuth token exchange for ${TypeName} returned no access_token.`);
     }
-    const refreshToken = ReadNestedString(nested, 'refresh_token') ?? ReadNestedString(Data, 'refresh_token');
-    const tokenType = ReadNestedString(nested, 'token_type') ?? ReadNestedString(Data, 'token_type') ?? 'Bearer';
-    const grantedScopes = ReadNestedString(nested, 'scope') ?? ReadNestedString(Data, 'scope') ?? '';
-    const rawExpires = (nested?.['expires_in'] ?? Data['expires_in']) as number | undefined;
+    const refreshToken = ReadNestedString(Data, 'refresh_token');
+    const tokenType = ReadNestedString(Data, 'token_type') ?? 'Bearer';
+    const grantedScopes = ReadNestedString(Data, 'scope') ?? '';
+    const rawExpires = Data['expires_in'] as number | undefined;
     const expiresAt =
         typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires > 0
             ? new Date(NowMs + rawExpires * MS_PER_SECOND)
@@ -483,4 +502,456 @@ export function ValidateSecretAccountFields(
         },
         HasVerifiedExternalIdentity: Boolean(explicitIdentity),
     };
+}
+
+/** Validates Microsoft Entra `id_token` `aud`, `iss` (`v2.0` / `sts.windows.net`), and `tid` format (`M-2`). */
+export function ParseAndValidateMicrosoftIdToken(
+    rawIdToken: unknown,
+    expectedClientId: string
+): { TenantId: string; Upn: string | null; PreferredUsername: string | null } | null {
+    const trimmed = typeof rawIdToken === 'string' ? rawIdToken.trim() : '';
+    if (!trimmed) {
+        return null;
+    }
+    const parts = trimmed.split('.');
+    if (parts.length !== 3 || !parts[1]) {
+        throw new Error('Microsoft Entra id_token format is invalid.');
+    }
+    const claims = SafeJSONParse<{
+        aud?: string | string[];
+        iss?: string;
+        tid?: string;
+        upn?: string;
+        preferred_username?: string;
+    }>(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (!claims) {
+        throw new Error('Microsoft Entra id_token claims could not be parsed.');
+    }
+    const audMatches = Array.isArray(claims.aud)
+        ? claims.aud.some((a) => String(a).trim() === expectedClientId)
+        : typeof claims.aud === 'string' && claims.aud.trim() === expectedClientId;
+    if (!audMatches) {
+        throw new Error('Microsoft Entra id_token audience mismatch.');
+    }
+    const tid = claims.tid?.trim() ?? '';
+    if (!tid || !IsValidMicrosoftTenantId(tid)) {
+        throw new Error('Microsoft Entra id_token missing valid tenant id.');
+    }
+    const issNormalized = (claims.iss ?? '').trim().toLowerCase();
+    const tidLower = tid.toLowerCase();
+    const expectedV2Issuer = `https://login.microsoftonline.com/${tidLower}/v2.0`;
+    const expectedV1Issuer = `https://sts.windows.net/${tidLower}/`;
+    if (issNormalized !== expectedV2Issuer && issNormalized !== expectedV1Issuer) {
+        throw new Error('Microsoft Entra id_token issuer mismatch.');
+    }
+    return {
+        TenantId: tid,
+        Upn: claims.upn?.trim() || null,
+        PreferredUsername: claims.preferred_username?.trim() || null,
+    };
+}
+
+/**
+ * Verifies the user's external OAuth identity using SSRF-guarded HTTPS fetches (`SafeOAuthHttpsFetch`)
+ * plus provider-specific verification rules (Microsoft UPN/Entra tenant/`#EXT#`, Google `verified_email`,
+ * Slack `auth.test` `ok`+`user_id` match, Zoom `verified` email, and metadata `profileMapping`).
+ */
+export async function FetchAndVerifyOAuthProfile(params: {
+    AccountType: ConnectedAccountTypeDescriptor;
+    OAuthConfig: ConnectedAccountOAuthConfig;
+    ClientId: string;
+    TenantId: string;
+    AccessToken: string;
+    RawTokenResponse: OAuthJsonObject;
+    FetchFn?: typeof fetch;
+}): Promise<VerifiedOAuthProfile> {
+    const { AccountType, OAuthConfig, ClientId, TenantId, AccessToken, RawTokenResponse, FetchFn } = params;
+    const authHeaders = {
+        Authorization: `Bearer ${AccessToken}`,
+        Accept: 'application/json',
+    };
+    const safeGetJson = async (url: string, label: string): Promise<{ Ok: boolean; Status: number; Data: OAuthJsonObject | null }> => {
+        const resp = await SafeOAuthHttpsFetch(
+            url,
+            { headers: authHeaders, signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS) },
+            { FetchFn }
+        );
+        const text = await resp.text();
+        const data = SafeJSONParse<OAuthJsonObject>(text);
+        if (!resp.ok && label) {
+            return { Ok: false, Status: resp.status, Data: data };
+        }
+        return { Ok: resp.ok, Status: resp.status, Data: data };
+    };
+
+    const normalizedCode = AccountType.Code.trim().toLowerCase();
+
+    if (normalizedCode === 'microsoft365' || AccountType.Name === 'Microsoft 365') {
+        const idClaims = ParseAndValidateMicrosoftIdToken(RawTokenResponse['id_token'], ClientId);
+        const meUrl = InterpolateTenantUrlTemplate(
+            OAuthConfig.userInfoUrl?.trim() || 'https://graph.microsoft.com/v1.0/me',
+            TenantId
+        );
+        const meRes = await safeGetJson(meUrl, 'Microsoft Graph /v1.0/me');
+        if (!meRes.Ok || !meRes.Data) {
+            throw new Error(`Microsoft Graph /v1.0/me failed with HTTP ${meRes.Status}.`);
+        }
+        const externalId = ReadNestedString(meRes.Data, 'id');
+        if (!externalId) {
+            throw new Error('Microsoft Graph /v1.0/me returned no user id.');
+        }
+        // Security (M-2): NEVER trust admin-editable me.mail; require UPN/id_token UPN and reject B2B #EXT# guests.
+        const verifiedUpn = (
+            ReadNestedString(meRes.Data, 'userPrincipalName') ||
+            idClaims?.Upn ||
+            idClaims?.PreferredUsername ||
+            ''
+        ).trim();
+        const externalEmail = verifiedUpn && !verifiedUpn.toLowerCase().includes('#ext#') ? verifiedUpn : null;
+
+        let resolvedTenantId = idClaims?.TenantId ?? null;
+        if (!resolvedTenantId) {
+            try {
+                const orgRes = await safeGetJson('https://graph.microsoft.com/v1.0/organization?$select=id', '');
+                const orgList = Array.isArray(orgRes.Data?.['value'])
+                    ? (orgRes.Data!['value'] as Array<{ id?: unknown }>)
+                    : [];
+                const orgTid = typeof orgList[0]?.id === 'string' ? orgList[0].id.trim() : '';
+                if (orgTid && IsValidMicrosoftTenantId(orgTid)) {
+                    resolvedTenantId = orgTid;
+                }
+            } catch (orgErr) {
+                LogError(
+                    `[UserConnectedAccountOAuth] Failed reading Graph /v1.0/organization tenant id: ${RedactOAuthSecrets(
+                        orgErr instanceof Error ? orgErr.message : String(orgErr)
+                    )}`
+                );
+            }
+        }
+        if (!resolvedTenantId && !IsMultiTenantEntraAuthority(TenantId)) {
+            resolvedTenantId = TenantId;
+        }
+        return {
+            ExternalAccountId: externalId,
+            ExternalEmail: externalEmail,
+            DisplayName: ReadNestedString(meRes.Data, 'displayName'),
+            TenantId: resolvedTenantId,
+        };
+    }
+
+    if (normalizedCode === 'google' || AccountType.Name === 'Google') {
+        const infoUrl = InterpolateTenantUrlTemplate(
+            OAuthConfig.userInfoUrl?.trim() || 'https://www.googleapis.com/oauth2/v2/userinfo',
+            TenantId
+        );
+        const infoRes = await safeGetJson(infoUrl, 'Google userinfo');
+        if (!infoRes.Ok || !infoRes.Data) {
+            throw new Error(`Google userinfo failed with HTTP ${infoRes.Status}.`);
+        }
+        const externalId = ReadNestedString(infoRes.Data, 'id') ?? ReadNestedString(infoRes.Data, 'sub');
+        if (!externalId) {
+            throw new Error('Google userinfo returned no subject id.');
+        }
+        const verifiedEmail = infoRes.Data['verified_email'] === true ? ReadNestedString(infoRes.Data, 'email') : null;
+        return {
+            ExternalAccountId: externalId,
+            ExternalEmail: verifiedEmail,
+            DisplayName: ReadNestedString(infoRes.Data, 'name'),
+            TenantId: ReadNestedString(infoRes.Data, 'hd'),
+        };
+    }
+
+    if (normalizedCode === 'slack' || AccountType.Name === 'Slack') {
+        const authTestUrl = InterpolateTenantUrlTemplate(
+            OAuthConfig.userInfoUrl?.trim() || 'https://slack.com/api/auth.test',
+            TenantId
+        );
+        const infoRes = await safeGetJson(authTestUrl, 'Slack auth.test');
+        if (!infoRes.Ok || !infoRes.Data || infoRes.Data['ok'] !== true) {
+            throw new Error('Slack OAuth identity verification failed (auth.test did not succeed).');
+        }
+        const externalId = ReadNestedString(infoRes.Data, 'user_id');
+        const tokenUserId = ReadNestedString(RawTokenResponse, 'authed_user.id');
+        if (!externalId || !tokenUserId || tokenUserId !== externalId) {
+            throw new Error('Slack auth.test user mismatch.');
+        }
+        return {
+            ExternalAccountId: externalId,
+            ExternalEmail: null,
+            DisplayName: ReadNestedString(infoRes.Data, 'user') ?? ReadNestedString(RawTokenResponse, 'team.name'),
+            TenantId: ReadNestedString(infoRes.Data, 'team_id') ?? ReadNestedString(RawTokenResponse, 'team.id'),
+        };
+    }
+
+    if (normalizedCode === 'zoom' || AccountType.Name === 'Zoom') {
+        const zoomUrl = InterpolateTenantUrlTemplate(
+            OAuthConfig.userInfoUrl?.trim() || 'https://api.zoom.us/v2/users/me',
+            TenantId
+        );
+        const zoomRes = await safeGetJson(zoomUrl, 'Zoom /v2/users/me');
+        if (!zoomRes.Ok || !zoomRes.Data) {
+            throw new Error(`Zoom /v2/users/me failed with HTTP ${zoomRes.Status}.`);
+        }
+        const externalId = ReadNestedString(zoomRes.Data, 'id');
+        if (!externalId) {
+            throw new Error('Zoom /v2/users/me returned no user id.');
+        }
+        const rawVerified = zoomRes.Data['verified'];
+        const isEmailVerified = rawVerified === 1 || rawVerified === true;
+        const fullName = [
+            ReadNestedString(zoomRes.Data, 'first_name'),
+            ReadNestedString(zoomRes.Data, 'last_name'),
+        ]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        return {
+            ExternalAccountId: externalId,
+            ExternalEmail: isEmailVerified ? ReadNestedString(zoomRes.Data, 'email') : null,
+            DisplayName: fullName || ReadNestedString(zoomRes.Data, 'display_name') || null,
+            TenantId: ReadNestedString(zoomRes.Data, 'account_id'),
+        };
+    }
+
+    // Metadata-driven generic profile resolution for custom OAuth account types
+    let userInfoJson: OAuthJsonObject | null = null;
+    const userInfoUrlTemplate = OAuthConfig.userInfoUrl?.trim();
+    if (userInfoUrlTemplate) {
+        const userInfoUrl = InterpolateTenantUrlTemplate(userInfoUrlTemplate, TenantId);
+        const res = await safeGetJson(userInfoUrl, AccountType.Name);
+        if (res.Ok && res.Data) {
+            userInfoJson = res.Data;
+        } else if (!OAuthConfig.tokenResponseRoot) {
+            throw new Error(`${AccountType.Name} user profile lookup failed with HTTP ${res.Status}.`);
+        }
+    }
+    const mapping = OAuthConfig.profileMapping;
+    const externalAccountId = ReadFirstMappedValue(
+        mapping?.externalAccountId ?? ['id', 'sub', 'user_id'],
+        userInfoJson,
+        RawTokenResponse
+    );
+    if (!externalAccountId) {
+        throw new Error(`${AccountType.Name} profile verification returned no external account id.`);
+    }
+    const explicitlyUnverified =
+        userInfoJson?.['verified_email'] === false ||
+        userInfoJson?.['verified'] === false ||
+        userInfoJson?.['verified'] === 0;
+    const externalEmail = explicitlyUnverified
+        ? null
+        : ReadFirstMappedValue(mapping?.externalEmail ?? ['email', 'mail', 'userPrincipalName'], userInfoJson, RawTokenResponse);
+    const displayName = ReadFirstMappedValue(
+        mapping?.displayName ?? ['displayName', 'name', 'user'],
+        userInfoJson,
+        RawTokenResponse
+    );
+    const mappedTenant = ReadFirstMappedValue(mapping?.tenantId, userInfoJson, RawTokenResponse);
+    const defaultTenant = OAuthConfig.defaultTenantId?.trim() || 'common';
+    const tenantId = mappedTenant ?? (TenantId !== defaultTenant ? TenantId : null);
+
+    return {
+        ExternalAccountId: externalAccountId,
+        ExternalEmail: externalEmail,
+        DisplayName: displayName,
+        TenantId: tenantId,
+    };
+}
+
+/**
+ * Best-effort upstream token revocation routed through SSRF-guarded {@link SafeOAuthHttpsFetch}.
+ * Never blocks local token purge or account disconnect on failure.
+ */
+export async function RevokeOAuthTokensBestEffort(params: {
+    TypeCode: string;
+    TypeName: string;
+    RevokeUrlTemplate?: string | null;
+    Tokens: ReadonlyArray<ConnectedAccountRevocationToken>;
+    Creds: { ClientId: string; ClientSecret: string; TenantId: string } | null;
+    FetchFn?: typeof fetch;
+}): Promise<void> {
+    const { TypeCode, TypeName, RevokeUrlTemplate, Tokens, Creds, FetchFn } = params;
+    const codeLower = TypeCode.trim().toLowerCase();
+    // Entra v2 has no unprivileged per-token revocation endpoint; local purge revokes MJ access immediately.
+    if (codeLower === 'microsoft365' || TypeName === 'Microsoft 365') {
+        return;
+    }
+
+    const template =
+        RevokeUrlTemplate?.trim() ||
+        (codeLower === 'google' || TypeName === 'Google'
+            ? 'https://oauth2.googleapis.com/revoke'
+            : codeLower === 'slack' || TypeName === 'Slack'
+              ? 'https://slack.com/api/auth.revoke'
+              : codeLower === 'zoom' || TypeName === 'Zoom'
+                ? 'https://zoom.us/oauth/revoke'
+                : '');
+    if (!template) {
+        return;
+    }
+
+    let revokeUrl: string;
+    try {
+        revokeUrl = InterpolateTenantUrlTemplate(template, Creds?.TenantId || 'common');
+    } catch (error) {
+        LogError(
+            `[UserConnectedAccountOAuth] Skipping unsafe revocation URL for ${TypeName}: ${RedactOAuthSecrets(
+                error instanceof Error ? error.message : String(error)
+            )}`
+        );
+        return;
+    }
+
+    for (const item of Tokens) {
+        const refreshOrAccess = (item.RefreshToken || item.AccessToken || '').trim();
+        const accessOnly = (item.AccessToken || '').trim();
+        try {
+            if (codeLower === 'slack' || TypeName === 'Slack') {
+                if (!accessOnly) {
+                    continue;
+                }
+                await SafeOAuthHttpsFetch(
+                    revokeUrl,
+                    {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${accessOnly}` },
+                        signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
+                    },
+                    { FetchFn }
+                );
+            } else if (codeLower === 'zoom' || TypeName === 'Zoom') {
+                if (!refreshOrAccess || !Creds) {
+                    continue;
+                }
+                const basic = Buffer.from(`${Creds.ClientId}:${Creds.ClientSecret}`, 'utf8').toString('base64');
+                const body = new URLSearchParams({ token: refreshOrAccess });
+                await SafeOAuthHttpsFetch(
+                    revokeUrl,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            Authorization: `Basic ${basic}`,
+                        },
+                        body: body.toString(),
+                        signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
+                    },
+                    { FetchFn }
+                );
+            } else if (refreshOrAccess) {
+                const body = new URLSearchParams({ token: refreshOrAccess });
+                const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded' };
+                if (Creds) {
+                    const basic = Buffer.from(`${Creds.ClientId}:${Creds.ClientSecret}`, 'utf8').toString('base64');
+                    headers['Authorization'] = `Basic ${basic}`;
+                }
+                await SafeOAuthHttpsFetch(
+                    revokeUrl,
+                    {
+                        method: 'POST',
+                        headers,
+                        body: body.toString(),
+                        signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS),
+                    },
+                    { FetchFn }
+                );
+            }
+        } catch (error) {
+            LogError(
+                `[UserConnectedAccountOAuth] Best-effort provider revocation failed (${TypeName}): ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
+        }
+    }
+}
+
+/** Resolves OAuth client credentials (`OrgAppCredentialID`, `CredentialEngine`, or env vars) for one account type. */
+export async function ResolveOAuthCredentialsForType(params: {
+    AccountType: ConnectedAccountTypeDescriptor;
+    MetadataProvider?: IMetadataProvider;
+    ResolveFromStore: () => Promise<{ ClientId?: string; ClientSecret?: string; TenantId?: string } | null>;
+}): Promise<{ ClientId: string; ClientSecret: string; TenantId: string } | null> {
+    const { AccountType, MetadataProvider, ResolveFromStore } = params;
+    const defaultNames = NormalizeConnectedAccountProvider(AccountType.Code)?.CredentialNames ?? [];
+    const rawPrefix = AccountType.OAuthConfig?.envPrefix?.trim();
+    if (rawPrefix && ValidateConnectedAccountEnvPrefix(rawPrefix)) {
+        return null;
+    }
+    const envPrefix = rawPrefix || `OAUTH_${AccountType.Code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
+    if (ValidateConnectedAccountEnvPrefix(envPrefix)) {
+        return null;
+    }
+    const defaultTenant = AccountType.OAuthConfig?.defaultTenantId?.trim() || DEFAULT_MICROSOFT_TENANT_ID;
+    if (AccountType.Name === 'Microsoft 365' && !IsValidMicrosoftTenantId(defaultTenant)) {
+        throw new Error('Invalid Microsoft 365 Tenant ID configuration.');
+    }
+
+    return ResolveConnectedAccountOAuthAppCredentials({
+        Provider: AccountType.Name,
+        CredentialId: AccountType.OrgAppCredentialID,
+        CredentialNames: AccountType.OAuthConfig?.credentialNames ?? defaultNames,
+        EnvPrefix: envPrefix,
+        DefaultTenantId: defaultTenant,
+        Subsystem: CREDENTIAL_SUBSYSTEM,
+        MetadataProvider,
+        ResolveFromStore,
+    });
+}
+
+/** Exchanges an OAuth 2.0 authorization code (with optional PKCE verifier) via SSRF-guarded HTTPS fetch. */
+export async function ExchangeOAuthAuthorizationCode(params: {
+    Config: ResolvedOAuthTypeAppConfig;
+    Code: string;
+    CodeVerifier: string | null;
+    NowMs: number;
+    FetchFn?: typeof fetch;
+}): Promise<{
+    AccessToken: string;
+    RefreshToken: string | null;
+    TokenType: string;
+    GrantedScopes: string;
+    ExpiresAt: Date | null;
+    RawResponse: OAuthJsonObject;
+}> {
+    const { Config, Code, CodeVerifier, NowMs, FetchFn } = params;
+    const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: Code,
+        redirect_uri: Config.RedirectUri,
+    });
+    if (CodeVerifier) {
+        body.set('code_verifier', CodeVerifier);
+    }
+    const headers: Record<string, string> = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+    };
+    if (Config.OAuthConfig.tokenAuthMethod === 'basic') {
+        const basic = Buffer.from(`${Config.ClientId}:${Config.ClientSecret}`, 'utf8').toString('base64');
+        headers['Authorization'] = `Basic ${basic}`;
+    } else {
+        body.set('client_id', Config.ClientId);
+        body.set('client_secret', Config.ClientSecret);
+    }
+
+    const tokenUrl = InterpolateTenantUrlTemplate(Config.OAuthConfig.tokenUrl, Config.TenantId);
+    const resp = await SafeOAuthHttpsFetch(
+        tokenUrl,
+        { method: 'POST', headers, body: body.toString(), signal: AbortSignal.timeout(OAUTH_HTTP_TIMEOUT_MS) },
+        { FetchFn }
+    );
+    const rawBody = await resp.text();
+    const data = SafeJSONParse<OAuthJsonObject>(rawBody);
+    if (!data) {
+        throw new Error(`OAuth token exchange failed (${resp.status}): invalid JSON response.`);
+    }
+    return ParseOAuthTokenExchangeResponse({
+        TypeName: Config.AccountType.Name,
+        OAuthConfig: Config.OAuthConfig,
+        Status: resp.status,
+        Ok: resp.ok,
+        Data: data,
+        NowMs,
+    });
 }

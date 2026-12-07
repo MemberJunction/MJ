@@ -80,7 +80,10 @@
                             <div class="cos-card__meta">
                                 {{ account.ExternalEmail || account.DisplayName || 'Personal account' }}
                             </div>
-                            @if (account.Status === 'Connected') {
+                            @if (account.LastError) {
+                                <div class="cos-card__error">{{ account.LastError }}</div>
+                            }
+                            @if (account.Status !== 'Disconnected') {
                                 <div class="cos-card__actions">
                                     <button
                                         mjButton

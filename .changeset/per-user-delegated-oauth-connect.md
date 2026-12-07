@@ -1,4 +1,5 @@
 ---
+"@memberjunction/core-entities-server": patch
 "@memberjunction/server": patch
 "@memberjunction/communication-ms-graph": patch
 "@memberjunction/communication-gmail": patch

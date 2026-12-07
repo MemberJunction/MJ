@@ -160,10 +160,18 @@ export interface MSGraphCredentials extends ProviderCredentialsBase {
 
     /**
      * When true alongside `accessToken`, routes Graph requests to `/v1.0/me/...` instead of
-     * `/v1.0/users/{mailbox}/...`. Defaults to true for mail/calendar user operations whenever
-     * `delegatedAccessToken` or `accessToken` is supplied (explicitly pass `false` for app tokens).
+     * `/v1.0/users/{mailbox}/...`. Always true when `delegatedAccessToken` is supplied; when
+     * only `accessToken` is supplied (such as a bot/service token), defaults to `false` unless
+     * explicitly set to `true`.
      */
     useDelegatedMeEndpoint?: boolean;
+
+    /**
+     * Explicit opt-in required to execute outbound send operations (`SendSingleMessage`,
+     * `ReplyToMessage`, `ForwardMessage`) when authenticating with a per-user delegated token.
+     * Defaults to `false` so read/draft scopes cannot trigger unintended sends.
+     */
+    allowDelegatedSend?: boolean;
 }
 
 /**
@@ -189,6 +197,8 @@ interface ResolvedMSGraphCredentials {
     useDelegatedMeEndpoint?: boolean;
     /** True when the caller explicitly requested delegated `/me` routing (e.g. `delegatedAccessToken`). */
     isExplicitDelegatedToken?: boolean;
+    /** Explicit opt-in required before delegated tokens may call send/reply/forward. */
+    allowDelegatedSend?: boolean;
 }
 
 /**
@@ -290,9 +300,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const explicitAccessToken = credentials?.accessToken?.trim();
         const accessToken = delegatedToken || explicitAccessToken;
         if (accessToken) {
-            const accountEmail = resolveCredentialValue(credentials?.accountEmail, Config.AZURE_ACCOUNT_EMAIL, disableFallback);
-            const useDelegatedMeEndpoint = credentials?.useDelegatedMeEndpoint ?? true;
+            // Security: per-user delegated tokens MUST always lock to /v1.0/me and never
+            // inherit environment AZURE_ACCOUNT_EMAIL or allow useDelegatedMeEndpoint=false overrides,
+            // while plain caller-supplied accessToken retains /v1.0/users/{mailbox} unless opted in.
+            const useDelegatedMeEndpoint = delegatedToken ? true : (credentials?.useDelegatedMeEndpoint === true);
             const isExplicitDelegatedToken = Boolean(delegatedToken || credentials?.useDelegatedMeEndpoint === true);
+            const accountEmail = delegatedToken
+                ? (credentials?.accountEmail?.trim() || undefined)
+                : resolveCredentialValue(credentials?.accountEmail, Config.AZURE_ACCOUNT_EMAIL, disableFallback);
             return {
                 tenantId: '',
                 clientId: '',
@@ -300,7 +315,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 accountEmail,
                 accessToken,
                 useDelegatedMeEndpoint,
-                isExplicitDelegatedToken
+                isExplicitDelegatedToken,
+                allowDelegatedSend: Boolean(credentials?.allowDelegatedSend)
             };
         }
 
@@ -422,6 +438,20 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         return `${this.getApiUri()}/${encodeURIComponent(mailbox ?? '')}`;
     }
 
+    /** Validates a Graph resource ID segment without percent-encoding characters valid inside OData literals (e.g. trailing `=`). */
+    private validateSafeGraphSegment(rawSegment: string | undefined, label: string): string {
+        const value = (rawSegment ?? '').trim();
+        if (!value || value.includes('..') || /[/\\?#]/.test(value)) {
+            throw new Error(`Microsoft Graph: Invalid ${label} path segment.`);
+        }
+        return value;
+    }
+
+    /** Validates and encodes a Graph resource ID segment, rejecting path-traversal and query/fragment smuggling. */
+    private encodeSafeGraphSegment(rawSegment: string | undefined, label: string): string {
+        return encodeURIComponent(this.validateSafeGraphSegment(rawSegment, label));
+    }
+
     /**
      * Flattens a Graph recipient collection (toRecipients/ccRecipients/bccRecipients)
      * into bare email addresses, dropping entries with no resolvable address.
@@ -438,8 +468,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * message's folder as an opaque `parentFolderId`, so the well-known folder is resolved once.
      */
     private async getSentItemsFolderId(client: Client, mailbox: string, creds?: ResolvedMSGraphCredentials): Promise<string | null> {
-        const key = (creds?.useDelegatedMeEndpoint ? `me:${mailbox}` : mailbox).toLowerCase();
-        if (this.sentItemsFolderIds.has(key)) {
+        const useCache = !creds?.useDelegatedMeEndpoint && !creds?.accessToken;
+        const key = mailbox.toLowerCase();
+        if (useCache && this.sentItemsFolderIds.has(key)) {
             return this.sentItemsFolderIds.get(key) ?? null;
         }
         let id: string | null = null;
@@ -450,7 +481,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         } catch (ex) {
             LogError(`MS Graph: could not read the Sent Items folder of ${mailbox}; message direction uses sender only`, undefined, ex);
         }
-        this.sentItemsFolderIds.set(key, id);
+        if (useCache) {
+            this.sentItemsFolderIds.set(key, id);
+        }
         return id;
     }
 
@@ -485,6 +518,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             // Resolve credentials
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Message: message,
+                    Success: false,
+                    Error: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to send messages.'
+                };
+            }
             const client = this.getGraphClient(creds);
 
             // Smart selection: use message.From if provided and different from resolved accountEmail
@@ -581,6 +621,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     ): Promise<ReplyToMessageResult> {
         try {
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to reply to messages.'
+                };
+            }
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const client = this.getGraphClient(creds);
 
             const reply: Record<string, unknown> = {
@@ -612,7 +659,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // the environment source for. Reply was therefore unreachable on exactly the stored
             // credential the mailbox rework exists to support.
             const mailbox = this.resolveMailbox('ReplyToMessage', creds, params.ContextData?.Email as string);
-            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${params.MessageID}/reply`;
+            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/reply`;
             const result = await client.api(sendMessagePath).post(reply);
 
             return {
@@ -774,6 +821,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             }
 
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to forward messages.'
+                };
+            }
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const client = this.getGraphClient(creds);
 
             const forward: Record<string, unknown> = {
@@ -799,7 +853,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // Same resolution as ReplyToMessage: a stored Azure Service Principal credential has no
             // accountEmail, so the caller names the mailbox through ContextData.Email (#4322).
             const mailbox = this.resolveMailbox('ForwardMessage', creds, params.ContextData?.Email as string | undefined);
-            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${params.MessageID}/forward`;
+            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/forward`;
             const forwardResult = await client.api(sendMessagePath).post(forward);
 
             return {
@@ -831,8 +885,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         userBaseUri?: string
     ): Promise<Record<string, string>> {
         if (params.IncludeHeaders && messageID) {
+            const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
-            const messageHeaderPath = `${base}/messages/${messageID}?$select=internetMessageHeaders`;
+            const messageHeaderPath = `${base}/messages/${safeMessageId}?$select=internetMessageHeaders`;
             const messageHeaderResponse = await client.api(messageHeaderPath).get();
             return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
                 [header.name]: header.value
@@ -850,8 +905,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      */
     protected async MarkMessageAsReadWithEmail(client: Client, emailAddress: string, messageID: string, userBaseUri?: string): Promise<boolean> {
         try {
+            const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
-            const updatePath: string = `${base}/messages/${messageID}`;
+            const updatePath: string = `${base}/messages/${safeMessageId}`;
             const updatedMessage = {
                 isRead: true
             };
@@ -1080,7 +1136,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const client = this.getGraphClient(creds);
 
         const contextData = params.ContextData;
-        const mailbox = params.Identifier || (contextData?.Email as string) || creds.accountEmail || (creds.useDelegatedMeEndpoint ? 'me' : undefined);
+        const mailbox = creds.isExplicitDelegatedToken
+            ? 'me'
+            : (params.Identifier || (contextData?.Email as string) || creds.accountEmail || (creds.useDelegatedMeEndpoint ? 'me' : undefined));
         if (!mailbox) {
             return {
                 Success: false,
@@ -1982,7 +2040,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     private async resolveSubscriptionFolderSegment(
         client: Client,
         mailboxId: string,
-        context?: MSGraphSubscriptionContext
+        context?: MSGraphSubscriptionContext,
+        creds?: ResolvedMSGraphCredentials
     ): Promise<string | null> {
         if (context?.folderId) {
             return context.folderId;
@@ -1993,7 +2052,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return wellKnown;
         }
         // Custom display name - resolve to an ID rather than subscribing to a guessed path.
-        return await this.findSystemFolder(client, mailboxId, folderName);
+        return await this.findSystemFolder(client, mailboxId, folderName, creds);
     }
 
     /**
@@ -2034,7 +2093,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const mailboxId = this.resolveMailbox('CreateSubscription', creds, params.Identifier);
             const context = params.ContextData as MSGraphSubscriptionContext | undefined;
 
-            const folderSegment = await this.resolveSubscriptionFolderSegment(client, mailboxId, context);
+            const folderSegment = await this.resolveSubscriptionFolderSegment(client, mailboxId, context, creds);
             if (!folderSegment) {
                 return {
                     Success: false,
@@ -2042,10 +2101,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 };
             }
 
+            const safeFolderSegment = this.validateSafeGraphSegment(folderSegment, 'FolderID').replace(/'/g, "''");
+            const resourcePath = creds.useDelegatedMeEndpoint
+                ? `/me/mailFolders('${safeFolderSegment}')/messages`
+                : `/users/${mailboxId}/mailFolders('${safeFolderSegment}')/messages`;
             const body: Record<string, unknown> = {
                 changeType: params.ChangeTypes.join(','),
                 notificationUrl: params.NotificationUrl,
-                resource: `/users/${mailboxId}/mailFolders('${folderSegment}')/messages`,
+                resource: resourcePath,
                 clientState: params.ClientState,
                 expirationDateTime: this.clampExpiration(params.RequestedExpiration)
             };
@@ -2087,7 +2150,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
-            const resp = await client.api(`${this.getSubscriptionsUri()}/${params.SubscriptionID}`).patch({
+            const safeSubId = this.encodeSafeGraphSegment(params.SubscriptionID, 'SubscriptionID');
+            const resp = await client.api(`${this.getSubscriptionsUri()}/${safeSubId}`).patch({
                 expirationDateTime: this.clampExpiration(params.RequestedExpiration)
             });
             return {
@@ -2129,7 +2193,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
-            await client.api(`${this.getSubscriptionsUri()}/${params.SubscriptionID}`).delete();
+            const safeSubId = this.encodeSafeGraphSegment(params.SubscriptionID, 'SubscriptionID');
+            await client.api(`${this.getSubscriptionsUri()}/${safeSubId}`).delete();
             return { Success: true };
         } catch (ex) {
             if (this.getGraphStatusCode(ex) === 404) {
@@ -2257,7 +2322,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const emailToUse = this.resolveMailbox('GetSingleMessage', creds, (params.ContextData?.Email as string));
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}`;
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}`;
             const msgResponse = await client.api(messagePath).get();
 
             if (!msgResponse) {
@@ -2315,16 +2381,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('DeleteMessage', creds, (params.ContextData?.Email as string));
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}`;
+            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}`;
 
             if (params.PermanentDelete) {
                 // Permanently delete the message
                 await client.api(messagePath).delete();
             } else {
                 // Move to Deleted Items (soft delete)
-                const deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems');
+                const deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems', creds);
                 if (deletedItemsFolder) {
                     await client.api(`${messagePath}/move`).post({
                         destinationId: deletedItemsFolder
@@ -2361,7 +2428,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const emailToUse = this.resolveMailbox('MoveMessage', creds, (params.ContextData?.Email as string));
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}/move`;
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/move`;
             const result = await client.api(movePath).post({
                 destinationId: params.DestinationFolderID
             });
@@ -2399,7 +2467,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const userBaseUri = this.getUserBaseUri(creds, emailToUse);
             let foldersPath: string;
             if (params.ParentFolderID) {
-                foldersPath = `${userBaseUri}/mailFolders/${params.ParentFolderID}/childFolders`;
+                const safeParentFolderId = this.encodeSafeGraphSegment(params.ParentFolderID, 'ParentFolderID');
+                foldersPath = `${userBaseUri}/mailFolders/${safeParentFolderId}/childFolders`;
             } else {
                 foldersPath = `${userBaseUri}/mailFolders`;
             }
@@ -2453,8 +2522,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
             const userBaseUri = this.getUserBaseUri(creds, emailToUse);
-            const updatePromises = params.MessageIDs.map(async (messageId) => {
-                const updatePath = `${userBaseUri}/messages/${messageId}`;
+            const safeMessageIds = params.MessageIDs.map((messageId) =>
+                this.encodeSafeGraphSegment(messageId, 'MessageID')
+            );
+            const updatePromises = safeMessageIds.map(async (safeMessageId) => {
+                const updatePath = `${userBaseUri}/messages/${safeMessageId}`;
                 return client.api(updatePath).update({ isRead: params.IsRead });
             });
 
@@ -2484,12 +2556,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('ArchiveMessage', creds, (params.ContextData?.Email as string));
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
 
-            // Find or create the Archive folder - use email address directly
-            let archiveFolderId = await this.findSystemFolder(client, emailToUse, 'archive');
+            // Find or create the Archive folder using /me for delegated tokens or /users/{email} for app tokens
+            let archiveFolderId = await this.findSystemFolder(client, emailToUse, 'archive', creds);
             if (!archiveFolderId) {
                 // Try to create an Archive folder
-                archiveFolderId = await this.createMailFolder(client, emailToUse, 'Archive');
+                archiveFolderId = await this.createMailFolder(client, emailToUse, 'Archive', creds);
             }
 
             if (!archiveFolderId) {
@@ -2500,7 +2573,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             }
 
             // Move the message to Archive
-            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}/move`;
+            const movePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/move`;
             await client.api(movePath).post({
                 destinationId: archiveFolderId
             });
@@ -2534,7 +2607,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const userBaseUri = this.getUserBaseUri(creds, emailToUse);
             let messagesPath: string;
             if (params.FolderID) {
-                messagesPath = `${userBaseUri}/mailFolders/${params.FolderID}/messages`;
+                const safeFolderId = this.encodeSafeGraphSegment(params.FolderID, 'FolderID');
+                messagesPath = `${userBaseUri}/mailFolders/${safeFolderId}/messages`;
             } else {
                 messagesPath = `${userBaseUri}/messages`;
             }
@@ -2617,7 +2691,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const emailToUse = this.resolveMailbox('ListAttachments', creds, (params.ContextData?.Email as string));
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const attachmentsPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}/attachments`;
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const attachmentsPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments`;
             const response = await client.api(attachmentsPath).get();
 
             if (!response?.value) {
@@ -2665,7 +2740,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const emailToUse = this.resolveMailbox('DownloadAttachment', creds, (params.ContextData?.Email as string));
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const attachmentPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${params.MessageID}/attachments/${params.AttachmentID}`;
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const safeAttachmentId = this.encodeSafeGraphSegment(params.AttachmentID, 'AttachmentID');
+            const attachmentPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments/${safeAttachmentId}`;
             const response = await client.api(attachmentPath).get();
 
             if (!response) {
@@ -2705,21 +2782,31 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @private
      * @requires MS Graph Scope: Mail.Read (Application)
      */
-    private async findSystemFolder(client: Client, emailAddress: string, folderName: string): Promise<string | null> {
+    private async findSystemFolder(
+        client: Client,
+        emailAddress: string,
+        folderName: string,
+        creds?: ResolvedMSGraphCredentials
+    ): Promise<string | null> {
+        const userBaseUri = creds
+            ? this.getUserBaseUri(creds, emailAddress)
+            : `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
         try {
             // MS Graph well-known folder names (shared with the subscription resolver)
             const graphFolderName = this.resolveWellKnownFolder(folderName) || folderName.toLowerCase();
 
-            // Try well-known folder endpoint first - use email address directly
-            const folderPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders/${graphFolderName}`;
+            // Try well-known folder endpoint first
+            const safeFolder = this.encodeSafeGraphSegment(graphFolderName, 'FolderName');
+            const folderPath = `${userBaseUri}/mailFolders/${safeFolder}`;
             const folder = await client.api(folderPath).get();
             return folder?.id || null;
         } catch {
             // Folder not found or access denied - try search
             try {
-                const foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders`;
+                const foldersPath = `${userBaseUri}/mailFolders`;
+                const escapedName = folderName.replace(/'/g, "''");
                 const response = await client.api(foldersPath)
-                    .filter(`displayName eq '${folderName}'`)
+                    .filter(`displayName eq '${escapedName}'`)
                     .get();
 
                 if (response?.value?.length > 0) {
@@ -2738,10 +2825,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @private
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
-    private async createMailFolder(client: Client, emailAddress: string, folderName: string): Promise<string | null> {
+    private async createMailFolder(
+        client: Client,
+        emailAddress: string,
+        folderName: string,
+        creds?: ResolvedMSGraphCredentials
+    ): Promise<string | null> {
         try {
-            // Use email address directly in API path
-            const foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders`;
+            const userBaseUri = creds
+                ? this.getUserBaseUri(creds, emailAddress)
+                : `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
+            const foldersPath = `${userBaseUri}/mailFolders`;
             const result = await client.api(foldersPath).post({
                 displayName: folderName
             });

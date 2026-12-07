@@ -7,12 +7,18 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
-    type ConnectedAccountAuthFlow,
-    type ConnectedAccountFieldSchema,
-    type ConnectedAccountOAuthConfig,
-    type ConnectedAccountTypeCategory,
-    type ConnectedAccountTypeStatus,
+    HasDelegatedAllowlistEntries,
+    IsDelegatedEmailDomainAllowed,
+    IsDelegatedTenantAllowed,
+    IsMultiTenantEntraAuthority,
+    MapConnectedAccountProviderToCommunicationProviderName,
+    RedactOAuthSecrets,
+    ResolveCredentialEngineOAuthAppConfig,
+    ResolveMicrosoftEntraAuthorityTenantId,
+} from '@memberjunction/core-actions';
+import {
     FORBIDDEN_PROTOTYPE_KEYS,
+    MJCommunicationProviderEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
@@ -22,29 +28,25 @@ import {
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { CredentialEngine } from '@memberjunction/credentials';
+import {
+    type ConnectedAccountProviderRevoker,
+    DisconnectUserConnectedAccounts,
+} from '@memberjunction/core-entities-server';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+    type ConnectedAccountOAuthReplayStore,
+    type ConnectedAccountProviderDescriptor,
+    type ConnectedAccountProviderName,
+    type ConnectedAccountTypeDescriptor,
+    MapAccountTypeEntityToDescriptor,
+    NormalizeConnectedAccountProvider,
+    NormalizeTypeLookupKey,
+    OAUTH_REPLAY_STORE_KEY,
+} from './connectedAccountCatalog.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
 
-/** Metadata-driven connected account type record loaded from `MJ: User Connected Account Types`. */
-export interface ConnectedAccountTypeDescriptor {
-    readonly ID: string;
-    readonly Name: string;
-    readonly Code: string;
-    readonly Category: ConnectedAccountTypeCategory;
-    readonly Description: string | null;
-    readonly IconClass: string | null;
-    readonly LogoURL: string | null;
-    readonly AuthFlow: ConnectedAccountAuthFlow;
-    readonly OAuthConfig: ConnectedAccountOAuthConfig | null;
-    readonly FieldSchema: ConnectedAccountFieldSchema | null;
-    readonly OrgAppCredentialID: string | null;
-    readonly DriverClass: string | null;
-    readonly IsEnabledForOrg: boolean;
-    readonly AllowMultiplePerUser: boolean;
-    readonly Status: ConnectedAccountTypeStatus;
-}
+export * from './connectedAccountCatalog.js';
 
 /** Verified external profile fetched from an OAuth provider or non-OAuth identity form fields. */
 export interface VerifiedOAuthProfile {
@@ -57,10 +59,12 @@ export interface VerifiedOAuthProfile {
 /** Persisted token/secret input written into `MJ: User Connected Accounts` + encrypted token vault. */
 export interface PersistedConnectedAccountTokenInput {
     readonly UserId: string;
-    readonly TypeId: string;
-    readonly TypeName: string;
-    readonly TypeCode: string;
-    readonly AllowMultiplePerUser: boolean;
+    readonly TypeId?: string;
+    readonly TypeName?: string;
+    readonly TypeCode?: string;
+    /** Optional fallback provider name for legacy callers omitting `TypeId`. */
+    readonly Provider?: string;
+    readonly AllowMultiplePerUser?: boolean;
     readonly AccountId?: string | null;
     readonly Label?: string | null;
     readonly Profile: VerifiedOAuthProfile;
@@ -74,25 +78,58 @@ export interface PersistedConnectedAccountTokenInput {
     readonly IsSyntheticExternalId?: boolean;
 }
 
-/** Data persistence seam so unit tests can exercise connected account flows without a live database. */
+/** Outcome of evaluating organization connect policy at flow start or post-userinfo completion. */
+export interface ConnectPolicyCheckResult {
+    readonly Allowed: boolean;
+    readonly ErrorCode?: 'provider_unavailable' | 'domain_not_allowed' | 'tenant_not_allowed';
+    readonly ErrorMessage?: string;
+}
+
+/** Data persistence seam so unit tests can exercise connected account OAuth & secret flows without a live database. */
 export interface IUserConnectedAccountOAuthStore {
     ListAccountTypes(): Promise<ConnectedAccountTypeDescriptor[]>;
     ResolveAccountType(codeOrNameOrId: string): Promise<ConnectedAccountTypeDescriptor | null>;
     ResolveCredentialAppConfig(
-        accountType: ConnectedAccountTypeDescriptor
+        accountType: ConnectedAccountTypeDescriptor | ConnectedAccountProviderDescriptor
     ): Promise<{ ClientId?: string; ClientSecret?: string; TenantId?: string } | null>;
+    IsProviderEnabledForOrg?(providerName: string): Promise<boolean>;
+    ValidateConnectPolicy?(params: {
+        Provider: string;
+        AccountType?: ConnectedAccountTypeDescriptor;
+        Phase: 'start' | 'complete';
+        ExternalEmail?: string | null;
+        TenantId?: string | null;
+    }): Promise<ConnectPolicyCheckResult>;
+    ConsumeOAuthNonce?(nonce: string, expiresAtMs: number): Promise<boolean>;
     UpsertConnectedAccountAndToken(
         input: PersistedConnectedAccountTokenInput
     ): Promise<{ ConnectedAccountId: string }>;
+    ListUserTokensForRevocation?(
+        userId: string,
+        optionsOrProvider:
+            | string
+            | { TypeId?: string | null; AccountId?: string | null; ProviderName?: string }
+    ): Promise<Array<{ AccessToken?: string | null; RefreshToken?: string | null }>>;
     DisconnectUserAccount(
         userId: string,
-        options: { TypeId?: string | null; AccountId?: string | null }
-    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number }>;
+        options: {
+            TypeId?: string | null;
+            TypeName?: string | null;
+            AccountId?: string | null;
+            RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
+        }
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
+    DisconnectUserProvider?(
+        userId: string,
+        provider: ConnectedAccountProviderName,
+        revokeAtProvider?: ConnectedAccountProviderRevoker | null
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
     SetTypeEnabledForOrg?(typeId: string, enabled: boolean): Promise<boolean>;
 }
 
 /** CredentialEngine audit subsystem name for per-user OAuth app credential lookups. */
 const CREDENTIAL_SUBSYSTEM = 'UserConnectedAccountOAuth';
+const COMMUNICATION_PROVIDER_ENTITY_NAME = 'MJ: Communication Providers';
 /** Keys excluded when copying `ExtraSecretFields` into the OAuth token vault JSON envelope. */
 const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'accessToken',
@@ -107,50 +144,10 @@ const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'scope',
 ]);
 
-/** Common human aliases mapped to canonical `UserConnectedAccountType.Code` values. */
-const LEGACY_CODE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
-    m365: 'microsoft365',
-    microsoft: 'microsoft365',
-    microsoft365: 'microsoft365',
-    microsoftgraph: 'microsoft365',
-    msgraph: 'microsoft365',
-    gmail: 'google',
-    google: 'google',
-    slack: 'slack',
-    zoom: 'zoom',
-});
-
-/** Normalizes any user/route code or provider name into a lowercase compact token for matching. */
-export function NormalizeTypeLookupKey(raw: string | null | undefined): string {
-    const compact = (raw ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-    return LEGACY_CODE_ALIASES[compact] ?? compact;
-}
-
-/** Maps a generated `MJUserConnectedAccountTypeEntity` row to a typed descriptor. */
-export function MapAccountTypeEntityToDescriptor(
-    entity: MJUserConnectedAccountTypeEntity
-): ConnectedAccountTypeDescriptor {
-    return {
-        ID: entity.ID,
-        Name: entity.Name,
-        Code: entity.Code,
-        Category: entity.Category,
-        Description: entity.Description ?? null,
-        IconClass: entity.IconClass ?? null,
-        LogoURL: entity.LogoURL ?? null,
-        AuthFlow: entity.AuthFlow,
-        OAuthConfig: entity.OAuthConfigJSON
-            ? SafeJSONParse<ConnectedAccountOAuthConfig>(entity.OAuthConfigJSON) ?? null
-            : null,
-        FieldSchema: entity.FieldSchemaJSON
-            ? SafeJSONParse<ConnectedAccountFieldSchema>(entity.FieldSchemaJSON) ?? null
-            : null,
-        OrgAppCredentialID: entity.OrgAppCredentialID ?? null,
-        DriverClass: entity.DriverClass ?? null,
-        IsEnabledForOrg: Boolean(entity.IsEnabledForOrg),
-        AllowMultiplePerUser: Boolean(entity.AllowMultiplePerUser),
-        Status: entity.Status,
-    };
+function isUniqueConstraintError(message: string): boolean {
+    return /unique key|unique constraint|duplicate key|cannot insert duplicate|duplicate entry|2627|2601|23505/i.test(
+        message
+    );
 }
 
 /**
@@ -205,121 +202,211 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
     }
 
     public async ResolveCredentialAppConfig(
-        accountType: ConnectedAccountTypeDescriptor
+        accountTypeOrDescriptor: ConnectedAccountTypeDescriptor | ConnectedAccountProviderDescriptor
     ): Promise<{ ClientId?: string; ClientSecret?: string; TenantId?: string } | null> {
         const systemUser = await this.resolveSystemUser();
+        const isDescriptor = 'OAuthConfig' in accountTypeOrDescriptor;
+        const credentialId = isDescriptor ? accountTypeOrDescriptor.OrgAppCredentialID : null;
+        const defaultCatalog = !isDescriptor
+            ? accountTypeOrDescriptor
+            : NormalizeConnectedAccountProvider(accountTypeOrDescriptor.Code) ??
+              NormalizeConnectedAccountProvider(accountTypeOrDescriptor.Name);
+        const credentialNames = isDescriptor
+            ? (accountTypeOrDescriptor.OAuthConfig?.credentialNames ?? defaultCatalog?.CredentialNames ?? [])
+            : accountTypeOrDescriptor.CredentialNames;
+
+        return ResolveCredentialEngineOAuthAppConfig({
+            CredentialId: credentialId,
+            CredentialNames: credentialNames,
+            Subsystem: CREDENTIAL_SUBSYSTEM,
+            SystemUser: systemUser,
+            MetadataProvider: this.provider,
+        });
+    }
+
+    public async IsProviderEnabledForOrg(providerName: string): Promise<boolean> {
+        const accountType = await this.ResolveAccountType(providerName);
+        return Boolean(accountType && accountType.Status === 'Active' && accountType.IsEnabledForOrg);
+    }
+
+    public async ConsumeOAuthNonce(nonce: string, expiresAtMs: number): Promise<boolean> {
+        const globalStore = GetGlobalObjectStore();
+        const replayStore = globalStore[OAUTH_REPLAY_STORE_KEY] as ConnectedAccountOAuthReplayStore | undefined;
+        if (!replayStore || typeof replayStore.TryConsumeNonce !== 'function') {
+            return true;
+        }
+        const ttlMs = Math.max(1000, expiresAtMs - Date.now());
         try {
-            await CredentialEngine.Instance.Config(false, systemUser, this.provider);
+            return await replayStore.TryConsumeNonce(nonce, ttlMs);
         } catch (error) {
             LogError(
-                `[UserConnectedAccountOAuthStore] CredentialEngine.Config failed for ${accountType.Code}: ${
+                `[UserConnectedAccountOAuthStore] Replay store failure during nonce check: ${RedactOAuthSecrets(
                     error instanceof Error ? error.message : String(error)
-                }`
+                )}`
             );
-            return null;
+            return false;
+        }
+    }
+
+    public async ValidateConnectPolicy(params: {
+        Provider: string;
+        AccountType?: ConnectedAccountTypeDescriptor;
+        Phase: 'start' | 'complete';
+        ExternalEmail?: string | null;
+        TenantId?: string | null;
+    }): Promise<ConnectPolicyCheckResult> {
+        const accountType = params.AccountType ?? (await this.ResolveAccountType(params.Provider));
+        if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
+            return {
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+                ErrorMessage: 'This connected account type is not enabled for your organization.',
+            };
         }
 
-        if (accountType.OrgAppCredentialID) {
-            const byId = await this.extractOAuthValuesFromCredential('', systemUser, accountType.OrgAppCredentialID);
-            if (byId) {
-                return byId;
+        const commProviderName = MapConnectedAccountProviderToCommunicationProviderName(accountType.Name);
+        if (!commProviderName) {
+            return { Allowed: true };
+        }
+
+        const systemUser = await this.resolveSystemUser();
+        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+        const commRes = await rv.RunView<MJCommunicationProviderEntity>(
+            {
+                EntityName: COMMUNICATION_PROVIDER_ENTITY_NAME,
+                ExtraFilter: `Name='${EscapeSQLString(commProviderName)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!commRes.Success) {
+            LogError(
+                `[UserConnectedAccountOAuthStore] Failed to verify Communication Provider connect policy for '${commProviderName}': ${RedactOAuthSecrets(
+                    commRes.ErrorMessage ?? 'unknown error'
+                )}`
+            );
+            return {
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+                ErrorMessage: 'Unable to verify organization provider policy.',
+            };
+        }
+
+        if (commRes.Results.length === 0) {
+            return {
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+                ErrorMessage: `Communication provider '${commProviderName}' is not configured.`,
+            };
+        }
+
+        const commRow = commRes.Results[0];
+        if (
+            commRow.Status !== 'Active' ||
+            commRow.AllowUserDelegatedOAuth !== true ||
+            commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+        ) {
+            return {
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+                ErrorMessage: 'Personal delegated OAuth connections are disabled by organization policy.',
+            };
+        }
+
+        if (accountType.Name === 'Microsoft 365') {
+            try {
+                const m365Creds =
+                    accountType.OAuthConfig?.credentialNames ??
+                    NormalizeConnectedAccountProvider('Microsoft 365')?.CredentialNames;
+                const authorityTenant = await ResolveMicrosoftEntraAuthorityTenantId({
+                    Subsystem: CREDENTIAL_SUBSYSTEM,
+                    SystemUser: systemUser,
+                    MetadataProvider: this.provider,
+                    CredentialId: accountType.OrgAppCredentialID,
+                    CredentialNames: m365Creds,
+                });
+                if (IsMultiTenantEntraAuthority(authorityTenant) && !HasDelegatedAllowlistEntries(commRow.AllowedOAuthTenantIDs)) {
+                    return {
+                        Allowed: false,
+                        ErrorCode: 'tenant_not_allowed',
+                        ErrorMessage: 'Multi-tenant Microsoft 365 OAuth requires AllowedOAuthTenantIDs to be configured.',
+                    };
+                }
+            } catch (error) {
+                LogError(
+                    `[UserConnectedAccountOAuthStore] Failed to validate Microsoft 365 authority policy: ${RedactOAuthSecrets(
+                        error instanceof Error ? error.message : String(error)
+                    )}`
+                );
+                return {
+                    Allowed: false,
+                    ErrorCode: 'provider_unavailable',
+                    ErrorMessage: 'Unable to validate Microsoft 365 authority configuration.',
+                };
             }
         }
 
-        const candidateNames = accountType.OAuthConfig?.credentialNames ?? [];
-        for (const credName of candidateNames) {
-            const byName = await this.extractOAuthValuesFromCredential(credName, systemUser);
-            if (byName) {
-                return byName;
+        if (params.Phase === 'complete') {
+            if (!IsDelegatedEmailDomainAllowed(params.ExternalEmail, commRow.AllowedEmailDomains)) {
+                return {
+                    Allowed: false,
+                    ErrorCode: 'domain_not_allowed',
+                    ErrorMessage: 'The external account email domain is not permitted by organization policy.',
+                };
+            }
+            if (!IsDelegatedTenantAllowed(params.TenantId, commRow.AllowedOAuthTenantIDs)) {
+                return {
+                    Allowed: false,
+                    ErrorCode: 'tenant_not_allowed',
+                    ErrorMessage: 'The external account tenant or workspace is not permitted by organization policy.',
+                };
             }
         }
-        return null;
+
+        return { Allowed: true };
     }
 
     public async UpsertConnectedAccountAndToken(
         input: PersistedConnectedAccountTokenInput
     ): Promise<{ ConnectedAccountId: string }> {
+        if (!input.UserId?.trim()) {
+            throw new Error('Authenticated user ID is required to save a connected account.');
+        }
+        const resolvedTypeId = input.TypeId?.trim() || (await this.resolveTypeIdFromInput(input));
         const systemUser = await this.resolveSystemUser();
         const md = this.resolveMetadataProvider(systemUser);
         const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
         const now = new Date();
 
-        const account = await this.findOrCreateAccountRecord(rv, md, systemUser, input);
-        const wasSaved = account.IsSaved;
-        const previousExternalId = account.ExternalAccountID?.trim() || '';
-        const previousStatus = account.Status;
-        const preservingSyntheticId =
-            wasSaved && Boolean(input.IsSyntheticExternalId) && previousExternalId.length > 0;
-
-        // H4: Reject re-auth targeting a specific AccountId when the provider returns a DIFFERENT external identity.
-        if (
-            input.AccountId &&
-            wasSaved &&
-            previousExternalId &&
-            input.Profile.ExternalAccountId &&
-            !preservingSyntheticId &&
-            previousExternalId !== input.Profile.ExternalAccountId
-        ) {
-            throw new ConnectedAccountOAuthError(
-                409,
-                'identity_mismatch',
-                'Reconnection returned a different external account identity than the existing connected account.'
-            );
-        }
-
-        const identityChanged =
-            !preservingSyntheticId &&
-            wasSaved &&
-            previousExternalId.length > 0 &&
-            input.Profile.ExternalAccountId.length > 0 &&
-            previousExternalId !== input.Profile.ExternalAccountId;
-
-        account.UserID = input.UserId;
-        account.TypeID = input.TypeId;
-        if (input.Label !== undefined) {
-            account.Label = input.Label?.trim() || null;
-        }
-        account.ExternalAccountID = preservingSyntheticId ? previousExternalId : input.Profile.ExternalAccountId;
-        account.ExternalEmail = input.Profile.ExternalEmail;
-        account.DisplayName = input.Profile.DisplayName;
-        account.TenantID = input.Profile.TenantId;
-        account.GrantedScopes = input.GrantedScopes;
-        account.Status = 'Connected';
-        account.ConnectedAt = now;
-        account.LastRefreshedAt = now;
-        account.ExpiresAt = input.ExpiresAt;
-        account.LastError = null;
-        account.DisconnectedAt = null;
-
-        const acctSaved = await account.Save();
-        if (!acctSaved) {
-            throw new Error(
-                `Failed to save MJ: User Connected Accounts: ${account.LatestResult?.CompleteMessage ?? 'unknown error'}`
-            );
-        }
+        const { Account: account, WasSaved: wasSaved, PreviousStatus: previousStatus, IdentityChanged: identityChanged } =
+            await this.saveConnectedAccountWithRaceRecovery(rv, md, systemUser, resolvedTypeId, input, now);
 
         // H4: If external identity changed on a single-account type, purge any bindings from the old identity.
         if (identityChanged) {
             await this.purgeAccountBindings(rv, systemUser, account.ID);
         }
 
-        // M1: Compensate fail-closed if encrypted token vault save fails so account never shows Connected with stale/missing token.
+        // M1: Compensate fail-closed if encrypted token vault save fails so account never shows Connected without a token row.
         try {
-            await this.upsertEncryptedTokenRecord(rv, md, systemUser, account.ID, input, now);
+            await this.saveConnectedAccountTokenWithRaceRecovery(rv, md, systemUser, account.ID, input, now);
         } catch (tokenErr) {
+            account.Status = wasSaved && previousStatus === 'Disconnected' ? 'Disconnected' : 'Error';
+            account.LastError = 'Failed to persist OAuth token in encrypted vault.';
             try {
-                if (!wasSaved) {
-                    await account.Delete();
-                } else {
-                    account.Status = previousStatus === 'Disconnected' ? 'Disconnected' : 'Error';
-                    account.LastError = 'Encrypted credential vault save failed; please reconnect.';
-                    await account.Save();
+                const compensated = await account.Save();
+                if (!compensated) {
+                    LogError(
+                        `[UserConnectedAccountOAuthStore] Compensation Save returned false for account ${account.ID}: ${RedactOAuthSecrets(
+                            account.LatestResult?.CompleteMessage ?? 'unknown error'
+                        )}`
+                    );
                 }
             } catch (rollbackErr) {
                 LogError(
-                    `[UserConnectedAccountOAuthStore] Rollback after token save failure failed for account ${account.ID}: ${
+                    `[UserConnectedAccountOAuthStore] Compensation after token save failure failed for account ${account.ID}: ${RedactOAuthSecrets(
                         rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
-                    }`
+                    )}`
                 );
             }
             throw tokenErr;
@@ -328,23 +415,211 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         return { ConnectedAccountId: account.ID };
     }
 
+    private async resolveTypeIdFromInput(input: PersistedConnectedAccountTokenInput): Promise<string> {
+        const lookup = input.TypeCode?.trim() || input.TypeName?.trim() || input.Provider?.trim() || '';
+        const accountType = lookup ? await this.ResolveAccountType(lookup) : null;
+        if (!accountType) {
+            throw new Error(`Unable to resolve MJ: User Connected Account Type for '${lookup || 'unknown'}'.`);
+        }
+        return accountType.ID;
+    }
+
+    private async saveConnectedAccountWithRaceRecovery(
+        rv: RunView,
+        md: IMetadataProvider,
+        systemUser: UserInfo,
+        typeId: string,
+        input: PersistedConnectedAccountTokenInput,
+        now: Date
+    ): Promise<{
+        Account: MJUserConnectedAccountEntity;
+        WasSaved: boolean;
+        PreviousStatus: MJUserConnectedAccountEntity['Status'];
+        IdentityChanged: boolean;
+    }> {
+        const safeUserId = EscapeSQLString(input.UserId);
+        const safeTypeId = EscapeSQLString(typeId);
+
+        const loadExistingAccount = async (): Promise<MJUserConnectedAccountEntity | null> => {
+            if (input.AccountId) {
+                if (!IsValidUUID(input.AccountId)) {
+                    throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
+                }
+                const byId = await rv.RunView<MJUserConnectedAccountEntity>(
+                    {
+                        EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                        ExtraFilter: `ID='${EscapeSQLString(input.AccountId)}' AND UserID='${safeUserId}' AND TypeID='${safeTypeId}'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    systemUser
+                );
+                if (!byId.Success) {
+                    throw new Error(`Failed to query MJ: User Connected Accounts: ${byId.ErrorMessage}`);
+                }
+                if (byId.Results.length > 0) {
+                    return byId.Results[0];
+                }
+                throw new ConnectedAccountOAuthError(
+                    404,
+                    'account_not_found',
+                    'The target connected account was not found for this user.'
+                );
+            }
+
+            if (input.AllowMultiplePerUser) {
+                if (input.Profile.ExternalAccountId) {
+                    const byExt = await rv.RunView<MJUserConnectedAccountEntity>(
+                        {
+                            EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                            ExtraFilter: `UserID='${safeUserId}' AND TypeID='${safeTypeId}' AND ExternalAccountID='${EscapeSQLString(input.Profile.ExternalAccountId)}'`,
+                            MaxRows: 1,
+                            ResultType: 'entity_object',
+                        },
+                        systemUser
+                    );
+                    if (!byExt.Success) {
+                        throw new Error(`Failed to query MJ: User Connected Accounts: ${byExt.ErrorMessage}`);
+                    }
+                    if (byExt.Results.length > 0) {
+                        return byExt.Results[0];
+                    }
+                }
+                return null;
+            }
+
+            const existingAcct = await rv.RunView<MJUserConnectedAccountEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: `UserID='${safeUserId}' AND TypeID='${safeTypeId}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            if (!existingAcct.Success) {
+                throw new Error(`Failed to query MJ: User Connected Accounts: ${existingAcct.ErrorMessage}`);
+            }
+            return existingAcct.Results[0] ?? null;
+        };
+
+        const prepareAccountState = (
+            account: MJUserConnectedAccountEntity,
+            wasSaved: boolean
+        ): { PreviousStatus: MJUserConnectedAccountEntity['Status']; IdentityChanged: boolean } => {
+            const previousExternalId = account.ExternalAccountID?.trim() || '';
+            const previousStatus = account.Status;
+            const preservingSyntheticId =
+                wasSaved && Boolean(input.IsSyntheticExternalId) && previousExternalId.length > 0;
+
+            // H4: Reject re-auth targeting a specific AccountId when the provider returns a DIFFERENT external identity.
+            if (
+                input.AccountId &&
+                wasSaved &&
+                previousExternalId &&
+                input.Profile.ExternalAccountId &&
+                !preservingSyntheticId &&
+                previousExternalId !== input.Profile.ExternalAccountId
+            ) {
+                throw new ConnectedAccountOAuthError(
+                    409,
+                    'identity_mismatch',
+                    'Reconnection returned a different external account identity than the existing connected account.'
+                );
+            }
+
+            const identityChanged =
+                !preservingSyntheticId &&
+                wasSaved &&
+                previousExternalId.length > 0 &&
+                input.Profile.ExternalAccountId.length > 0 &&
+                previousExternalId !== input.Profile.ExternalAccountId;
+
+            account.UserID = input.UserId;
+            account.TypeID = typeId;
+            if (input.Label !== undefined) {
+                account.Label = input.Label?.trim() || null;
+            }
+            account.ExternalAccountID = preservingSyntheticId ? previousExternalId : input.Profile.ExternalAccountId;
+            account.ExternalEmail = input.Profile.ExternalEmail;
+            account.DisplayName = input.Profile.DisplayName;
+            account.TenantID = input.Profile.TenantId;
+            account.GrantedScopes = input.GrantedScopes;
+            account.Status = 'Connected';
+            account.ConnectedAt = now;
+            account.LastRefreshedAt = now;
+            account.ExpiresAt = input.ExpiresAt;
+            account.LastError = null;
+            account.DisconnectedAt = null;
+            return { PreviousStatus: previousStatus, IdentityChanged: identityChanged };
+        };
+
+        const existing = await loadExistingAccount();
+        const initialAccount =
+            existing ?? (await md.GetEntityObject<MJUserConnectedAccountEntity>(USER_CONNECTED_ACCOUNT_ENTITY_NAME, systemUser));
+        const initialWasSaved = Boolean(existing || initialAccount.IsSaved);
+        const initialMeta = prepareAccountState(initialAccount, initialWasSaved);
+
+        try {
+            const saved = await initialAccount.Save();
+            if (saved) {
+                return {
+                    Account: initialAccount,
+                    WasSaved: initialWasSaved,
+                    PreviousStatus: initialMeta.PreviousStatus,
+                    IdentityChanged: initialMeta.IdentityChanged,
+                };
+            }
+            const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
+            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+                throw new Error(`Failed to save MJ: User Connected Accounts: ${msg}`);
+            }
+        } catch (err) {
+            if (err instanceof ConnectedAccountOAuthError) {
+                throw err;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+                throw err;
+            }
+        }
+
+        // Recover idempotently if another callback inserted `(UserID, TypeID)` concurrently.
+        const winner = await loadExistingAccount();
+        if (!winner) {
+            throw new Error('Concurrent connected account insert collided, but winning row could not be loaded.');
+        }
+        const winnerMeta = prepareAccountState(winner, true);
+        const winnerSaved = await winner.Save();
+        if (!winnerSaved) {
+            throw new Error(
+                `Failed to save MJ: User Connected Accounts: ${winner.LatestResult?.CompleteMessage ?? 'unknown error'}`
+            );
+        }
+        return {
+            Account: winner,
+            WasSaved: true,
+            PreviousStatus: winnerMeta.PreviousStatus,
+            IdentityChanged: winnerMeta.IdentityChanged,
+        };
+    }
+
     public async DisconnectUserAccount(
         userId: string,
-        options: { TypeId?: string | null; AccountId?: string | null }
-    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number }> {
-        const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-        const filters = [`UserID='${EscapeSQLString(userId)}'`];
-        if (options.AccountId) {
-            if (!IsValidUUID(options.AccountId)) {
-                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
-            }
-            filters.push(`ID='${EscapeSQLString(options.AccountId)}'`);
+        options: {
+            TypeId?: string | null;
+            TypeName?: string | null;
+            AccountId?: string | null;
+            RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
         }
-        if (options.TypeId) {
-            filters.push(`TypeID='${EscapeSQLString(options.TypeId)}'`);
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }> {
+        if (!userId?.trim()) {
+            throw new Error('Authenticated user ID is required to disconnect an account.');
         }
-        if (filters.length < 2) {
+        if (options.AccountId && !IsValidUUID(options.AccountId)) {
+            throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
+        }
+        if (!options.AccountId && !options.TypeId && !options.TypeName) {
             throw new ConnectedAccountOAuthError(
                 400,
                 'invalid_request',
@@ -352,42 +627,39 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             );
         }
 
-        const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: filters.join(' AND '),
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!lookup.Success) {
-            throw new Error(`Failed to load connected accounts for disconnect: ${lookup.ErrorMessage}`);
+        const systemUser = await this.resolveSystemUser();
+        const md = this.resolveMetadataProvider(systemUser);
+        const result = await DisconnectUserConnectedAccounts(md, systemUser, {
+            UserID: userId,
+            ConnectedAccountID: options.AccountId?.trim() || undefined,
+            TypeID: options.TypeId?.trim() || undefined,
+            Type: options.TypeName?.trim() || undefined,
+            RevokeAtProvider: options.RevokeAtProvider,
+        });
+        if (!result.Success) {
+            throw new Error(result.ErrorMessage ?? 'Failed to disconnect connected account.');
         }
+        return {
+            DisconnectedCount: result.DisconnectedCount,
+            PurgedTokenCount: result.PurgedTokenCount,
+            RevocationHandledByStore: true,
+        };
+    }
 
-        let disconnectedCount = 0;
-        let purgedTokenCount = 0;
-        for (const account of lookup.Results) {
-            if (!UUIDsEqual(account.UserID, userId)) {
-                continue;
-            }
-            purgedTokenCount += await this.purgeAccountTokens(rv, systemUser, account.ID);
-            await this.purgeAccountBindings(rv, systemUser, account.ID);
-
-            if (account.Status !== 'Disconnected') {
-                account.Status = 'Disconnected';
-                account.DisconnectedAt = new Date();
-                account.LastError = null;
-                const saved = await account.Save();
-                if (!saved) {
-                    throw new Error(
-                        `Failed to mark connected account ${account.ID} disconnected: ${account.LatestResult?.CompleteMessage ?? 'unknown error'}`
-                    );
-                }
-            }
-            disconnectedCount++;
+    public async DisconnectUserProvider(
+        userId: string,
+        providerName: ConnectedAccountProviderName,
+        revokeAtProvider?: ConnectedAccountProviderRevoker | null
+    ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }> {
+        if (!userId?.trim()) {
+            throw new Error('Authenticated user ID is required to disconnect an account.');
         }
-
-        return { DisconnectedCount: disconnectedCount, PurgedTokenCount: purgedTokenCount };
+        const accountType = await this.ResolveAccountType(providerName);
+        return this.DisconnectUserAccount(userId, {
+            TypeId: accountType?.ID ?? null,
+            TypeName: accountType?.Name ?? providerName,
+            RevokeAtProvider: revokeAtProvider,
+        });
     }
 
     public async SetTypeEnabledForOrg(typeId: string, enabled: boolean): Promise<boolean> {
@@ -416,81 +688,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         return Boolean(typeEntity.IsEnabledForOrg);
     }
 
-    private async findOrCreateAccountRecord(
-        rv: RunView,
-        md: IMetadataProvider,
-        systemUser: UserInfo,
-        input: PersistedConnectedAccountTokenInput
-    ): Promise<MJUserConnectedAccountEntity> {
-        const safeUserId = EscapeSQLString(input.UserId);
-        const safeTypeId = EscapeSQLString(input.TypeId);
-
-        if (input.AccountId) {
-            if (!IsValidUUID(input.AccountId)) {
-                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
-            }
-            const byId = await rv.RunView<MJUserConnectedAccountEntity>(
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: `ID='${EscapeSQLString(input.AccountId)}' AND UserID='${safeUserId}' AND TypeID='${safeTypeId}'`,
-                    MaxRows: 1,
-                    ResultType: 'entity_object',
-                },
-                systemUser
-            );
-            if (!byId.Success) {
-                throw new Error(`Failed to query MJ: User Connected Accounts: ${byId.ErrorMessage}`);
-            }
-            if (byId.Results.length > 0) {
-                return byId.Results[0];
-            }
-            throw new ConnectedAccountOAuthError(
-                404,
-                'account_not_found',
-                'The target connected account was not found for this user.'
-            );
-        }
-
-        if (input.AllowMultiplePerUser) {
-            if (input.Profile.ExternalAccountId) {
-                const byExt = await rv.RunView<MJUserConnectedAccountEntity>(
-                    {
-                        EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                        ExtraFilter: `UserID='${safeUserId}' AND TypeID='${safeTypeId}' AND ExternalAccountID='${EscapeSQLString(input.Profile.ExternalAccountId)}'`,
-                        MaxRows: 1,
-                        ResultType: 'entity_object',
-                    },
-                    systemUser
-                );
-                if (!byExt.Success) {
-                    throw new Error(`Failed to query MJ: User Connected Accounts: ${byExt.ErrorMessage}`);
-                }
-                if (byExt.Results.length > 0) {
-                    return byExt.Results[0];
-                }
-            }
-            return md.GetEntityObject<MJUserConnectedAccountEntity>(USER_CONNECTED_ACCOUNT_ENTITY_NAME, systemUser);
-        }
-
-        const existingAcct = await rv.RunView<MJUserConnectedAccountEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `UserID='${safeUserId}' AND TypeID='${safeTypeId}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!existingAcct.Success) {
-            throw new Error(`Failed to query MJ: User Connected Accounts: ${existingAcct.ErrorMessage}`);
-        }
-        if (existingAcct.Results.length > 0) {
-            return existingAcct.Results[0];
-        }
-        return md.GetEntityObject<MJUserConnectedAccountEntity>(USER_CONNECTED_ACCOUNT_ENTITY_NAME, systemUser);
-    }
-
-    private async upsertEncryptedTokenRecord(
+    private async saveConnectedAccountTokenWithRaceRecovery(
         rv: RunView,
         md: IMetadataProvider,
         systemUser: UserInfo,
@@ -498,26 +696,34 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         input: PersistedConnectedAccountTokenInput,
         now: Date
     ): Promise<void> {
-        const existingToken = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(accountId)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!existingToken.Success) {
-            throw new Error(`Failed to query MJ: User Connected Account Tokens: ${existingToken.ErrorMessage}`);
-        }
-
-        const tokenRow =
-            existingToken.Results.length > 0
-                ? existingToken.Results[0]
-                : await md.GetEntityObject<MJUserConnectedAccountTokenEntity>(
-                      USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                      systemUser
-                  );
+        const tokenFilter = `UserConnectedAccountID='${EscapeSQLString(accountId)}'`;
+        const loadOrCreateToken = async (
+            forceExistingOnly: boolean
+        ): Promise<{ entity: MJUserConnectedAccountTokenEntity; isExisting: boolean }> => {
+            const existingToken = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                    ExtraFilter: tokenFilter,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            if (!existingToken.Success) {
+                throw new Error(`Failed to query MJ: User Connected Account Tokens: ${existingToken.ErrorMessage}`);
+            }
+            if (existingToken.Results.length > 0) {
+                return { entity: existingToken.Results[0], isExisting: true };
+            }
+            if (forceExistingOnly) {
+                throw new Error('Concurrent token insert collided, but winning token row could not be loaded.');
+            }
+            const created = await md.GetEntityObject<MJUserConnectedAccountTokenEntity>(
+                USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                systemUser
+            );
+            return { entity: created, isExisting: false };
+        };
 
         const tokenPayload = Object.create(null) as Record<string, string>;
         if (input.ExtraSecretFields) {
@@ -540,46 +746,115 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         if (input.ExpiresAt) {
             tokenPayload['expires_at'] = input.ExpiresAt.toISOString();
         }
+        const serializedPayload = JSON.stringify(tokenPayload);
 
-        tokenRow.UserConnectedAccountID = accountId;
-        tokenRow.TokenType = input.TokenType;
-        tokenRow.EncryptedTokenJSON = JSON.stringify(tokenPayload);
-        tokenRow.LastRefreshedAt = now;
-        if (existingToken.Results.length > 0) {
-            tokenRow.RefreshCount = (tokenRow.RefreshCount ?? 0) + 1;
+        const populateToken = (tokenRow: MJUserConnectedAccountTokenEntity, isExisting: boolean): void => {
+            tokenRow.UserConnectedAccountID = accountId;
+            tokenRow.TokenType = input.TokenType;
+            tokenRow.EncryptedTokenJSON = serializedPayload;
+            tokenRow.LastRefreshedAt = now;
+            if (isExisting) {
+                tokenRow.RefreshCount = (tokenRow.RefreshCount ?? 0) + 1;
+            }
+        };
+
+        const initial = await loadOrCreateToken(false);
+        populateToken(initial.entity, initial.isExisting);
+        try {
+            const saved = await initial.entity.Save();
+            if (saved) {
+                return;
+            }
+            const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
+            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+                throw new Error(`Failed to save MJ: User Connected Account Tokens: ${msg}`);
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+                throw err;
+            }
         }
 
-        const tokenSaved = await tokenRow.Save();
-        if (!tokenSaved) {
+        const winner = await loadOrCreateToken(true);
+        populateToken(winner.entity, true);
+        const winnerSaved = await winner.entity.Save();
+        if (!winnerSaved) {
             throw new Error(
-                `Failed to save MJ: User Connected Account Tokens: ${tokenRow.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                `Failed to save MJ: User Connected Account Tokens: ${winner.entity.LatestResult?.CompleteMessage ?? 'unknown error'}`
             );
         }
     }
 
-    private async purgeAccountTokens(rv: RunView, systemUser: UserInfo, accountId: string): Promise<number> {
-        const tokenLookup = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+    public async ListUserTokensForRevocation(
+        userId: string,
+        optionsOrProvider:
+            | string
+            | { TypeId?: string | null; AccountId?: string | null; ProviderName?: string }
+    ): Promise<Array<{ AccessToken?: string | null; RefreshToken?: string | null }>> {
+        if (!userId?.trim()) {
+            return [];
+        }
+        const systemUser = await this.resolveSystemUser();
+        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+        const opts =
+            typeof optionsOrProvider === 'string' ? { ProviderName: optionsOrProvider } : optionsOrProvider;
+
+        const filters = [`UserID='${EscapeSQLString(userId)}'`];
+        if (opts.AccountId) {
+            if (!IsValidUUID(opts.AccountId)) {
+                return [];
+            }
+            filters.push(`ID='${EscapeSQLString(opts.AccountId)}'`);
+        } else if (opts.TypeId) {
+            filters.push(`TypeID='${EscapeSQLString(opts.TypeId)}'`);
+        } else if (opts.ProviderName) {
+            const resolvedType = await this.ResolveAccountType(opts.ProviderName);
+            if (resolvedType) {
+                filters.push(`TypeID='${EscapeSQLString(resolvedType.ID)}'`);
+            } else {
+                filters.push(`Type='${EscapeSQLString(opts.ProviderName)}'`);
+            }
+        }
+
+        const acctRes = await rv.RunView<MJUserConnectedAccountEntity>(
             {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(accountId)}'`,
+                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: filters.join(' AND '),
                 ResultType: 'entity_object',
             },
             systemUser
         );
-        if (!tokenLookup.Success) {
-            throw new Error(`Failed to query connected account tokens for purge: ${tokenLookup.ErrorMessage}`);
+        if (!acctRes.Success || acctRes.Results.length === 0) {
+            return [];
         }
-        let purged = 0;
-        for (const tokenRow of tokenLookup.Results) {
-            const deleted = await tokenRow.Delete();
-            if (!deleted) {
-                throw new Error(
-                    `Failed to delete token row ${tokenRow.ID}: ${tokenRow.LatestResult?.CompleteMessage ?? 'unknown error'}`
-                );
+        const tokens: Array<{ AccessToken?: string | null; RefreshToken?: string | null }> = [];
+        for (const account of acctRes.Results) {
+            if (!UUIDsEqual(account.UserID, userId)) {
+                continue;
             }
-            purged++;
+            const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            if (!tokenRes.Success) {
+                continue;
+            }
+            for (const row of tokenRes.Results) {
+                const parsed = SafeJSONParse<{ access_token?: string; refresh_token?: string }>(row.EncryptedTokenJSON);
+                if (parsed && (parsed.access_token || parsed.refresh_token)) {
+                    tokens.push({
+                        AccessToken: parsed.access_token ?? null,
+                        RefreshToken: parsed.refresh_token ?? null,
+                    });
+                }
+            }
         }
-        return purged;
+        return tokens;
     }
 
     private async purgeAccountBindings(rv: RunView, systemUser: UserInfo, accountId: string): Promise<number> {
@@ -605,41 +880,6 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             purged++;
         }
         return purged;
-    }
-
-    private async extractOAuthValuesFromCredential(
-        credName: string,
-        systemUser: UserInfo,
-        credentialId?: string
-    ): Promise<{ ClientId: string; ClientSecret: string; TenantId?: string } | null> {
-        try {
-            const resolved = await CredentialEngine.Instance.getCredential(credName, {
-                credentialId,
-                contextUser: systemUser,
-                subsystem: CREDENTIAL_SUBSYSTEM,
-            });
-            const values = resolved?.values ?? {};
-            const clientId = (values['clientId'] ?? values['ClientId'] ?? values['client_id'] ?? '').trim();
-            const clientSecret = (
-                values['clientSecret'] ??
-                values['ClientSecret'] ??
-                values['client_secret'] ??
-                ''
-            ).trim();
-            const tenantId = (values['tenantId'] ?? values['TenantId'] ?? values['tenant_id'] ?? '').trim();
-            if (clientId && clientSecret) {
-                return { ClientId: clientId, ClientSecret: clientSecret, TenantId: tenantId || undefined };
-            }
-        } catch (error) {
-            if (credentialId) {
-                LogError(
-                    `[UserConnectedAccountOAuthStore] Failed to load explicit OrgAppCredentialID ${credentialId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
-            }
-        }
-        return null;
     }
 
     private resolveMetadataProvider(systemUser: UserInfo): IMetadataProvider {

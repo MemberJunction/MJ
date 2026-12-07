@@ -16,6 +16,7 @@ import { EscapeSQLString, RegisterClass, SafeJSONParse, TrimTrailingSlashes, UUI
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import {
+    CompleteOAuthPendingConnection,
     LaunchOAuthConsentPopup,
     ParseUrlOriginSafe,
     SanitizeConnectedAccountIconClass,
@@ -23,11 +24,11 @@ import {
 
 /** OAuth provider availability option returned by `GET /oauth/connected-accounts/providers`. */
 export interface ConnectedAccountProviderOption {
-    TypeId: string;
+    TypeId?: string;
     Provider: string;
     Slug: string;
     IconClass: string;
-    AuthFlow: string;
+    AuthFlow?: string;
     EnabledForOrg: boolean;
     Configured: boolean;
     Available: boolean;
@@ -46,6 +47,13 @@ interface RawOAuthProviderAvailability {
     available?: boolean;
 }
 
+/** Allowed external OAuth authorization hostnames matching supported work surface providers. */
+const ALLOWED_OAUTH_AUTHORIZE_HOSTS: readonly string[] = Object.freeze([
+    'login.microsoftonline.com',
+    'accounts.google.com',
+    'slack.com',
+    'zoom.us',
+]);
 /** Display view-model combining a work surface registry row with the user's own opt-in preference. */
 export interface FollowedSurfaceRow {
     SurfaceType: MJWorkSurfaceTypeEntity;
@@ -256,8 +264,9 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             return;
         }
         const conn = this.resolveApiConnection();
-        if (!conn) {
-            this.ErrorMessage = 'API connection is unavailable for OAuth sign-in.';
+        const expectedOrigin = conn ? ParseUrlOriginSafe(conn.BaseUrl) : null;
+        if (!conn || !expectedOrigin) {
+            this.ErrorMessage = 'API connection origin is unavailable for OAuth sign-in.';
             this.cdr.markForCheck();
             return;
         }
@@ -276,26 +285,32 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 },
                 body: JSON.stringify({ origin: window.location.origin }),
             });
-            const data = (await response.json()) as { authorizeUrl?: string; errorMessage?: string };
+            const data = (await response.json()) as {
+                authorizeUrl?: string;
+                launchUrl?: string;
+                errorMessage?: string;
+            };
             if (!response.ok || !data.authorizeUrl) {
                 throw new Error(data.errorMessage || `Unable to start ${option.Provider} connection flow.`);
             }
 
-            const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
-            if (!expectedOrigin) {
-                throw new Error('Unable to verify API origin for OAuth popup sign-in.');
-            }
             this.cleanupOAuthPopupListener();
             this.cleanupOAuthPopup = LaunchOAuthConsentPopup({
                 AuthorizeUrl: data.authorizeUrl,
+                LaunchUrl: data.launchUrl ?? null,
+                AllowedAuthorizeHosts: ALLOWED_OAUTH_AUTHORIZE_HOSTS,
                 ExpectedOrigin: expectedOrigin,
                 ExpectedTypeCode: option.Slug,
+                WindowName: 'mj-connected-account-oauth',
                 OnComplete: (payload) => {
                     this.cleanupOAuthPopup = null;
-                    this.BusyKeys.delete(key);
-                    if (payload.status === 'connected') {
+                    if (payload.status === 'pending_completion' && payload.code && payload.state) {
+                        void this.completeOAuthConnection(conn, option, payload.code, payload.state, key);
+                    } else if (payload.status === 'connected') {
+                        this.BusyKeys.delete(key);
                         void this.LoadData();
                     } else {
+                        this.BusyKeys.delete(key);
                         this.ErrorMessage = payload.error || `Unable to connect ${option.Provider}.`;
                         this.cdr.markForCheck();
                     }
@@ -382,35 +397,27 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
         try {
             const conn = this.resolveApiConnection();
-            const slug = this.providerToSlug(account.Type ?? '');
-            if (conn && slug) {
-                const resp = await fetch(
-                    `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(slug)}/disconnect`,
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            Authorization: `Bearer ${conn.Token}`,
-                        },
-                        body: JSON.stringify({ accountId: account.ID }),
-                    }
-                );
-                if (!resp.ok) {
-                    const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-                    throw new Error(body.errorMessage || `Unable to disconnect ${account.Type || 'account'}.`);
+            const typeLabel = account.Type ?? (account as { Provider?: string }).Provider ?? '';
+            const slug = this.providerToSlug(typeLabel);
+            if (!conn || !slug) {
+                throw new Error(`API connection is unavailable to disconnect ${typeLabel || 'account'} securely.`);
+            }
+            const resp = await fetch(
+                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(slug)}/disconnect`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${conn.Token}`,
+                    },
+                    body: JSON.stringify({ accountId: account.ID }),
                 }
-                await this.LoadData();
-                return;
+            );
+            if (!resp.ok) {
+                const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
+                throw new Error(body.errorMessage || `Unable to disconnect ${typeLabel || 'account'}.`);
             }
-
-            account.Status = 'Disconnected';
-            const saved = await account.Save();
-            if (!saved) {
-                this.ErrorMessage =
-                    account.LatestResult?.CompleteMessage ?? 'Unable to disconnect account.';
-            } else {
-                await this.LoadData();
-            }
+            await this.LoadData();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
         } finally {
@@ -470,6 +477,33 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             return null;
         }
         return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
+    }
+
+    private async completeOAuthConnection(
+        conn: { BaseUrl: string; Token: string },
+        option: ConnectedAccountProviderOption,
+        code: string,
+        state: string,
+        busyKey: string
+    ): Promise<void> {
+        try {
+            const completed = await CompleteOAuthPendingConnection({
+                BaseUrl: conn.BaseUrl,
+                Token: conn.Token,
+                TypeCode: option.Slug,
+                Code: code,
+                State: state,
+            });
+            if (!completed.Success) {
+                throw new Error(completed.ErrorMessage || `Unable to complete ${option.Provider} connection.`);
+            }
+            await this.LoadData();
+        } catch (error) {
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.BusyKeys.delete(busyKey);
+            this.cdr.markForCheck();
+        }
     }
 
     private async loadAvailableOAuthProviders(): Promise<void> {

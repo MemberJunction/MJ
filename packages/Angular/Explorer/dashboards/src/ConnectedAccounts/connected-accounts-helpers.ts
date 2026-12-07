@@ -23,7 +23,7 @@ export const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
 /** Maximum character length allowed for an OAuth consent authorization URL before popup launch. */
 const MAX_AUTHORIZE_URL_LENGTH = 2048;
 /** Polling interval (ms) to detect manual user dismissal of the OAuth popup window. */
-const OAUTH_POPUP_CLOSE_POLL_MS = 500;
+const OAUTH_POPUP_CLOSE_POLL_MS = 400;
 /** Fallback Font Awesome icon class used when a type lacks a valid icon class. */
 export const DEFAULT_CONNECTED_ACCOUNT_ICON_CLASS = 'fa-solid fa-plug';
 /** Fallback Font Awesome icon class used for Application binding target rows. */
@@ -114,18 +114,28 @@ export function SanitizeConnectedAccountLogoUrl(raw: string | null | undefined):
     return ValidateConnectedAccountLogoUrl(trimmed) === null ? trimmed : null;
 }
 
-/** Safely parses an absolute or root-relative URL into its `.origin` without throwing. */
+/** Safely parses an absolute or root-relative HTTP(S) URL into its `.origin` without throwing. */
 export function ParseUrlOriginSafe(url: string): string | null {
     try {
         const baseHref = typeof window !== 'undefined' ? window.location.href : undefined;
-        return new URL(url, baseHref).origin;
+        const parsed = new URL(url, baseHref);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        return parsed.origin;
     } catch {
         return null;
     }
 }
 
-/** Validates that a server-returned OAuth authorize URL is strictly `https:` without embedded credentials. */
-export function ValidateOAuthAuthorizeUrl(rawUrl: string | null | undefined): string | null {
+/**
+ * Validates that a server-returned OAuth authorize URL is strictly `https:` without embedded credentials,
+ * and optionally restricts the hostname to an explicit allowlist.
+ */
+export function ValidateOAuthAuthorizeUrl(
+    rawUrl: string | null | undefined,
+    allowedHosts?: readonly string[]
+): string | null {
     const trimmed = (rawUrl ?? '').trim();
     if (!trimmed || trimmed.length > MAX_AUTHORIZE_URL_LENGTH) {
         return null;
@@ -133,6 +143,46 @@ export function ValidateOAuthAuthorizeUrl(rawUrl: string | null | undefined): st
     try {
         const parsed = new URL(trimmed);
         if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+            return null;
+        }
+        if (allowedHosts && !allowedHosts.includes(parsed.hostname.toLowerCase())) {
+            return null;
+        }
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Validates a same-origin `start-redirect` launch URL returned by MJAPI (`M-1`) so first-party
+ * popup navigation binds the `SameSite=Lax` HttpOnly browser cookie cleanly before provider consent.
+ */
+export function ValidateOAuthLaunchUrl(
+    rawUrl: string | null | undefined,
+    expectedOrigin: string,
+    expectedTypeCode: string
+): string | null {
+    const trimmed = (rawUrl ?? '').trim();
+    const cleanCode = expectedTypeCode.trim().toLowerCase();
+    if (!trimmed || trimmed.length > MAX_AUTHORIZE_URL_LENGTH || !cleanCode) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        if (parsed.username || parsed.password) {
+            return null;
+        }
+        if (parsed.origin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+            return null;
+        }
+        const rawPath = parsed.pathname.toLowerCase();
+        const encodedSuffix = `/oauth/connected-accounts/${encodeURIComponent(cleanCode).toLowerCase()}/start-redirect`;
+        const plainSuffix = `/oauth/connected-accounts/${cleanCode}/start-redirect`;
+        if (!rawPath.endsWith(encodedSuffix) && !rawPath.endsWith(plainSuffix)) {
             return null;
         }
         return parsed.toString();
@@ -148,26 +198,82 @@ export interface OAuthConsentPopupResult {
     provider?: string;
     typeCode?: string;
     slug?: string;
-    status?: 'connected' | 'error';
+    status?: 'pending_completion' | 'connected' | 'error';
+    code?: string | null;
+    state?: string | null;
     externalEmail?: string | null;
+    errorCode?: string | null;
     error?: string | null;
 }
 
+/** Completes an authenticated (`H-1`) OAuth callback via `POST /oauth/connected-accounts/:typeCode/complete`. */
+export async function CompleteOAuthPendingConnection(params: {
+    BaseUrl: string;
+    Token: string;
+    TypeCode: string;
+    Code: string;
+    State: string;
+}): Promise<{ Success: boolean; ExternalEmail: string | null; ErrorMessage?: string }> {
+    const resp = await fetch(
+        `${params.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(params.TypeCode)}/complete`,
+        {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${params.Token}`,
+            },
+            body: JSON.stringify({ code: params.Code, state: params.State }),
+        }
+    );
+    const data = (await resp.json().catch(() => ({}))) as {
+        success?: boolean;
+        externalEmail?: string | null;
+        errorMessage?: string;
+    };
+    if (!resp.ok || !data.success) {
+        return {
+            Success: false,
+            ExternalEmail: null,
+            ErrorMessage: data.errorMessage,
+        };
+    }
+    return {
+        Success: true,
+        ExternalEmail: data.externalEmail ?? null,
+    };
+}
+
 /**
- * Opens an OAuth consent popup after validating `https:` scheme, enforcing strict `event.origin`
- * AND `event.source === popupWindow`, and monitoring `popupWindow.closed` so manual dismissal
- * resets busy state immediately. Returns an idempotent cleanup callback safe for `ngOnDestroy`.
+ * Opens an OAuth consent popup after validating `https:` authorize target (plus optional `launchUrl`
+ * first-party `start-redirect`), enforcing strict `event.origin` AND `event.source === popupWindow`,
+ * and monitoring `popupWindow.closed` so manual dismissal resets busy state immediately. Returns an
+ * idempotent cleanup callback safe for `ngOnDestroy`.
  */
 export function LaunchOAuthConsentPopup(params: {
     AuthorizeUrl: string;
+    LaunchUrl?: string | null;
+    AllowedAuthorizeHosts?: readonly string[];
     ExpectedOrigin: string;
     ExpectedTypeCode?: string;
+    WindowName?: string;
     OnComplete: (payload: OAuthConsentPopupResult) => void;
     OnManualClose: () => void;
 }): (() => void) | null {
-    const safeUrl = ValidateOAuthAuthorizeUrl(params.AuthorizeUrl);
-    if (!safeUrl) {
+    const safeAuthorizeUrl = ValidateOAuthAuthorizeUrl(params.AuthorizeUrl, params.AllowedAuthorizeHosts);
+    if (!safeAuthorizeUrl) {
         throw new Error('Server returned an unsafe OAuth authorization URL.');
+    }
+    let popupTargetUrl = safeAuthorizeUrl;
+    if (params.LaunchUrl) {
+        const safeLaunchUrl = ValidateOAuthLaunchUrl(
+            params.LaunchUrl,
+            params.ExpectedOrigin,
+            params.ExpectedTypeCode ?? ''
+        );
+        if (!safeLaunchUrl) {
+            throw new Error('Server returned an untrusted OAuth launch URL.');
+        }
+        popupTargetUrl = safeLaunchUrl;
     }
 
     let popupWindow: Window | null = null;
@@ -194,7 +300,11 @@ export function LaunchOAuthConsentPopup(params: {
         if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
             return;
         }
-        if (params.ExpectedTypeCode && payload.typeCode && payload.typeCode !== params.ExpectedTypeCode) {
+        if (
+            params.ExpectedTypeCode &&
+            ((payload.typeCode && payload.typeCode !== params.ExpectedTypeCode) ||
+                (payload.slug && payload.slug !== params.ExpectedTypeCode))
+        ) {
             return;
         }
         cleanup();
@@ -206,9 +316,10 @@ export function LaunchOAuthConsentPopup(params: {
     const left = Math.max(0, Math.round((window.screen.width - DEFAULT_OAUTH_POPUP_WIDTH_PX) / 2));
     const top = Math.max(0, Math.round((window.screen.height - DEFAULT_OAUTH_POPUP_HEIGHT_PX) / 2));
     const windowSlug = params.ExpectedTypeCode ? params.ExpectedTypeCode.replace(/[^a-zA-Z0-9_-]/g, '_') : 'flow';
+    const windowName = params.WindowName ?? `mj-connected-account-oauth-${windowSlug}-${Date.now()}`;
     popupWindow = window.open(
-        safeUrl,
-        `mj-connected-account-oauth-${windowSlug}-${Date.now()}`,
+        popupTargetUrl,
+        windowName,
         `width=${DEFAULT_OAUTH_POPUP_WIDTH_PX},height=${DEFAULT_OAUTH_POPUP_HEIGHT_PX},left=${left},top=${top},popup=yes`
     );
     if (!popupWindow) {
