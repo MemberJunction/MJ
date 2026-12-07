@@ -1,4 +1,7 @@
 export * from './custom/MJAIPromptEntityServer.server';
+export * from './custom/ownerOnlyWrites';
+export * from './custom/MJApplicationRoleEntityServer.server';
+export * from './custom/MJAuthorizationRoleEntityServer.server';
 export * from './custom/MJEntityDocumentEntityServer.server';
 export * from './custom/MJAIPromptRunEntityServer.server';
 export * from './custom/MJConversationDetailEntityServer.server';
