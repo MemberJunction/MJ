@@ -188,6 +188,7 @@ interface SignedStatePayload {
     origin: string | null;
     label?: string | null;
     accountId?: string | null;
+    requestedScopes?: string | null;
     pkceChallenge: string | null;
     pkceBox: string;
     cbh: string;
@@ -344,6 +345,7 @@ export function SealSignedOAuthState(params: {
     Origin: string | null;
     Label?: string | null;
     AccountId?: string | null;
+    RequestedScopes?: string | null;
     PkceValue: string | null;
     PkceChallenge: string | null;
     BrowserBindingHash: string;
@@ -362,6 +364,7 @@ export function SealSignedOAuthState(params: {
         origin: params.Origin,
         ...(params.Label !== undefined ? { label: params.Label } : {}),
         ...(params.AccountId !== undefined ? { accountId: params.AccountId } : {}),
+        ...(params.RequestedScopes !== undefined ? { requestedScopes: params.RequestedScopes } : {}),
         pkceChallenge: params.PkceChallenge,
         pkceBox,
         cbh: params.BrowserBindingHash,
@@ -383,6 +386,7 @@ export interface VerifiedStatePayload {
     readonly Origin: string | null;
     readonly Label?: string | null;
     readonly AccountId?: string | null;
+    readonly RequestedScopes?: string | null;
     readonly PkceChallenge?: string | null;
     readonly CodeVerifier?: string | null;
     readonly BrowserBindingHash?: string;
@@ -493,6 +497,7 @@ export function OpenAndVerifySignedOAuthState(params: {
         Origin: payload.origin ?? null,
         Label: payload.label ?? null,
         AccountId: payload.accountId ?? null,
+        RequestedScopes: payload.requestedScopes ?? null,
         PkceChallenge: payload.pkceChallenge,
         CodeVerifier: verifiedBox.CodeVerifier,
         BrowserBindingHash: payload.cbh,
@@ -753,7 +758,7 @@ export function InspectPendingOAuthState(params: {
         UserId: verified.UserId,
         Label: verified.Label ?? localPending?.Label ?? null,
         AccountId: verified.AccountId ?? localPending?.AccountId ?? null,
-        RequestedScopes: localPending?.RequestedScopes ?? null,
+        RequestedScopes: verified.RequestedScopes ?? localPending?.RequestedScopes ?? null,
         CodeVerifier: verified.CodeVerifier ?? null,
         ExpiresAtMs: verified.ExpiresAtMs,
         BrowserBindingHash: verified.BrowserBindingHash,

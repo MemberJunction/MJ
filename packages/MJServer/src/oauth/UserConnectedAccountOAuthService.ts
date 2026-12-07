@@ -310,22 +310,6 @@ export class UserConnectedAccountOAuthService {
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
         const accountId = options?.AccountId?.trim() || null;
 
-        // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
-        const state = SealSignedOAuthState({
-            HmacSecretOverride: this.hmacSecretOverride,
-            UserId: user.ID,
-            TypeId: accountType.ID,
-            Provider: accountType.Name,
-            Slug: accountType.Code,
-            Nonce: nonce,
-            ExpiresAtMs: expiresAtMs,
-            Origin: origin,
-            Label: label,
-            AccountId: accountId,
-            PkceValue: pkce.CodeVerifier,
-            PkceChallenge: pkce.CodeChallenge,
-            BrowserBindingHash: browserBindingHash,
-        });
         const isIncrementalConsent = Boolean(options?.RequestedScopes && options.RequestedScopes.length > 0);
         const existingGrantedScopes =
             isIncrementalConsent && typeof this.store.GetExistingGrantedScopes === 'function'
@@ -348,6 +332,24 @@ export class UserConnectedAccountOAuthService {
                   },
                   options?.Scopes
               );
+
+        // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
+        const state = SealSignedOAuthState({
+            HmacSecretOverride: this.hmacSecretOverride,
+            UserId: user.ID,
+            TypeId: accountType.ID,
+            Provider: accountType.Name,
+            Slug: accountType.Code,
+            Nonce: nonce,
+            ExpiresAtMs: expiresAtMs,
+            Origin: origin,
+            Label: label,
+            AccountId: accountId,
+            RequestedScopes: scopes,
+            PkceValue: pkce.CodeVerifier,
+            PkceChallenge: pkce.CodeChallenge,
+            BrowserBindingHash: browserBindingHash,
+        });
 
         const extraAuthorizeParams: Record<string, string> = {
             ...(appConfig.OAuthConfig.extraAuthorizeParams ?? {}),
@@ -771,17 +773,15 @@ export class UserConnectedAccountOAuthService {
             }
 
             const existingGrantedForCompletion =
-                !exchanged.GrantedScopes && typeof this.store.GetExistingGrantedScopes === 'function'
+                typeof this.store.GetExistingGrantedScopes === 'function'
                     ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
                     : null;
             const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
-            const effectiveGrantedScopes =
-                exchanged.GrantedScopes ||
-                MergeGrantedScopeStrings(
-                    existingGrantedForCompletion,
-                    verified.RequestedScopes || appConfig.Scopes,
-                    scopeDelimiter
-                );
+            const effectiveGrantedScopes = MergeGrantedScopeStrings(
+                existingGrantedForCompletion,
+                exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
+                scopeDelimiter
+            );
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: user.ID,
                 TypeId: accountType.ID,

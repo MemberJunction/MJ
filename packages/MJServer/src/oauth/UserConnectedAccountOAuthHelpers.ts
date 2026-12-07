@@ -310,8 +310,8 @@ export function MergeGrantedScopeStrings(
 }
 
 /**
- * Resolves requested OAuth scopes clamped strictly to explicit configured allowlist tokens;
- * throws 400 `invalid_scopes` when requested scopes contain zero permitted values (never broadens back).
+ * Resolves requested OAuth scopes strictly against explicit configured allowlist tokens;
+ * fails closed with 400 `invalid_scopes` whenever ANY requested scope token is disallowed or unknown.
  */
 export function ResolveRequestedOAuthScopes(
     allowlist: {
@@ -336,15 +336,17 @@ export function ResolveRequestedOAuthScopes(
             allowed.add(opt.scope.trim());
         }
     }
-    const filtered = trimmed.split(/[\s,]+/).filter((s) => s && allowed.has(s));
-    if (filtered.length === 0) {
+    const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+    const disallowed = tokens.filter((s) => !allowed.has(s));
+    if (disallowed.length > 0) {
         throw new ConnectedAccountOAuthError(
             400,
             'invalid_scopes',
-            'None of the requested OAuth scopes are permitted for this connected account type.'
+            `Requested OAuth scope(s) are not permitted for this connected account type: ${disallowed.join(', ')}.`
         );
     }
-    return filtered.join(delimiter);
+    const deduplicated = Array.from(new Set(tokens));
+    return deduplicated.join(delimiter);
 }
 
 /** Clamps non-OAuth secret connection scopes to `FieldSchemaJSON.availableScopes`. */

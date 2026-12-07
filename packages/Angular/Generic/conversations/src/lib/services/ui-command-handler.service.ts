@@ -29,6 +29,18 @@ export interface ActionableCommandRequest {
    * HTTP, or denied by permissions policy).
    */
   DraftCopiedToClipboard?: boolean;
+  /**
+   * Optional explicit claim flag set synchronously by a host subscriber on `ActionableCommandRequested`
+   * when handling an unregistered `invoke:handler` command. Passive subscribers (e.g. listeners that
+   * only handle `open:resource` or `compose:email`) leave this unset so unregistered `invoke:handler`
+   * commands return a clear failure instead of silently resetting to idle.
+   */
+  Handled?: boolean;
+  /**
+   * Optional result promise attached synchronously by a host subscriber on `ActionableCommandRequested`
+   * when asynchronously handling an unregistered `invoke:handler` command.
+   */
+  ResultPromise?: Promise<UICommandExecutionResult>;
 }
 
 /**
@@ -184,14 +196,26 @@ export class UICommandHandlerService {
       }
     }
 
-    // Unregistered handler: emit to host fallback so an app-level listener can still handle it.
+    // Unregistered handler: emit to host fallback so an app-level listener can explicitly claim it.
     this.ActionableCommandRequested.emit(request);
-    if (!this.ActionableCommandRequested.observed) {
-      return {
-        Success: false,
-        Message: `No handler is registered for '${handlerKey}'.`,
-      };
+    if (request.ResultPromise) {
+      try {
+        return await request.ResultPromise;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return {
+          Success: false,
+          Message: msg || `Handler '${handlerKey}' failed unexpectedly.`,
+        };
+      }
     }
+    if (request.Handled === true) {
+      return;
+    }
+    return {
+      Success: false,
+      Message: 'This action is not available in this app.',
+    };
   }
 
   /**

@@ -264,9 +264,16 @@ describe('Email inbox organization policy resolution and evaluation', () => {
         expect(
             engine.EvaluateEmailInboxOrganization(disabledPolicy, { allowInboxOrganization: true }, 'Organize').verdict
         ).toBe('Deny');
+        expect(
+            engine.EvaluateEmailInboxOrganization(
+                disabledPolicy,
+                { allowInboxOrganization: true, allowInboxDelete: true },
+                'Delete'
+            ).verdict
+        ).toBe('Deny');
     });
 
-    it('gates Delete (Trash) behind approval by default and denies when both toggles are off', () => {
+    it('fails closed for Delete (Trash) unless allowInboxDelete is explicitly true and gates behind approval by default', () => {
         const engine = AgentUserPolicyEngine.Instance;
         const defaultPolicy = {
             Status: 'Active',
@@ -275,9 +282,14 @@ describe('Email inbox organization policy resolution and evaluation', () => {
         } as MJAIAgentUserPolicyEntity;
 
         expect(engine.EvaluateEmailInboxOrganization(defaultPolicy, null, 'Delete').verdict).toBe('Deny');
-        expect(
-            engine.EvaluateEmailInboxOrganization(defaultPolicy, { allowInboxOrganization: true }, 'Delete').verdict
-        ).toBe('RequireApproval');
+        const orgOnlyDelete = engine.EvaluateEmailInboxOrganization(
+            defaultPolicy,
+            { allowInboxOrganization: true },
+            'Delete'
+        );
+        expect(orgOnlyDelete.verdict).toBe('Deny');
+        expect(orgOnlyDelete.policyField).toBe('allowInboxDelete');
+
         expect(
             engine.EvaluateEmailInboxOrganization(defaultPolicy, { allowInboxDelete: true }, 'Delete').verdict
         ).toBe('RequireApproval');

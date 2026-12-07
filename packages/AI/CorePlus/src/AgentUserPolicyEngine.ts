@@ -2249,21 +2249,21 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             };
         }
 
-        // operation === 'Delete' (soft-delete to Trash only)
+        // operation === 'Delete' (soft-delete to Trash only; fails closed unless allowInboxDelete=true)
         const allowDelete = ResolveAllowInboxDelete(channelSettings);
-        if (!allowDelete && !allowOrganize) {
+        if (!allowDelete) {
             return {
                 verdict: 'Deny',
                 mode,
                 policyField: 'allowInboxDelete',
-                reason: 'Moving emails to Trash is disabled in your AI Agent User Policy (enable inbox organization / delete permission in My Agents -> Governance).',
+                reason: 'Moving emails to Trash is disabled in your AI Agent User Policy (enable "Allow moving emails to Trash" in My Agents -> Governance).',
             };
         }
-        if (!allowDelete || policy?.RequireApprovalForDestructiveActions !== false) {
+        if (policy?.RequireApprovalForDestructiveActions !== false) {
             return {
                 verdict: 'RequireApproval',
                 mode,
-                policyField: !allowDelete ? 'allowInboxDelete' : 'RequireApprovalForDestructiveActions',
+                policyField: 'RequireApprovalForDestructiveActions',
                 reason: 'Moving emails to Trash requires user approval before execution.',
             };
         }

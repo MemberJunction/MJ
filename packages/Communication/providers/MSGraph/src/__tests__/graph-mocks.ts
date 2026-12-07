@@ -14,9 +14,10 @@ import {
     DEFAULT_MAILBOX_BATCH_CONCURRENCY,
     NormalizeProviderError,
     ParseScopeList,
+    RedactProviderErrorText,
     ResolveBatchMessageIDs,
     RunBoundedConcurrency,
-} from '../../../../base-types/src/StructuredError';
+} from '@memberjunction/communication-types';
 
 /** One request the provider made, as the chain recorded it. */
 export type GraphCall = {
@@ -115,6 +116,7 @@ export function communicationTypesMock() {
         DEFAULT_MAILBOX_BATCH_CONCURRENCY,
         NormalizeProviderError,
         ParseScopeList,
+        RedactProviderErrorText,
         ResolveBatchMessageIDs,
         RunBoundedConcurrency,
     };

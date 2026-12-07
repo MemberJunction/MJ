@@ -34,7 +34,7 @@ function makeCommand(overrides: Partial<InvokeUICommand> = {}): InvokeUICommand 
     };
 }
 
-describe('ConnectedAccountOAuthConsentCommandHandler', () => {
+describe('ConnectedAccountOAuthConsentCommandHandler (eager explorer-core registration)', () => {
     const originalFetch = globalThis.fetch;
 
     beforeEach(() => {

@@ -97,6 +97,9 @@ export interface MailboxGateDecision {
         | 'DOMAIN_MISMATCH'
         | 'UTILITY_MAILBOXES_ONLY'
         | 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY'
+        | 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+        | 'INSUFFICIENT_PROVIDER_SCOPES'
+        | 'ACCOUNT_NOT_CONNECTED'
         | 'PROVIDER_NOT_SUPPORTED';
     Message: string;
     CanReadMail: boolean;
@@ -276,6 +279,36 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             Success: false,
             ResultCode: options?.ResultCodeOverride ?? ResolveActionResultCodeForStructuredError(structuredError),
             Message: options?.MessageOverride ?? structuredError.UserActionMessage ?? structuredError.Message,
+            Params: params.Params,
+        };
+    }
+
+    /**
+     * Converts a denied {@link MailboxGateDecision} into an {@link ActionResultSimple}, surfacing
+     * structured OAuth/auth/connection ResultCodes (`INSUFFICIENT_PROVIDER_SCOPES`,
+     * `TOKEN_EXPIRED_REAUTH_REQUIRED`, `ACCOUNT_NOT_CONNECTED`) instead of masking them as tenant
+     * policy denials while preserving `gate.ReasonCode` for true tenant/policy blocks.
+     */
+    protected buildGateFailureResult(
+        params: RunActionParams,
+        gate: MailboxGateDecision,
+        onSuccessPrompt: string
+    ): ActionResultSimple {
+        if (gate.StructuredError) {
+            this.attachStructuredError(params, gate.StructuredError, onSuccessPrompt);
+        }
+        const structuredCode = gate.StructuredError?.Code;
+        const useStructuredResultCode =
+            structuredCode === 'INSUFFICIENT_PROVIDER_SCOPES' ||
+            structuredCode === 'TOKEN_EXPIRED_REAUTH_REQUIRED' ||
+            structuredCode === 'ACCOUNT_NOT_CONNECTED';
+        return {
+            Success: false,
+            ResultCode:
+                useStructuredResultCode && gate.StructuredError
+                    ? ResolveActionResultCodeForStructuredError(gate.StructuredError)
+                    : gate.ReasonCode,
+            Message: gate.Message,
             Params: params.Params,
         };
     }
@@ -669,27 +702,35 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                         broken.Status === 'Connected' &&
                         Boolean(broken.FailureDetail) &&
                         /disabled for this organization|organization communication policy/i.test(broken.FailureDetail ?? '');
-                    const brokenStructuredError: CommunicationStructuredError = isPolicyBlocked
-                        ? BuildPolicyBlockedStructuredError({
-                              Message: brokenMessage,
-                              PolicyField: 'CommunicationProviderPolicy',
-                          })
-                        : {
-                              Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
-                              Message: brokenMessage,
-                              UserActionMessage: `Your ${ResolveProviderDisplayLabel(providerEntity.Name)} connection has expired or needs re-authentication. Reconnect your account to continue.`,
-                              ProviderSlug: brokenTypeCode,
-                              AccountTypeCode: brokenTypeCode,
-                              GrantedScopes: broken.GrantedScopes ? [...broken.GrantedScopes] : undefined,
-                              RemediationKind: 'reauthenticate_account',
-                          };
+                    const isTransientInfra =
+                        Boolean(broken.FailureDetail) &&
+                        ((broken.Status === 'Connected' && /currently refreshing|\blease\b/i.test(broken.FailureDetail ?? '')) ||
+                            /unable to verify personal/i.test(broken.FailureDetail ?? ''));
+                    const brokenStructuredError: CommunicationStructuredError =
+                        isPolicyBlocked || isTransientInfra
+                            ? BuildPolicyBlockedStructuredError({
+                                  Message: brokenMessage,
+                                  PolicyField: 'CommunicationProviderPolicy',
+                              })
+                            : {
+                                  Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
+                                  Message: brokenMessage,
+                                  UserActionMessage: `Your ${ResolveProviderDisplayLabel(providerEntity.Name)} connection has expired or needs re-authentication. Reconnect your account to continue.`,
+                                  ProviderSlug: brokenTypeCode,
+                                  AccountTypeCode: brokenTypeCode,
+                                  GrantedScopes: broken.GrantedScopes ? [...broken.GrantedScopes] : undefined,
+                                  RemediationKind: 'reauthenticate_account',
+                              };
                     return {
                         Allowed: false,
                         TargetMailbox: userEmail,
                         UsingUtilityMailbox: false,
                         UsingDelegatedOAuth: delegatedDecision.Status === 'denied',
                         ScopeMode: scopeMode,
-                        ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                        ReasonCode:
+                            brokenStructuredError.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                                ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                                : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
                         Message: brokenMessage,
                         CanReadMail: false,
                         CanReadCalendar: false,
@@ -708,7 +749,9 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                         UsingUtilityMailbox: false,
                         UsingDelegatedOAuth: true,
                         ScopeMode: scopeMode,
-                        ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                        ReasonCode: isTokenIssue
+                            ? 'TOKEN_EXPIRED_REAUTH_REQUIRED'
+                            : 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
                         Message: deniedMessage,
                         CanReadMail: false,
                         CanReadCalendar: false,
@@ -803,7 +846,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                             UsingUtilityMailbox: false,
                             UsingDelegatedOAuth: true,
                             ScopeMode: scopeMode,
-                            ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                            ReasonCode: 'INSUFFICIENT_PROVIDER_SCOPES',
                             Message: `Personal delegated OAuth connection for '${providerEntity.Name}' cannot access ${channel.toLowerCase()} for '${targetMailbox}' (${preflight.ErrorMessage ?? 'Required OAuth scope missing or revoked'}).`,
                             CanReadMail: preflight.CanReadMail,
                             CanReadCalendar: preflight.CanReadCalendar,
@@ -1444,19 +1487,11 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
-                if (gate.StructuredError) {
-                    this.attachStructuredError(
-                        params,
-                        gate.StructuredError,
-                        'Permissions granted — please retry checking my calendar.'
-                    );
-                }
-                return {
-                    Success: false,
-                    ResultCode: gate.ReasonCode,
-                    Message: gate.Message,
-                    Params: params.Params,
-                };
+                return this.buildGateFailureResult(
+                    params,
+                    gate,
+                    'Permissions granted — please retry checking my calendar.'
+                );
             }
 
             if (operation === 'GetEvents') {
@@ -1471,12 +1506,18 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                     ? await resolved.providerInstance.GetEvents(getEventsParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.GetEvents(getEventsParams);
                 if (!res.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: res.ErrorMessage ?? 'Failed to retrieve calendar events.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: res.StructuredError,
+                        RawErrorMessage: res.ErrorMessage ?? 'Failed to retrieve calendar events.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'CalendarRead'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry checking my calendar events.',
+                    });
                 }
                 this.setOutputParam(params, 'Events', res.Events);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -1502,12 +1543,18 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                     ? await resolved.providerInstance.GetFreeBusy(fbParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.GetFreeBusy(fbParams);
                 if (!res.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: res.ErrorMessage ?? 'Failed to retrieve free/busy schedules.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: res.StructuredError,
+                        RawErrorMessage: res.ErrorMessage ?? 'Failed to retrieve free/busy schedules.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'CalendarRead'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry checking my calendar availability.',
+                    });
                 }
                 this.setOutputParam(params, 'Schedules', res.Schedules);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -1533,12 +1580,18 @@ export class GetMyCalendarAndAvailabilityAction extends BaseUserScopedCommunicat
                 ? await resolved.providerInstance.FindMeetingTimes(findParams, gate.DelegatedCredentials)
                 : await resolved.providerInstance.FindMeetingTimes(findParams);
             if (!res.Success) {
-                return {
-                    Success: false,
-                    ResultCode: 'PROVIDER_ERROR',
-                    Message: res.ErrorMessage ?? 'Failed to find meeting times.',
-                    Params: params.Params,
-                };
+                const enriched = EnrichProviderStructuredError({
+                    ProviderName: resolved.providerEntity.Name,
+                    ProviderStructuredError: res.StructuredError,
+                    RawErrorMessage: res.ErrorMessage ?? 'Failed to find meeting times.',
+                    AccountTypeCode: gate.AccountTypeCode,
+                    GrantedScopes: gate.GrantedScopes,
+                    RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'CalendarRead'),
+                });
+                return this.buildStructuredFailureResult(params, enriched, {
+                    MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                    OnSuccessPrompt: 'Permissions granted — please retry finding meeting times.',
+                });
             }
             this.setOutputParam(params, 'Suggestions', res.Suggestions);
             this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -1874,19 +1927,11 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
-                if (gate.StructuredError) {
-                    this.attachStructuredError(
-                        params,
-                        gate.StructuredError,
-                        'Permissions granted — please retry managing my calendar event.'
-                    );
-                }
-                return {
-                    Success: false,
-                    ResultCode: gate.ReasonCode,
-                    Message: gate.Message,
-                    Params: params.Params,
-                };
+                return this.buildGateFailureResult(
+                    params,
+                    gate,
+                    'Permissions granted — please retry managing my calendar event.'
+                );
             }
 
             const calendarBindingResult = this.buildCalendarBinding(
@@ -2558,19 +2603,11 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 this.resolveTrustedCallerIdentity(params)
             );
             if (!gate.Allowed) {
-                if (gate.StructuredError) {
-                    this.attachStructuredError(
-                        params,
-                        gate.StructuredError,
-                        'Permissions granted — please retry accessing my email inbox.'
-                    );
-                }
-                return {
-                    Success: false,
-                    ResultCode: gate.ReasonCode,
-                    Message: gate.Message,
-                    Params: params.Params,
-                };
+                return this.buildGateFailureResult(
+                    params,
+                    gate,
+                    'Permissions granted — please retry accessing my email inbox.'
+                );
             }
 
             if (requiresApproval && !approvalVerified) {
@@ -2656,12 +2693,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.GetMessages(listParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.GetMessages(listParams);
                 if (!res.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: res.ErrorMessage ?? 'Failed to list messages.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: res.StructuredError,
+                        RawErrorMessage: res.ErrorMessage ?? 'Failed to list messages.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailRead'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry checking my email messages.',
+                    });
                 }
                 this.setOutputParam(params, 'Messages', res.Messages);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -2692,12 +2735,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.SearchMessages(searchParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.SearchMessages(searchParams);
                 if (!res.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: res.ErrorMessage ?? 'Failed to search messages.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: res.StructuredError,
+                        RawErrorMessage: res.ErrorMessage ?? 'Failed to search messages.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailRead'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry searching my email messages.',
+                    });
                 }
                 this.setOutputParam(params, 'Messages', res.Messages ?? []);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -2727,12 +2776,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.GetSingleMessage(singleParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.GetSingleMessage(singleParams);
                 if (!res.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: res.ErrorMessage ?? 'Failed to get message.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: res.StructuredError,
+                        RawErrorMessage: res.ErrorMessage ?? 'Failed to get message.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailRead'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: res.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry reading that email message.',
+                    });
                 }
                 this.setOutputParam(params, 'Message', res.Message);
                 return {
@@ -2767,12 +2822,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.CreateDraft(draftParams, gate.DelegatedCredentials)
                     : await resolved.providerInstance.CreateDraft(draftParams);
                 if (!draftRes.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: draftRes.ErrorMessage ?? 'Failed to create draft.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: draftRes.StructuredError,
+                        RawErrorMessage: draftRes.ErrorMessage ?? 'Failed to create draft.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailOrganize'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: draftRes.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry creating the email draft.',
+                    });
                 }
                 this.setOutputParam(params, 'DraftID', draftRes.DraftID);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
@@ -2819,12 +2880,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.SendSingleMessage(draftMessage, delegatedSendCreds)
                     : await resolved.providerInstance.SendSingleMessage(draftMessage);
                 if (!sendRes.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: sendRes.Error || 'Failed to send email.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: sendRes.StructuredError,
+                        RawErrorMessage: sendRes.Error || 'Failed to send email.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailSend'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: sendRes.Error || enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry sending the email.',
+                    });
                 }
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
                 return {
@@ -2845,12 +2912,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     ? await resolved.providerInstance.ReplyToMessage(replyParams, delegatedSendCreds)
                     : await resolved.providerInstance.ReplyToMessage(replyParams);
                 if (!replyRes.Success) {
-                    return {
-                        Success: false,
-                        ResultCode: 'PROVIDER_ERROR',
-                        Message: replyRes.ErrorMessage ?? 'Failed to reply to message.',
-                        Params: params.Params,
-                    };
+                    const enriched = EnrichProviderStructuredError({
+                        ProviderName: resolved.providerEntity.Name,
+                        ProviderStructuredError: replyRes.StructuredError,
+                        RawErrorMessage: replyRes.ErrorMessage ?? 'Failed to reply to message.',
+                        AccountTypeCode: gate.AccountTypeCode,
+                        GrantedScopes: gate.GrantedScopes,
+                        RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailSend'),
+                    });
+                    return this.buildStructuredFailureResult(params, enriched, {
+                        MessageOverride: replyRes.ErrorMessage ?? enriched.UserActionMessage,
+                        OnSuccessPrompt: 'Permissions granted — please retry replying to the email.',
+                    });
                 }
                 return {
                     Success: true,
@@ -2872,12 +2945,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 ? await resolved.providerInstance.ForwardMessage(fwdParams, delegatedSendCreds)
                 : await resolved.providerInstance.ForwardMessage(fwdParams);
             if (!fwdRes.Success) {
-                return {
-                    Success: false,
-                    ResultCode: 'PROVIDER_ERROR',
-                    Message: fwdRes.ErrorMessage ?? 'Failed to forward message.',
-                    Params: params.Params,
-                };
+                const enriched = EnrichProviderStructuredError({
+                    ProviderName: resolved.providerEntity.Name,
+                    ProviderStructuredError: fwdRes.StructuredError,
+                    RawErrorMessage: fwdRes.ErrorMessage ?? 'Failed to forward message.',
+                    AccountTypeCode: gate.AccountTypeCode,
+                    GrantedScopes: gate.GrantedScopes,
+                    RequiredScopes: ResolveRequiredScopesForOperation(resolved.providerEntity.Name, 'MailSend'),
+                });
+                return this.buildStructuredFailureResult(params, enriched, {
+                    MessageOverride: fwdRes.ErrorMessage ?? enriched.UserActionMessage,
+                    OnSuccessPrompt: 'Permissions granted — please retry forwarding the email.',
+                });
             }
             return {
                 Success: true,

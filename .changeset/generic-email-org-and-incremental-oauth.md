@@ -10,7 +10,9 @@
 "@memberjunction/server": minor
 "@memberjunction/ng-conversations": minor
 "@memberjunction/ng-dashboards": minor
+"@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-bootstrap": minor
+"@memberjunction/ng-bootstrap-lite": minor
 ---
 
 Add generic email folder creation and batch mailbox organization, standardized structured permission/scope errors across communication providers and user-scoped actions, server-side incremental OAuth consent (`requestedScopes`), and a generic pluggable `invoke:handler` actionable command primitive with an inline chat popup OAuth consent handler (`connected-accounts:oauth-consent`).

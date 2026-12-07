@@ -75,6 +75,7 @@ vi.mock('@memberjunction/communication-engine', async (importOriginal) => {
 
 import {
     BaseUserScopedCommunicationAction,
+    GetMyCalendarAndAvailabilityAction,
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
 } from '../custom/ai/user-scoped-communication.action';
@@ -231,17 +232,34 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(getOutput(archiveParams, 'AffectedCount')).toBe(2);
     });
 
-    it('requires bound approval for DeleteMessage when allowInboxOrganization=true and RequireApprovalForDestructiveActions=true', async () => {
+    it('blocks DeleteMessage with CHANNEL_POLICY_BLOCKED when only allowInboxOrganization=true, and requires bound approval when allowInboxDelete=true', async () => {
         mockPolicyAndEmailSettings(
             { EmailChannelMode: 'DraftOnly', RequireApprovalForDestructiveActions: true },
             { allowInboxOrganization: true }
+        );
+
+        const action = new ManageMyEmailInboxAction();
+        const deniedParams = makeParams({
+            Operation: 'DeleteMessage',
+            MessageIDs: ['msg-1', 'msg-2'],
+        });
+        const deniedRes = await action.Run(deniedParams);
+        expect(deniedRes.Success).toBe(false);
+        expect(deniedRes.ResultCode).toBe('CHANNEL_POLICY_BLOCKED');
+        const deniedStructured = JSON.parse(
+            String(getOutput(deniedParams, 'StructuredErrorJSON'))
+        ) as CommunicationStructuredError;
+        expect(deniedStructured.PolicyField).toBe('allowInboxDelete');
+
+        mockPolicyAndEmailSettings(
+            { EmailChannelMode: 'DraftOnly', RequireApprovalForDestructiveActions: true },
+            { allowInboxOrganization: true, allowInboxDelete: true }
         );
         mockGetEntityObjectFn.mockResolvedValue({
             ID: 'req-delete-1',
             Save: vi.fn().mockResolvedValue(true),
         });
 
-        const action = new ManageMyEmailInboxAction();
         const delParams = makeParams({
             Operation: 'DeleteMessage',
             MessageIDs: ['msg-1', 'msg-2'],
@@ -251,6 +269,20 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(delRes.Success).toBe(true);
         expect(delRes.ResultCode).toBe('APPROVAL_REQUIRED');
         expect(getOutput(delParams, 'ApprovalRequestID')).toBe('req-delete-1');
+    });
+
+    it('strictly denies inbox organization when EmailChannelMode is Disabled even if allowInboxOrganization=true', async () => {
+        mockPolicyAndEmailSettings({ EmailChannelMode: 'Disabled' }, { allowInboxOrganization: true });
+        const action = new ManageMyEmailInboxAction();
+        const runParams = makeParams({ Operation: 'CreateFolder', FolderName: 'VIP' });
+        const result = await action.Run(runParams);
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('CHANNEL_POLICY_BLOCKED');
+        const structured = JSON.parse(
+            String(getOutput(runParams, 'StructuredErrorJSON'))
+        ) as CommunicationStructuredError;
+        expect(structured.PolicyField).toBe('EmailChannelMode');
     });
 
     it('fails fast with INSUFFICIENT_PROVIDER_SCOPES and invoke:handler ActionableCommandJSON when delegated Mail.ReadWrite is missing', async () => {
@@ -381,5 +413,180 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(cmd.type).toBe('invoke:handler');
         expect(cmd.handler).toBe('connected-accounts:oauth-consent');
         expect(cmd.params?.requestedScopes).toEqual(['Calendars.ReadWrite']);
+    });
+
+    it('returns INSUFFICIENT_PROVIDER_SCOPES (not MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY) when delegated preflight fails', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        mockPolicyAndEmailSettings({ EmailChannelMode: 'DraftOnly', CalendarChannelMode: 'ReadOnly' }, null);
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        const providerStub = {
+            supportsOperation: vi.fn((op: string) => op === 'VerifyMailboxAccess' || op === 'GetEvents'),
+            VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                CanReadMail: false,
+                CanReadCalendar: false,
+                ErrorMessage: 'ErrorAccessDenied',
+            }),
+            GetEvents: vi.fn(),
+        } as unknown as BaseCommunicationProvider;
+        mockGetProvider.mockReturnValue(providerStub);
+
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: vi.fn().mockResolvedValue({
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 'type-ms365',
+                    ConnectedAccountID: 'acct-1',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'tok-user-only',
+                    ExpiresAt: new Date(Date.now() + 3600_000),
+                    GrantedScopes: ['User.Read'],
+                },
+            }),
+        };
+
+        const calAction = new GetMyCalendarAndAvailabilityAction();
+        const calParams = makeParams({
+            Operation: 'GetEvents',
+            StartTime: '2026-12-10T00:00:00Z',
+            EndTime: '2026-12-11T00:00:00Z',
+        });
+        const calRes = await calAction.Run(calParams);
+        expect(calRes.Success).toBe(false);
+        expect(calRes.ResultCode).toBe('INSUFFICIENT_PROVIDER_SCOPES');
+        const cmd = JSON.parse(String(getOutput(calParams, 'ActionableCommandJSON'))) as InvokeUICommand;
+        expect(cmd.handler).toBe('connected-accounts:oauth-consent');
+        expect(cmd.params?.requestedScopes).toEqual(['Calendars.Read']);
+    });
+
+    it('enriches provider 403 errors with INSUFFICIENT_PROVIDER_SCOPES and ActionableCommandJSON on ListMessages, Send, and GetEvents', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        mockPolicyAndEmailSettings(
+            {
+                EmailChannelMode: 'SendAsUser',
+                CalendarChannelMode: 'ReadOnly',
+                RequireApprovalForExternalComms: false,
+            },
+            null
+        );
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        const providerStub = {
+            supportsOperation: vi.fn(() => true),
+            VerifyMailboxAccess: vi.fn().mockResolvedValue({ CanReadMail: true, CanReadCalendar: true }),
+            GetMessages: vi.fn().mockResolvedValue({
+                Success: false,
+                Messages: [],
+                ErrorMessage: 'HTTP 403 ErrorAccessDenied',
+                StructuredError: {
+                    Code: 'INSUFFICIENT_PROVIDER_SCOPES',
+                    Message: 'Missing Mail.Read',
+                    UserActionMessage: 'Grant Mail.Read',
+                    ProviderSlug: 'microsoft365',
+                    AccountTypeCode: 'microsoft365',
+                    MissingScopes: ['Mail.Read'],
+                    RemediationKind: 'oauth_incremental_consent',
+                },
+            }),
+            SendSingleMessage: vi.fn().mockResolvedValue({
+                Success: false,
+                Error: 'HTTP 403 ErrorAccessDenied',
+                StructuredError: {
+                    Code: 'INSUFFICIENT_PROVIDER_SCOPES',
+                    Message: 'Missing Mail.Send',
+                    UserActionMessage: 'Grant Mail.Send',
+                    ProviderSlug: 'microsoft365',
+                    AccountTypeCode: 'microsoft365',
+                    MissingScopes: ['Mail.Send'],
+                    RemediationKind: 'oauth_incremental_consent',
+                },
+            }),
+            GetEvents: vi.fn().mockResolvedValue({
+                Success: false,
+                Events: [],
+                ErrorMessage: 'HTTP 403 ErrorAccessDenied',
+                StructuredError: {
+                    Code: 'INSUFFICIENT_PROVIDER_SCOPES',
+                    Message: 'Missing Calendars.Read',
+                    UserActionMessage: 'Grant Calendars.Read',
+                    ProviderSlug: 'microsoft365',
+                    AccountTypeCode: 'microsoft365',
+                    MissingScopes: ['Calendars.Read'],
+                    RemediationKind: 'oauth_incremental_consent',
+                },
+            }),
+        } as unknown as BaseCommunicationProvider;
+        mockGetProvider.mockReturnValue(providerStub);
+
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: vi.fn().mockResolvedValue({
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 'type-ms365',
+                    ConnectedAccountID: 'acct-1',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'tok-partial',
+                    ExpiresAt: new Date(Date.now() + 3600_000),
+                    GrantedScopes: null,
+                },
+            }),
+        };
+
+        const emailAction = new ManageMyEmailInboxAction();
+        const listParams = makeParams({ Operation: 'ListMessages' });
+        const listRes = await emailAction.Run(listParams);
+        expect(listRes.Success).toBe(false);
+        expect(listRes.ResultCode).toBe('INSUFFICIENT_PROVIDER_SCOPES');
+        expect(JSON.parse(String(getOutput(listParams, 'ActionableCommandJSON'))).params?.requestedScopes).toEqual([
+            'Mail.Read',
+        ]);
+
+        const sendParams = makeParams({
+            Operation: 'Send',
+            To: 'bob@company.com',
+            Subject: 'Hi',
+            Body: 'Hello',
+        });
+        const sendRes = await emailAction.Run(sendParams);
+        expect(sendRes.Success).toBe(false);
+        expect(sendRes.ResultCode).toBe('INSUFFICIENT_PROVIDER_SCOPES');
+        expect(JSON.parse(String(getOutput(sendParams, 'ActionableCommandJSON'))).params?.requestedScopes).toEqual([
+            'Mail.Send',
+        ]);
+
+        const calAction = new GetMyCalendarAndAvailabilityAction();
+        const calParams = makeParams({
+            Operation: 'GetEvents',
+            StartTime: '2026-12-10T00:00:00Z',
+            EndTime: '2026-12-11T00:00:00Z',
+        });
+        const calRes = await calAction.Run(calParams);
+        expect(calRes.Success).toBe(false);
+        expect(calRes.ResultCode).toBe('INSUFFICIENT_PROVIDER_SCOPES');
+        expect(JSON.parse(String(getOutput(calParams, 'ActionableCommandJSON'))).params?.requestedScopes).toEqual([
+            'Calendars.Read',
+        ]);
     });
 });

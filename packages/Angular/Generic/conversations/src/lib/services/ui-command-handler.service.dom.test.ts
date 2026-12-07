@@ -227,26 +227,48 @@ describe('UICommandHandlerService — compose:email', () => {
       });
     });
 
-    it('falls back to ActionableCommandRequested when handler is unregistered, or returns structured failure if unobserved', async () => {
+    it('returns failure for unregistered invoke:handler even with passive host subscribers, unless host explicitly claims or resolves it', async () => {
       const unregisteredCmd: InvokeUICommand = {
         type: 'invoke:handler',
         handler: 'unregistered:missing-handler',
         label: 'Missing',
       };
 
-      // Unobserved -> returns structured failure
+      // 1. Unobserved -> returns structured failure
       expect(
         MJGlobal.Instance.ClassFactory.GetRegistration(BaseActionableCommandHandler, unregisteredCmd.handler)
       ).toBeNull();
       const unobservedResult = await service.ExecuteActionableCommand(unregisteredCmd);
       expect(unobservedResult?.Success).toBe(false);
-      expect(unobservedResult?.Message).toContain('unregistered:missing-handler');
+      expect(unobservedResult?.Message).toBe('This action is not available in this app.');
 
-      // Observed by host -> emits request to host fallback
+      // 2. Passive host subscriber (e.g. open:resource listener that ignores invoke:handler) MUST NOT swallow failure
       const requests = captureRequests();
-      await service.ExecuteActionableCommand(unregisteredCmd, { conversationId: 'c-1' });
+      const passiveResult = await service.ExecuteActionableCommand(unregisteredCmd, { conversationId: 'c-1' });
       expect(requests).toHaveLength(1);
       expect(requests[0].command).toEqual(unregisteredCmd);
+      expect(passiveResult?.Success).toBe(false);
+      expect(passiveResult?.Message).toBe('This action is not available in this app.');
+
+      // 3. Active host subscriber attaching ResultPromise resolves cleanly
+      const subPromise = service.ActionableCommandRequested.subscribe((req) => {
+        if (req.command.type === 'invoke:handler' && req.command.handler === 'unregistered:missing-handler') {
+          req.ResultPromise = Promise.resolve({ Success: true, CompletedLabel: 'Handled by Host' });
+        }
+      });
+      const hostResolvedResult = await service.ExecuteActionableCommand(unregisteredCmd, { conversationId: 'c-2' });
+      subPromise.unsubscribe();
+      expect(hostResolvedResult).toEqual({ Success: true, CompletedLabel: 'Handled by Host' });
+
+      // 4. Active host subscriber setting Handled = true suppresses default failure
+      const subHandled = service.ActionableCommandRequested.subscribe((req) => {
+        if (req.command.type === 'invoke:handler') {
+          req.Handled = true;
+        }
+      });
+      const handledResult = await service.ExecuteActionableCommand(unregisteredCmd, { conversationId: 'c-3' });
+      subHandled.unsubscribe();
+      expect(handledResult).toBeUndefined();
     });
   });
 });

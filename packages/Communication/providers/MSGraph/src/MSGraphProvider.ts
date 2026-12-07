@@ -2527,11 +2527,28 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             let deletedItemsFolder: string | null = null;
             if (!params.PermanentDelete) {
                 deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems', creds);
+                if (!deletedItemsFolder) {
+                    const notFound: CommunicationStructuredError = {
+                        Code: 'FOLDER_NOT_FOUND',
+                        Message: 'Could not resolve Deleted Items folder for safe Trash delete; refusing permanent delete.',
+                        UserActionMessage:
+                            'Could not locate your Deleted Items folder to move the message(s) safely to Trash. No messages were deleted.',
+                        ProviderSlug: 'microsoft365',
+                        AccountTypeCode: 'microsoft365',
+                        HttpStatus: 404,
+                    };
+                    return {
+                        Success: false,
+                        DeletedCount: 0,
+                        ErrorMessage: notFound.Message,
+                        StructuredError: notFound,
+                    };
+                }
             }
 
             if (safePairs.length === 1) {
                 const messagePath = `${userBaseUri}/messages/${safePairs[0].safeId}`;
-                if (params.PermanentDelete || !deletedItemsFolder) {
+                if (params.PermanentDelete) {
                     await client.api(messagePath).delete();
                 } else {
                     await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
@@ -2547,7 +2564,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
                 try {
                     const messagePath = `${userBaseUri}/messages/${safeId}`;
-                    if (params.PermanentDelete || !deletedItemsFolder) {
+                    if (params.PermanentDelete) {
                         await client.api(messagePath).delete();
                     } else {
                         await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
@@ -2971,16 +2988,41 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 foldersPath = `${userBaseUri}/mailFolders`;
             }
 
-            const response = await client.api(foldersPath).get();
+            const allRawFolders: Record<string, unknown>[] = [];
+            const visitedNextLinks = new Set<string>();
+            let pageResponse: Record<string, unknown> | null = await client
+                .api(foldersPath)
+                .top(MSGRAPH_FOLDER_PAGE_SIZE)
+                .get();
+            let pagesFetched = 1;
 
-            if (!response?.value) {
+            while (pageResponse) {
+                const pageValues = pageResponse['value'];
+                if (Array.isArray(pageValues)) {
+                    for (const rawFolder of pageValues) {
+                        if (rawFolder && typeof rawFolder === 'object') {
+                            allRawFolders.push(rawFolder as Record<string, unknown>);
+                        }
+                    }
+                }
+                const nextLinkRaw = pageResponse['@odata.nextLink'];
+                const nextLink = typeof nextLinkRaw === 'string' ? nextLinkRaw.trim() : '';
+                if (!nextLink || pagesFetched >= MSGRAPH_MAX_FOLDER_PAGES || visitedNextLinks.has(nextLink)) {
+                    break;
+                }
+                visitedNextLinks.add(nextLink);
+                pageResponse = await client.api(nextLink).get();
+                pagesFetched++;
+            }
+
+            if (allRawFolders.length === 0) {
                 return {
                     Success: true,
                     Folders: []
                 };
             }
 
-            const folders: MessageFolder[] = response.value.map((folder: Record<string, unknown>) => ({
+            const folders: MessageFolder[] = allRawFolders.map((folder: Record<string, unknown>) => ({
                 ID: folder.id as string,
                 Name: folder.displayName as string,
                 ParentFolderID: folder.parentFolderId as string | undefined,
@@ -2993,7 +3035,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return {
                 Success: true,
                 Folders: folders,
-                Result: response.value
+                Result: allRawFolders
             };
         } catch (ex) {
             LogError('Error listing folders via MS Graph', undefined, ex);

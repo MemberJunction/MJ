@@ -137,6 +137,13 @@ function readOptionalRequestedScopesArray(obj: Record<string, unknown>): string[
             "Field 'requestedScopes' must be an array of OAuth scope strings."
         );
     }
+    if (raw.length === 0) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            "Field 'requestedScopes' must contain at least one OAuth scope."
+        );
+    }
     if (raw.length > MAX_REQUESTED_SCOPES_COUNT) {
         throw new ConnectedAccountOAuthError(
             400,

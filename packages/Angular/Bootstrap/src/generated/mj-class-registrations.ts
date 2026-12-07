@@ -891,7 +891,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (138 classes)
+// @memberjunction/ng-dashboards (137 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -934,7 +934,6 @@ import {
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
-    ConnectedAccountOAuthConsentCommandHandler,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
@@ -1033,11 +1032,12 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (16 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1906,7 +1906,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
-    ConnectedAccountOAuthConsentCommandHandler,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
@@ -2006,6 +2005,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,

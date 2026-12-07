@@ -330,11 +330,6 @@ export {
 export * from './ConnectedAccounts/connected-accounts-helpers';
 export * from './ConnectedAccounts/connected-accounts-view-models';
 export * from './ConnectedAccounts/connected-accounts-api';
-export {
-  CONNECTED_ACCOUNT_OAUTH_CONSENT_HANDLER_KEY,
-  ConnectedAccountOAuthConsentCommandHandler,
-  LoadConnectedAccountOAuthConsentCommandHandler,
-} from './ConnectedAccounts/connected-account-oauth-consent-handler';
 
 // Health & Telemetry Observatory
 export * from './HealthObservatory';

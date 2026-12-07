@@ -195,4 +195,67 @@ describe('GmailProvider — CreateFolder, Batch Organization & Structured Errors
         expect(res.StructuredError?.Code).toBe('INSUFFICIENT_PROVIDER_SCOPES');
         expect(res.StructuredError?.MissingScopes).toEqual(['https://www.googleapis.com/auth/calendar.events']);
     });
+
+    it('matches non-UUID Gmail label IDs with exact string equality in CreateFolder and ListFolders', async () => {
+        mockLabelsList.mockResolvedValueOnce({
+            data: {
+                labels: [
+                    { id: 'Label_1', name: 'Clients', type: 'user' },
+                    { id: 'Label_2', name: 'Clients/VIP', type: 'user' },
+                    { id: 'label_1', name: 'Other', type: 'user' },
+                ],
+            },
+        });
+        mockLabelsCreate.mockResolvedValueOnce({
+            data: { id: 'Label_3', name: 'Clients/Urgent', type: 'user' },
+        });
+
+        const created = await provider.CreateFolder(
+            { FolderName: 'Urgent', ParentFolderID: 'Label_1', IfNotExists: true },
+            creds
+        );
+        expect(created.Success).toBe(true);
+        expect(created.Folder?.Name).toBe('Clients/Urgent');
+
+        mockLabelsList.mockResolvedValueOnce({
+            data: {
+                labels: [
+                    { id: 'Label_1', name: 'Clients', type: 'user' },
+                    { id: 'Label_2', name: 'Clients/VIP', type: 'user' },
+                    { id: 'Label_4', name: 'Personal', type: 'user' },
+                ],
+            },
+        });
+        const listed = await provider.ListFolders({ ParentFolderID: 'Label_1' }, creds);
+        expect(listed.Success).toBe(true);
+        expect(listed.Folders?.map((f) => f.ID)).toEqual(['Label_2']);
+    });
+
+    it('preserves partial MovedCount and FailedMessageIDs when a second batchModify chunk fails', async () => {
+        const ids = Array.from({ length: 1002 }, (_, idx) => `msg-${idx + 1}`);
+        mockMessagesBatchModify
+            .mockResolvedValueOnce({ data: {} })
+            .mockRejectedValueOnce({
+                code: 403,
+                response: {
+                    status: 403,
+                    data: {
+                        error: {
+                            code: 403,
+                            message: 'Request had insufficient authentication scopes.',
+                            errors: [{ reason: 'insufficientPermissions' }],
+                        },
+                    },
+                },
+            });
+
+        const res = await provider.MoveMessage(
+            { MessageIDs: ids, DestinationFolderID: 'Label_LP' },
+            creds
+        );
+        expect(res.Success).toBe(false);
+        expect(res.MovedCount).toBe(1000);
+        expect(res.FailedMessageIDs).toHaveLength(2);
+        expect(res.StructuredError?.Code).toBe('INSUFFICIENT_PROVIDER_SCOPES');
+    });
 });

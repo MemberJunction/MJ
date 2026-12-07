@@ -63,6 +63,44 @@ export interface CommunicationStructuredError {
 export const DEFAULT_MAILBOX_BATCH_CONCURRENCY = 5;
 
 /**
+ * Canonical mapping from common Google OAuth scope shorthands (e.g. `'gmail.modify'`, `'calendar.events'`)
+ * to their full `https://www.googleapis.com/auth/...` URIs so {@link ComputeMissingScopes} matches both forms.
+ */
+const GOOGLE_SCOPE_SHORTHAND_ALIASES: Readonly<Record<string, string>> = {
+    'gmail.readonly': 'https://www.googleapis.com/auth/gmail.readonly',
+    'gmail.modify': 'https://www.googleapis.com/auth/gmail.modify',
+    'gmail.compose': 'https://www.googleapis.com/auth/gmail.compose',
+    'gmail.send': 'https://www.googleapis.com/auth/gmail.send',
+    'gmail.labels': 'https://www.googleapis.com/auth/gmail.labels',
+    'calendar': 'https://www.googleapis.com/auth/calendar',
+    'calendar.readonly': 'https://www.googleapis.com/auth/calendar.readonly',
+    'calendar.events': 'https://www.googleapis.com/auth/calendar.events',
+    'meetings.space.readonly': 'https://www.googleapis.com/auth/meetings.space.readonly',
+};
+
+function normalizeScopeKey(scope: string): string {
+    const lower = scope.trim().toLowerCase();
+    return GOOGLE_SCOPE_SHORTHAND_ALIASES[lower] ?? lower;
+}
+
+/**
+ * Redacts OAuth bearer tokens, JWTs, client secrets, and credential query/JSON parameters
+ * from upstream provider error messages before surfacing them in structured errors or logs.
+ */
+export function RedactProviderErrorText(raw: string): string {
+    if (!raw) {
+        return raw;
+    }
+    return raw
+        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, '$1 [REDACTED]')
+        .replace(
+            /(["']?(?:access_token|refresh_token|id_token|client_secret|authorization|api_key|apikey|x-api-key|password)["']?\s*[:=]\s*["']?)([^"'\s&,;}\]]+)/gi,
+            '$1[REDACTED]'
+        )
+        .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g, '[REDACTED_JWT]');
+}
+
+/**
  * Scope implication map: holding a broader scope (key, lowercased) satisfies all listed narrower
  * scopes (values, lowercased) when computing missing scopes before/after provider calls.
  */
@@ -127,16 +165,16 @@ export function ComputeMissingScopes(
     const granted = ParseScopeList(grantedScopes);
     const effective = new Set<string>();
     for (const scope of granted) {
-        const lower = scope.toLowerCase();
-        effective.add(lower);
-        const implied = SCOPE_IMPLICATIONS[lower];
+        const normalized = normalizeScopeKey(scope);
+        effective.add(normalized);
+        const implied = SCOPE_IMPLICATIONS[normalized];
         if (implied) {
             for (const sub of implied) {
                 effective.add(sub);
             }
         }
     }
-    return required.filter((req) => !effective.has(req.toLowerCase()));
+    return required.filter((req) => !effective.has(normalizeScopeKey(req)));
 }
 
 /** Deduplicates and normalizes a single optional `MessageID` and/or `MessageIDs` array into an ordered list. */
@@ -342,7 +380,8 @@ function providerDisplayLabel(slug: string): string {
  */
 export function NormalizeProviderError(params: NormalizeProviderErrorParams): CommunicationStructuredError {
     const extracted = extractUpstreamError(params.Error);
-    const reasonText = [extracted.ProviderErrorCode ?? '', ...extracted.Reasons, extracted.Message]
+    const sanitizedMessage = RedactProviderErrorText(extracted.Message);
+    const reasonText = [extracted.ProviderErrorCode ?? '', ...extracted.Reasons, sanitizedMessage]
         .join(' ')
         .toLowerCase();
     const requiredScopes = ParseScopeList(params.RequiredScopes);
@@ -362,7 +401,7 @@ export function NormalizeProviderError(params: NormalizeProviderErrorParams): Co
     if (isAuthExpired) {
         return {
             Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
-            Message: `${providerLabel} rejected credentials during ${params.Operation}: ${extracted.Message}`,
+            Message: `${providerLabel} rejected credentials during ${params.Operation}: ${sanitizedMessage}`,
             UserActionMessage: `Your ${providerLabel} connection has expired or been revoked. Re-authenticate your ${providerLabel} account to continue.`,
             ProviderSlug: params.ProviderSlug,
             AccountTypeCode: accountTypeCode,
@@ -394,7 +433,7 @@ export function NormalizeProviderError(params: NormalizeProviderErrorParams): Co
         const scopeSummary = effectiveMissing.length > 0 ? effectiveMissing.join(', ') : `${params.Channel} write access`;
         return {
             Code: 'INSUFFICIENT_PROVIDER_SCOPES',
-            Message: `${providerLabel} denied ${params.Operation} due to insufficient OAuth permissions (${extracted.Message}). Required scope(s): ${scopeSummary}.`,
+            Message: `${providerLabel} denied ${params.Operation} due to insufficient OAuth permissions (${sanitizedMessage}). Required scope(s): ${scopeSummary}.`,
             UserActionMessage: `Your ${providerLabel} account is missing required permission(s) (${scopeSummary}) for ${params.Operation}. Grant the additional permission(s) to continue.`,
             ProviderSlug: params.ProviderSlug,
             AccountTypeCode: accountTypeCode,
@@ -411,12 +450,12 @@ export function NormalizeProviderError(params: NormalizeProviderErrorParams): Co
             reasonText.includes('erroritemnotfound') ||
             reasonText.includes('errorfoldernotfound') ||
             reasonText.includes('not found')) &&
-        /folder|label/i.test(params.Operation + ' ' + extracted.Message);
+        /folder|label/i.test(params.Operation + ' ' + sanitizedMessage);
 
     if (isFolderNotFound) {
         return {
             Code: 'FOLDER_NOT_FOUND',
-            Message: `${providerLabel} could not find the requested folder/label during ${params.Operation}: ${extracted.Message}`,
+            Message: `${providerLabel} could not find the requested folder/label during ${params.Operation}: ${sanitizedMessage}`,
             UserActionMessage: `The requested mail folder or label could not be found in ${providerLabel}. Create it first or pass CreateFolderIfMissing=true.`,
             ProviderSlug: params.ProviderSlug,
             AccountTypeCode: accountTypeCode,
@@ -427,8 +466,8 @@ export function NormalizeProviderError(params: NormalizeProviderErrorParams): Co
 
     return {
         Code: 'PROVIDER_ERROR',
-        Message: `${providerLabel} ${params.Operation} failed: ${extracted.Message}`,
-        UserActionMessage: `${providerLabel} could not complete ${params.Operation}: ${extracted.Message}`,
+        Message: `${providerLabel} ${params.Operation} failed: ${sanitizedMessage}`,
+        UserActionMessage: `${providerLabel} could not complete ${params.Operation}: ${sanitizedMessage}`,
         ProviderSlug: params.ProviderSlug,
         AccountTypeCode: accountTypeCode,
         HttpStatus: extracted.HttpStatus,

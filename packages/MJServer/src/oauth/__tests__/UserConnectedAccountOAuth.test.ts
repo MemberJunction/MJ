@@ -337,7 +337,7 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
         expect(NormalizeTypeLookupKey('github')).toBe('github');
     });
 
-    it('builds safe-by-default OAuth2 PKCE authorize URLs and clamps requested scopes to configured set', async () => {
+    it('builds safe-by-default OAuth2 PKCE authorize URLs and strictly validates requested scopes against configured allowlist', async () => {
         const { store } = buildMockStore();
         const service = new UserConnectedAccountOAuthService({
             Store: store,
@@ -345,17 +345,22 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             ResolveRedirectUri: (code) => `https://api.example.com/oauth/connected-accounts/${code}/callback`,
         });
 
+        await expect(
+            service.StartConnectFlow('microsoft365', aliceUser, {
+                Origin: 'https://app.example.com',
+                Scopes: 'Mail.ReadWrite Mail.Send Evil.Admin.All',
+            })
+        ).rejects.toMatchObject({ HttpStatus: 400, ErrorCode: 'invalid_scopes' });
+
         const msStart = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'https://app.example.com',
-            Scopes: 'Mail.ReadWrite Mail.Send Evil.Admin.All',
+            Scopes: 'Mail.ReadWrite',
         });
         const msUrl = new URL(msStart.AuthorizeUrl);
         expect(msUrl.origin).toBe('https://login.microsoftonline.com');
         expect(msUrl.searchParams.get('code_challenge_method')).toBe('S256');
         expect(msUrl.searchParams.get('code_challenge')).toBeTruthy();
         expect(msUrl.searchParams.get('scope')).toBe('Mail.ReadWrite');
-        expect(msUrl.searchParams.get('scope')).not.toContain('Mail.Send');
-        expect(msUrl.searchParams.get('scope')).not.toContain('Evil.Admin.All');
 
         const googleStart = await service.StartConnectFlow('google', aliceUser);
         const googleUrl = new URL(googleStart.AuthorizeUrl);
@@ -681,7 +686,7 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
         await expect(service.StartConnectFlow('badenv', aliceUser)).rejects.toThrow(ConnectedAccountOAuthError);
         await expect(
             service.StartConnectFlow('microsoft365', aliceUser, { Scopes: 'Completely.Disallowed.Scope' })
-        ).rejects.toThrow(/None of the requested OAuth scopes/i);
+        ).rejects.toThrow(/not permitted for this connected account type/i);
 
         const started = await service.StartConnectFlow('microsoft365', aliceUser);
         const cb = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-x', started.State);
@@ -2261,6 +2266,32 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             expect(badTypeRes.status).toBe(400);
             const badTypeBody = (await badTypeRes.json()) as { errorCode?: string };
             expect(badTypeBody.errorCode).toBe('invalid_scopes');
+
+            // 3. Empty requestedScopes: [] rejected with 400 invalid_scopes
+            const emptyArrRes = await fetch(`${base}/microsoft365/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    requestedScopes: [],
+                }),
+            });
+            expect(emptyArrRes.status).toBe(400);
+            const emptyArrBody = (await emptyArrRes.json()) as { errorCode?: string };
+            expect(emptyArrBody.errorCode).toBe('invalid_scopes');
+
+            // 4. Legacy scopes string with ANY disallowed scope rejected with 400 invalid_scopes
+            const badLegacyRes = await fetch(`${base}/microsoft365/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    scopes: 'Mail.ReadWrite Directory.ReadWrite.All',
+                }),
+            });
+            expect(badLegacyRes.status).toBe(400);
+            const badLegacyBody = (await badLegacyRes.json()) as { errorCode?: string };
+            expect(badLegacyBody.errorCode).toBe('invalid_scopes');
         } finally {
             server.close();
         }
@@ -2394,5 +2425,101 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         } finally {
             server.close();
         }
+    });
+
+    it('preserves RequestedScopes across replica restarts via HMAC-signed state and NEVER downgrades existing GrantedScopes on /complete', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const { store } = buildMockStore({
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-multi-replica-1' };
+            }),
+        });
+        store.GetExistingGrantedScopes = vi.fn(
+            async () => 'openid profile User.Read OnlineMeetings.ReadWrite'
+        );
+
+        // Replica A starts the incremental consent flow
+        const replicaA = new UserConnectedAccountOAuthService({
+            Store: store,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const started = await replicaA.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Mail.ReadWrite'],
+        });
+
+        // Replica B has a completely empty in-memory pendingFlows map and token endpoint returns ONLY the newly added scope
+        const fetchPartialScope = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-replica-b',
+                        refresh_token: 'rt-replica-b',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: 'Mail.ReadWrite',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({ id: 'ext-1', mail: 'alice@company.com', displayName: 'Alice' }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const replicaB = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchPartialScope,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const completed = await replicaB.CompleteConnectFlow('microsoft365', aliceUser, 'code-rb', started.State);
+        expect(completed.Success).toBe(true);
+        const grantedList = (completed.GrantedScopes ?? '').split(' ');
+        expect(grantedList).toContain('OnlineMeetings.ReadWrite');
+        expect(grantedList).toContain('Mail.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).toContain('OnlineMeetings.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).toContain('Mail.ReadWrite');
+
+        // Also test when token endpoint omits `scope` completely on replica B: RequestedScopes from HMAC state is preserved!
+        const startedNoScope = await replicaA.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Calendars.ReadWrite'],
+        });
+        const fetchNoScope = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-noscope',
+                        refresh_token: 'rt-noscope',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({ id: 'ext-1', mail: 'alice@company.com', displayName: 'Alice' }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const replicaC = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchNoScope,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const completedNoScope = await replicaC.CompleteConnectFlow(
+            'microsoft365',
+            aliceUser,
+            'code-rc',
+            startedNoScope.State
+        );
+        expect(completedNoScope.Success).toBe(true);
+        expect(completedNoScope.GrantedScopes).toContain('Calendars.ReadWrite');
+        expect(completedNoScope.GrantedScopes).toContain('OnlineMeetings.ReadWrite');
     });
 });

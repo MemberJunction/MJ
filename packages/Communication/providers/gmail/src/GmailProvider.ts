@@ -1,4 +1,4 @@
-import { UUIDsEqual, TrimTrailingChars } from '@memberjunction/global';
+import { TrimTrailingChars } from '@memberjunction/global';
 import {
   AppliedMessageFilters,
   BaseCommunicationProvider,
@@ -2071,6 +2071,13 @@ export class GmailProvider extends BaseCommunicationProvider {
   /** Gmail API v1 `users.messages.batchModify` and `batchDelete` accept at most 1,000 IDs per request. */
   private static readonly GMAIL_BATCH_API_MAX_IDS = 1000;
 
+  /** Exact string equality check for Gmail label IDs (e.g. `'Label_1'`, `'INBOX'`), which are not UUIDs. */
+  private static matchesGmailLabelId(folderLabelId: string | undefined, targetLabelId: string | undefined): boolean {
+    const left = (folderLabelId ?? '').trim();
+    const right = (targetLabelId ?? '').trim();
+    return left.length > 0 && left === right;
+  }
+
   /** Inbox and category labels removed when moving messages into a destination label in Gmail. */
   private static readonly GMAIL_MOVE_REMOVE_LABELS: readonly string[] = [
     'INBOX',
@@ -2146,7 +2153,7 @@ export class GmailProvider extends BaseCommunicationProvider {
             Error: itemErr,
             RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
           });
-          if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+          if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
             firstStructured = structured;
           }
           failures.push({
@@ -2319,26 +2326,64 @@ export class GmailProvider extends BaseCommunicationProvider {
 
       if (typeof cached.client.users.messages.batchModify === 'function') {
         const removeLabels = GmailProvider.GMAIL_MOVE_REMOVE_LABELS.filter((l) => l !== destinationLabelId);
+        let movedCount = 0;
+        const failures: BatchMessageOperationFailure[] = [];
+        let firstStructured: CommunicationStructuredError | undefined;
         for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
           const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
-          await cached.client.users.messages.batchModify({
-            userId: 'me',
-            requestBody: {
-              ids: chunk,
-              addLabelIds: [destinationLabelId],
-              removeLabelIds: removeLabels
+          try {
+            await cached.client.users.messages.batchModify({
+              userId: 'me',
+              requestBody: {
+                ids: chunk,
+                addLabelIds: [destinationLabelId],
+                removeLabelIds: removeLabels
+              }
+            });
+            movedCount += chunk.length;
+          } catch (chunkErr: unknown) {
+            const structured = NormalizeProviderError({
+              ProviderSlug: 'google',
+              Operation: 'MoveMessage',
+              Channel: 'Mail',
+              Error: chunkErr,
+              RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+            });
+            if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+              firstStructured = structured;
             }
-          });
+            const chunkErrMsg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr);
+            for (const failedId of chunk) {
+              failures.push({ MessageID: failedId, ErrorMessage: chunkErrMsg });
+            }
+            if (structured.Code === 'INSUFFICIENT_PROVIDER_SCOPES' || structured.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED') {
+              for (const remainingId of messageIds.slice(i + chunk.length)) {
+                failures.push({ MessageID: remainingId, ErrorMessage: chunkErrMsg });
+              }
+              break;
+            }
+          }
         }
-        LogStatus(`Batch-moved ${messageIds.length} message(s) to Gmail label ${destinationLabelId}`);
+        if (failures.length > 0) {
+          return {
+            Success: false,
+            MovedCount: movedCount,
+            DestinationFolder: resolvedDest.Folder,
+            FailedMessageIDs: failures,
+            ErrorMessage: `Failed to move ${failures.length} of ${messageIds.length} message(s): ${failures[0].ErrorMessage}`,
+            StructuredError: firstStructured
+          };
+        }
+        LogStatus(`Batch-moved ${movedCount} message(s) to Gmail label ${destinationLabelId}`);
         return {
           Success: true,
-          MovedCount: messageIds.length,
+          MovedCount: movedCount,
           DestinationFolder: resolvedDest.Folder
         };
       }
 
       const failures: BatchMessageOperationFailure[] = [];
+      let firstStructured: CommunicationStructuredError | undefined;
       let movedCount = 0;
       const removeLabels = GmailProvider.GMAIL_MOVE_REMOVE_LABELS.filter((l) => l !== destinationLabelId);
       await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (id) => {
@@ -2353,6 +2398,16 @@ export class GmailProvider extends BaseCommunicationProvider {
           });
           movedCount++;
         } catch (itemErr: unknown) {
+          const structured = NormalizeProviderError({
+            ProviderSlug: 'google',
+            Operation: 'MoveMessage',
+            Channel: 'Mail',
+            Error: itemErr,
+            RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+          });
+          if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+            firstStructured = structured;
+          }
           failures.push({
             MessageID: id,
             ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
@@ -2364,7 +2419,8 @@ export class GmailProvider extends BaseCommunicationProvider {
         Success: failures.length === 0,
         MovedCount: movedCount,
         DestinationFolder: resolvedDest.Folder,
-        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${messageIds.length} message(s).` } : {})
+        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${messageIds.length} message(s).` } : {}),
+        ...(firstStructured ? { StructuredError: firstStructured } : {})
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error moving message';
@@ -2421,7 +2477,7 @@ export class GmailProvider extends BaseCommunicationProvider {
             ErrorInfo: listRes.StructuredError
           };
         }
-        const parent = (existingFolders ?? []).find((f) => UUIDsEqual(f.ID, params.ParentFolderID));
+        const parent = (existingFolders ?? []).find((f) => GmailProvider.matchesGmailLabelId(f.ID, params.ParentFolderID));
         if (!parent) {
           const notFound: CommunicationStructuredError = {
             Code: 'FOLDER_NOT_FOUND',
@@ -2440,10 +2496,11 @@ export class GmailProvider extends BaseCommunicationProvider {
         }
         parentPrefix = parent.Name.trim();
       } else if (params.ParentFolderName?.trim()) {
-        parentPrefix = params.ParentFolderName.trim().replace(/\/+$/, '');
+        parentPrefix = params.ParentFolderName.split('/').map((s) => s.trim()).filter(Boolean).join('/');
       }
 
-      const fullLabelName = parentPrefix ? `${parentPrefix}/${folderName.replace(/^\/+/, '')}` : folderName;
+      const cleanLeafName = folderName.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+      const fullLabelName = parentPrefix ? `${parentPrefix}/${cleanLeafName}` : cleanLeafName;
 
       if (ifNotExists) {
         if (existingFolders === null) {
@@ -2566,7 +2623,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       // Filter by parent if specified (Gmail doesn't have nested labels in the API the same way)
       // User labels can have "/" in names to simulate hierarchy
       if (params.ParentFolderID) {
-        const parent = folders.find(f => UUIDsEqual(f.ID, params.ParentFolderID));
+        const parent = folders.find(f => GmailProvider.matchesGmailLabelId(f.ID, params.ParentFolderID));
         if (parent) {
           const parentPrefix = parent.Name + '/';
           return {
@@ -2622,32 +2679,91 @@ export class GmailProvider extends BaseCommunicationProvider {
         : { addLabelIds: ['UNREAD'] };
 
       if (messageIds.length > 1 && typeof cached.client.users.messages.batchModify === 'function') {
+        let updatedCount = 0;
+        const failures: BatchMessageOperationFailure[] = [];
+        let firstStructured: CommunicationStructuredError | undefined;
         for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
           const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
-          await cached.client.users.messages.batchModify({
-            userId: 'me',
-            requestBody: {
-              ids: chunk,
-              ...labelDelta
+          try {
+            await cached.client.users.messages.batchModify({
+              userId: 'me',
+              requestBody: {
+                ids: chunk,
+                ...labelDelta
+              }
+            });
+            updatedCount += chunk.length;
+          } catch (chunkErr: unknown) {
+            const structured = NormalizeProviderError({
+              ProviderSlug: 'google',
+              Operation: 'MarkAsRead',
+              Channel: 'Mail',
+              Error: chunkErr,
+              RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+            });
+            if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+              firstStructured = structured;
             }
-          });
+            const chunkErrMsg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr);
+            for (const failedId of chunk) {
+              failures.push({ MessageID: failedId, ErrorMessage: chunkErrMsg });
+            }
+            if (structured.Code === 'INSUFFICIENT_PROVIDER_SCOPES' || structured.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED') {
+              for (const remainingId of messageIds.slice(i + chunk.length)) {
+                failures.push({ MessageID: remainingId, ErrorMessage: chunkErrMsg });
+              }
+              break;
+            }
+          }
         }
-        LogStatus(`Batch-marked ${messageIds.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
-        return { Success: true, UpdatedCount: messageIds.length };
+        if (failures.length > 0) {
+          return {
+            Success: false,
+            UpdatedCount: updatedCount,
+            FailedMessageIDs: failures,
+            ErrorMessage: `Failed to mark ${failures.length} of ${messageIds.length} message(s): ${failures[0].ErrorMessage}`,
+            StructuredError: firstStructured
+          };
+        }
+        LogStatus(`Batch-marked ${updatedCount} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+        return { Success: true, UpdatedCount: updatedCount };
       }
 
+      const failures: BatchMessageOperationFailure[] = [];
+      let firstStructured: CommunicationStructuredError | undefined;
+      let updatedCount = 0;
       await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (messageId) => {
-        await cached.client.users.messages.modify({
-          userId: 'me',
-          id: messageId,
-          requestBody: labelDelta
-        });
+        try {
+          await cached.client.users.messages.modify({
+            userId: 'me',
+            id: messageId,
+            requestBody: labelDelta
+          });
+          updatedCount++;
+        } catch (itemErr: unknown) {
+          const structured = NormalizeProviderError({
+            ProviderSlug: 'google',
+            Operation: 'MarkAsRead',
+            Channel: 'Mail',
+            Error: itemErr,
+            RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+          });
+          if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+            firstStructured = structured;
+          }
+          failures.push({
+            MessageID: messageId,
+            ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+          });
+        }
       });
 
-      LogStatus(`Marked ${messageIds.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+      LogStatus(`Marked ${updatedCount}/${messageIds.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
       return {
-        Success: true,
-        UpdatedCount: messageIds.length
+        Success: failures.length === 0,
+        UpdatedCount: updatedCount,
+        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to mark ${failures.length} of ${messageIds.length} message(s).` } : {}),
+        ...(firstStructured ? { StructuredError: firstStructured } : {})
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error marking messages';
@@ -2697,30 +2813,92 @@ export class GmailProvider extends BaseCommunicationProvider {
       }
 
       if (typeof cached.client.users.messages.batchModify === 'function') {
+        let archivedCount = 0;
+        const failures: BatchMessageOperationFailure[] = [];
+        let firstStructured: CommunicationStructuredError | undefined;
         for (let i = 0; i < messageIds.length; i += GmailProvider.GMAIL_BATCH_API_MAX_IDS) {
           const chunk = messageIds.slice(i, i + GmailProvider.GMAIL_BATCH_API_MAX_IDS);
-          await cached.client.users.messages.batchModify({
-            userId: 'me',
-            requestBody: {
-              ids: chunk,
-              removeLabelIds: ['INBOX']
+          try {
+            await cached.client.users.messages.batchModify({
+              userId: 'me',
+              requestBody: {
+                ids: chunk,
+                removeLabelIds: ['INBOX']
+              }
+            });
+            archivedCount += chunk.length;
+          } catch (chunkErr: unknown) {
+            const structured = NormalizeProviderError({
+              ProviderSlug: 'google',
+              Operation: 'ArchiveMessage',
+              Channel: 'Mail',
+              Error: chunkErr,
+              RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+            });
+            if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+              firstStructured = structured;
             }
-          });
+            const chunkErrMsg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr);
+            for (const failedId of chunk) {
+              failures.push({ MessageID: failedId, ErrorMessage: chunkErrMsg });
+            }
+            if (structured.Code === 'INSUFFICIENT_PROVIDER_SCOPES' || structured.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED') {
+              for (const remainingId of messageIds.slice(i + chunk.length)) {
+                failures.push({ MessageID: remainingId, ErrorMessage: chunkErrMsg });
+              }
+              break;
+            }
+          }
         }
-        LogStatus(`Batch-archived ${messageIds.length} message(s) in Gmail`);
-        return { Success: true, ArchivedCount: messageIds.length };
+        if (failures.length > 0) {
+          return {
+            Success: false,
+            ArchivedCount: archivedCount,
+            FailedMessageIDs: failures,
+            ErrorMessage: `Failed to archive ${failures.length} of ${messageIds.length} message(s): ${failures[0].ErrorMessage}`,
+            StructuredError: firstStructured
+          };
+        }
+        LogStatus(`Batch-archived ${archivedCount} message(s) in Gmail`);
+        return { Success: true, ArchivedCount: archivedCount };
       }
 
+      const failures: BatchMessageOperationFailure[] = [];
+      let firstStructured: CommunicationStructuredError | undefined;
+      let archivedCount = 0;
       await RunBoundedConcurrency(messageIds, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async (id) => {
-        await cached.client.users.messages.modify({
-          userId: 'me',
-          id,
-          requestBody: { removeLabelIds: ['INBOX'] }
-        });
+        try {
+          await cached.client.users.messages.modify({
+            userId: 'me',
+            id,
+            requestBody: { removeLabelIds: ['INBOX'] }
+          });
+          archivedCount++;
+        } catch (itemErr: unknown) {
+          const structured = NormalizeProviderError({
+            ProviderSlug: 'google',
+            Operation: 'ArchiveMessage',
+            Channel: 'Mail',
+            Error: itemErr,
+            RequiredScopes: ['https://www.googleapis.com/auth/gmail.modify']
+          });
+          if (!firstStructured || (firstStructured.Code === 'PROVIDER_ERROR' && structured.Code !== 'PROVIDER_ERROR')) {
+            firstStructured = structured;
+          }
+          failures.push({
+            MessageID: id,
+            ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+          });
+        }
       });
 
-      LogStatus(`Archived ${messageIds.length} message(s) in Gmail`);
-      return { Success: true, ArchivedCount: messageIds.length };
+      LogStatus(`Archived ${archivedCount}/${messageIds.length} message(s) in Gmail`);
+      return {
+        Success: failures.length === 0,
+        ArchivedCount: archivedCount,
+        ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to archive ${failures.length} of ${messageIds.length} message(s).` } : {}),
+        ...(firstStructured ? { StructuredError: firstStructured } : {})
+      };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error archiving message';
       LogError(`Error archiving message ${params.MessageID ?? ''} in Gmail`, undefined, error);

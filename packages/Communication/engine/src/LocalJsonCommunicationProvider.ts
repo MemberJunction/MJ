@@ -1032,8 +1032,13 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 params.ContextData as MailboxContextData | undefined
             );
             const state = this.LoadOrSeedMailbox(mailbox, credentials);
-            const parentPrefix = (params.ParentFolderID ?? params.ParentFolderName ?? '').trim().replace(/\/+$/, '');
-            const fullName = parentPrefix ? `${parentPrefix}/${folderName.replace(/^\/+/, '')}` : folderName;
+            const parentPrefix = (params.ParentFolderID ?? params.ParentFolderName ?? '')
+                .split('/')
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .join('/');
+            const cleanLeafName = folderName.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+            const fullName = parentPrefix ? `${parentPrefix}/${cleanLeafName}` : cleanLeafName;
             const ifNotExists = params.IfNotExists !== false;
 
             const existingSet = new Map<string, string>();

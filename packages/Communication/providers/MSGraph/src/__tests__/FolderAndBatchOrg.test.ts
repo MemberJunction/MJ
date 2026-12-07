@@ -209,4 +209,55 @@ describe('MSGraphProvider — CreateFolder, Batch Organization & Structured Erro
         expect(res.StructuredError?.Code).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
         expect(res.StructuredError?.RemediationKind).toBe('reauthenticate_account');
     });
+
+    it('ListFolders paginates across @odata.nextLink pages so mailboxes with >10 folders resolve all folders', async () => {
+        const nextUrl = 'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$skip=100';
+        setHandler(async (path, method) => {
+            if (method === 'GET' && path.endsWith('/mailFolders')) {
+                return {
+                    value: [{ id: 'fld-1', displayName: 'Inbox' }],
+                    '@odata.nextLink': nextUrl,
+                };
+            }
+            if (method === 'GET' && path === nextUrl) {
+                return {
+                    value: [{ id: 'fld-11', displayName: 'Low Priority' }],
+                };
+            }
+            throw new Error(`Unexpected call ${method} ${path}`);
+        });
+
+        const res = await provider.ListFolders({}, delegatedCreds);
+        expect(res.Success).toBe(true);
+        expect(res.Folders?.map((f) => f.Name)).toEqual(['Inbox', 'Low Priority']);
+        expect(calls.filter((c) => c.method === 'GET')).toHaveLength(2);
+    });
+
+    it('DeleteMessage fails closed and NEVER calls .delete() when PermanentDelete is false and Deleted Items folder cannot be resolved', async () => {
+        setHandler(async (path, method) => {
+            if (method === 'GET' && path.includes('/mailFolders/deleteditems')) {
+                throw new Error('Folder not found');
+            }
+            if (method === 'GET' && path.endsWith('/mailFolders')) {
+                return { value: [] };
+            }
+            throw new Error(`Unexpected call ${method} ${path}`);
+        });
+
+        const singleRes = await provider.DeleteMessage({ MessageID: 'm-1', PermanentDelete: false }, delegatedCreds);
+        expect(singleRes.Success).toBe(false);
+        expect(singleRes.DeletedCount).toBe(0);
+        expect(singleRes.StructuredError?.Code).toBe('FOLDER_NOT_FOUND');
+        expect(singleRes.ErrorMessage).toContain('refusing permanent delete');
+        expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+
+        const batchRes = await provider.DeleteMessage(
+            { MessageIDs: ['m-1', 'm-2'], PermanentDelete: false },
+            delegatedCreds
+        );
+        expect(batchRes.Success).toBe(false);
+        expect(batchRes.DeletedCount).toBe(0);
+        expect(batchRes.StructuredError?.Code).toBe('FOLDER_NOT_FOUND');
+        expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+    });
 });

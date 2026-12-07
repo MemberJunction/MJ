@@ -4,6 +4,7 @@ import {
     DEFAULT_MAILBOX_BATCH_CONCURRENCY,
     NormalizeProviderError,
     ParseScopeList,
+    RedactProviderErrorText,
     ResolveBatchMessageIDs,
     RunBoundedConcurrency,
 } from '../StructuredError';
@@ -46,6 +47,27 @@ describe('StructuredError helpers', () => {
                     'https://www.googleapis.com/auth/calendar'
                 )
             ).toEqual([]);
+        });
+
+        it('normalizes Google shorthand scopes against full Google OAuth URLs in both directions', () => {
+            expect(
+                ComputeMissingScopes(
+                    ['https://www.googleapis.com/auth/gmail.modify'],
+                    'gmail.modify'
+                )
+            ).toEqual([]);
+            expect(
+                ComputeMissingScopes(
+                    ['gmail.readonly', 'calendar.events'],
+                    'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar'
+                )
+            ).toEqual([]);
+            expect(
+                ComputeMissingScopes(
+                    ['gmail.modify'],
+                    'gmail.readonly'
+                )
+            ).toEqual(['gmail.modify']);
         });
     });
 
@@ -143,6 +165,27 @@ describe('StructuredError helpers', () => {
             });
             expect(structured.Code).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
             expect(structured.RemediationKind).toBe('reauthenticate_account');
+        });
+
+        it('redacts OAuth Bearer tokens, JWTs, and secret params from upstream error messages', () => {
+            const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.sigTokenValue123';
+            const leakyErr = {
+                statusCode: 500,
+                message: `Request failed with Bearer secret-token-abc123&access_token=ya29.supersecret&client_secret=cs_999 and jwt ${jwt}`,
+            };
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'google',
+                Operation: 'MoveMessage',
+                Channel: 'Mail',
+                Error: leakyErr,
+            });
+            expect(structured.Message).not.toContain('secret-token-abc123');
+            expect(structured.Message).not.toContain('ya29.supersecret');
+            expect(structured.Message).not.toContain('cs_999');
+            expect(structured.Message).not.toContain(jwt);
+            expect(structured.UserActionMessage).not.toContain('ya29.supersecret');
+            expect(RedactProviderErrorText('Bearer tok_123')).toBe('Bearer [REDACTED]');
+            expect(RedactProviderErrorText('Authorization: Bearer tok_123')).not.toContain('tok_123');
         });
     });
 
