@@ -153,4 +153,39 @@ describe('UserRoutineDispatcherDriver — an Agent target run', () => {
         expect(resolvePrimaryInstance).toHaveBeenCalledWith('COS-TEMPLATE-ID', 'ALICE-1', { ID: 'ALICE-1' });
         expect(agentLoad).toHaveBeenCalledWith('PEPPER-PRIMARY-ID');
     });
+
+    it('blocks execution when target resolves to an un-onboarded Required L2 template (OnboardingRequired)', async () => {
+        resolvePrimaryInstance.mockResolvedValueOnce({
+            ID: 'L2-REQ-ID',
+            Name: 'Org Required CoS',
+            OnboardingRequired: true,
+            RequiredTemplateID: 'L2-REQ-ID',
+            RequiredTemplateName: 'Org Required CoS',
+            OnboardingRequiredMessage: "User has not onboarded required template 'Org Required CoS'",
+        });
+
+        await expect(
+            driver().executeAgentTarget(routine({ TargetID: 'L2-REQ-ID', UserID: 'CAROL-1' }), { ID: 'CAROL-1' })
+        ).rejects.toThrow("User has not onboarded required template 'Org Required CoS'");
+        expect(agentLoad).not.toHaveBeenCalled();
+        expect(runInConversation).not.toHaveBeenCalled();
+    });
+
+    it('blocks execution when target resolves with PermissionDenied on a derived template', async () => {
+        resolvePrimaryInstance.mockResolvedValueOnce({
+            ID: 'L2-PRIVATE-ID',
+            Name: 'Private Sales CoS',
+            PermissionDenied: true,
+            OnboardingRequired: true,
+            RequiredTemplateID: 'L2-PRIVATE-ID',
+            RequiredTemplateName: 'Private Sales CoS',
+            OnboardingRequiredMessage: "User does not have permission to run required template 'Private Sales CoS'",
+        });
+
+        await expect(
+            driver().executeAgentTarget(routine({ TargetID: 'L2-PRIVATE-ID', UserID: 'CAROL-1' }), { ID: 'CAROL-1' })
+        ).rejects.toThrow("User does not have permission to run required template 'Private Sales CoS'");
+        expect(agentLoad).not.toHaveBeenCalled();
+        expect(runInConversation).not.toHaveBeenCalled();
+    });
 });
