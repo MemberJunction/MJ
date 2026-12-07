@@ -823,6 +823,132 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
         });
     });
 
+    describe('ManageMyEmailInboxAction — Folder Filtering & ListFolders', () => {
+        it('passes IncludeFolders and ExcludeFolders (array, JSON string, and CSV) to provider.GetMessages', async () => {
+            mockProvidersList.push(buildProviderEntity());
+            const mockGetMessages = vi.fn().mockResolvedValue({
+                Success: true,
+                Messages: [
+                    {
+                        ExternalSystemRecordID: 'm-inbox-1',
+                        Subject: 'Board Update',
+                        FolderID: 'folder-inbox',
+                        FolderName: 'Inbox',
+                    },
+                ],
+                AppliedFilters: {
+                    ReceivedAfter: false,
+                    ReceivedBefore: false,
+                    UnreadOnly: false,
+                    IncludeFolders: true,
+                    ExcludeFolders: true,
+                },
+            });
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                GetMessages: mockGetMessages,
+            });
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'ReadOnly' }));
+
+            const action = new ManageMyEmailInboxAction();
+
+            // 1. Array input
+            const arrayRes = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                    { Name: 'IncludeFolders', Value: ['Inbox'], Type: 'Input' },
+                    { Name: 'ExcludeFolders', Value: ['GitHub', 'Deleted Items'], Type: 'Input' },
+                ],
+            } as unknown as RunActionParams);
+            expect(arrayRes.Success).toBe(true);
+            expect(mockGetMessages).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    Identifier: 'alice@bluecypress.io',
+                    IncludeFolders: ['Inbox'],
+                    ExcludeFolders: ['GitHub', 'Deleted Items'],
+                })
+            );
+
+            // 2. CSV string input
+            const csvRes = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                    { Name: 'IncludeFolders', Value: 'Inbox, Important', Type: 'Input' },
+                    { Name: 'ExcludeFolders', Value: '["GitHub", "Junk Email"]', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams);
+            expect(csvRes.Success).toBe(true);
+            expect(mockGetMessages).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    IncludeFolders: ['Inbox', 'Important'],
+                    ExcludeFolders: ['GitHub', 'Junk Email'],
+                })
+            );
+        });
+
+        it('executes ListFolders under ReadOnly policy, forwards ParentFolderID, and outputs Folders', async () => {
+            mockProvidersList.push(buildProviderEntity());
+            const mockListFolders = vi.fn().mockResolvedValue({
+                Success: true,
+                Folders: [
+                    { ID: 'f-gh', Name: 'GitHub', ParentFolderID: 'f-inbox', IsSystemFolder: false },
+                    { ID: 'f-vip', Name: 'VIP', ParentFolderID: 'f-inbox', IsSystemFolder: false },
+                ],
+            });
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                ListFolders: mockListFolders,
+            });
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'ReadOnly' }));
+
+            const action = new ManageMyEmailInboxAction();
+            const params: RunActionParams = {
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListFolders', Type: 'Input' },
+                    { Name: 'ParentFolderID', Value: 'inbox', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+
+            const res = await action['InternalRunAction'](params);
+            expect(res.Success).toBe(true);
+            expect(res.ResultCode).toBe('SUCCESS');
+            expect(mockListFolders).toHaveBeenCalledWith({
+                ParentFolderID: 'inbox',
+                ContextData: { Email: 'alice@bluecypress.io' },
+            });
+            expect(params.Params.find((p) => p.Name === 'Folders')?.Value).toHaveLength(2);
+            expect(params.Params.find((p) => p.Name === 'TargetMailbox')?.Value).toBe('alice@bluecypress.io');
+        });
+
+        it('blocks ListFolders when EmailChannelMode is Disabled', async () => {
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'Disabled' }));
+
+            const action = new ManageMyEmailInboxAction();
+            const res = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [{ Name: 'Operation', Value: 'ListFolders', Type: 'Input' }],
+            } as unknown as RunActionParams);
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('POLICY_DENIED');
+        });
+    });
+
     describe('Derived Agent Policy Inheritance & Local JSON Mock Provider Integration', () => {
         let tempDir: string;
 

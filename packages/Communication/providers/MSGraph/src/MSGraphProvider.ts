@@ -221,6 +221,46 @@ const MSGRAPH_MAX_SUBSCRIPTION_MINUTES = 4230;
 /** A guard against a misbehaving delta stream, not a real limit: a calendar view rarely spans more than a few pages. */
 const MSGRAPH_MAX_DELTA_PAGES = 1000;
 
+/** Max pages walked when enumerating mailbox folders via @odata.nextLink to guard against cyclic responses. */
+const MSGRAPH_MAX_FOLDER_PAGES = 50;
+
+/** Max child-folder nesting depth walked when indexing a mailbox folder tree to prevent runaway recursion. */
+const MSGRAPH_MAX_FOLDER_DEPTH = 10;
+
+/** Default page size requested per Graph /mailFolders or /childFolders call (Graph default is only 10). */
+const MSGRAPH_FOLDER_PAGE_SIZE = 100;
+
+/** Short TTL (5 minutes) for cached mailbox folder indexes so newly created folders become visible quickly. */
+const MSGRAPH_FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Normalized metadata for a single Graph mail folder in the per-mailbox folder index. */
+interface CachedGraphFolder {
+    id: string;
+    displayName: string;
+    parentFolderId?: string;
+    fullPath: string;
+}
+
+/** Indexed view of a mailbox's folder hierarchy (top-level and nested child folders). */
+interface MailboxFolderIndex {
+    folders: CachedGraphFolder[];
+    byId: Map<string, CachedGraphFolder>;
+    byPathLower: Map<string, CachedGraphFolder>;
+    byDisplayNameLower: Map<string, CachedGraphFolder[]>;
+}
+
+/** Outcome of resolving GetMessages IncludeFolders / ExcludeFolders against a mailbox. */
+interface ResolvedFolderFilterPlan {
+    messagesPath: string;
+    odataClauses: string[];
+    includeApplied: boolean;
+    excludeApplied: boolean;
+    effectiveIncludeIds: string[];
+    shortCircuitEmpty: boolean;
+    errorMessage?: string;
+    folderIndex: MailboxFolderIndex | null;
+}
+
 /** Options carried in {@link CreateSubscriptionParams.ContextData} for MS Graph. */
 type MSGraphSubscriptionContext = {
     /**
@@ -264,11 +304,11 @@ type MSGraphSubscriptionContext = {
 @RegisterClass(BaseCommunicationProvider, 'Microsoft Graph')
 export class MSGraphProvider extends BaseCommunicationProvider {
     /**
-     * Graph filters both of these server-side, so neither is emulated here — `receivedDateTime`
-     * comparisons and `isRead` are ordinary `$filter` clauses.
+     * Graph filters all three server-side, so none are emulated here — `receivedDateTime`,
+     * `isRead`, and `parentFolderId` (or `/mailFolders/{id}/messages`) are native Graph operations.
      */
     public override get MessageRetrieval(): MessageRetrievalCapabilities {
-        return { FilterByReceivedDate: true, FilterByUnread: true };
+        return { FilterByReceivedDate: true, FilterByUnread: true, FilterByFolder: true };
     }
 
     private hTMLConverter: compiledFunction;
@@ -281,6 +321,15 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     private clientCache: MJLruCache<string, Client> = new MJLruCache<string, Client>({
         maxSize: 100,
         ttlMs: 60 * 60 * 1000,
+    });
+
+    /**
+     * Short-lived cache of mailbox folder trees keyed by tenant + mailbox (skipped for
+     * per-request delegated tokens so separate users on `/me` never collide).
+     */
+    private folderIndexCache: MJLruCache<string, MailboxFolderIndex> = new MJLruCache<string, MailboxFolderIndex>({
+        maxSize: 100,
+        ttlMs: MSGRAPH_FOLDER_CACHE_TTL_MS,
     });
 
     constructor() {
@@ -695,8 +744,36 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const emailToUse = this.resolveMailbox('GetMessages', creds, params.Identifier, (contextData?.Email as string));
 
         const top: number = params.NumMessages;
-        const applied: AppliedMessageFilters = { ReceivedAfter: false, ReceivedBefore: false, UnreadOnly: false };
+        const applied: AppliedMessageFilters = {
+            ReceivedAfter: false,
+            ReceivedBefore: false,
+            UnreadOnly: false,
+            IncludeFolders: false,
+            ExcludeFolders: false,
+        };
         const clauses: string[] = [];
+
+        // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+        const userBaseUri: string = this.getUserBaseUri(creds, emailToUse);
+
+        const folderPlan = await this.buildFolderFilterPlan(
+            client,
+            userBaseUri,
+            creds,
+            emailToUse,
+            params.IncludeFolders,
+            params.ExcludeFolders
+        );
+        if (folderPlan.errorMessage) {
+            return {
+                Success: false,
+                Messages: [],
+                ErrorMessage: folderPlan.errorMessage,
+                AppliedFilters: applied,
+            };
+        }
+        applied.IncludeFolders = folderPlan.includeApplied;
+        applied.ExcludeFolders = folderPlan.excludeApplied;
 
         if (params.UnreadOnly) {
             clauses.push("(isRead eq false)");
@@ -713,6 +790,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             applied.ReceivedBefore = true;
         }
 
+        if (folderPlan.shortCircuitEmpty) {
+            return {
+                Success: true,
+                Messages: [],
+                AppliedFilters: applied,
+            };
+        }
+
+        clauses.push(...folderPlan.odataClauses);
+
         // COMPOSED, not assigned. This branch used to overwrite `filter` outright, so a caller that
         // passed UnreadOnly together with a ContextData.Filter silently lost the UnreadOnly clause
         // and got read mail back. Anything the caller supplies here now narrows alongside the rest.
@@ -721,10 +808,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
 
         const filter: string = CombineFilterClauses(clauses, " and ");
-
-        // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-        const userBaseUri: string = this.getUserBaseUri(creds, emailToUse);
-        const messagesPath: string = `${userBaseUri}/messages`;
+        const messagesPath: string = folderPlan.messagesPath;
         // ContextData.Expand is an OData $expand, passed through as given. Activity Sync uses it to read
         // the reply headers and sensitivity as singleValueExtendedProperties in the same request,
         // instead of one more call per message. Absent or blank, the request is exactly as before.
@@ -764,10 +848,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
 
         const sentItemsFolderId = await this.sentItemsFolderIdIfNeeded(client, emailToUse, sourceMessages as Message[], creds);
+        const folderIndexForLookup = folderPlan.folderIndex ?? this.getCachedFolderIndex(creds, emailToUse);
+        const singleIncludedFolderId = folderPlan.effectiveIncludeIds.length === 1 ? folderPlan.effectiveIncludeIds[0] : undefined;
         const messages = sourceMessages.map((message: Record<string, unknown>, index: number) => {
             const msgTyped = message as Message;
             const replyTo: string[] = msgTyped.replyTo?.map((replyTo) => replyTo.emailAddress?.address || '') || [];
             const primaryToRecipient: string = replyTo.length > 0 ? replyTo[0] : '';
+            const folderId = msgTyped.parentFolderId || singleIncludedFolderId;
+            const folderName = folderId && folderIndexForLookup ? folderIndexForLookup.byId.get(folderId)?.displayName : undefined;
 
             // the blow hokey thing with ReturnAsPlainTex without the t is to have
             // back-compat with the old code when this typo existed
@@ -784,6 +872,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 Body: contextData?.ReturnAsPlainText || contextData?.ReturnAsPlainTex ? this.hTMLConverter(msgTyped.body?.content || '') : msgTyped.body?.content || '',
                 ExternalSystemRecordID: msgTyped.id || '',
                 ThreadID: msgTyped.conversationId || '',
+                FolderID: folderId,
+                FolderName: folderName,
                 Headers: headers ? headers[index] : null,
                 CreatedAt: msgTyped.createdDateTime ? new Date(msgTyped.createdDateTime) : undefined,
                 LastModifiedAt: msgTyped.lastModifiedDateTime ? new Date(msgTyped.lastModifiedDateTime) : undefined,
@@ -2874,6 +2964,415 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Escapes single quotes inside an OData string literal (`'` -> `''`).
+     */
+    private escapeODataString(value: string): string {
+        return value.replace(/'/g, "''");
+    }
+
+    /**
+     * Builds the folder-index cache key for an app-credential mailbox, or null when caching
+     * should be skipped (per-request / delegated tokens where `/me` varies per caller).
+     */
+    private folderCacheKey(creds: ResolvedMSGraphCredentials, mailbox: string): string | null {
+        if (creds.useDelegatedMeEndpoint || creds.accessToken) {
+            return null;
+        }
+        return `${creds.tenantId}:${mailbox.toLowerCase()}`;
+    }
+
+    /**
+     * Returns an already-cached folder index for this mailbox without issuing any Graph request.
+     */
+    private getCachedFolderIndex(creds: ResolvedMSGraphCredentials, mailbox: string): MailboxFolderIndex | null {
+        const key = this.folderCacheKey(creds, mailbox);
+        if (!key) {
+            return null;
+        }
+        return this.folderIndexCache.Get(key) ?? null;
+    }
+
+    /**
+     * Registers a folder into all three lookup maps of a {@link MailboxFolderIndex}.
+     */
+    private indexGraphFolder(index: MailboxFolderIndex, folder: CachedGraphFolder, isRoot: boolean): void {
+        if (index.byId.has(folder.id)) {
+            return;
+        }
+        index.folders.push(folder);
+        index.byId.set(folder.id, folder);
+        index.byPathLower.set(folder.fullPath.toLowerCase(), folder);
+        const nameKey = folder.displayName.toLowerCase();
+        const existing = index.byDisplayNameLower.get(nameKey) ?? [];
+        if (isRoot) {
+            existing.unshift(folder);
+        } else {
+            existing.push(folder);
+        }
+        index.byDisplayNameLower.set(nameKey, existing);
+    }
+
+    /**
+     * Walks all pages of a Graph mailFolders or childFolders collection endpoint.
+     */
+    private async fetchGraphFolderPageItems(client: Client, initialUrl: string): Promise<Array<Record<string, unknown>>> {
+        const items: Array<Record<string, unknown>> = [];
+        let nextUrl: string | undefined = initialUrl;
+        for (let page = 0; page < MSGRAPH_MAX_FOLDER_PAGES && nextUrl; page++) {
+            const response = (await client.api(nextUrl).get()) as {
+                value?: Array<Record<string, unknown>>;
+                '@odata.nextLink'?: string;
+            } | null;
+            if (Array.isArray(response?.value)) {
+                items.push(...response.value);
+            }
+            nextUrl = typeof response?.['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+        }
+        return items;
+    }
+
+    /**
+     * Recursively loads top-level and nested child folders for a mailbox into a {@link MailboxFolderIndex}.
+     */
+    private async loadChildFoldersRecursive(
+        client: Client,
+        userBaseUri: string,
+        parentFolder: CachedGraphFolder,
+        index: MailboxFolderIndex,
+        visitedIds: Set<string>,
+        depth: number
+    ): Promise<void> {
+        if (depth >= MSGRAPH_MAX_FOLDER_DEPTH) {
+            return;
+        }
+        const safeParentId = this.encodeSafeGraphSegment(parentFolder.id, 'ParentFolderID');
+        const childUrl = `${userBaseUri}/mailFolders/${safeParentId}/childFolders?$top=${MSGRAPH_FOLDER_PAGE_SIZE}`;
+        const rawChildren = await this.fetchGraphFolderPageItems(client, childUrl);
+        for (const raw of rawChildren) {
+            const id = typeof raw.id === 'string' ? raw.id : '';
+            const displayName = typeof raw.displayName === 'string' ? raw.displayName : '';
+            if (!id || !displayName || visitedIds.has(id)) {
+                continue;
+            }
+            visitedIds.add(id);
+            const child: CachedGraphFolder = {
+                id,
+                displayName,
+                parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : parentFolder.id,
+                fullPath: `${parentFolder.fullPath}/${displayName}`,
+            };
+            this.indexGraphFolder(index, child, false);
+            const childCount = typeof raw.childFolderCount === 'number' ? raw.childFolderCount : 0;
+            if (childCount > 0) {
+                await this.loadChildFoldersRecursive(client, userBaseUri, child, index, visitedIds, depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Fetches (or returns cached) folder tree for a mailbox, including nested child folders.
+     */
+    private async getOrLoadFolderIndex(
+        client: Client,
+        userBaseUri: string,
+        creds: ResolvedMSGraphCredentials,
+        mailbox: string
+    ): Promise<MailboxFolderIndex> {
+        const cached = this.getCachedFolderIndex(creds, mailbox);
+        if (cached) {
+            return cached;
+        }
+
+        const index: MailboxFolderIndex = {
+            folders: [],
+            byId: new Map<string, CachedGraphFolder>(),
+            byPathLower: new Map<string, CachedGraphFolder>(),
+            byDisplayNameLower: new Map<string, CachedGraphFolder[]>(),
+        };
+        const visitedIds = new Set<string>();
+        const topUrl = `${userBaseUri}/mailFolders?$top=${MSGRAPH_FOLDER_PAGE_SIZE}`;
+        const rawRoots = await this.fetchGraphFolderPageItems(client, topUrl);
+
+        for (const raw of rawRoots) {
+            const id = typeof raw.id === 'string' ? raw.id : '';
+            const displayName = typeof raw.displayName === 'string' ? raw.displayName : '';
+            if (!id || !displayName || visitedIds.has(id)) {
+                continue;
+            }
+            visitedIds.add(id);
+            const folder: CachedGraphFolder = {
+                id,
+                displayName,
+                parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : undefined,
+                fullPath: displayName,
+            };
+            this.indexGraphFolder(index, folder, true);
+            const childCount = typeof raw.childFolderCount === 'number' ? raw.childFolderCount : 0;
+            if (childCount > 0) {
+                await this.loadChildFoldersRecursive(client, userBaseUri, folder, index, visitedIds, 1);
+            }
+        }
+
+        const cacheKey = this.folderCacheKey(creds, mailbox);
+        if (cacheKey) {
+            this.folderIndexCache.Set(cacheKey, index);
+        }
+        return index;
+    }
+
+    /**
+     * Maps a well-known folder alias to the standard English display name returned by Graph.
+     */
+    private wellKnownDisplayName(wellKnownGraphName: string): string | undefined {
+        const map: Record<string, string> = {
+            'inbox': 'inbox',
+            'sentitems': 'sent items',
+            'drafts': 'drafts',
+            'deleteditems': 'deleted items',
+            'junkemail': 'junk email',
+            'archive': 'archive',
+        };
+        return map[wellKnownGraphName.toLowerCase()];
+    }
+
+    /**
+     * Fetches a single folder directly by Graph well-known alias or raw folder ID and adds it to the index.
+     */
+    private async fetchSingleGraphFolder(
+        client: Client,
+        userBaseUri: string,
+        segment: string,
+        index: MailboxFolderIndex
+    ): Promise<CachedGraphFolder | null> {
+        try {
+            const safeSegment = this.encodeSafeGraphSegment(segment, 'FolderID');
+            const raw = (await client.api(`${userBaseUri}/mailFolders/${safeSegment}`).get()) as {
+                id?: unknown;
+                displayName?: unknown;
+                parentFolderId?: unknown;
+            } | null;
+            if (typeof raw?.id === 'string' && raw.id.length > 0) {
+                const displayName = typeof raw.displayName === 'string' && raw.displayName.length > 0 ? raw.displayName : segment;
+                const folder: CachedGraphFolder = {
+                    id: raw.id,
+                    displayName,
+                    parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : undefined,
+                    fullPath: displayName,
+                };
+                this.indexGraphFolder(index, folder, true);
+                return folder;
+            }
+        } catch {
+            // Folder does not exist or is inaccessible
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a single folder specifier (raw ID, path like `Inbox/GitHub`, well-known alias, or
+     * case-insensitive display name) to one or more concrete Graph folder IDs.
+     */
+    private async resolveFolderSpecifier(
+        specifier: string,
+        index: MailboxFolderIndex,
+        client: Client,
+        userBaseUri: string
+    ): Promise<string[]> {
+        const trimmed = specifier.trim();
+        if (!trimmed) {
+            return [];
+        }
+
+        const exactById = index.byId.get(trimmed);
+        if (exactById) {
+            return [exactById.id];
+        }
+
+        const normalizedPath = trimmed
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((segment) => segment.trim())
+            .filter((segment) => segment.length > 0)
+            .join('/')
+            .toLowerCase();
+        const exactByPath = index.byPathLower.get(normalizedPath);
+        if (exactByPath) {
+            return [exactByPath.id];
+        }
+
+        // Handle path starting with a well-known alias (e.g. 'sent/sub' -> 'sent items/sub')
+        if (normalizedPath.includes('/')) {
+            const segments = normalizedPath.split('/');
+            const rootWellKnown = this.resolveWellKnownFolder(segments[0]);
+            const canonicalRoot = rootWellKnown ? this.wellKnownDisplayName(rootWellKnown) : undefined;
+            if (canonicalRoot) {
+                const rewritten = [canonicalRoot, ...segments.slice(1)].join('/');
+                const match = index.byPathLower.get(rewritten);
+                if (match) {
+                    return [match.id];
+                }
+            }
+            return [];
+        }
+
+        const wellKnown = this.resolveWellKnownFolder(trimmed);
+        if (wellKnown) {
+            const canonicalDisplay = this.wellKnownDisplayName(wellKnown);
+            if (canonicalDisplay) {
+                const displayMatches = index.byDisplayNameLower.get(canonicalDisplay);
+                if (displayMatches && displayMatches.length > 0) {
+                    return [displayMatches[0].id];
+                }
+            }
+            const fetched = await this.fetchSingleGraphFolder(client, userBaseUri, wellKnown, index);
+            return fetched ? [fetched.id] : [];
+        }
+
+        const byName = index.byDisplayNameLower.get(normalizedPath);
+        if (byName && byName.length > 0) {
+            return byName.map((f) => f.id);
+        }
+
+        // Last resort: try direct lookup in case caller supplied a hidden raw Graph folder ID
+        if (!trimmed.includes(' ')) {
+            const fetched = await this.fetchSingleGraphFolder(client, userBaseUri, trimmed, index);
+            if (fetched) {
+                return [fetched.id];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * Resolves `IncludeFolders` and `ExcludeFolders` into the optimal Graph endpoint path and
+     * OData `$filter` clauses. Never falls back to an unfiltered mailbox query when
+     * `IncludeFolders` is supplied and none of the requested folders can be resolved.
+     */
+    private async buildFolderFilterPlan(
+        client: Client,
+        userBaseUri: string,
+        creds: ResolvedMSGraphCredentials,
+        mailbox: string,
+        includeFolders?: string[],
+        excludeFolders?: string[]
+    ): Promise<ResolvedFolderFilterPlan> {
+        const defaultPath = `${userBaseUri}/messages`;
+        const includeSpecs = (includeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+        const excludeSpecs = (excludeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+
+        if (includeSpecs.length === 0 && excludeSpecs.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: false,
+                excludeApplied: false,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: false,
+                folderIndex: null,
+            };
+        }
+
+        const folderIndex = await this.getOrLoadFolderIndex(client, userBaseUri, creds, mailbox);
+
+        const resolvedIncludeIds: string[] = [];
+        const includeSeen = new Set<string>();
+        const unresolvedIncludes: string[] = [];
+        for (const spec of includeSpecs) {
+            const ids = await this.resolveFolderSpecifier(spec, folderIndex, client, userBaseUri);
+            if (ids.length === 0) {
+                unresolvedIncludes.push(spec);
+            } else {
+                for (const id of ids) {
+                    if (!includeSeen.has(id)) {
+                        includeSeen.add(id);
+                        resolvedIncludeIds.push(id);
+                    }
+                }
+            }
+        }
+
+        if (includeSpecs.length > 0 && resolvedIncludeIds.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: false,
+                excludeApplied: false,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: false,
+                errorMessage: `Could not resolve requested IncludeFolders (${unresolvedIncludes.join(', ')}) in mailbox '${mailbox}'. Call ListFolders to inspect available folders.`,
+                folderIndex,
+            };
+        }
+
+        const resolvedExcludeIds: string[] = [];
+        const excludeSeen = new Set<string>();
+        for (const spec of excludeSpecs) {
+            const ids = await this.resolveFolderSpecifier(spec, folderIndex, client, userBaseUri);
+            for (const id of ids) {
+                if (!excludeSeen.has(id)) {
+                    excludeSeen.add(id);
+                    resolvedExcludeIds.push(id);
+                }
+            }
+        }
+
+        const effectiveIncludeIds = resolvedIncludeIds.filter((id) => !excludeSeen.has(id));
+        if (includeSpecs.length > 0 && effectiveIncludeIds.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: true,
+                folderIndex,
+            };
+        }
+
+        if (effectiveIncludeIds.length === 1) {
+            const safeFolderId = this.encodeSafeGraphSegment(effectiveIncludeIds[0], 'FolderID');
+            return {
+                messagesPath: `${userBaseUri}/mailFolders/${safeFolderId}/messages`,
+                odataClauses: [],
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds,
+                shortCircuitEmpty: false,
+                folderIndex,
+            };
+        }
+
+        const odataClauses: string[] = [];
+        if (effectiveIncludeIds.length > 1) {
+            const orParts = effectiveIncludeIds.map((id) => `parentFolderId eq '${this.escapeODataString(id)}'`);
+            odataClauses.push(`(${orParts.join(' or ')})`);
+            return {
+                messagesPath: defaultPath,
+                odataClauses,
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds,
+                shortCircuitEmpty: false,
+                folderIndex,
+            };
+        }
+
+        // ExcludeFolders only (no IncludeFolders)
+        for (const id of resolvedExcludeIds) {
+            odataClauses.push(`(parentFolderId ne '${this.escapeODataString(id)}')`);
+        }
+        return {
+            messagesPath: defaultPath,
+            odataClauses,
+            includeApplied: false,
+            excludeApplied: excludeSpecs.length > 0,
+            effectiveIncludeIds: [],
+            shortCircuitEmpty: false,
+            folderIndex,
+        };
+    }
+
+    /**
      * Resolves a folder name to its Microsoft Graph well-known name when it is one,
      * matching case-insensitively against both friendly aliases and the canonical Graph
      * names. Graph accepts a well-known name directly in a resource path (no ID-resolution
@@ -2884,10 +3383,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const wellKnownNames: Record<string, string> = {
             'inbox': 'inbox',
             'sent': 'sentitems',
+            'sent items': 'sentitems',
             'sentitems': 'sentitems',
+            'draft': 'drafts',
             'drafts': 'drafts',
+            'deleted': 'deleteditems',
+            'deleted items': 'deleteditems',
             'deleteditems': 'deleteditems',
             'trash': 'deleteditems',
+            'junk': 'junkemail',
+            'junk email': 'junkemail',
             'junkemail': 'junkemail',
             'spam': 'junkemail',
             'archive': 'archive'
