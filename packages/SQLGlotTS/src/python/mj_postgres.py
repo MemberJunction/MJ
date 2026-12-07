@@ -93,6 +93,53 @@ class MJPostgres(Postgres):
                 return FLYWAY_MACRO
             return super().identifier_sql(expression)
 
+        def grantprincipal_sql(self, expression: exp.GrantPrincipal) -> str:
+            # PostgreSQL treats PUBLIC as an unquoted pseudo-role keyword, never `"PUBLIC"`.
+            if (
+                isinstance(expression.this, exp.Identifier)
+                and expression.this.name.upper() == "PUBLIC"
+                and not expression.args.get("kind")
+            ):
+                return "PUBLIC"
+            return super().grantprincipal_sql(expression)
+
+        def _grant_or_revoke_sql(
+            self,
+            expression: exp.Grant | exp.Revoke,
+            keyword: str,
+            preposition: str,
+            grant_option_prefix: str = "",
+            grant_option_suffix: str = "",
+        ) -> str:
+            # NOTE for sqlglot upgrades: overrides sqlglot's private Generator._grant_or_revoke_sql
+            # helper (not part of sqlglot's public API). Re-verify signature and call sites on upgrades.
+            # T-SQL omits the object kind on `GRANT/REVOKE EXECUTE ON [schema].[spName]`,
+            # whereas PostgreSQL requires `ON ROUTINE` (covers both FUNCTION and PROCEDURE).
+            if not expression.args.get("kind"):
+                privs = expression.args.get("privileges") or []
+                is_execute = any(
+                    isinstance(p, exp.GrantPrivilege)
+                    and p.name.upper() in ("EXECUTE", "EXEC")
+                    for p in privs
+                )
+                if is_execute:
+                    patched = expression.copy()
+                    patched.set("kind", "ROUTINE")
+                    return super()._grant_or_revoke_sql(
+                        patched,
+                        keyword=keyword,
+                        preposition=preposition,
+                        grant_option_prefix=grant_option_prefix,
+                        grant_option_suffix=grant_option_suffix,
+                    )
+            return super()._grant_or_revoke_sql(
+                expression,
+                keyword=keyword,
+                preposition=preposition,
+                grant_option_prefix=grant_option_prefix,
+                grant_option_suffix=grant_option_suffix,
+            )
+
         def literal_sql(self, expression: exp.Literal) -> str:
             # The macro is protected to the sentinel by a blanket text replace before the
             # parse, so it also gets baked into the *content* of string literals — e.g. the
