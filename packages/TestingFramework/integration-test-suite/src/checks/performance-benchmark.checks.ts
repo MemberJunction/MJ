@@ -113,7 +113,15 @@ import {
     Sleep,
     UserTurn,
 } from './agent-live-shared';
-import { MeasurePairedSpeedup } from './benchmark-timing';
+import {
+    EvaluateCalibratedOverheadGate,
+    MeasureCalibrationBracket,
+    MeasurePairedSpeedup,
+    SummarizeCalibrationBrackets,
+    type RunnerBracketSample,
+    type RunnerCalibrationProfile,
+    type RunnerCalibrationSummary,
+} from './benchmark-timing';
 
 const BUNDLE = 'performance-benchmark';
 const SETTLE_MS = Number(process.env.AGENT_SETTLE_MS ?? 1500);
@@ -124,6 +132,37 @@ const PKMAP_BENCHMARK_TRIALS = 7;
 const LOOKUP_AND_WIRE_TRIALS = 5;
 const MICROBENCHMARK_RATIO_DECIMALS = 1;
 const WIRE_RATIO_DECIMALS = 2;
+/**
+ * Neutral runner calibration reference profiles paired with Wave4Baseline (Local Apple Silicon)
+ * and CIBaseline (ubuntu-latest). Values measure fixed non-MJ CPU/DB reference batches so gates
+ * judge code speed independently of runner hardware or contention without changing gate thresholds.
+ */
+const LOCAL_AGENT_CALIBRATION_PROFILE: RunnerCalibrationProfile = {
+    ReferenceCpuMs: 15.0, // Local reference JS CPU anchor aligning idle PG & SQL AgentFramework runs to 1.0x Wave4Baseline
+    ReferenceDbMs: 26.0, // Local reference raw SQL ping baseline aligned to Wave4Baseline
+    CpuWeight: 0.80, // Primary local CPU weight (PG 431ms vs SQL 523ms differs by ~1.21x despite 5x raw SELECT 1 difference)
+    DbWeight: 0.20, // Database roundtrip share matching observed local PG vs SQL PB7-PB9 difference
+};
+const LOCAL_PRIMITIVES_CALIBRATION_PROFILE: RunnerCalibrationProfile = {
+    ReferenceCpuMs: 9.0, // Idle Apple Silicon median for 30 passes of RunNeutralCpuBatch
+    ReferenceDbMs: 22.0, // Reference Apple Silicon raw SQL ping baseline aligned to Wave4Baseline
+    CpuWeight: 0.65, // Pure-JS CPU share across aggregate primitive benchmarks (PB1-PB6, PB15, PB17)
+    DbWeight: 0.35, // Database roundtrip share (PB13 saves + PB16 RunView) in aggregate primitives
+};
+const CI_AGENT_CALIBRATION_PROFILE: RunnerCalibrationProfile = {
+    ReferenceCpuMs: 32.0, // Reference ubuntu-latest 4-vCPU median for 30 passes of RunNeutralCpuBatch
+    ReferenceDbMs: 28.0, // Reference ubuntu-latest raw SQL ping baseline aligned to CIBaseline
+    CpuWeight: 0.40, // Pure-JS CPU share of PB7-PB9 agent framework overhead on CI
+    DbWeight: 0.60, // Database roundtrip/write share of PB7-PB9 overhead on CI
+};
+const CI_PRIMITIVES_CALIBRATION_PROFILE: RunnerCalibrationProfile = {
+    ReferenceCpuMs: 32.0, // Reference ubuntu-latest 4-vCPU median for 30 passes of RunNeutralCpuBatch
+    ReferenceDbMs: 28.0, // Reference ubuntu-latest raw SQL ping baseline aligned to CIBaseline
+    CpuWeight: 0.50, // Pure-JS CPU share across aggregate primitive benchmarks
+    DbWeight: 0.50, // SQL roundtrip share (PB13 saves + PB16 RunView) in aggregate primitives
+};
+/** Minimum runner calibration scale floor passed through from benchmark-timing defaults. */
+const MIN_CALIBRATION_SCALE = 0.25;
 
 /**
  * Every inference chat driver class that a prompt on Sage, Query Builder, or Research Agent
@@ -260,6 +299,10 @@ export interface PerformanceBenchmarkReport {
     PrimitivesTotalMs: number;
     DeterministicAgentRuns: AgentRunTreeMetrics[];
     LiveAgentRuns: AgentRunTreeMetrics[];
+    RunnerCalibration?: {
+        Primitives: RunnerCalibrationSummary;
+        AgentFramework: RunnerCalibrationSummary;
+    };
     BaselineComparisons?: BaselineComparisonRow[];
 }
 
@@ -268,6 +311,11 @@ interface BenchmarkFixture {
     Primitives: PrimitiveBenchmarkMetrics;
     DeterministicAgentRuns: AgentRunTreeMetrics[];
     LiveAgentRuns: AgentRunTreeMetrics[];
+    CalibrationBrackets: RunnerBracketSample[];
+    RunnerCalibration?: {
+        Primitives: RunnerCalibrationSummary;
+        AgentFramework: RunnerCalibrationSummary;
+    };
     BaselineComparisons: BaselineComparisonRow[];
     RunIdsToPurge: string[];
     ConversationIdsToPurge: string[];
@@ -292,6 +340,34 @@ function requireFixture(): BenchmarkFixture {
         throw new Error(`${BUNDLE} fixture not initialized — lifecycle Setup must run first.`);
     }
     return benchmarkFixture;
+}
+
+interface RawSqlPingProvider {
+    ExecuteSQL?: (
+        query: string,
+        parameters?: unknown,
+        options?: { ignoreLogging?: boolean; ignoreAmbientTransaction?: boolean },
+    ) => Promise<unknown>;
+}
+
+function createDbPingCallback(provider: IMetadataProvider): (() => Promise<unknown>) | undefined {
+    const sqlProvider = provider as unknown as RawSqlPingProvider;
+    if (typeof sqlProvider.ExecuteSQL !== 'function') {
+        return undefined;
+    }
+    const execSql = sqlProvider.ExecuteSQL.bind(sqlProvider);
+    return () => execSql('SELECT 1 AS BenchPing', undefined, { ignoreLogging: true, ignoreAmbientTransaction: true });
+}
+
+async function recordCalibrationBracket(
+    fx: BenchmarkFixture,
+    label: string,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const sample = await MeasureCalibrationBracket(label, {
+        PingDb: createDbPingCallback(provider),
+    });
+    fx.CalibrationBrackets.push(sample);
 }
 
 function utf8Bytes(val: string | null | undefined): number {
@@ -569,7 +645,10 @@ async function runDeterministicScriptedAgent(
         }));
         llm.Script(...outcomes);
 
-        const t0 = performance.now();
+        if (!fx.CalibrationBrackets.some((b) => b.Label === 'post-PB6' || b.Label === 'pre-PB7')) {
+            await recordCalibrationBracket(fx, 'pre-PB7', ctx.Provider);
+        }
+        const runStartMs = performance.now();
         const result: ExecuteAgentResult = await MakeAIClient(ctx.Provider, ctx.User).RunAIAgent({
             agent,
             conversationMessages: UserTurn(userMessage),
@@ -585,7 +664,7 @@ async function runDeterministicScriptedAgent(
             apiKeys: SCRIPTED_API_KEYS,
             CredentialScope: 'RuntimeOnly',
         });
-        const wallTimeMs = performance.now() - t0;
+        const wallTimeMs = performance.now() - runStartMs;
 
         const runId = result.agentRun?.ID;
         Assert(!!runId, `${label}: AgentRunner returned no run (${result.errorMessage ?? 'no error'})`);
@@ -604,6 +683,7 @@ async function runDeterministicScriptedAgent(
             ctx.User
         );
         fx.DeterministicAgentRuns.push(metrics);
+        await recordCalibrationBracket(fx, `post-${agentName}`, ctx.Provider);
         return metrics;
     } finally {
         llm.Reset();
@@ -627,8 +707,9 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB1`,
         Name: 'PB1: ClassFactory (GetRegistration + GetAllRegistrations) & ObjectCache.Find hot-path lookup benchmark',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
+            await recordCalibrationBracket(fx, 'pre-PB1', ctx.Provider);
             const cf = new ClassFactory();
             const oc = new ObjectCache();
             class BaseBenchClass {}
@@ -1006,7 +1087,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB6`,
         Name: 'PB6: PayloadManager.applyAgentChangeRequest + DeepDiffer multi-turn payload diffing benchmark',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
             const pm = new PayloadManager();
 
@@ -1062,6 +1143,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             fx.Primitives.PayloadApplyAndDeepDiffMs = elapsedMs;
             AssertEqual(currentPayload.metadata.version, TURNS + 1, 'PB6: 50 turns of payload change requests applied');
             console.log(`      → PB6 PayloadManager.applyAgentChangeRequest + DeepDiffer (50 turns): ${elapsedMs} ms`);
+            await recordCalibrationBracket(fx, 'post-PB6', ctx.Provider);
         },
     },
     {
@@ -1953,6 +2035,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     `narrow10Calls=${narrowCallsMs}ms (vs wide=${wideCallsMs}ms) | ` +
                     `CanCountFromBaseTable=${canCountEntities.length} entities, RecordChangesCountTargetsBaseTable=${targetsBaseTable}`
             );
+            await recordCalibrationBracket(fx, 'post-PB16', ctx.Provider);
         },
     },
     {
@@ -2153,8 +2236,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB18`,
         Name: 'PB18: Longitudinal Waves 1–4 Baseline Comparison & Automated Structural/Variance Regression Gate (wave4-baseline.json)',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
+            if (fx.CalibrationBrackets.length === 0) {
+                await recordCalibrationBracket(fx, 'pb18-fallback', ctx.Provider);
+            }
             const currentDir = path.dirname(fileURLToPath(import.meta.url));
             const baselinePath = path.resolve(currentDir, '../../benchmark-logs/wave4-baseline.json');
             Assert(fs.existsSync(baselinePath), `PB18: expected committed baseline file at ${baselinePath}`);
@@ -2263,6 +2349,64 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             const strictTiming = process.env.MJ_PERF_STRICT_TIMING === '1';
             const minFailDeltaMs = isCIProfile ? gates.MinAbsoluteTimingDeltaMsFailCI : gates.MinAbsoluteTimingDeltaMsFailLocal;
 
+            const agentCalProfile = isCIProfile ? CI_AGENT_CALIBRATION_PROFILE : LOCAL_AGENT_CALIBRATION_PROFILE;
+            const primCalProfile = isCIProfile ? CI_PRIMITIVES_CALIBRATION_PROFILE : LOCAL_PRIMITIVES_CALIBRATION_PROFILE;
+            const agentBracketLabels = new Set(['post-PB6', 'pre-PB7', 'post-Sage', 'post-Query Builder', 'post-Research Agent']);
+            const primBracketLabels = new Set(['pre-PB1', 'post-PB6', 'post-PB16']);
+            const agentBrackets = fx.CalibrationBrackets.filter((b) => agentBracketLabels.has(b.Label));
+            const primBrackets = fx.CalibrationBrackets.filter((b) => primBracketLabels.has(b.Label));
+            const agentCalibration = SummarizeCalibrationBrackets(
+                agentBrackets.length > 0 ? agentBrackets : fx.CalibrationBrackets,
+                agentCalProfile
+            );
+            const primCalibration = SummarizeCalibrationBrackets(
+                primBrackets.length > 0 ? primBrackets : fx.CalibrationBrackets,
+                primCalProfile
+            );
+            fx.RunnerCalibration = {
+                Primitives: primCalibration,
+                AgentFramework: agentCalibration,
+            };
+
+            const cpuScale = Math.max(MIN_CALIBRATION_SCALE, primCalibration.CpuRatio);
+            const postPb16Bracket = fx.CalibrationBrackets.find((b) => b.Label === 'post-PB16');
+            const dbOpCalibration = postPb16Bracket
+                ? SummarizeCalibrationBrackets([postPb16Bracket], primCalProfile)
+                : primCalibration;
+            const dbMixedScale = Math.max(MIN_CALIBRATION_SCALE, dbOpCalibration.ScaleFactor);
+
+            const baseAggPrimitivesMs = activeBaseline.AggregatePrimitivesAndWave4Ms ?? 165.43;
+            const baseAggAgentFrameworkMs = activeBaseline.AggregateAgentFrameworkOverheadMs ?? 811.1;
+
+            const aggPrimEval = EvaluateCalibratedOverheadGate({
+                RawMs: aggregatePrimitivesMs,
+                ScaleFactor: primCalibration.ScaleFactor,
+                BaselineMs: baseAggPrimitivesMs,
+                WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+                FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+                MinFailDeltaMs: minFailDeltaMs,
+                MinWarnDeltaMs: gates.MinAbsoluteTimingDeltaMsWarn,
+                StrictTiming: strictTiming,
+            });
+            const aggAgentEval = EvaluateCalibratedOverheadGate({
+                RawMs: aggregateAgentFrameworkMs,
+                ScaleFactor: agentCalibration.ScaleFactor,
+                BaselineMs: baseAggAgentFrameworkMs,
+                WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                MinFailDeltaMs: minFailDeltaMs,
+                MinWarnDeltaMs: gates.MinAbsoluteTimingDeltaMsWarn,
+                StrictTiming: strictTiming,
+            });
+
+            console.log(
+                `      → PB18 Runner Calibration [${activeBaseline.Runner ?? 'default'}]: ` +
+                    `cpu=${agentCalibration.CpuMedianMs}ms (${agentCalibration.CpuRatio}x vs ${agentCalProfile.ReferenceCpuMs}ms), ` +
+                    `db=${agentCalibration.DbMedianMs ?? 'n/a'}ms (${agentCalibration.DbRatio}x vs ${agentCalProfile.ReferenceDbMs}ms) | ` +
+                    `agentScale=${agentCalibration.ScaleFactor}x (raw=${aggAgentEval.RawMs}ms → calibrated=${aggAgentEval.CalibratedMs}ms = ${aggAgentEval.CalibratedFactor}x), ` +
+                    `primScale=${primCalibration.ScaleFactor}x (raw=${aggPrimEval.RawMs}ms → calibrated=${aggPrimEval.CalibratedMs}ms = ${aggPrimEval.CalibratedFactor}x)`
+            );
+
             const computeTimingRow = (
                 metric: string,
                 unit: string,
@@ -2274,9 +2418,14 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 preW4?: number,
                 customWarnMultiplier?: number,
                 customFailMultiplier?: number,
-                isAggregateRow?: boolean
+                isAggregateRow?: boolean,
+                scaleFactor: number = 1
             ): BaselineComparisonRow => {
-                const cur = currentVal ?? 0;
+                const rawCur = currentVal ?? 0;
+                const cur =
+                    currentVal !== undefined && scaleFactor > 0
+                        ? Number((rawCur / Math.max(MIN_CALIBRATION_SCALE, scaleFactor)).toFixed(2))
+                        : rawCur;
                 const deltaPct = baseVal > 0 ? Number((((cur - baseVal) / baseVal) * 100).toFixed(1)) : 0;
                 const failMultiplier = customFailMultiplier ?? gates.MaxTimingRegressionMultiplierFail;
                 const warnPct = customWarnMultiplier
@@ -2306,45 +2455,60 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 };
             };
 
-            const baseAggPrimitivesMs = activeBaseline.AggregatePrimitivesAndWave4Ms ?? 165.43;
-            const baseAggAgentFrameworkMs = activeBaseline.AggregateAgentFrameworkOverheadMs ?? 811.1;
-
             const rows: BaselineComparisonRow[] = [
+                {
+                    Metric: 'Runner Calibration: Neutral JS CPU / Raw DB Ping',
+                    Unit: 'ms',
+                    Wave4Baseline: `${agentCalProfile.ReferenceCpuMs} / ${agentCalProfile.ReferenceDbMs}`,
+                    Current: `${agentCalibration.CpuMedianMs} / ${agentCalibration.DbMedianMs ?? 'n/a'}`,
+                    DeltaVsBaselinePercent: null,
+                    Status: 'PASS',
+                },
+                {
+                    Metric: 'Runner Calibration Scale (Agent / Primitives)',
+                    Unit: 'x',
+                    Wave4Baseline: '1.00x / 1.00x',
+                    Current: `${agentCalibration.ScaleFactor}x / ${primCalibration.ScaleFactor}x`,
+                    DeltaVsBaselinePercent: null,
+                    Status: 'PASS',
+                },
+                {
+                    Metric: 'Aggregate Suite: Core/Cache/SQL Primitives (PB1–PB6, PB13, PB15–PB17, Calibrated)',
+                    Unit: 'ms',
+                    PreWave1: '—',
+                    Wave2: '—',
+                    Wave3: '—',
+                    PreWave4: Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms),
+                    Wave4Baseline: baseAggPrimitivesMs,
+                    Current: aggPrimEval.CalibratedMs,
+                    DeltaVsBaselinePercent: aggPrimEval.DeltaVsBaselinePercent,
+                    Status: aggPrimEval.Status,
+                },
+                {
+                    Metric: 'Aggregate Suite: Deterministic Agent Framework Overhead (PB7–PB9, Calibrated)',
+                    Unit: 'ms',
+                    PreWave1: '—',
+                    Wave2: hw.Wave2.AggregateAgentFrameworkOverheadMs,
+                    Wave3: hw.Wave3.AggregateAgentFrameworkOverheadMs,
+                    PreWave4: Number(hw.PreWave4.AggregateAgentFrameworkOverheadMs),
+                    Wave4Baseline: baseAggAgentFrameworkMs,
+                    Current: aggAgentEval.CalibratedMs,
+                    DeltaVsBaselinePercent: aggAgentEval.DeltaVsBaselinePercent,
+                    Status: aggAgentEval.Status,
+                },
                 computeTimingRow(
-                    'Aggregate Suite: Core/Cache/SQL Primitives (PB1–PB6, PB13, PB15–PB17)',
-                    'ms',
-                    aggregatePrimitivesMs,
-                    baseAggPrimitivesMs,
-                    undefined,
-                    undefined,
-                    undefined,
-                    Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms),
-                    gates.MaxAggregatePrimitivesMultiplierWarn,
-                    gates.MaxAggregatePrimitivesMultiplierFail,
-                    true
-                ),
-                computeTimingRow(
-                    'Aggregate Suite: Deterministic Agent Framework Overhead (PB7–PB9)',
-                    'ms',
-                    aggregateAgentFrameworkMs,
-                    baseAggAgentFrameworkMs,
-                    undefined,
-                    hw.Wave2.AggregateAgentFrameworkOverheadMs,
-                    hw.Wave3.AggregateAgentFrameworkOverheadMs,
-                    Number(hw.PreWave4.AggregateAgentFrameworkOverheadMs),
-                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
-                    gates.MaxAggregateAgentFrameworkMultiplierFail,
-                    true
-                ),
-                computeTimingRow(
-                    'PB1–PB6 Primitives Total CPU',
+                    'PB1–PB6 Primitives Total CPU (Calibrated)',
                     'ms',
                     primitivesTotalMs,
                     activeBaseline.PrimitivesTotalMs,
                     hw.PreWave1.PrimitivesTotalMs,
                     hw.Wave2.PrimitivesTotalMs,
                     hw.Wave3.PrimitivesTotalMs,
-                    Number(hw.PreWave4.PrimitivesTotalMs)
+                    Number(hw.PreWave4.PrimitivesTotalMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB1 ClassFactory & ObjectCache (10k)',
@@ -2354,7 +2518,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB1Ms,
                     hw.Wave2.PB1Ms,
                     hw.Wave3.PB1Ms,
-                    Number(hw.PreWave4.PB1Ms)
+                    Number(hw.PreWave4.PB1Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB2 BaseEntity Hydration & FLS (2k rows)',
@@ -2364,7 +2532,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB2Ms,
                     hw.Wave2.PB2Ms,
                     hw.Wave3.PB2Ms,
-                    Number(hw.PreWave4.PB2Ms)
+                    Number(hw.PreWave4.PB2Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB3 LocalCacheManager Writes & Stats',
@@ -2374,7 +2546,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB3Ms,
                     hw.Wave2.PB3Ms,
                     hw.Wave3.PB3Ms,
-                    Number(hw.PreWave4.PB3Ms)
+                    Number(hw.PreWave4.PB3Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB4 TemplateEngine RenderSimple (1k)',
@@ -2384,7 +2560,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB4Ms,
                     hw.Wave2.PB4Ms,
                     hw.Wave3.PB4Ms,
-                    Number(hw.PreWave4.PB4Ms)
+                    Number(hw.PreWave4.PB4Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB5 Action Snapshot & AI Perms (500)',
@@ -2394,7 +2574,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB5Ms,
                     hw.Wave2.PB5Ms,
                     hw.Wave3.PB5Ms,
-                    Number(hw.PreWave4.PB5Ms)
+                    Number(hw.PreWave4.PB5Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB6 PayloadManager & DeepDiffer (50)',
@@ -2404,7 +2588,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.PreWave1.PB6Ms,
                     hw.Wave2.PB6Ms,
                     hw.Wave3.PB6Ms,
-                    Number(hw.PreWave4.PB6Ms)
+                    Number(hw.PreWave4.PB6Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB13 datestamps_only 10x 32KB Saves',
@@ -2414,7 +2602,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.PB13SavesMs)
+                    Number(hw.PreWave4.PB13SavesMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    dbMixedScale
                 ),
                 computeTimingRow(
                     'PB15 ApplyRowChanges CoW (50 on 5k rows)',
@@ -2424,7 +2616,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.ApplyRowChanges50On5000RowsMs)
+                    Number(hw.PreWave4.ApplyRowChanges50On5000RowsMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB15 BaseEngine PKMap 100 Row Deltas',
@@ -2434,7 +2630,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.BaseEnginePKMap100DeltasMs)
+                    Number(hw.PreWave4.BaseEnginePKMap100DeltasMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB15 GetEntityObject SkipNewRecord (500)',
@@ -2444,7 +2644,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.GetEntityObjectSkipNewRecord500Ms)
+                    Number(hw.PreWave4.GetEntityObjectSkipNewRecord500Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB15 UserCache.UserByEmail (10k lookups)',
@@ -2454,7 +2658,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.UserByEmail10kLookupsMs)
+                    Number(hw.PreWave4.UserByEmail10kLookupsMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB16 Narrow Search RunView (10 calls)',
@@ -2464,7 +2672,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.NarrowSearchRunView10CallsMs)
+                    Number(hw.PreWave4.NarrowSearchRunView10CallsMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    dbMixedScale
                 ),
                 computeTimingRow(
                     'PB17 TwoTier L1 CoW (200 reads + 50 deltas)',
@@ -2474,7 +2686,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.TwoTierL1200Reads50DeltasMs)
+                    Number(hw.PreWave4.TwoTierL1200Reads50DeltasMs),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
                 computeTimingRow(
                     'PB17 FrozenRow WeakMap Wire (5k x 20)',
@@ -2484,7 +2700,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     undefined,
-                    Number(hw.PreWave4.FrozenRowWireSerialize5000x20Ms)
+                    Number(hw.PreWave4.FrozenRowWireSerialize5000x20Ms),
+                    undefined,
+                    undefined,
+                    undefined,
+                    cpuScale
                 ),
             ];
 
@@ -2553,47 +2773,29 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 });
             }
 
-            // Relative Aggregate Slowness Factors & Structural Invariant rows
-            const aggPrimFactor = Number((aggregatePrimitivesMs / Math.max(1, baseAggPrimitivesMs)).toFixed(2));
-            const aggAgentFactor = Number((aggregateAgentFrameworkMs / Math.max(1, baseAggAgentFrameworkMs)).toFixed(2));
+            // Relative Aggregate Slowness Factors & Structural Invariant rows (runner-calibrated)
+            const aggPrimFactor = aggPrimEval.CalibratedFactor;
+            const aggAgentFactor = aggAgentEval.CalibratedFactor;
             rows.push(
                 {
-                    Metric: 'Aggregate Primitives Slowness Factor (vs Baseline)',
+                    Metric: 'Aggregate Primitives Slowness Factor (Calibrated vs Baseline)',
                     Unit: 'x',
                     PreWave4: `${Number((Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms) / 165.43).toFixed(2))}x`,
                     Wave4Baseline: '1.00x',
                     Current: `${aggPrimFactor}x`,
-                    DeltaVsBaselinePercent: Number(((aggPrimFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierFail
-                            ? 'FAIL'
-                            : aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggPrimFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
+                    DeltaVsBaselinePercent: aggPrimEval.DeltaVsBaselinePercent,
+                    Status: aggPrimEval.Status,
                 },
                 {
-                    Metric: 'Aggregate Agent Framework Slowness Factor (vs Baseline)',
+                    Metric: 'Aggregate Agent Framework Slowness Factor (Calibrated vs Baseline)',
                     Unit: 'x',
                     Wave2: '0.97x',
                     Wave3: '0.90x',
                     PreWave4: '0.85x',
                     Wave4Baseline: '1.00x',
                     Current: `${aggAgentFactor}x`,
-                    DeltaVsBaselinePercent: Number(((aggAgentFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierFail
-                            ? 'FAIL'
-                            : aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggAgentFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
+                    DeltaVsBaselinePercent: aggAgentEval.DeltaVsBaselinePercent,
+                    Status: aggAgentEval.Status,
                 },
                 {
                     Metric: 'PB16 Narrow Search SQL Columns Projected',
@@ -3762,6 +3964,7 @@ function buildBenchmarkReport(fx: BenchmarkFixture): PerformanceBenchmarkReport 
         PrimitivesTotalMs: primitivesTotalMs,
         DeterministicAgentRuns: fx.DeterministicAgentRuns,
         LiveAgentRuns: fx.LiveAgentRuns,
+        RunnerCalibration: fx.RunnerCalibration,
         BaselineComparisons: fx.BaselineComparisons,
     };
 }
@@ -3773,6 +3976,13 @@ function formatBenchmarkMarkdown(report: PerformanceBenchmarkReport): string {
         `- **Timestamp**: \`${report.Timestamp}\``,
         `- **Database**: \`${report.Database}\``,
         `- **Primitives Total CPU Time (PB1–PB6)**: **${report.PrimitivesTotalMs} ms**`,
+        ...(report.RunnerCalibration
+            ? [
+                  `- **Runner Calibration (PB7–PB9 Agent / Primitives)**: **${report.RunnerCalibration.AgentFramework.ScaleFactor}x / ${report.RunnerCalibration.Primitives.ScaleFactor}x** (` +
+                      `cpu=${report.RunnerCalibration.AgentFramework.CpuMedianMs}ms [${report.RunnerCalibration.AgentFramework.CpuRatio}x], ` +
+                      `db=${report.RunnerCalibration.AgentFramework.DbMedianMs ?? 'n/a'}ms [${report.RunnerCalibration.AgentFramework.DbRatio}x])`,
+              ]
+            : []),
         `- **\`SaveReturnMode: 'datestamps_only'\` Entities Active (PB13)**: **${report.Primitives.DatestampsOnlyEntityCount ?? 'n/a'}** (\`${JSON.stringify(report.Primitives.DatestampsOnlyEntitiesBySchema ?? {})}\`)`,
         `- **10x 32 KB \`ErrorLog\` Saves with \`datestamps_only\` (PB13)**: **${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms**`,
         ``,
@@ -3868,6 +4078,13 @@ function printBenchmarkSummary(report: PerformanceBenchmarkReport): void {
     console.log('║                    MJ PERFORMANCE & AGENT OVERHEAD BENCHMARK SUMMARY                     ║');
     console.log('╚══════════════════════════════════════════════════════════════════════════════════════════╝');
     console.log(`  Database: ${report.Database}`);
+    if (report.RunnerCalibration) {
+        const agCal = report.RunnerCalibration.AgentFramework;
+        const prCal = report.RunnerCalibration.Primitives;
+        console.log(
+            `  Runner Calibration: cpu=${agCal.CpuMedianMs}ms (${agCal.CpuRatio}x), db=${agCal.DbMedianMs ?? 'n/a'}ms (${agCal.DbRatio}x) | agentScale=${agCal.ScaleFactor}x, primScale=${prCal.ScaleFactor}x`
+        );
+    }
     console.log(`  Primitives Total CPU Time (PB1-PB6): ${report.PrimitivesTotalMs} ms`);
     console.log(`    - PB1 ClassFactory & ObjectCache (10k iters):         ${report.Primitives.ClassFactoryAndObjectCacheMs ?? 'n/a'} ms`);
     console.log(`    - PB2 BaseEntity Hydration & FLS (2,000 rows):        ${report.Primitives.EntityHydrateAndFlsMs ?? 'n/a'} ms`);
@@ -3913,6 +4130,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             Primitives: {},
             DeterministicAgentRuns: [],
             LiveAgentRuns: [],
+            CalibrationBrackets: [],
             BaselineComparisons: [],
             RunIdsToPurge: [],
             ConversationIdsToPurge: [],
