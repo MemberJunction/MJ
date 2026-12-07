@@ -1,8 +1,8 @@
-# Chief of Staff Home Thread, Inbound Channels & Work Surfaces Guide
+# Chief of Staff Primary Thread, Inbound Channels & Work Surfaces Guide
 
 > **Start with the Flagship Guide:** This focused reference has been unified into the comprehensive **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — combining an executive overview with the complete technical architecture, `My Agents` Explorer experience, typed actions, rhythms, inbound channels, Field Suggestions, Work Surfaces, proactive `Research Agent` delegation, Strategic Plan divergence monitoring, and Native DB RLS reference. All sections below remain live so existing deep links continue working.
 
-**Read this before integrating with a user's Chief of Staff home thread, routing inbound email/SMS/chat messages to an agent, proposing field changes via `MJ: Field Suggestions`, or building a work-surface driver.**
+**Read this before integrating with a user's Chief of Staff primary thread, routing inbound email/SMS/chat messages to an agent, proposing field changes via `MJ: Field Suggestions`, or building a work-surface driver.**
 
 - **Packages**:
   - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Entity classes and access policy for `MJ: Conversations` (`AnchorType`), `MJ: Conversation Detail Source Types`, `MJ: AI Agent User Policy Communication Channels`, `MJ: Communication Subscriptions`, `MJ: Field Suggestions`, `MJ: Work Surface Types`, `MJ: User Work Surface Preferences`, `MJ: Work Activities`, `MJ: User Connected Account Types`, `MJ: User Connected Accounts`, `MJ: User Connected Account Tokens`, and `MJ: User Connected Account Bindings` (`EvaluateConnectedAccountAccess`)
@@ -20,7 +20,7 @@
 
 ## 1. Architecture Overview
 
-The Chief of Staff workspace combines four core MemberJunction primitives around a single private per-user **home thread** (`MJ: Conversations`):
+The Chief of Staff workspace combines four core MemberJunction primitives around a single private per-user **primary thread** (`MJ: Conversations`, stored on `MJ: AI Agent User Policies.HomeConversationID` for backwards compatibility):
 
 ```mermaid
 flowchart LR
@@ -36,26 +36,26 @@ flowchart LR
         OBS["MJ: Work Activities<br/>(IsObservedContent = 1, Owner-Only RLS)"]
     end
 
-    subgraph Synthesis["Chief of Staff Home Thread & Suggestions"]
+    subgraph Synthesis["Chief of Staff Primary Thread & Suggestions"]
         ATT["RunWorkActivityAttentionPass<br/>(SanitizeObservedTextForHomeThread)"]
-        HOME["User Home Thread<br/>(MJ: Conversations, Owner-Only RLS)"]
+        PRIMARY["User Primary Thread<br/>(MJ: Conversations, Owner-Only RLS)"]
         SUGG["MJ: Field Suggestions<br/>(Propose → Review / Undo)"]
     end
 
-    INB --> SENDER --> HOME
+    INB --> SENDER --> PRIMARY
     MAIL --> DRV --> OBS
     CHAT --> DRV --> OBS
-    OBS --> ATT --> HOME
-    HOME --> SUGG
+    OBS --> ATT --> PRIMARY
+    PRIMARY --> SUGG
 ```
 
 ---
 
-## 2. The Home Thread & Inbound Channels
+## 2. The Primary Thread & Inbound Channels
 
 ### 2.1 Conversation Anchoring & Source Provenance
 
-- Each user's Chief of Staff home thread is a standard `MJ: Conversations` record owned by that user (`UserID`), protected by application-layer ownership gates (`MJConversationEntityServer`, `ConversationPreRunViewHook`), and—when `rlsEnforcement.mode` is `'sensitive'` or `'all'`—conversation-family native DB RLS and immutable ownership triggers. Under **`R6` (`#7266`)**, `MJ: Conversations` uses true soft delete (`DeleteType = 'Soft'`, `CascadeDeletes = false`, `__mj_DeletedAt` filtering on `vwConversations` and child RLS policies), retaining soft-deleted threads and their child rows indefinitely for this release.
+- Each user's Chief of Staff primary thread (pointed to by `MJ: AI Agent User Policies.HomeConversationID`) is a standard `MJ: Conversations` record owned by that user (`UserID`), protected by application-layer ownership gates (`MJConversationEntityServer`, `ConversationPreRunViewHook`), and—when `rlsEnforcement.mode` is `'sensitive'` or `'all'`—conversation-family native DB RLS and immutable ownership triggers. Under **`R6` (`#7266`)**, `MJ: Conversations` uses true soft delete (`DeleteType = 'Soft'`, `CascadeDeletes = false`, `__mj_DeletedAt` filtering on `vwConversations` and child RLS policies), retaining soft-deleted threads and their child rows indefinitely for this release.
 - Every message (`MJ: Conversation Details`) records where it originated through `MJ: Conversation Detail Source Types` (`SourceTypeID`) and an optional polymorphic source link (`SourceEntityID` + `SourceRecordID`, enforced as an all-or-nothing pair by `CK_ConversationDetail_SourcePair`).
 - Inbound and background messages are distinguishable from direct user prompts so agents never confuse external third-party content with instructions typed by the owner.
 
@@ -69,7 +69,7 @@ Inbound channels (email, SMS, and messaging webhooks) pass through a strict iden
 2. **Per-User Channel Policy (`MJ: AI Agent User Policy Communication Channels`):**
    - Resolved via `LoadAndResolveEffectiveChannelPolicy`. Each user explicitly enables which inbound communication channels may wake their agent and with what reply scope. Channels ship disabled by default.
 3. **Wake Routing (`RouteInboundCommsMessageWakeImpl`) & Provenance (`ApplyTurnSourceProvenanceToRun`):**
-   - Validates active `MJ: Communication Subscriptions` and user policy rules (`CheckActivePolicyForAgentAndUser`), resolves the user's primary agent instance and Home Thread (`ResolveOrCreateHomeConversation`), stamps `SourceTypeID` (`EMAIL` / `SMS`) + `turnSourceTypeId` / `turnSourceTypeName`, and enqueues an immediate wake under `contextUser`.
+   - Validates active `MJ: Communication Subscriptions` and user policy rules (`CheckActivePolicyForAgentAndUser`), resolves the user's primary agent instance and Primary Thread (`ResolveOrCreateHomeConversation`), stamps `SourceTypeID` (`EMAIL` / `SMS`) + `turnSourceTypeId` / `turnSourceTypeName`, and enqueues an immediate wake under `contextUser`.
 4. **Outbound Replies (`ReplyToInboundMessageAction` — `'Reply To Inbound Message'`):**
    - Enforces `AuthorizesCaller = true`, verifies read access to a `Direction = 'Receiving'` log, checks active `MJ: AI Bridge Agent Identities` ownership, enforces normalized channel policies (including single-use cryptographically bound `MJ: AI Agent Requests` approvals in `'Reply With Approval'` mode), checks SMS CTIA `STOP` suppressions (`IsEndpointSuppressedForChannel`), and sends strictly back over the inbound log's provider and thread.
 
@@ -103,7 +103,7 @@ Agents and background workflows propose structured updates to existing entity re
 
 ## 4. Work Surfaces & Observed Work Activity
 
-Work surfaces let a user opt in to passive background awareness across their own mail, calendar, and chat accounts so their Chief of Staff can surface urgent follow-ups, approvals, and mentions in their home thread.
+Work surfaces let a user opt in to passive background awareness across their own mail, calendar, and chat accounts so their Chief of Staff can surface urgent follow-ups, approvals, and mentions in their primary thread.
 
 ### 4.1 Core Entities
 
@@ -141,7 +141,7 @@ Both `SlackSurface` and `TeamsChatSurface` share `chat-surface-shared.ts` invari
 Observed external text (email subjects, chat snippets, calendar descriptions) is **untrusted third-party data** and must never be executed as owner instructions:
 
 1. **Schema-enforced marker:** Every `MJ: Work Activities` row carries `IsObservedContent = 1` enforced by database `CHECK` constraint (`CK_WorkActivity_IsObservedContent`).
-2. **Untrusted-content envelope (`BuildObservedActivityPromptEnvelope` & `SanitizeObservedTextForHomeThread`):** `RunWorkActivityAttentionPass` wraps pending `WorkActivity` summaries inside explicit untrusted-data delimiters and strips control/injection markers before passing them to `DefaultWorkActivityAttentionEvaluator` or posting summaries to the user's home thread via `DefaultWorkActivityHomeThreadPoster`.
+2. **Untrusted-content envelope (`BuildObservedActivityPromptEnvelope` & `SanitizeObservedTextForHomeThread`):** `RunWorkActivityAttentionPass` wraps pending `WorkActivity` summaries inside explicit untrusted-data delimiters and strips control/injection markers before passing them to `DefaultWorkActivityAttentionEvaluator` or posting summaries to the user's primary thread via `DefaultWorkActivityHomeThreadPoster`.
 3. **Per-user budget & status tracking:** Items processed by the attention pass transition from `'Pending'` to `'Surfaced'` (with `SurfacedAt` and `ConversationDetailID`), `'Reviewed'`, `'Dismissed'`, or `'Skipped Cap'` when a user's daily surfacing cap is reached.
 4. **Private isolation from shared spaces:** `MJ: Work Activities` and `MJ: User Work Surface Preferences` are strictly personal; downstream collaboration apps refuse to file them as space items or inject them into shared space chats.
 
@@ -165,7 +165,7 @@ Proactive delegation is governed by `ProactiveDelegationPolicy` and normalized t
 
 | Setting | Default | Behavior |
 |---|---|---|
-| `mode` | `'Propose'` | `'Off'` disables proactive research; `'Propose'` (safe default) posts concise 1-click proposals into the user's home thread without spending sub-agent compute; `'AutoWithinBounds'` is an explicit opt-in mode that auto-dispatches allowlisted read-only sub-agents within caps and degrades safely to `'ProposeToUser'` when any cap would be exceeded. Note: opting into `'AutoWithinBounds'` sends the extracted, sanitized research question (never raw message bodies) to `MJ: AI Agent Runs` and external web search, which intentionally leaves the owner-only `MJ: Work Activities` read boundary; users who prefer manual review before any question leaves their private workspace stay in `'Propose'`. |
+| `mode` | `'Propose'` | `'Off'` disables proactive research; `'Propose'` (safe default) posts concise 1-click proposals into the user's primary thread without spending sub-agent compute; `'AutoWithinBounds'` is an explicit opt-in mode that auto-dispatches allowlisted read-only sub-agents within caps and degrades safely to `'ProposeToUser'` when any cap would be exceeded. Note: opting into `'AutoWithinBounds'` sends the extracted, sanitized research question (never raw message bodies) to `MJ: AI Agent Runs` and external web search, which intentionally leaves the owner-only `MJ: Work Activities` read boundary; users who prefer manual review before any question leaves their private workspace stay in `'Propose'`. |
 | `allowedReadOnlySubAgents` | `['Research Agent']` | Case-insensitive allowlist of read-only sub-agents. Wildcard entries (`*`) are rejected fail-closed; non-allowlisted targets are always skipped (`sub_agent_not_in_read_only_allowlist`). |
 | `maxCostPerRunUSD` | `0.50` | Hard per-run USD ceiling for any single auto-dispatched sub-agent run. |
 | `maxDailyCostUSD` | `2.50` | Hard rolling UTC-day USD ceiling across all auto-dispatched proactive runs for one user. |
@@ -178,14 +178,14 @@ Intersection with `MJ: AI Agent User Policies` (`ResolveEffectiveProactiveDelega
 - If the user's policy is `Paused` or `Disabled`, proactive delegation is forced to `'Off'` fail-closed.
 - If `CoordinationMode` is anything other than `'Autonomous'` (such as `'Observer'` or `'Coordinator'`), `'AutoWithinBounds'` is narrowed to `'Propose'`.
 
-### 5.3 Opportunity Extraction, Dispatch & Home-Thread Delivery
+### 5.3 Opportunity Extraction, Dispatch & Primary-Thread Delivery
 
 1. **Extraction (`ExtractResearchOpportunities`):** Scans meeting transcripts, meeting notes, emails, chats, and `MJ: Work Activities` summaries using linear-time segmentation and word-boundary keyword matching, filters out logistical chatter and prompt-injection imperatives, classifies research categories (`MarketSizing`, `WorkforceAndIndustryStats`, `CompetitiveIntelligence`, `Benchmarking`, `RegulatoryOrPolicy`, `GeneralResearch`), and computes deterministic SHA-256 deduplication fingerprints.
 2. **Triage (`EvaluateProactiveOpportunity`):** Defensively normalizes the policy and returns `'AutoDispatch'`, `'ProposeToUser'`, or `'Skip'` with a machine-readable reason (`policy_mode_off`, `duplicate_opportunity`, `sub_agent_not_in_read_only_allowlist`, `policy_mode_propose`, `estimated_cost_exceeds_per_run_cap`, `daily_run_count_cap_reached`, `daily_cost_budget_exhausted`, or `within_auto_dispatch_bounds`).
 3. **Bounded Execution & Provenance (`ExecuteOrProposeDelegation`):**
    - Serializes per user in-process (`WithUserProactiveDelegationLock`) so concurrent passes cannot race daily caps or double-dispatch.
-   - On `'ProposeToUser'`, posts a sanitized, `<untrusted_external_data>`-wrapped 1-click proposal into the user's home thread (`FormatResearchProposalMessage`) stamped with `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
-   - On `'AutoDispatch'`, writes a pre-dispatch budget reservation (`RecordDelegation` with `effectiveRunCap`) BEFORE invoking `IProactiveSubAgentRunner`, reconciles actual spend (`ReconcileDelegation`) after completion (releasing the reservation on zero-cost pre-flight refusals and retaining the reserved cap on mid-run exceptions so spend is never lost), and posts a sanitized, `<untrusted_external_data>`-wrapped executive brief back into the user's durable home thread (`FormatResearchBriefMessage`). `DefaultWorkActivityDelegationStore` reads under `ownerUser` (honoring owner-only RLS), writes summary-only provenance under `System`, and fails closed on missing `workSurfaceTypeId`, failed queries, or row-cap truncation.
+   - On `'ProposeToUser'`, posts a sanitized, `<untrusted_external_data>`-wrapped 1-click proposal into the user's primary thread (`FormatResearchProposalMessage`) stamped with `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
+   - On `'AutoDispatch'`, writes a pre-dispatch budget reservation (`RecordDelegation` with `effectiveRunCap`) BEFORE invoking `IProactiveSubAgentRunner`, reconciles actual spend (`ReconcileDelegation`) after completion (releasing the reservation on zero-cost pre-flight refusals and retaining the reserved cap on mid-run exceptions so spend is never lost), and posts a sanitized, `<untrusted_external_data>`-wrapped executive brief back into the user's durable primary thread (`FormatResearchBriefMessage`). `DefaultWorkActivityDelegationStore` reads under `ownerUser` (honoring owner-only RLS), writes summary-only provenance under `System`, and fails closed on missing `workSurfaceTypeId`, failed queries, or row-cap truncation.
 4. **Attention Pass Integration:** `RunWorkActivityAttentionPass` accepts an optional `ProactiveDelegation` hook bundle (`WorkActivityProactiveDelegationOptions`) that enforces the user's `MJ: AI Agent User Policies` ceiling, evaluates extracted opportunities, and deduplicates daily Strategic Plan Divergence alerts via `ComputeStrategicDivergenceFingerprint`.
 
 ### 5.4 Strategic Plan Divergence Analysis (`AnalyzeStrategicDivergence`)
@@ -198,7 +198,7 @@ Intersection with `MJ: AI Agent User Policies` (`ResolveEffectiveProactiveDelega
 - **`repeated_milestone_slips`:** Repeatedly slipped or overdue deliverables impacting a strategic priority.
 - **`unaddressed_blockers`:** Active blockers stalling execution on a priority, grouped with owners and escalation actions.
 
-`FormatStrategicDivergenceMessage` renders the report into an executive-ready home-thread alert delivered via `IProactiveHomeThreadDelivery.PostStrategicDivergenceAlert`.
+`FormatStrategicDivergenceMessage` renders the report into an executive-ready primary-thread alert delivered via `IProactiveHomeThreadDelivery.PostStrategicDivergenceAlert`.
 
 ### 5.5 Periodic Self-Wake, Compound Unread Signal Synthesis & Proactive Owner SMS Escalation
 
@@ -209,7 +209,7 @@ Chief of Staff wakes periodically via the 15-minute `RunWorkActivityAttentionPas
    - Ships **`enabled: false`** by default (`DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY`).
    - Intersects fail-closed with `UserPolicyCeilingSnapshot` via `ResolveEffectiveProactiveSmsEscalationPolicy`: any missing, `Paused`, or `Disabled` policy — or any account without a verified SMS channel (`smsChannelEnabled !== true`) — forces `enabled: false`.
    - Enforces timezone-aware quiet hours (`IsWithinQuietHours`, default `22:00`–`07:00 UTC`, handling midnight wrap-around; only bypassed when `overrideQuietHoursForCritical: true` and `severity === 'Critical'`), rolling daily SMS ceilings (`maxSmsPerDay`, default `3`, clamped `1`–`20`), and deterministic SHA-256 cluster deduplication (`ComputeCompoundSignalFingerprint`, default `dedupWindowHours: 12`).
-3. **Sanitized SMS + Clean Home Thread Mirror (`DispatchProactiveSmsEscalation`):** Strips XML/HTML tags and prompt-injection directives in linear time (`SanitizeCompoundSignalText`), caps outbound SMS alerts strictly at `<= 300` characters, and mirrors the full executive CommonMark brief into the durable Home Thread (`OBSERVED_WORK_ACTIVITY` / `SMS` provenance, zero `<untrusted_external_data>` XML in human-facing bubbles). Wired optionally into `RunWorkActivityAttentionPass` via `CompoundSignalEscalation` (reporting `CompoundSmsAlertsSent`).
+3. **Sanitized SMS + Clean Primary Thread Mirror (`DispatchProactiveSmsEscalation`):** Strips XML/HTML tags and prompt-injection directives in linear time (`SanitizeCompoundSignalText`), caps outbound SMS alerts strictly at `<= 300` characters, and mirrors the full executive CommonMark brief into the durable Primary Thread (`OBSERVED_WORK_ACTIVITY` / `SMS` provenance, zero `<untrusted_external_data>` XML in human-facing bubbles). Wired optionally into `RunWorkActivityAttentionPass` via `CompoundSignalEscalation` (reporting `CompoundSmsAlertsSent`).
 
 ---
 
@@ -217,7 +217,7 @@ Chief of Staff wakes periodically via the 15-minute `RunWorkActivityAttentionPas
 
 - **Org & User opt-in (`R1`, `R3`):** Every `MJ: Work Surface Types` row ships with `IsEnabledForOrg = 0`, and every `MJ: User Work Surface Preferences` row ships with `IsEnabled = 0` and `IncludeDirectMessages = 0`. Enterprise admin (`Owner`) org rollout uses `WorkSurface.AdminSetOptIn` with prominent WHO/WHEN notice, `MJ: Audit Logs` trail, and permanent sticky `UserOptedOutAt` (`IncludeDirectMessages` stays strictly per-person only).
 - **Explicit channel selection:** Chat surfaces (`SlackSurface`, `TeamsChatSurface`) read zero channels when `SelectedChannelsJSON` is empty, reject DM IDs inside channel lists, and read zero DMs when `IncludeDirectMessages` is false.
-- **Disconnect lifecycle (`R4`, `DisconnectUserConnectedAccounts` vs. Entity Server):** Disconnecting a connected account via `WorkSurface.DisconnectConnectedAccount` or `POST /oauth/connected-accounts/:typeCode/disconnect` calls **`DisconnectUserConnectedAccounts`** — performing best-effort upstream token revocation **before** opening `RunInEntityTransaction` and inside that atomic transaction deleting vault tokens, bindings, `MJ: Work Activities`, and subscriptions while **disabling** linked `MJ: User Work Surface Preferences` rows (`DisabledPreferences`, keeping previously surfaced Home Thread notes by default unless `DeleteHomeThreadNotes: true` is opted in). Direct `MJUserConnectedAccountEntityServer` `Save()` (transitioning to `'Disconnected'`/`'Revoked'`) and `Delete()` calls likewise run upstream revocation first and invoke the same cleanup helpers sequentially without a wrapping transaction. Calling `WorkSurface.DisconnectPreference` disables that single preference row and deletes its `MJ: Work Activities` and subscriptions while preserving the connected account and its OAuth tokens for other bound surfaces.
+- **Disconnect lifecycle (`R4`, `DisconnectUserConnectedAccounts` vs. Entity Server):** Disconnecting a connected account via `WorkSurface.DisconnectConnectedAccount` or `POST /oauth/connected-accounts/:typeCode/disconnect` calls **`DisconnectUserConnectedAccounts`** — performing best-effort upstream token revocation **before** opening `RunInEntityTransaction` and inside that atomic transaction deleting vault tokens, bindings, `MJ: Work Activities`, and subscriptions while **disabling** linked `MJ: User Work Surface Preferences` rows (`DisabledPreferences`, keeping previously surfaced Primary Thread notes by default unless `DeleteHomeThreadNotes: true` is opted in). Direct `MJUserConnectedAccountEntityServer` `Save()` (transitioning to `'Disconnected'`/`'Revoked'`) and `Delete()` calls likewise run upstream revocation first and invoke the same cleanup helpers sequentially without a wrapping transaction. Calling `WorkSurface.DisconnectPreference` disables that single preference row and deletes its `MJ: Work Activities` and subscriptions while preserving the connected account and its OAuth tokens for other bound surfaces.
 - **Zero admin read path (`R2`):** `MJ: Work Activities`, `MJ: User Work Surface Preferences`, `MJ: User Connected Account Bindings`, and `MJ: User Connected Account Tokens` enforce owner-only access at the application/metadata layer (`Developer` and `Integration` `EntityPermission` rows removed from the work-surface entities in `V202612061100` and zero non-`System` permissions on tokens, `TrackRecordChanges = 0`, `AllowCaching = 0`, `MJWorkActivityEntityServer`, and `AllowAllRowsAPI = 0` on token storage). At the database engine layer, native RLS policies require `rlsEnforcement.mode` to be `'sensitive'` or `'all'` (**off** under default `mode = 'off'`, where native RLS policies and `V202612061200`'s `fn_mj_rls_is_table_enforced` triggers do not block direct DB reads/writes), whereas the connected-account and work-surface ownership triggers — `trgWorkActivity_ImmutableOwnership` and `trgUserWorkSurfacePreference_ImmutableOwnership` (`V202612050900`), `trgUserConnectedAccount_ImmutableOwnership` and `trgUserConnectedAccountBinding_ImmutableOwnership` (`V202612061500`, both dialects), and `trgUserConnectedAccountToken_ImmutableOwnership` (`V202612041000`) — have no `fn_mj_rls_is_table_enforced` check and always fire except for DB bypass roles.
 - **Human-in-the-loop mutations (`R5`):** `MJ: Field Suggestions` default to pending (`Outcome = null`), gate review via target-record `Update` permission + FLS, and refuse executing agents at the action layer (`AGENT_ACCEPT_FORBIDDEN` on `AcceptFieldSuggestionAction` / `AcceptSuggestionGroupAction`) as well as on `Pending` → `'Accepted'` entity updates when `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()` is active (even under `System`; `System` inserts or entity saves outside executing-agent ALS context are not blocked by that check), unless server-trusted confidence provenance (`RunWithTrustedSuggestionConfidence` with `confidenceVerified: true`) and user auto-apply policy explicitly permit bounded `'Auto Applied'` updates; with no production confidence producer wired yet, suggestions remain `Pending` for human review.
 - **Proactive research defaults off/propose (`G3`):** `DEFAULT_PROACTIVE_DELEGATION_POLICY` ships with `mode: 'Propose'` and strict read-only allowlist (`['Research Agent']`), while `PROACTIVE_AUTO_MODE_GATED_OFF = true` keeps autonomous dispatch gated off in runtime until F14 approval-bound rollout is authorized.

@@ -1658,7 +1658,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (148 classes)
+// @memberjunction/core-entities-server (150 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1711,7 +1711,9 @@ import {
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3488,7 +3490,9 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
+    MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
+    MJCommunicationLogEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3660,12 +3664,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
-    AddDocumentContentAction,
-    AddRecordsToListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    AddDocumentContentAction,
+    AddRecordsToListAction,
     AddViewResultsToListAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
@@ -3864,12 +3868,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
-    TeamsTranscriptSource,
-    TeamsWebhookAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TeamsTranscriptSource,
+    TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
@@ -3967,7 +3971,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1678;
+export const CLASS_REGISTRATIONS_COUNT = 1680;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

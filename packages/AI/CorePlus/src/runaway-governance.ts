@@ -18,6 +18,8 @@ import type { ForEachOperation, LoopBodyActionStep } from './foreach-operation';
 import type { WhileOperation } from './while-operation';
 import type { AgentResponseForm } from './response-forms';
 import type { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
+import type { AgentTaintedSource } from './agent-types';
+import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 
 /** Schema version tag embedded in every persisted {@link RunawayCheckpointState}. */
 export const RUNAWAY_CHECKPOINT_SCHEMA_VERSION = 'mj-runaway-checkpoint/v1' as const;
@@ -363,8 +365,33 @@ export interface CheckpointMessageRecord {
     Content: string;
 }
 
+/** Trust/taint boundary state persisted onto a paused checkpoint and restored on resume. */
+export interface RunawayCheckpointTrustState {
+    UntrustedExternalSender?: boolean;
+    ParentRunTainted?: boolean;
+    SecurityEnvelope?: TaskSecurityEnvelope;
+    TaintedSources?: AgentTaintedSource[];
+}
+
+/** Returns only the set trust/taint fields to merge onto a persisted {@link RunawayCheckpointState}. */
+export function BuildCheckpointTrustStatePatch(
+    trustState?: RunawayCheckpointTrustState
+): Partial<RunawayCheckpointTrustState> {
+    if (!trustState) {
+        return {};
+    }
+    return {
+        ...(trustState.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
+        ...(trustState.ParentRunTainted === true ? { ParentRunTainted: true } : {}),
+        ...(trustState.SecurityEnvelope ? { SecurityEnvelope: trustState.SecurityEnvelope } : {}),
+        ...(trustState.TaintedSources && trustState.TaintedSources.length > 0
+            ? { TaintedSources: trustState.TaintedSources.map((s) => ({ ...s })) }
+            : {}),
+    };
+}
+
 /** Complete, persisted, non-destructive resumable checkpoint for a paused agent run. */
-export interface RunawayCheckpointState {
+export interface RunawayCheckpointState extends RunawayCheckpointTrustState {
     SchemaVersion: typeof RUNAWAY_CHECKPOINT_SCHEMA_VERSION;
     CheckpointID: string;
     AgentRunID: string;

@@ -79,6 +79,10 @@ export default class TestSuite extends Command {
       description: 'Run only this suite test, by exact name. Repeat the flag to run more than one.',
       multiple: true,
     }),
+    'exclude-test': Flags.string({
+      description: 'Exclude this suite test from execution, by exact name. Repeat the flag to exclude more than one.',
+      multiple: true,
+    }),
   };
 
   async run(): Promise<void> {
@@ -110,6 +114,7 @@ export default class TestSuite extends Command {
         shard: flags.shard,
         transport: flags.transport as 'server' | 'client' | 'all' | undefined,
         test: flags.test,
+        excludeTest: flags['exclude-test'],
       });
 
     } catch (error) {

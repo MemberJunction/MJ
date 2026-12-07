@@ -59,18 +59,17 @@
         }
         @if (conversation) {
           <ng-container *ngTemplateOutlet="titleBar"></ng-container>
-          @if (CurrentOwnerAgent) {
+          @if (HomeThreadAgent; as homeAgent) {
+            <span class="primary-thread-header-badge"
+                  data-testid="primary-thread-header-badge"
+                  [title]="'Your primary conversation with ' + homeAgent.AgentName + ' — routines, wakes, and inbound messages land here'">
+              <i class="fa-solid fa-star" aria-hidden="true"></i>
+              <span>Primary</span>
+            </span>
+          } @else if (CurrentOwnerAgent) {
             <span class="with-chip" [style.--agent-accent]="CurrentOwnerAccentVar">
               <span class="dot" aria-hidden="true"></span>
               <span>with <b>{{ CurrentOwnerAgentName }}</b></span>
-            </span>
-          }
-          @if (HomeThreadAgent; as homeAgent) {
-            <span class="home-thread-header-badge"
-                  data-testid="home-thread-header-badge"
-                  [title]="'Routines, wakes, and inbound messages for ' + homeAgent.AgentName + ' land here'">
-              <i class="fa-solid fa-house" aria-hidden="true"></i>
-              <span>Your home conversation with <b>{{ homeAgent.AgentName }}</b></span>
             </span>
           }
         }
@@ -104,14 +103,20 @@
         }
       </div>
       <div class="chat-actions chat-actions-buttons">
-        @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
+        @if (ShowThreadSourceFilterButton) {
           <button mjButton variant="flat" size="sm"
-            class="make-home-conversation-btn"
-            data-testid="make-home-conversation-btn"
-            (click)="OnMakeHomeConversation()"
-            [title]="'Make this your home conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
-            <i class="fa-solid fa-house" aria-hidden="true"></i>
-            <span class="btn-label">Make home</span>
+            type="button"
+            class="thread-source-filter-toggle-btn"
+            data-testid="thread-source-filter-toggle-btn"
+            [class.active]="IsSourceFilterDrawerOpen || SourceFilterMode !== 'all'"
+            [class.has-active-filter]="SourceFilterMode !== 'all'"
+            [attr.aria-expanded]="ShowThreadSourceFilterBar"
+            aria-controls="thread-source-filter-bar"
+            (click)="ToggleSourceFilterDrawer()"
+            [title]="SourceFilterMode !== 'all' ? 'Filter turns (active) — click to change or clear' : 'Filter thread turns by source'">
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
+            <span class="btn-label">Filter</span>
+            <span class="filter-indicator-dot" [class.filter-indicator-dot--active]="SourceFilterMode !== 'all'" aria-hidden="true"></span>
           </button>
         }
         @if (ForkSummaries.length > 0) {
@@ -151,39 +156,6 @@
             <span class="members-badge">{{ memberCount }}</span>
           </button>
         }
-        @if (!overlayMode && showAgentModePicker && ModePickerTargetAgentId && !EffectiveReadOnly) {
-          <!-- Per-agent mode/quality picker (Draft / Standard / High).
-               Targets the agent the next non-mention message will route
-               to. Auto-hides when that agent has fewer than 2 configured
-               presets. Choice persists per-user, per-agent via
-               UserInfoEngine; emits the picked configuration ID up so
-               <mj-message-input> can forward it on the next route.
-               Hidden in overlayMode (the compact chat overlay): the
-               mode dropdown wastes the narrow top-right space there. -->
-          <mj-conversation-mode-picker
-            [AgentID]="ModePickerTargetAgentId"
-            [Disabled]="isProcessing"
-            (PresetChanged)="OnAgentModePresetChanged($event)">
-          </mj-conversation-mode-picker>
-        }
-        @if (showAgentPicker && conversation) {
-          <!-- Per-conversation default-agent pin. When set, non-mention
-               messages route to this agent instead of Sage. Persists to
-               MJConversationEntity.DefaultAgentID. Hidden when no
-               conversation is loaded or when the embedder disables it. -->
-          <mj-conversation-agent-picker
-            [Conversation]="conversation"
-            [CurrentUser]="currentUser"
-            [AllowedAgentIDs]="AllowedAgentIDs"
-            [Disabled]="EffectiveReadOnly">
-          </mj-conversation-agent-picker>
-        }
-        @if (showExportButton) {
-          <button mjButton variant="flat" size="sm" (click)="exportConversation()" [title]="exportButtonLabel + ' conversation'">
-            <i [class]="exportButtonIcon"></i>
-            <span class="btn-label">{{ exportButtonLabel }}</span>
-          </button>
-        }
         @if (showShareButton && canShareConversation) {
           <button mjButton variant="flat" size="sm"
             [class.shared]="isShared"
@@ -191,6 +163,24 @@
             [title]="isShared ? 'Manage sharing' : 'Share conversation'">
             <i class="fa-solid fa-share-nodes"></i>
             <span class="btn-label">Share</span>
+          </button>
+        }
+        @if (HasHeaderOverflowActions) {
+          <button mjButton variant="flat" size="sm"
+            #headerOverflowButton
+            cdkOverlayOrigin
+            #headerOverflowOrigin="cdkOverlayOrigin"
+            type="button"
+            class="chat-header-overflow-btn"
+            data-testid="chat-header-overflow-btn"
+            [class.active]="ShowHeaderOverflowMenu"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="ShowHeaderOverflowMenu"
+            [attr.aria-controls]="ShowHeaderOverflowMenu ? HeaderOverflowMenuId : null"
+            aria-label="More conversation actions"
+            title="More conversation actions"
+            (click)="ToggleHeaderOverflowMenu()">
+            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
           </button>
         }
         <!-- headerActions slot — ADDITIVE host buttons rendered after the stock
@@ -205,6 +195,51 @@
           }"></ng-container>
         }
       </div>
+      @if (ShowHeaderOverflowMenu && HeaderOverflowOrigin) {
+        <ng-template
+          cdkConnectedOverlay
+          [cdkConnectedOverlayOrigin]="HeaderOverflowOrigin"
+          [cdkConnectedOverlayOpen]="ShowHeaderOverflowMenu"
+          [cdkConnectedOverlayPositions]="HeaderOverflowPositions"
+          [cdkConnectedOverlayPush]="true"
+          [cdkConnectedOverlayHasBackdrop]="true"
+          cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+          (backdropClick)="CloseHeaderOverflowMenu()"
+          (detach)="CloseHeaderOverflowMenu()"
+          (overlayKeydown)="OnHeaderOverflowKeydown($event)">
+          <div
+            [id]="HeaderOverflowMenuId"
+            class="chat-header-overflow-menu"
+            data-testid="chat-header-overflow-menu"
+            role="menu"
+            aria-label="Conversation actions">
+            @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
+              <button
+                type="button"
+                role="menuitem"
+                class="chat-header-overflow-item set-primary-conversation-btn"
+                data-testid="set-primary-conversation-btn"
+                (click)="OnMakeHomeConversationFromOverflow()"
+                [title]="'Set this as your primary conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
+                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                <span>Set as primary</span>
+              </button>
+            }
+            @if (showExportButton) {
+              <button
+                type="button"
+                role="menuitem"
+                class="chat-header-overflow-item"
+                data-testid="chat-header-export-menu-item"
+                (click)="OnExportFromOverflow()"
+                [title]="exportButtonLabel + ' conversation'">
+                <i [class]="exportButtonIcon" aria-hidden="true"></i>
+                <span>{{ exportButtonLabel }}</span>
+              </button>
+            }
+          </div>
+        </ng-template>
+      }
     </div>
     }
   }
@@ -350,6 +385,9 @@
             [maxAttachments]="maxAttachments"
             [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
             [acceptedFileTypes]="acceptedFileTypes"
+            [ShowAgentModePicker]="!overlayMode && showAgentModePicker && !EffectiveReadOnly"
+            [ModePickerTargetAgentId]="ModePickerTargetAgentId"
+            (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
             (sidebarToggleClicked)="sidebarToggleClicked.emit()"
             (messageSent)="onEmptyStateMessageSent($event)">
           </mj-conversation-empty-state>
@@ -404,6 +442,9 @@
                   [maxAttachments]="maxAttachments"
                   [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
                   [acceptedFileTypes]="acceptedFileTypes"
+                  [ShowAgentModePicker]="!overlayMode && showAgentModePicker && !EffectiveReadOnly"
+                  [ModePickerTargetAgentId]="ModePickerTargetAgentId"
+                  (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
                   (emptyStateSubmit)="onEmptyStateMessageSent($event)">
                 </mj-message-input>
               </div>
@@ -426,7 +467,7 @@
             </div>
           }
           @if (ShowThreadSourceFilterBar) {
-            <div class="thread-source-filter-bar" role="tablist" aria-label="Filter thread turns by source" data-testid="thread-source-filter-bar">
+            <div id="thread-source-filter-bar" class="thread-source-filter-bar" role="tablist" aria-label="Filter thread turns by source" data-testid="thread-source-filter-bar">
               <button
                 type="button"
                 role="tab"
@@ -584,6 +625,12 @@
                     [defaultAgentId]="defaultAgentId"
                     [conversationDefaultAgentId]="inputRef.conversationId === conversationId ? (conversation?.DefaultAgentID ?? null) : null"
                     [agentConfigurationPresetId]="inputRef.conversationId === conversationId ? ActiveAgentConfigurationPresetId : null"
+                    [Conversation]="inputRef.conversationId === conversationId ? conversation : null"
+                    [ShowAgentPicker]="inputRef.conversationId === conversationId && showAgentPicker && !!conversation"
+                    [ShowAgentModePicker]="inputRef.conversationId === conversationId && !overlayMode && showAgentModePicker && !EffectiveReadOnly"
+                    [ModePickerTargetAgentId]="inputRef.conversationId === conversationId ? ModePickerTargetAgentId : null"
+                    (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
+                    (ConversationAgentChanged)="OnConversationDefaultAgentChanged($event)"
                     [AgentReplyMode]="AgentReplyMode"
                     [AllowedAgentIDs]="AllowedAgentIDs"
                     [MentionPeople]="MentionPeople"

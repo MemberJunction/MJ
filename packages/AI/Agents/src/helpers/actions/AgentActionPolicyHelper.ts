@@ -13,6 +13,7 @@ import {
     AgentUserPolicyEngine,
     IsStructuralCommonReachAudience,
     TAINTED_EGRESS_BLOCKED,
+    UNTRUSTED_SENDER_ACTION_BLOCKED,
     type AgentAction,
     type AgentTaintedSource,
     type AIPromptExecutionScope,
@@ -38,7 +39,7 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import { CredentialScopeAllows, GetAIAPIKey } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RunView, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsPlainObject, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IsPlainObject, IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
 import type { ActiveRunTaint } from '../../ArtifactToolManager';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
@@ -62,6 +63,157 @@ import {
 } from '../base-agent-types';
 import { AgentRunScopeAndAudienceHelper } from './AgentRunScopeAndAudienceHelper';
 import { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
+
+/**
+ * Strictly local, read-only, non-mutating action names with ZERO direct outbound HTTP/URL fetch
+ * reach permitted during an untrusted-sender turn provided they do not set
+ * `Config.disallowWhenTainted = true`. Actions with direct external network/URL fetch reach
+ * (`Web Search`, `Summarize Content`) and all mutating, outbound, suggestion-apply, approval,
+ * or workflow actions are refused fail-closed in code (P1).
+ *
+ * Note: matching uses normalized action names (operators should avoid reusing these built-in
+ * names for custom actions with external side effects), and `'search'` / `'scoped search'` may
+ * transmit query terms to configured search/embedding services.
+ */
+const UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+    'get record',
+    'run view',
+    'find records',
+    'search',
+    'scoped search',
+    'list records',
+]);
+
+/**
+ * Returns `true` when `params` indicates a run originating from an unverified external sender
+ * (`UntrustedExternalSender === true`, `SecurityEnvelope.UntrustedExternalSender === true`,
+ * `_wakeContext.resumeState` carrying `untrusted_external`, or the triggering user message carrying
+ * persisted untrusted provenance metadata).
+ */
+export function IsUntrustedExternalSenderRun(params: ExecuteAgentParams | null | undefined): boolean {
+    if (!params) {
+        return false;
+    }
+    if (params.UntrustedExternalSender === true || params.SecurityEnvelope?.UntrustedExternalSender === true) {
+        return true;
+    }
+    const msgs = params.conversationMessages;
+    if (Array.isArray(msgs) && msgs.length > 0) {
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const msg = msgs[i];
+            if (msg?.role === 'user') {
+                const meta = msg.metadata as
+                    | { isUntrustedExternal?: boolean; senderTrustLevel?: string }
+                    | undefined;
+                if (meta?.isUntrustedExternal === true || meta?.senderTrustLevel === 'untrusted_external') {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    const payload = params.payload as
+        | {
+              _wakeContext?: {
+                  resumeState?: {
+                      senderTrustLevel?: string;
+                      pendingEvents?: Array<{ senderTrustLevel?: string }>;
+                  };
+              };
+          }
+        | null
+        | undefined;
+    const resumeState = payload?._wakeContext?.resumeState;
+    if (!resumeState || typeof resumeState !== 'object') {
+        return false;
+    }
+    if (resumeState.senderTrustLevel === 'untrusted_external') {
+        return true;
+    }
+    if (
+        Array.isArray(resumeState.pendingEvents) &&
+        resumeState.pendingEvents.some((ev) => ev?.senderTrustLevel === 'untrusted_external')
+    ) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Returns `true` only when `actionEntity` is strictly read-only and safe to run during an
+ * untrusted-sender turn without owner approval.
+ */
+export function IsActionAllowedDuringUntrustedSenderTurn(
+    actionEntity: MJActionEntityExtended,
+    actionName: string
+): boolean {
+    if (actionEntity.Config_Object?.disallowWhenTainted === true) {
+        return false;
+    }
+    const normalizedName = (actionEntity.Name || actionName || '').trim().toLowerCase();
+    return UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST.has(normalizedName);
+}
+
+/**
+ * Returns `true` ONLY when `action` invokes `Reply To Inbound Message` with a syntactically valid
+ * UUID `ApprovedRequestID` parameter. `ReplyToInboundMessageAction` then verifies server-side that
+ * the referenced `MJ: AI Agent Requests` record was explicitly approved by the owner, belongs to
+ * the calling user and agent, is bound cryptographically to the exact log/recipient/subject/body,
+ * and is single-use consumed before any outbound message can be sent.
+ */
+function hasExplicitReplyApprovalRequestId(
+    actionEntity: MJActionEntityExtended,
+    action: AgentAction
+): boolean {
+    const normalizedName = (actionEntity.Name || action.name || '').trim().toLowerCase();
+    if (normalizedName !== 'reply to inbound message') {
+        return false;
+    }
+    const rawParams = action.params;
+    if (!rawParams || typeof rawParams !== 'object') {
+        return false;
+    }
+    for (const [key, value] of Object.entries(rawParams)) {
+        if (key.trim().toLowerCase() === 'approvedrequestid' && typeof value === 'string') {
+            return IsValidUUID(value.trim());
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns `true` ONLY when `action` invokes `Reply To Inbound Message` during a server-stamped
+ * R7 `DraftForApproval` untrusted wake WITHOUT an `ApprovedRequestID`, allowing
+ * `ReplyToInboundMessageAction` to run strictly in draft/pending-approval creation mode
+ * (it re-verifies the channel's DB `untrustedSenders === 'DraftForApproval'` setting and NEVER
+ * sends without a verified single-use bound owner approval).
+ */
+function isDraftForApprovalUntrustedReplyAction(
+    params: ExecuteAgentParams,
+    actionEntity: MJActionEntityExtended,
+    action: AgentAction
+): boolean {
+    const normalizedName = (actionEntity.Name || action.name || '').trim().toLowerCase();
+    if (normalizedName !== 'reply to inbound message') {
+        return false;
+    }
+    const payload = params.payload as
+        | { _wakeContext?: { resumeState?: { untrustedSendersPolicy?: string } } }
+        | null
+        | undefined;
+    if (payload?._wakeContext?.resumeState?.untrustedSendersPolicy !== 'DraftForApproval') {
+        return false;
+    }
+    const rawParams = action.params;
+    if (rawParams && typeof rawParams === 'object') {
+        for (const [key, value] of Object.entries(rawParams)) {
+            if (key.trim().toLowerCase() === 'approvedrequestid' && value != null && String(value).trim().length > 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 /**
  * Default code-only action policy helper registered under `'Default'`.
@@ -152,6 +304,9 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (params.ParentRunTainted === true) {
             ctx.Hooks.RecordTaintedSource(0, 'parent-run', 'Untrusted');
         }
+        if (IsUntrustedExternalSenderRun(params)) {
+            ctx.Hooks.RecordTaintedSource(0, 'untrusted-external-sender', 'Untrusted');
+        }
     }
 
     public override AbsorbSubAgentTaint(
@@ -172,6 +327,23 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         actionEntity: MJActionEntityExtended,
         contextUser?: UserInfo
     ): ActionResult | null {
+        const untrustedRefusal = this.CheckUntrustedSenderActionGate(
+            ctx,
+            params,
+            action,
+            actionEntity,
+            contextUser
+        );
+        if (untrustedRefusal) {
+            return untrustedRefusal;
+        }
+        if (
+            hasExplicitReplyApprovalRequestId(actionEntity, action) ||
+            (IsUntrustedExternalSenderRun(params) &&
+                isDraftForApprovalUntrustedReplyAction(params, actionEntity, action))
+        ) {
+            return null;
+        }
         if (!params.SecurityEnvelope || !ctx.IsRunTainted || actionEntity.Config_Object?.disallowWhenTainted !== true) {
             return null;
         }
@@ -181,6 +353,41 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
             Message:
                 `Action "${actionEntity.Name}" was not run: this workflow step has read untrusted content, and the action ` +
                 'sends data out or cannot be undone. A person must review the content in a Human step before it can run.',
+            Params: [],
+            RunParams: {
+                Action: actionEntity,
+                Params: this.ToActionParams(ctx, { Params: action.params ?? {}, Bound: [] }, actionEntity),
+                ContextUser: contextUser,
+                Filters: [],
+            },
+        };
+    }
+
+    public override CheckUntrustedSenderActionGate(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams,
+        action: AgentAction,
+        actionEntity: MJActionEntityExtended,
+        contextUser?: UserInfo
+    ): ActionResult | null {
+        if (!IsUntrustedExternalSenderRun(params)) {
+            return null;
+        }
+        if (IsActionAllowedDuringUntrustedSenderTurn(actionEntity, action.name)) {
+            return null;
+        }
+        if (
+            hasExplicitReplyApprovalRequestId(actionEntity, action) ||
+            isDraftForApprovalUntrustedReplyAction(params, actionEntity, action)
+        ) {
+            return null;
+        }
+        return {
+            Success: false,
+            ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+            Message:
+                `Action "${actionEntity.Name || action.name}" refused (${UNTRUSTED_SENDER_ACTION_BLOCKED}): ` +
+                'turns originating from an unverified external sender or observed third-party content cannot execute governed, outbound, or state-mutating actions without explicit owner approval.',
             Params: [],
             RunParams: {
                 Action: actionEntity,
@@ -528,6 +735,45 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         }
         if (ctx.ResolvedStorageAccountId) {
             actionContext.__resolvedStorageAccountId = ctx.ResolvedStorageAccountId;
+        }
+        if (IsUntrustedExternalSenderRun(params)) {
+            actionContext.UntrustedExternalSender = true;
+            actionContext.SenderTrustLevel = 'untrusted_external';
+            const allowedLogIds = new Set<string>();
+            const wakeResume = (
+                params.payload as
+                    | {
+                          _wakeContext?: {
+                              resumeState?: {
+                                  communicationLogID?: unknown;
+                                  pendingEvents?: Array<{ communicationLogID?: unknown }>;
+                              };
+                          };
+                      }
+                    | null
+                    | undefined
+            )?._wakeContext?.resumeState;
+            if (typeof wakeResume?.communicationLogID === 'string' && wakeResume.communicationLogID.trim()) {
+                allowedLogIds.add(wakeResume.communicationLogID.trim());
+            }
+            if (Array.isArray(wakeResume?.pendingEvents)) {
+                for (const ev of wakeResume.pendingEvents) {
+                    if (typeof ev?.communicationLogID === 'string' && ev.communicationLogID.trim()) {
+                        allowedLogIds.add(ev.communicationLogID.trim());
+                    }
+                }
+            }
+            const turnSourceRecordId = (params.data as Record<string, unknown> | null | undefined)?.[
+                'turnSourceRecordId'
+            ];
+            if (typeof turnSourceRecordId === 'string' && turnSourceRecordId.trim()) {
+                allowedLogIds.add(turnSourceRecordId.trim());
+            }
+            if (allowedLogIds.size > 0) {
+                const ids = Array.from(allowedLogIds);
+                actionContext.TriggeringCommunicationLogID = ids[0];
+                actionContext.AllowedInboundCommunicationLogIDs = ids;
+            }
         }
         return actionContext;
     }
