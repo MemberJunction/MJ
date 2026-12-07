@@ -1366,11 +1366,31 @@ function isBreachEventPendingDispatch(detailsJson: string | null | undefined, st
     if (parsed['dispatchCompleted'] === true) {
         return false;
     }
+    if (parsed['dispatchCompleted'] === false) {
+        return true;
+    }
     // Preserve legacy Open events written before dispatchCompleted existed that already logged dispatch results.
     if ('notifications' in parsed || 'actionExecution' in parsed) {
         return false;
     }
     return true;
+}
+
+function buildUnknownOutcomeActionRecord(
+    trigger: MJGraphMetricTriggerEntity,
+    runAsUser: UserInfo,
+    priorAttemptedAt: string,
+): MetricTriggerActionExecutionRecord {
+    return {
+        ActionID: trigger.ActionID?.trim() ?? '',
+        ActionName: null,
+        ExecutedAsUserID: runAsUser.ID,
+        Attempted: true,
+        Success: false,
+        ResultCode: 'ACTION_OUTCOME_UNKNOWN',
+        ActionExecutionLogID: null,
+        Message: `Prior breach action attempt recorded at ${priorAttemptedAt} did not persist a completed result (outcome unknown; not re-executed).`,
+    };
 }
 
 async function runBreachDispatchAndPersistDetails(params: {
@@ -1393,6 +1413,13 @@ async function runBreachDispatchAndPersistDetails(params: {
     const priorDetails = params.PriorDetailsJson
         ? (SafeJSONParse<Record<string, unknown>>(params.PriorDetailsJson) ?? {})
         : {};
+    const baseDetails: Record<string, unknown> = {
+        ...priorDetails,
+        valueFieldName: params.Trigger.ValueFieldName,
+        runAsUserId: params.RunAsUser.ID,
+        measuredValue: params.MeasuredValue,
+        scheduledJobRunId: params.ScheduledJobRunID,
+    };
     const existingNotifSummary =
         priorDetails['notificationsDispatched'] === true && priorDetails['notifications']
             ? (priorDetails['notifications'] as MetricTriggerNotificationDispatchSummary)
@@ -1412,38 +1439,77 @@ async function runBreachDispatchAndPersistDetails(params: {
             params.Provider,
         ));
 
+    if (!existingNotifSummary) {
+        // Persist notification checkpoint immediately so an action failure or retry never re-sends notifications (1361).
+        await updateTriggerEventDetails(
+            params.EventID,
+            {
+                ...baseDetails,
+                notifications: notificationSummary,
+                notificationsDispatched: true,
+                dispatchCompleted: false,
+            },
+            params.SysUser,
+            params.Provider,
+        );
+    }
+
     const existingActionExec =
         priorDetails['actionDispatched'] === true && 'actionExecution' in priorDetails
             ? (priorDetails['actionExecution'] as MetricTriggerActionExecutionRecord | null)
             : undefined;
-    const actionExecution =
-        existingActionExec !== undefined
-            ? existingActionExec
-            : await dispatchBreachAction(
-                  {
-                      Trigger: params.Trigger,
-                      Graph: params.Graph,
-                      EventID: params.EventID,
-                      QueryID: params.QueryID,
-                      MeasuredValue: params.MeasuredValue,
-                      ScheduledJobRunID: params.ScheduledJobRunID,
-                      RunAsUser: params.RunAsUser,
-                      ActionExecutor: params.ActionExecutor,
-                  },
-                  params.SysUser,
-                  params.Provider,
-              );
+    const priorAttemptedAt =
+        typeof priorDetails['actionAttemptedAt'] === 'string' && priorDetails['actionAttemptedAt'].trim().length > 0
+            ? priorDetails['actionAttemptedAt'].trim()
+            : null;
+
+    let actionAttemptedAt = priorAttemptedAt;
+    let actionExecution: MetricTriggerActionExecutionRecord | null;
+    if (existingActionExec !== undefined) {
+        actionExecution = existingActionExec;
+    } else if (priorAttemptedAt) {
+        // Never re-execute an action whose prior attempt may have reached outside systems before failing (1361).
+        actionExecution = buildUnknownOutcomeActionRecord(params.Trigger, params.RunAsUser, priorAttemptedAt);
+    } else {
+        const configuredActionId = params.Trigger.ActionID?.trim();
+        if (configuredActionId && IsValidUUID(configuredActionId)) {
+            actionAttemptedAt = new Date().toISOString();
+            await updateTriggerEventDetails(
+                params.EventID,
+                {
+                    ...baseDetails,
+                    notifications: notificationSummary,
+                    notificationsDispatched: true,
+                    actionAttemptedAt,
+                    dispatchCompleted: false,
+                },
+                params.SysUser,
+                params.Provider,
+            );
+        }
+        actionExecution = await dispatchBreachAction(
+            {
+                Trigger: params.Trigger,
+                Graph: params.Graph,
+                EventID: params.EventID,
+                QueryID: params.QueryID,
+                MeasuredValue: params.MeasuredValue,
+                ScheduledJobRunID: params.ScheduledJobRunID,
+                RunAsUser: params.RunAsUser,
+                ActionExecutor: params.ActionExecutor,
+            },
+            params.SysUser,
+            params.Provider,
+        );
+    }
 
     await updateTriggerEventDetails(
         params.EventID,
         {
-            ...priorDetails,
-            valueFieldName: params.Trigger.ValueFieldName,
-            runAsUserId: params.RunAsUser.ID,
-            measuredValue: params.MeasuredValue,
-            scheduledJobRunId: params.ScheduledJobRunID,
+            ...baseDetails,
             notifications: notificationSummary,
             notificationsDispatched: true,
+            ...(actionAttemptedAt ? { actionAttemptedAt } : {}),
             actionExecution,
             actionDispatched: true,
             dispatchCompleted: true,

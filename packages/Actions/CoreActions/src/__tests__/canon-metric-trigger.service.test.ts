@@ -74,6 +74,8 @@ function makeTestHarness(opts?: {
     readonly TriggerOverrides?: Partial<MJGraphMetricTriggerEntity>;
     readonly OpenBreachEvents?: readonly { ID: string; Status: 'Open' | 'Acknowledged'; TriggeredAt: Date }[];
     readonly FailDetailSave?: boolean;
+    readonly FailSavePredicate?: (rec: MockEventRecord, alreadyExists: boolean) => boolean;
+    readonly UseSavedEventsInRunView?: boolean;
 }) {
     const sysUser = { ID: USER_SYS_ID, Name: 'System', Type: 'Owner', IsActive: true, UserRoles: [] } as unknown as UserInfo;
     const graph = { ID: GRAPH_ID, Name: 'Revenue Canon' } as unknown as MJGraphEntity;
@@ -145,7 +147,7 @@ function makeTestHarness(opts?: {
             },
             async Save() {
                 const alreadyExists = savedEvents.has(this.ID);
-                if (alreadyExists && opts?.FailDetailSave) {
+                if (alreadyExists && (opts?.FailDetailSave || opts?.FailSavePredicate?.(this, alreadyExists))) {
                     this.LatestResult = { CompleteMessage: 'simulated detail update failure' };
                     return false;
                 }
@@ -201,6 +203,9 @@ function makeTestHarness(opts?: {
             return { Success: true, Results: [] };
         }
         if (p.EntityName === GRAPH_METRIC_TRIGGER_EVENTS_ENTITY) {
+            if (opts?.UseSavedEventsInRunView) {
+                return { Success: true, Results: Array.from(savedEvents.values()) };
+            }
             if (opts?.OpenBreachEvents && opts.OpenBreachEvents.length > 0) {
                 return { Success: true, Results: [...opts.OpenBreachEvents] };
             }
@@ -820,6 +825,179 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
             expect(noRunQueryRes.Outcomes[0]?.Message).toContain('does not implement RunQuery');
         } finally {
             harness.cleanup();
+        }
+    });
+
+    it('never re-sends notifications or re-executes attempted actions when retrying after an action throw or final save failure (1361)', async () => {
+        // Case 1: notifications succeed -> action throws -> retry sends 0 more notifications and records outcome unknown without re-running action
+        const throwHarness = makeTestHarness({
+            UseSavedEventsInRunView: true,
+            TriggerOverrides: {
+                CooldownMinutes: 60,
+                NotifyUserID: USER_READER_ID,
+                NotifyRoleID: null,
+                ActionID: ACTION_ID,
+            },
+        });
+        let notifCallsCase1 = 0;
+        let actionCallsCase1 = 0;
+        let shouldThrowAction = true;
+
+        try {
+            const first = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 12 }] }),
+                    NotificationSender: async () => {
+                        notifCallsCase1 += 1;
+                        return { success: true, inAppNotificationId: 'n-1361-a', deliveryChannels: { inApp: true, email: false, sms: false }, errors: [] };
+                    },
+                    ActionExecutor: async (p) => {
+                        actionCallsCase1 += 1;
+                        if (shouldThrowAction) {
+                            throw new Error('simulated external action dispatch throw');
+                        }
+                        return {
+                            ActionID: p.ActionID,
+                            ActionName: 'Test Action',
+                            ExecutedAsUserID: p.RunAsUser.ID,
+                            Attempted: true,
+                            Success: true,
+                            ResultCode: 'OK',
+                            ActionExecutionLogID: 'log-unused',
+                            Message: 'should never run twice',
+                        };
+                    },
+                },
+                throwHarness.sysUser,
+                throwHarness.provider,
+            );
+            expect(first.ErrorCount).toBe(1);
+            expect(first.Outcomes[0]?.Outcome).toBe('Error');
+            const eventId1 = first.Outcomes[0]?.EventID;
+            expect(eventId1).toBeTruthy();
+            expect(notifCallsCase1).toBe(1);
+            expect(actionCallsCase1).toBe(1);
+
+            const midDetails1 = JSON.parse(throwHarness.savedEvents.get(eventId1!)!.Details!) as Record<string, unknown>;
+            expect(midDetails1['notificationsDispatched']).toBe(true);
+            expect(typeof midDetails1['actionAttemptedAt']).toBe('string');
+            expect(midDetails1['dispatchCompleted']).toBe(false);
+
+            shouldThrowAction = false;
+            const second = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 12 }] }),
+                    NotificationSender: async () => {
+                        notifCallsCase1 += 1;
+                        return { success: true, inAppNotificationId: 'n-1361-dup', deliveryChannels: { inApp: true, email: false, sms: false }, errors: [] };
+                    },
+                    ActionExecutor: async (p) => {
+                        actionCallsCase1 += 1;
+                        return {
+                            ActionID: p.ActionID,
+                            ActionName: 'Test Action',
+                            ExecutedAsUserID: p.RunAsUser.ID,
+                            Attempted: true,
+                            Success: true,
+                            ResultCode: 'OK',
+                            ActionExecutionLogID: null,
+                            Message: 'duplicate run',
+                        };
+                    },
+                },
+                throwHarness.sysUser,
+                throwHarness.provider,
+            );
+            expect(second.BreachedCount).toBe(1);
+            expect(second.Outcomes[0]?.Outcome).toBe('Breached');
+            expect(second.Outcomes[0]?.EventID).toBe(eventId1);
+            expect(notifCallsCase1).toBe(1);
+            expect(actionCallsCase1).toBe(1);
+            expect(second.Outcomes[0]?.ActionExecution?.ResultCode).toBe('ACTION_OUTCOME_UNKNOWN');
+            expect(second.Outcomes[0]?.ActionExecution?.Message).toContain('outcome unknown');
+
+            const finalDetails1 = JSON.parse(throwHarness.savedEvents.get(eventId1!)!.Details!) as Record<string, unknown>;
+            expect(finalDetails1['dispatchCompleted']).toBe(true);
+            expect(finalDetails1['actionDispatched']).toBe(true);
+        } finally {
+            throwHarness.cleanup();
+        }
+
+        // Case 2: notifications succeed AND action succeeds, then final detail save fails -> retry does NOT re-send notifications or re-run action
+        let failFinalSave = true;
+        const saveFailHarness = makeTestHarness({
+            UseSavedEventsInRunView: true,
+            TriggerOverrides: {
+                CooldownMinutes: 60,
+                NotifyUserID: USER_READER_ID,
+                NotifyRoleID: null,
+                ActionID: ACTION_ID,
+            },
+            FailSavePredicate: (rec) => {
+                if (!failFinalSave || !rec.Details) return false;
+                const parsed = JSON.parse(rec.Details) as Record<string, unknown>;
+                return parsed['dispatchCompleted'] === true;
+            },
+        });
+        let notifCallsCase2 = 0;
+        let actionCallsCase2 = 0;
+
+        try {
+            const first = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 15 }] }),
+                    NotificationSender: async () => {
+                        notifCallsCase2 += 1;
+                        return { success: true, inAppNotificationId: 'n-1361-b', deliveryChannels: { inApp: true, email: false, sms: false }, errors: [] };
+                    },
+                    ActionExecutor: async (p) => {
+                        actionCallsCase2 += 1;
+                        return {
+                            ActionID: p.ActionID,
+                            ActionName: 'External Webhook',
+                            ExecutedAsUserID: p.RunAsUser.ID,
+                            Attempted: true,
+                            Success: true,
+                            ResultCode: 'OK',
+                            ActionExecutionLogID: 'log-b',
+                            Message: 'sent once',
+                        };
+                    },
+                },
+                saveFailHarness.sysUser,
+                saveFailHarness.provider,
+            );
+            expect(first.ErrorCount).toBe(1);
+            expect(notifCallsCase2).toBe(1);
+            expect(actionCallsCase2).toBe(1);
+
+            failFinalSave = false;
+            const second = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 15 }] }),
+                    NotificationSender: async () => {
+                        notifCallsCase2 += 1;
+                        return { success: true, deliveryChannels: { inApp: true, email: false, sms: false } };
+                    },
+                    ActionExecutor: async () => {
+                        actionCallsCase2 += 1;
+                        throw new Error('must not be called on retry');
+                    },
+                },
+                saveFailHarness.sysUser,
+                saveFailHarness.provider,
+            );
+            expect(second.BreachedCount).toBe(1);
+            expect(notifCallsCase2).toBe(1);
+            expect(actionCallsCase2).toBe(1);
+            expect(second.Outcomes[0]?.ActionExecution?.ResultCode).toBe('ACTION_OUTCOME_UNKNOWN');
+            expect(second.Outcomes[0]?.ActionExecution?.Message).toContain('outcome unknown');
+        } finally {
+            saveFailHarness.cleanup();
         }
     });
 });
