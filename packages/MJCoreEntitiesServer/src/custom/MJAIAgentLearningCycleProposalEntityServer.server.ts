@@ -17,7 +17,7 @@
  *    and every edit to frozen business fields is refused outside settlement (`Applied`/`Rejected`),
  *    explicit server withdraw (`Rolled Back`), or target-delete FK detachment.
  * 6. **Immutable audit ledger (Finding 451):** `Delete()` is unconditionally refused.
- * 7. **Direct-load visibility (`InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
+ * 7. **Direct-load visibility (`Load` / `InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
  *
  * @module @memberjunction/core-entities-server
  */
@@ -192,6 +192,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Learning Cycle Proposals' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
     public override async InnerLoad(

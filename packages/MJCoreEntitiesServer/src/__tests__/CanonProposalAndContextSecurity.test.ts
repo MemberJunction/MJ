@@ -57,14 +57,19 @@ import {
     CheckRedactedProposalClientEditError,
     CheckSingleProposalSourceRecordVisibilityForUser,
     CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV,
+    DoesProposalQueryProbeRestrictedColumns,
+    DoesProposalSourceQueryProbeRestrictedColumns,
     HydrateUnredactedProposalFieldsForSaveAsync,
     IsProposalRedactedOnLoad,
     LEARNING_CYCLE_PROPOSALS_ENTITY,
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
     AI_AGENT_CONTEXT_ITEMS_ENTITY,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     ReapplyRestrictedContradictionProposalRedaction,
 } from '../custom/CanonProposalAndContextReadSecurityHooks';
+import { MJGraphEdgeEntityServer } from '../custom/MJGraphEdgeEntityServer.server';
+import { MJSearchScopeGraphEntityServer } from '../custom/MJSearchScopeGraphEntityServer.server';
 import {
     ALL_PROPOSAL_SERVER_ONLY_FIELDS,
 } from '../custom/canonProposalServerGuards';
@@ -1664,11 +1669,14 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             ConfigData: { MJCoreSchemaName: '__mj' },
             Authorizations: [],
             Roles: [],
+            CurrentUser: undefined,
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
             QuoteIdentifier: (n: string) => `[${n}]`,
             QuoteSchemaAndView: (s: string, o: string) => `[${s}].[${o}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            ExecuteSQL: async () => [],
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
                 if (params.EntityName === 'MJ: Graph Edges') {
                     return {
@@ -2332,5 +2340,566 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         } finally {
             visSpy.mockRestore();
         }
+    });
+
+    it('B1: .Load(ID) delegates through InnerLoad security guards across Proposals, Proposal Sources, Context Items, Graph Edges, and Search Scope Graphs', async () => {
+        const reader = makeUser(READER_ID);
+        const approver = makeUser(APPROVER_ID);
+        const CONCEPT_PUB = 'cccccccc-1111-4111-8111-00000000b101';
+        const CONCEPT_SEC = 'cccccccc-2222-4222-8222-00000000b102';
+        const EDGE_ID = 'eeeeeeee-1111-4111-8111-00000000b101';
+        const PROP_CONTRADICTION_ID = 'dddddddd-1111-4111-8111-00000000b101';
+        const PROP_UNLINKED_ID = 'dddddddd-2222-4222-8222-00000000b102';
+        const PSRC_REDACTED_ID = 'aaaaaaaa-1111-4111-8111-00000000b101';
+        const PSRC_HIDDEN_ID = 'aaaaaaaa-2222-4222-8222-00000000b102';
+        const CTX_WITHHELD_ID = 'bbbbbbbb-1111-4111-8111-00000000b101';
+        const CTX_INJECTED_HIDDEN_ID = 'bbbbbbbb-2222-4222-8222-00000000b102';
+        const SSG_DENIED_ID = 'ffffffff-1111-4111-8111-00000000b101';
+
+        const ents = buildSecurityTestEntities();
+        const edgeEntInfo = ents.find((e) => e.Name === 'MJ: Graph Edges')!;
+        edgeEntInfo.Fields.push(
+            { ID: 'ef1', EntityID: edgeEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 } as never,
+            { ID: 'ef2', EntityID: edgeEntInfo.ID, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 } as never,
+            { ID: 'ef3', EntityID: edgeEntInfo.ID, Name: 'EdgeType', Type: 'nvarchar', Sequence: 3 } as never,
+            { ID: 'ef4', EntityID: edgeEntInfo.ID, Name: 'SourceEntityID', Type: 'uniqueidentifier', Sequence: 4 } as never,
+            { ID: 'ef5', EntityID: edgeEntInfo.ID, Name: 'SourceRecordID', Type: 'nvarchar', Sequence: 5 } as never,
+            { ID: 'ef6', EntityID: edgeEntInfo.ID, Name: 'TargetEntityID', Type: 'uniqueidentifier', Sequence: 6 } as never,
+            { ID: 'ef7', EntityID: edgeEntInfo.ID, Name: 'TargetRecordID', Type: 'nvarchar', Sequence: 7 } as never,
+            { ID: 'ef8', EntityID: edgeEntInfo.ID, Name: 'Description', Type: 'nvarchar', Sequence: 8 } as never,
+            { ID: 'ef9', EntityID: edgeEntInfo.ID, Name: 'Attributes', Type: 'nvarchar', Sequence: 9 } as never,
+        );
+        const ctxEntInfo = ents.find((e) => e.Name === AI_AGENT_CONTEXT_ITEMS_ENTITY)!;
+        ctxEntInfo.Fields.push(
+            { ID: 'cf1', EntityID: ctxEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 } as never,
+            { ID: 'cf2', EntityID: ctxEntInfo.ID, Name: 'EventType', Type: 'nvarchar', Sequence: 2 } as never,
+            { ID: 'cf3', EntityID: ctxEntInfo.ID, Name: 'GraphConceptID', Type: 'uniqueidentifier', Sequence: 3 } as never,
+            { ID: 'cf4', EntityID: ctxEntInfo.ID, Name: 'GraphConcept', Type: 'nvarchar', Sequence: 4 } as never,
+        );
+        const psrcEntInfo = ents.find((e) => e.Name === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY)!;
+        psrcEntInfo.Fields.push(
+            { ID: 'ps_prop', EntityID: psrcEntInfo.ID, Name: 'Proposal', Type: 'nvarchar', Sequence: 6 } as never,
+            { ID: 'ps_se', EntityID: psrcEntInfo.ID, Name: 'SourceGraphEdgeID', Type: 'uniqueidentifier', Sequence: 7 } as never,
+            { ID: 'ps_sc', EntityID: psrcEntInfo.ID, Name: 'SourceGraphConcept', Type: 'nvarchar', Sequence: 8 } as never,
+        );
+        const ssgEntInfo = new EntityInfo({
+            ID: 'e-ssg-b1',
+            Name: 'MJ: Search Scope Graphs',
+            BaseTable: 'SearchScopeGraph',
+            BaseView: 'vwSearchScopeGraphs',
+            Fields: [
+                { ID: 'ssf1', EntityID: 'e-ssg-b1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'ssf2', EntityID: 'e-ssg-b1', Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 },
+                { ID: 'ssf3', EntityID: 'e-ssg-b1', Name: 'SearchScopeID', Type: 'uniqueidentifier', Sequence: 3 },
+            ],
+        });
+        ents.push(ssgEntInfo);
+
+        const contradictionProposalRow = {
+            ID: PROP_CONTRADICTION_ID,
+            UserID: PROPOSER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: EDGE_ID,
+            AppliedGraphConcept: null,
+            ProposalType: 'Resolve Graph Contradiction',
+            ProblemKey: 'canon:contradiction-sweep:b1',
+            Title: 'Secret Contradiction Title',
+            Claim: 'Secret Contradiction Claim',
+            ProposedPayload: JSON.stringify({
+                proposalKind: 'ResolveGraphContradiction',
+                graphId: GRAPH_1,
+                edgeId: EDGE_ID,
+                sourceEntityId: CONCEPTS_ENTITY_ID,
+                sourceRecordId: CONCEPT_PUB,
+                targetEntityId: CONCEPTS_ENTITY_ID,
+                targetRecordId: CONCEPT_SEC,
+                higherAuthorityNote: 'SECRET_B1_AUTHORITY_NOTE',
+            }),
+        };
+        const unlinkedProposalRow = {
+            ID: PROP_UNLINKED_ID,
+            UserID: PROPOSER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            ProposalType: 'Create Canon Concept',
+            ProblemKey: 'canon:unlinked:b1',
+            Title: 'Private Draft Proposal',
+            Claim: 'Draft Claim',
+            ProposedPayload: '{}',
+        };
+        const edgeRow = {
+            ID: EDGE_ID,
+            GraphID: GRAPH_1,
+            EdgeType: 'Contradicts',
+            SourceEntityID: CONCEPTS_ENTITY_ID,
+            SourceRecordID: CONCEPT_PUB,
+            TargetEntityID: CONCEPTS_ENTITY_ID,
+            TargetRecordID: CONCEPT_SEC,
+            Description: 'SECRET_EDGE_DESC',
+            Attributes: JSON.stringify({ similarity: 0.91, higherAuthorityNote: 'SECRET_EDGE_NOTE' }),
+        };
+        const psrcRedactedRow = {
+            ID: PSRC_REDACTED_ID,
+            ProposalID: PROP_CONTRADICTION_ID,
+            Proposal: 'Secret Contradiction Title',
+            SourceGraphConceptID: CONCEPT_PUB,
+            SourceGraphConcept: 'Public Concept',
+        };
+        const psrcHiddenRow = {
+            ID: PSRC_HIDDEN_ID,
+            ProposalID: PROP_CONTRADICTION_ID,
+            Proposal: 'Secret Contradiction Title',
+            SourceGraphConceptID: CONCEPT_SEC,
+            SourceGraphConcept: 'Secret Concept',
+        };
+        const ctxWithheldRow = {
+            ID: CTX_WITHHELD_ID,
+            EventType: 'Withheld',
+            GraphConceptID: CONCEPT_SEC,
+            GraphConcept: 'Secret Concept',
+        };
+        const ctxInjectedHiddenRow = {
+            ID: CTX_INJECTED_HIDDEN_ID,
+            EventType: 'Injected',
+            GraphConceptID: CONCEPT_SEC,
+            GraphConcept: 'Secret Concept',
+        };
+        const ssgDeniedRow = {
+            ID: SSG_DENIED_ID,
+            GraphID: GRAPH_1,
+            SearchScopeID: '99999999-9999-4999-8999-000000000001',
+        };
+
+        const rowsById = new Map<string, Record<string, unknown>>([
+            [PROP_CONTRADICTION_ID, contradictionProposalRow],
+            [PROP_UNLINKED_ID, unlinkedProposalRow],
+            [PSRC_REDACTED_ID, psrcRedactedRow],
+            [PSRC_HIDDEN_ID, psrcHiddenRow],
+            [CTX_WITHHELD_ID, ctxWithheldRow],
+            [CTX_INJECTED_HIDDEN_ID, ctxInjectedHiddenRow],
+            [EDGE_ID, edgeRow],
+            [SSG_DENIED_ID, ssgDeniedRow],
+        ]);
+
+        const mockProvider = {
+            ...makeProvider([contradictionProposalRow, unlinkedProposalRow]),
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                    return { Success: true, Results: [{ ...contradictionProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return { Success: true, Results: [{ ...edgeRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: CONCEPT_PUB, GraphID: GRAPH_1, Status: 'Approved' },
+                            { ID: CONCEPT_SEC, GraphID: GRAPH_1, Status: 'Proposed' },
+                        ],
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (paramsList: RunViewParams[]) => Promise.all(paramsList.map((p) => mockProvider.RunView(p))),
+        } as unknown as IMetadataProvider;
+        Object.setPrototypeOf(mockProvider, DatabaseProviderBase.prototype);
+
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, _u, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const isPub = r.RecordID.toLowerCase() === CONCEPT_PUB.toLowerCase();
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: isPub ? 'Allowed' : 'Hidden',
+                    DecidingStep: 'Rule',
+                    Reason: isPub ? 'pub' : 'sec',
+                });
+            }
+            return map;
+        });
+
+        const baseLoadSpy = vi
+            .spyOn(CoreModule.BaseEntity.prototype, 'InnerLoad')
+            .mockImplementation(async function mockBaseLoad(this: CoreModule.BaseEntity, key: CoreModule.CompositeKey): Promise<boolean> {
+                const targetId = String(key.KeyValuePairs[0]?.Value ?? '');
+                const data = rowsById.get(targetId);
+                if (!data) return false;
+                await this.LoadFromData({ ...data });
+                return true;
+            });
+
+        // 1. MJAIAgentLearningCycleProposalEntityServer.Load(ID)
+        const propLoadRedacted = new MJAIAgentLearningCycleProposalEntityServer(
+            ents.find((e) => e.Name === LEARNING_CYCLE_PROPOSALS_ENTITY)!,
+            mockProvider,
+        );
+        propLoadRedacted.ContextCurrentUser = approver;
+        expect(await propLoadRedacted.Load(PROP_CONTRADICTION_ID)).toBe(true);
+        expect(IsProposalRedactedOnLoad(propLoadRedacted)).toBe(true);
+        expect(propLoadRedacted.Title).toBeNull();
+        expect(String(propLoadRedacted.ProposedPayload)).not.toContain('SECRET_B1_AUTHORITY_NOTE');
+
+        const propLoadDenied = new MJAIAgentLearningCycleProposalEntityServer(
+            ents.find((e) => e.Name === LEARNING_CYCLE_PROPOSALS_ENTITY)!,
+            mockProvider,
+        );
+        propLoadDenied.ContextCurrentUser = reader;
+        expect(await propLoadDenied.Load(PROP_UNLINKED_ID)).toBe(false);
+        expect(propLoadDenied.IsSaved).toBe(false);
+        expect(propLoadDenied.ID).not.toBe(PROP_UNLINKED_ID);
+        expect(propLoadDenied.Title).toBeNull();
+
+        // 2. MJAIAgentLearningCycleProposalSourceEntityServer.Load(ID)
+        const psrcLoadRedacted = new MJAIAgentLearningCycleProposalSourceEntityServer(psrcEntInfo, mockProvider);
+        psrcLoadRedacted.ContextCurrentUser = reader;
+        expect(await psrcLoadRedacted.Load(PSRC_REDACTED_ID)).toBe(true);
+        expect(psrcLoadRedacted.Proposal).toBeNull();
+
+        const psrcLoadDenied = new MJAIAgentLearningCycleProposalSourceEntityServer(psrcEntInfo, mockProvider);
+        psrcLoadDenied.ContextCurrentUser = reader;
+        expect(await psrcLoadDenied.Load(PSRC_HIDDEN_ID)).toBe(false);
+        expect(psrcLoadDenied.IsSaved).toBe(false);
+        expect(psrcLoadDenied.ID).not.toBe(PSRC_HIDDEN_ID);
+        expect(psrcLoadDenied.ProposalID).toBeNull();
+
+        // 3. MJAIAgentContextItemEntityServer.Load(ID)
+        const ctxLoadWithheld = new MJAIAgentContextItemEntityServer(ctxEntInfo, mockProvider);
+        ctxLoadWithheld.ContextCurrentUser = reader;
+        expect(await ctxLoadWithheld.Load(CTX_WITHHELD_ID)).toBe(false);
+        expect(ctxLoadWithheld.IsSaved).toBe(false);
+        expect(ctxLoadWithheld.ID).not.toBe(CTX_WITHHELD_ID);
+        expect(ctxLoadWithheld.GraphConceptID).toBeNull();
+
+        const ctxLoadInjected = new MJAIAgentContextItemEntityServer(ctxEntInfo, mockProvider);
+        ctxLoadInjected.ContextCurrentUser = reader;
+        expect(await ctxLoadInjected.Load(CTX_INJECTED_HIDDEN_ID)).toBe(true);
+        expect(ctxLoadInjected.GraphConcept).toBeNull();
+
+        // 4. MJGraphEdgeEntityServer.Load(ID)
+        const edgeLoadRedacted = new MJGraphEdgeEntityServer(edgeEntInfo, mockProvider);
+        edgeLoadRedacted.ContextCurrentUser = reader;
+        expect(await edgeLoadRedacted.Load(EDGE_ID)).toBe(true);
+        expect(IsGraphEdgeRedactedOnLoad(edgeLoadRedacted)).toBe(true);
+        expect(edgeLoadRedacted.Description).toBeNull();
+        expect(String(edgeLoadRedacted.Attributes)).not.toContain('SECRET_EDGE_NOTE');
+
+        // 5. MJSearchScopeGraphEntityServer.Load(ID) (graph Read = false for denied user)
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(false);
+        const ssgLoadDenied = new MJSearchScopeGraphEntityServer(ssgEntInfo, mockProvider);
+        ssgLoadDenied.ContextCurrentUser = reader;
+        expect(await ssgLoadDenied.Load(SSG_DENIED_ID)).toBe(false);
+        expect(ssgLoadDenied.IsSaved).toBe(false);
+        expect(ssgLoadDenied.ID).not.toBe(SSG_DENIED_ID);
+        expect(ssgLoadDenied.GraphID).toBeNull();
+
+        expect(baseLoadSpy).toHaveBeenCalledTimes(8);
+    });
+
+    it('B2: Drops A69/A38 redacted Proposals and A69 Proposal Sources when queries probe restricted columns (no SQL/count_only existence oracle)', async () => {
+        const approver = makeUser(APPROVER_ID);
+        const fullReader = makeUser('99999999-9999-4999-8999-00000000b201');
+        const CONCEPT_PUB = 'cccccccc-1111-4111-8111-00000000b201';
+        const CONCEPT_SEC = 'cccccccc-2222-4222-8222-00000000b202';
+        const EDGE_SEC = 'eeeeeeee-1111-4111-8111-00000000b201';
+        const PROP_SEC_ID = 'dddddddd-1111-4111-8111-00000000b201';
+        const PROP_PUB_ID = 'dddddddd-2222-4222-8222-00000000b202';
+        const PROP_A38_ID = 'dddddddd-3333-4333-8333-00000000b203';
+
+        const ents = [
+            new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
+            new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
+            new EntityInfo({ ID: 'e-edges-b2', Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
+            new EntityInfo({ ID: 'e-perms-b2', Name: 'MJ: Graph Permissions', BaseTable: 'GraphPermission', BaseView: 'vwGraphPermissions' }),
+            buildProposalEntityInfo(),
+            new EntityInfo({ ID: 'e-psrc-b2', Name: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, BaseTable: 'AIAgentLearningCycleProposalSource', BaseView: 'vwAIAgentLearningCycleProposalSources' }),
+        ];
+
+        const secProposalRow = {
+            ID: PROP_SEC_ID,
+            UserID: PROPOSER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: EDGE_SEC,
+            AppliedGraphConcept: null,
+            ProposalType: 'Resolve Graph Contradiction',
+            ProblemKey: 'canon:contradiction-sweep:sec',
+            Status: 'Awaiting Approval',
+            Title: 'Contradiction: Public vs TopSecretConcept',
+            Claim: 'TopSecretConcept override',
+            Rationale: 'Judge secret rationale',
+            HumanOverruleReason: 'Overrule secret reason',
+            ProposedPayload: JSON.stringify({
+                proposalKind: 'ResolveGraphContradiction',
+                graphId: GRAPH_1,
+                edgeId: EDGE_SEC,
+                sourceEntityId: CONCEPTS_ENTITY_ID,
+                sourceRecordId: CONCEPT_PUB,
+                targetEntityId: CONCEPTS_ENTITY_ID,
+                targetRecordId: CONCEPT_SEC,
+                higherAuthorityNote: 'TopSecretAuthority',
+            }),
+        };
+        const pubProposalRow = {
+            ID: PROP_PUB_ID,
+            UserID: PROPOSER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: CONCEPT_PUB,
+            AppliedGraphEdgeID: null,
+            AppliedGraphConcept: 'Public Concept',
+            ProposalType: 'Create Canon Concept',
+            ProblemKey: 'canon:concept:pub',
+            Status: 'Awaiting Approval',
+            Title: 'Create Public Concept',
+            Claim: 'Public Claim',
+            ProposedPayload: '{}',
+        };
+        const a38RetractedRow = {
+            ID: PROP_A38_ID,
+            UserID: APPROVER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: CONCEPT_RETRACTED,
+            AppliedGraphEdgeID: null,
+            AppliedGraphConcept: 'SecretRetractedConceptName',
+            ProposalType: 'Create Canon Concept',
+            ProblemKey: 'canon:concept:retracted',
+            Status: 'Rejected',
+            Title: 'Retracted Concept Proposal',
+            Claim: 'Retracted Claim',
+            ProposedPayload: '{}',
+        };
+        const sourceRowForSecProposal = {
+            ID: 'ps-b2-sec-1',
+            ProposalID: PROP_SEC_ID,
+            Proposal: 'Contradiction: Public vs TopSecretConcept',
+            SourceGraphConceptID: CONCEPT_PUB,
+            SourceGraphEdgeID: null,
+            SourceGraphConcept: 'Public Concept',
+        };
+
+        // 1. Predicate classification checks
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Status] = 'Awaiting Approval' AND [PrimaryScopeRecordID] = '11111111-1111-4111-8111-111111111111'", OrderBy: '__mj_CreatedAt DESC' })).toBe(false);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, Filter: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Rejected' }] } })).toBe(false);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Title] LIKE '%TopSecretConcept%'" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "Claim LIKE N'%override%'" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "HumanOverruleReason IS NOT NULL" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "ProposedPayload LIKE '%TopSecret%'" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "AppliedGraphConcept LIKE '%Retracted%'" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "EXISTS (SELECT 1 FROM __mj.AIAgentLearningCycleProposal p2 WHERE p2.Title LIKE '%x%')" })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, OrderBy: 'Title ASC' })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, UserSearchString: 'TopSecret' })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, Filter: { field: 'Claim', operator: 'contains', value: 'TopSecret' } })).toBe(true);
+        expect(DoesProposalQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ViewID: '11111111-1111-4111-8111-111111111119' })).toBe(true);
+
+        expect(DoesProposalSourceQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ExtraFilter: `[SourceGraphConceptID] = '${CONCEPT_PUB}'`, OrderBy: '"ID" ASC' })).toBe(false);
+        expect(DoesProposalSourceQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ExtraFilter: "[Proposal] LIKE '%TopSecretConcept%'" })).toBe(true);
+        expect(DoesProposalSourceQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, OrderBy: 'Proposal ASC' })).toBe(true);
+        expect(DoesProposalSourceQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, UserSearchString: 'TopSecret' })).toBe(true);
+        expect(DoesProposalSourceQueryProbeRestrictedColumns({ EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, Filter: { field: 'Proposal', operator: 'contains', value: 'TopSecret' } })).toBe(true);
+
+        const provider = {
+            ProviderType: CoreModule.ProviderType.Database,
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Authorizations: [],
+            Roles: [],
+            CurrentUser: undefined,
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            QuoteSchemaAndView: (s: string, o: string) => `[${s}].[${o}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            ExecuteSQL: async () => [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'gp-1', GraphID: GRAPH_1, UserID: APPROVER_ID, RoleID: null, PermissionLevel: 'Approve' },
+                            { ID: 'gp-2', GraphID: GRAPH_1, UserID: fullReader.ID, RoleID: null, PermissionLevel: 'Read' },
+                        ],
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: EDGE_SEC,
+                                GraphID: GRAPH_1,
+                                Status: 'Proposed',
+                                EdgeType: 'Contradicts',
+                                SourceEntityID: CONCEPTS_ENTITY_ID,
+                                SourceRecordID: CONCEPT_PUB,
+                                TargetEntityID: CONCEPTS_ENTITY_ID,
+                                TargetRecordID: CONCEPT_SEC,
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: CONCEPT_PUB, GraphID: GRAPH_1, Status: 'Approved' },
+                            { ID: CONCEPT_SEC, GraphID: GRAPH_1, Status: 'Proposed' },
+                            { ID: CONCEPT_RETRACTED, GraphID: GRAPH_1, Status: 'Deprecated' },
+                        ],
+                        RowCount: 3,
+                        TotalRowCount: 3,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                    const filter = String(params.ExtraFilter ?? '');
+                    const matched =
+                        filter.includes('Title') || filter.includes('Claim')
+                            ? [{ ...secProposalRow }]
+                            : filter.includes('AppliedGraphConcept')
+                              ? [{ ...a38RetractedRow }]
+                              : [{ ...secProposalRow }, { ...pubProposalRow }, { ...a38RetractedRow }];
+                    return { Success: true, Results: matched, RowCount: matched.length, TotalRowCount: matched.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
+                    return { Success: true, Results: [{ ...sourceRowForSecProposal }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (list: RunViewParams[]) => Promise.all(list.map((p) => provider.RunView(p))),
+        };
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
+
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, user, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const isPub = r.RecordID.toLowerCase() === CONCEPT_PUB.toLowerCase();
+                const allowed = user.ID === fullReader.ID ? !r.RecordID.toLowerCase().includes(CONCEPT_RETRACTED.toLowerCase()) : isPub;
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: allowed ? 'Allowed' : 'Denied',
+                    DecidingStep: 'Rule',
+                    Reason: 'b2-test',
+                });
+            }
+            return map;
+        });
+
+        // 2a. Structural Proposals query preserves & redacts secProposalRow + keeps pubProposalRow + blanks A38 AppliedGraphConcept
+        const stdPropOut = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Status] = 'Awaiting Approval'", ResultType: 'simple' },
+            { Success: true, Results: [{ ...secProposalRow }, { ...pubProposalRow }, { ...a38RetractedRow }], RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            approver,
+            provider as unknown as IMetadataProvider,
+        );
+        const stdRows = stdPropOut.Results as Array<Record<string, unknown>>;
+        expect(stdRows.map((r) => r['ID'])).toEqual([PROP_SEC_ID, PROP_PUB_ID, PROP_A38_ID]);
+        expect(stdRows[0]['Title']).toBeNull();
+        expect(stdRows[2]['AppliedGraphConcept']).toBeNull();
+
+        // 2b. Oracle probe on Proposals (`Title LIKE '%TopSecretConcept%'` & `UserSearchString` & `AppliedGraphConcept LIKE` & `count_only`) drops redacted rows (Results: [], TotalRowCount: 0)
+        for (const probeParams of [
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Title] LIKE '%TopSecretConcept%'", ResultType: 'simple' as const },
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, UserSearchString: 'TopSecretConcept', ResultType: 'simple' as const },
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, OrderBy: 'Title ASC', ResultType: 'simple' as const },
+        ]) {
+            const oraclePropOut = await CanonProposalPostRunViewHook(
+                probeParams,
+                { Success: true, Results: [{ ...secProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                provider as unknown as IMetadataProvider,
+            );
+            expect(oraclePropOut.Results).toEqual([]);
+            expect(oraclePropOut.TotalRowCount).toBe(0);
+        }
+        const oraclePropCount = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Title] LIKE '%TopSecretConcept%'", ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            approver,
+            provider as unknown as IMetadataProvider,
+        );
+        expect(oraclePropCount.TotalRowCount).toBe(0);
+
+        const oracleA38Count = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[AppliedGraphConcept] LIKE '%SecretRetracted%'", ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            approver,
+            provider as unknown as IMetadataProvider,
+        );
+        expect(oracleA38Count.TotalRowCount).toBe(0);
+
+        // Unredacted fullReader still gets normal query results when filtering on Title if both endpoints are visible
+        const fullReaderTitleSearch = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ExtraFilter: "[Title] LIKE '%TopSecretConcept%'", ResultType: 'simple' },
+            { Success: true, Results: [{ ...secProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            fullReader,
+            provider as unknown as IMetadataProvider,
+        );
+        expect(fullReaderTitleSearch.Results).toHaveLength(1);
+
+        // 3a. Structural Proposal Sources query (`[SourceGraphConceptID] = ...`) MUST NOT false-positive on parent proposal evaluation & blanks Proposal = null!
+        const stdSrcOut = await CanonProposalSourcePostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ExtraFilter: `[SourceGraphConceptID] = '${CONCEPT_PUB}'`, ResultType: 'simple' },
+            { Success: true, Results: [{ ...sourceRowForSecProposal }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            approver,
+            provider as unknown as IMetadataProvider,
+        );
+        const stdSrcRows = stdSrcOut.Results as Array<Record<string, unknown>>;
+        expect(stdSrcRows).toHaveLength(1);
+        expect(stdSrcRows[0]['Proposal']).toBeNull();
+
+        // 3b. Oracle probe on Proposal Sources (`[Proposal] LIKE '%TopSecretConcept%'`, `OrderBy: 'Proposal ASC'`, `UserSearchString`, and `count_only`) DROPS row (0 results, TotalRowCount: 0)!
+        for (const srcProbeParams of [
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ExtraFilter: "[Proposal] LIKE '%TopSecretConcept%'", ResultType: 'simple' as const },
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, UserSearchString: 'TopSecretConcept', ResultType: 'simple' as const },
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, OrderBy: 'Proposal ASC', ResultType: 'simple' as const },
+        ]) {
+            const oracleSrcOut = await CanonProposalSourcePostRunViewHook(
+                srcProbeParams,
+                { Success: true, Results: [{ ...sourceRowForSecProposal }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                provider as unknown as IMetadataProvider,
+            );
+            expect(oracleSrcOut.Results).toEqual([]);
+            expect(oracleSrcOut.TotalRowCount).toBe(0);
+        }
+        const oracleSrcCount = await CanonProposalSourcePostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ExtraFilter: "[Proposal] LIKE '%TopSecretConcept%'", ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            approver,
+            provider as unknown as IMetadataProvider,
+        );
+        expect(oracleSrcCount.TotalRowCount).toBe(0);
     });
 });

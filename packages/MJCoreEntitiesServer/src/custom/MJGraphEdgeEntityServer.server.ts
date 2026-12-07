@@ -380,6 +380,11 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Graph Edges' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],

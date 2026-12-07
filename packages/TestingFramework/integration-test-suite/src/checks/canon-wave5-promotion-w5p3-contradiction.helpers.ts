@@ -893,8 +893,8 @@ async function verifyA69RestrictedContradictionBlanking(
         PROPOSAL_LEDGER_ENTITY,
         fixture.Steward,
     );
-    Assert(await redactedProposal.InnerLoad(CompositeKey.FromID(a69Match.ProposalID)), 'A69 (ADV-2): redacted Steward must load contradiction proposal'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-    AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Title');
+    Assert(await redactedProposal.Load(a69Match.ProposalID), 'B1/A69: redacted Steward must load contradiction proposal via Load(ID)');
+    AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward proposal Load must redact Title');
     AssertEqual(redactedProposal.Claim, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Claim');
     AssertEqual(redactedProposal.Rationale, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Rationale');
     AssertEqual(redactedProposal.AIReviewerRationale, null, 'A69 (F1256): Steward proposal InnerLoad must redact AIReviewerRationale');
@@ -1012,4 +1012,53 @@ async function verifyA69RestrictedContradictionBlanking(
     );
     Assert(oracleRcCount.Success, `C15: Steward count_only LIKE oracle probe failed: ${oracleRcCount.ErrorMessage ?? ''}`);
     AssertEqual(oracleRcCount.TotalRowCount ?? 0, 0, 'C15: count_only FullRecordJSON LIKE probe over Redacted Record Changes must return 0');
+
+    // B2: Proposal & Proposal Source existence-oracle probes on restricted text columns return 0 rows and 0 count_only
+    const oracleProposalRes = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(a69Match.ProposalID)}' AND [Title] LIKE '%${EscapeSQLString(restrictedConcept.Name)}%'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleProposalRes.Success, `B2: Steward Proposal LIKE oracle probe failed: ${oracleProposalRes.ErrorMessage ?? ''}`);
+    AssertEqual(oracleProposalRes.Results?.length ?? 0, 0, 'B2: Title LIKE probe over A69-redacted Proposal must return 0 rows');
+
+    const oracleProposalCount = await rvSteward.RunView(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(a69Match.ProposalID)}' AND [Title] LIKE '%${EscapeSQLString(restrictedConcept.Name)}%'`,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleProposalCount.Success, `B2: Steward Proposal count_only LIKE probe failed: ${oracleProposalCount.ErrorMessage ?? ''}`);
+    AssertEqual(oracleProposalCount.TotalRowCount ?? 0, 0, 'B2: count_only Title LIKE probe over A69-redacted Proposal must return 0');
+
+    const oracleSourceRes = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: 'MJ: AI Agent Learning Cycle Proposal Sources',
+            ExtraFilter: `[ProposalID] = '${EscapeSQLString(a69Match.ProposalID)}' AND [Proposal] LIKE '%${EscapeSQLString(restrictedConcept.Name)}%'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleSourceRes.Success, `B2: Steward Proposal Source LIKE oracle probe failed: ${oracleSourceRes.ErrorMessage ?? ''}`);
+    AssertEqual(oracleSourceRes.Results?.length ?? 0, 0, 'B2: Proposal LIKE probe over A69-redacted Proposal Sources must return 0 rows');
+
+    const oracleSourceCount = await rvSteward.RunView(
+        {
+            EntityName: 'MJ: AI Agent Learning Cycle Proposal Sources',
+            ExtraFilter: `[ProposalID] = '${EscapeSQLString(a69Match.ProposalID)}' AND [Proposal] LIKE '%${EscapeSQLString(restrictedConcept.Name)}%'`,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleSourceCount.Success, `B2: Steward Proposal Source count_only LIKE probe failed: ${oracleSourceCount.ErrorMessage ?? ''}`);
+    AssertEqual(oracleSourceCount.TotalRowCount ?? 0, 0, 'B2: count_only Proposal LIKE probe over A69-redacted Proposal Sources must return 0');
 }

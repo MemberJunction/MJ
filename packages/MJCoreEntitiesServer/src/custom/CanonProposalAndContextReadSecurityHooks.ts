@@ -61,6 +61,7 @@ import {
 import {
     BlankFieldsOnProtectedRow,
     CreateProtectedEntityReadHooks,
+    DoesRunViewQueryProbeRestrictedColumns,
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
@@ -104,6 +105,93 @@ export function ResolveContextItemRetrievedProbeMaxRows(): number {
         );
     }
     return CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS;
+}
+
+const PROPOSAL_SOURCE_SAFE_ALLOWED_FIELDS = new Set<string>([
+    'id',
+    'proposalid',
+    'role',
+    'trusttieratsnapshot',
+    'sourcenoteid',
+    'sourceagentrunid',
+    'sourceconversationdetailid',
+    'sourcegraphconceptid',
+    'sourcegraphedgeid',
+    'sourceentityid',
+    'sourcerecordid',
+    '__mj_createdat',
+    '__mj_updatedat',
+]);
+
+const PROPOSAL_SAFE_ALLOWED_FIELDS = new Set<string>([
+    'id',
+    'learningcycleid',
+    'targetagentid',
+    'companyid',
+    'userid',
+    'primaryscopeentityid',
+    'primaryscoperecordid',
+    'proposaltype',
+    'samplerstrategy',
+    'claimhash',
+    'sourcetrustceiling',
+    'distinctusercount',
+    'crossmodelagreementcount',
+    'issinglemodeloutlier',
+    'gateprobability',
+    'falsifierverdict',
+    'verificationmethod',
+    'replaytrialscount',
+    'replaywinscount',
+    'replaylossescount',
+    'replaywindelta',
+    'querycheckpassed',
+    'problemkey',
+    'predictedeffect',
+    'observedeffect',
+    'supersedesproposalid',
+    'impactlevel',
+    'confidencescore',
+    'promotionroute',
+    'reviewbydate',
+    'proposingmodelid',
+    'aireviewermodelid',
+    'aireviewerdecision',
+    'aireviewerconfidence',
+    'aireviewedat',
+    'status',
+    'approvalrequestid',
+    'appliednoteid',
+    'appliedskillid',
+    'appliedgraphconceptid',
+    'appliedgraphedgeid',
+    'appliedentityid',
+    'appliedrecordid',
+    'appliedat',
+    'aireviewattemptcount',
+    'aireviewstate',
+    '__mj_createdat',
+    '__mj_updatedat',
+]);
+
+/**
+ * Returns `true` when a `RunView` over `MJ: AI Agent Learning Cycle Proposals` searches, loads a
+ * stored view, aggregates, filters, or sorts on any text/JSON/virtual column redacted or stripped
+ * under Decision A69 / A38 (such as `Title`, `Claim`, `Rationale`, `ProposedPayload`, or
+ * `AppliedGraphConcept`), so keeping redacted rows would create a SQL-side existence oracle.
+ */
+export function DoesProposalQueryProbeRestrictedColumns(params: RunViewParams): boolean {
+    return DoesRunViewQueryProbeRestrictedColumns(params, PROPOSAL_SAFE_ALLOWED_FIELDS);
+}
+
+/**
+ * Returns `true` when a `RunView` over `MJ: AI Agent Learning Cycle Proposal Sources` searches,
+ * loads a stored view, aggregates, filters, or sorts outside structural columns (such as the
+ * virtual `Proposal` title column blanked when the parent proposal is A69-redacted), so keeping
+ * redacted rows would create a SQL-side existence oracle.
+ */
+export function DoesProposalSourceQueryProbeRestrictedColumns(params: RunViewParams): boolean {
+    return DoesRunViewQueryProbeRestrictedColumns(params, PROPOSAL_SOURCE_SAFE_ALLOWED_FIELDS);
 }
 
 export const PROPOSAL_REQUIRED_FIELDS = [
@@ -887,7 +975,9 @@ async function evaluateProposalRowsDetailed(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     markInternal: (p: RunViewParams) => void,
+    graphAccessOverride?: RequestGraphAccessEvaluator,
 ): Promise<DetailedProposalRowDecision[]> {
+    const probesRestricted = DoesProposalQueryProbeRestrictedColumns(params);
     const graphsEntityId = provider.EntityByName(GRAPHS_ENTITY)?.ID ?? null;
     const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
     const metas = parseProposalMeta(rows, graphsEntityId, conceptsEntityId);
@@ -997,7 +1087,7 @@ async function evaluateProposalRowsDetailed(
         'CanonProposalReadSecurityHook',
     );
 
-    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    const graphAccess = graphAccessOverride ?? getOrCreateRequestGraphAccess(params, contextUser, provider);
     const allNeededGraphIds = Array.from(new UUIDSet([...graphIdsForReadCheck, ...graphIdsForApproveCheck]));
     await graphAccess.PreloadForGraphs(allNeededGraphIds, 'CanonProposalReadSecurityHook');
 
@@ -1031,6 +1121,9 @@ async function evaluateProposalRowsDetailed(
                 if (canSeeBothContradictionEndpoints) {
                     return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
                 }
+                if (probesRestricted) {
+                    return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+                }
                 return {
                     Decision: { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rows[idx]) },
                     RedactKind: 'a69_contradiction',
@@ -1055,12 +1148,18 @@ async function evaluateProposalRowsDetailed(
         // - Blank AppliedGraphConcept label whenever the concept is absent or retracted.
         const rawRow = rows[idx];
         if (entry.IsContradictionProposal && !canSeeBothContradictionEndpoints) {
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+            }
             return {
                 Decision: { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rawRow) },
                 RedactKind: 'a69_contradiction',
             };
         }
         if (ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept')) {
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a38_applied_concept_name' };
+            }
             return {
                 Decision: { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) },
                 RedactKind: 'a38_applied_concept_name',
@@ -1210,6 +1309,8 @@ async function evaluateProposalSourceRowsDetailed(
     const markSourceInternal = markInternal ?? ((p: RunViewParams) => proposalSourceHooks.MarkInternalParams(p));
     const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
     const readUser = await resolveSystemReadUser(provider, contextUser);
+    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    const probesRestricted = DoesProposalSourceQueryProbeRestrictedColumns(params);
 
     const rowEntries = rows.map((row) => ({
         Row: row,
@@ -1239,10 +1340,11 @@ async function evaluateProposalSourceRowsDetailed(
         const parentRows = Array.isArray(pRes.Results) ? pRes.Results : [];
         const parentDecisions = await evaluateProposalRowsDetailed(
             parentRows,
-            params,
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY },
             contextUser,
             provider,
             markProposalInternal,
+            graphAccess,
         );
         for (let i = 0; i < parentRows.length; i++) {
             const parentDecision = parentDecisions[i];
@@ -1291,7 +1393,6 @@ async function evaluateProposalSourceRowsDetailed(
     for (const [, cm] of conceptMetaMap) {
         edgeGraphIds.Add(cm.GraphID);
     }
-    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
     await graphAccess.PreloadForGraphs(Array.from(edgeGraphIds), 'CanonProposalSourceReadSecurityHook');
     const graphReadCache = new UUIDMap<boolean>();
     for (const gid of edgeGraphIds) {
@@ -1321,6 +1422,9 @@ async function evaluateProposalSourceRowsDetailed(
             }
         }
         if (a69RedactedParentProposalIds.Has(entry.ProposalId)) {
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+            }
             const blanked = BlankFieldsOnProtectedRow(entry.Row, ['Proposal']);
             return {
                 Decision: blanked === entry.Row ? { Action: 'Keep' } : { Action: 'Transform', Row: blanked },
@@ -1350,6 +1454,11 @@ export const EnforceProposalSourceDirectLoadVisibility = proposalSourceHooks.Enf
 export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentLearningCycleProposalSourceEntity {
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Learning Cycle Proposal Sources' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
     public override async InnerLoad(
@@ -1699,6 +1808,11 @@ export const EnforceAIAgentContextItemDirectLoadVisibility = contextItemHooks.En
 
 @RegisterClass(BaseEntity, AI_AGENT_CONTEXT_ITEMS_ENTITY)
 export class MJAIAgentContextItemEntityServer extends MJAIAgentContextItemEntity {
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Context Items' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],

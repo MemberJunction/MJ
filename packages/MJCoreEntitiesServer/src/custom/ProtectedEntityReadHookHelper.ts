@@ -17,17 +17,26 @@
 import {
     AttachServerSecurityPredicate,
     BaseEntity,
+    CompositeFilter,
+    type CompositeFilterDescriptor,
     DatabaseProviderBase,
+    type FilterDescriptor,
     GetDataHooks,
     GetServerSecurityPredicates,
     IMetadataProvider,
+    IsCompositeFilter,
+    IsPlatformSQL,
+    IsSimpleFilter,
     LogError,
     Metadata,
+    ParseFilterField,
+    type PlatformSQL,
     PostRunViewHook,
     PreRunViewHook,
     RegisterDataHook,
     RegisterPostRunViewProtectedEntity,
     RunView,
+    type RunViewParameters,
     RunViewParams,
     RunViewResult,
     UserInfo,
@@ -349,6 +358,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         let probeParams: RunViewParams = {
             EntityName: config.EntityName,
             ExtraFilter: params.ExtraFilter,
+            ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+            ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+            ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
             UserSearchString: params.UserSearchString,
             ViewID: params.ViewID,
             ViewName: params.ViewName,
@@ -625,4 +637,170 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         MarkInternalParams: markInternalParams,
         ComputeVisibleCount: computeVisibleCount,
     };
+}
+
+const SAFE_EXTRA_FILTER_SQL_KEYWORDS = new Set<string>([
+    'and',
+    'or',
+    'not',
+    'in',
+    'is',
+    'null',
+    'like',
+    'between',
+    'lower',
+    'upper',
+    'trim',
+    'ltrim',
+    'rtrim',
+    'cast',
+    'convert',
+    'nvarchar',
+    'varchar',
+    'char',
+    'nchar',
+    'text',
+    'uuid',
+    'uniqueidentifier',
+    'true',
+    'false',
+]);
+
+const SAFE_ORDER_BY_CLAUSE_RE =
+    /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
+
+function stripSqlStringLiterals(fragment: string): string {
+    return fragment.replace(/(?<![A-Za-z0-9_])[Nn]'(?:''|[^'])*'|'(?:''|[^'])*'/g, "''");
+}
+
+function sqlFragmentReferencesRestrictedColumn(
+    sqlText: string,
+    allowedFieldsLower: ReadonlySet<string>,
+    parameters?: RunViewParameters,
+): boolean {
+    const stripped = stripSqlStringLiterals(sqlText);
+    const normalizedParamKeys = new Set(
+        Object.keys(parameters ?? {}).map((k) => k.trim().replace(/^@/, '').toLowerCase()),
+    );
+    const tokenRe = /(@[A-Za-z_][A-Za-z0-9_]*)|\[([^\]]+)\]|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(stripped)) !== null) {
+        if (match[1]) {
+            const paramName = match[1].slice(1).toLowerCase();
+            if (!normalizedParamKeys.has(paramName)) {
+                return true;
+            }
+            continue;
+        }
+        const raw = (match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase();
+        if (!raw || SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(raw)) {
+            continue;
+        }
+        if (!allowedFieldsLower.has(raw)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function orderByTextReferencesRestrictedColumn(orderByText: string, allowedFieldsLower: ReadonlySet<string>): boolean {
+    const clauses = orderByText.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const clause of clauses) {
+        const match = SAFE_ORDER_BY_CLAUSE_RE.exec(clause);
+        const col = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim().toLowerCase();
+        if (!col || !allowedFieldsLower.has(col)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function platformSqlOrStringReferencesRestricted(
+    value: string | PlatformSQL | undefined,
+    allowedFieldsLower: ReadonlySet<string>,
+    parameters: RunViewParameters | undefined,
+    orderByMode: boolean,
+): boolean {
+    if (value == null) {
+        return false;
+    }
+    const variants: string[] = [];
+    if (typeof value === 'string') {
+        variants.push(value);
+    } else if (IsPlatformSQL(value)) {
+        variants.push(value.default, ...(value.sqlserver ? [value.sqlserver] : []), ...(value.postgresql ? [value.postgresql] : []));
+    } else {
+        return true;
+    }
+    for (const variant of variants) {
+        const trimmed = variant.trim();
+        if (trimmed.length === 0) {
+            continue;
+        }
+        if (orderByMode) {
+            if (orderByTextReferencesRestrictedColumn(trimmed, allowedFieldsLower)) {
+                return true;
+            }
+        } else if (sqlFragmentReferencesRestrictedColumn(trimmed, allowedFieldsLower, parameters)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function compositeFilterReferencesRestrictedColumn(
+    filter: CompositeFilterDescriptor | CompositeFilter | FilterDescriptor,
+    allowedFieldsLower: ReadonlySet<string>,
+): boolean {
+    const node = filter instanceof CompositeFilter ? filter.ToDescriptor() : filter;
+    if (IsSimpleFilter(node)) {
+        const parsed = ParseFilterField(node.field);
+        if (parsed.Source !== null) {
+            return true;
+        }
+        return !allowedFieldsLower.has(parsed.Name.trim().toLowerCase());
+    }
+    if (IsCompositeFilter(node)) {
+        return node.filters.some((child) => compositeFilterReferencesRestrictedColumn(child, allowedFieldsLower));
+    }
+    return true;
+}
+
+/**
+ * Returns `true` when `params` searches, loads a stored view, aggregates, filters, or sorts on
+ * any column outside `allowedFieldsLower`, so keeping redacted rows would create an existence
+ * oracle. Fails closed on subqueries, expressions, unknown identifiers, and structured filters
+ * referencing non-allowlisted fields.
+ */
+export function DoesRunViewQueryProbeRestrictedColumns(
+    params: RunViewParams,
+    allowedFieldsLower: ReadonlySet<string>,
+): boolean {
+    if (!params) {
+        return false;
+    }
+    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+        return true;
+    }
+    if (params.ViewID || params.ViewName || params.ViewEntity || params.Properties || params.ServerProperties) {
+        return true;
+    }
+    if (Array.isArray(params.Aggregates) && params.Aggregates.length > 0) {
+        return true;
+    }
+    if (typeof params.OverrideExcludeFilter === 'string' && params.OverrideExcludeFilter.trim().length > 0) {
+        if (sqlFragmentReferencesRestrictedColumn(params.OverrideExcludeFilter, allowedFieldsLower, params.Parameters)) {
+            return true;
+        }
+    }
+    if (params.Filter != null && compositeFilterReferencesRestrictedColumn(params.Filter, allowedFieldsLower)) {
+        return true;
+    }
+    if (platformSqlOrStringReferencesRestricted(params.ExtraFilter, allowedFieldsLower, params.Parameters, false)) {
+        return true;
+    }
+    if (platformSqlOrStringReferencesRestricted(params.OrderBy, allowedFieldsLower, params.Parameters, true)) {
+        return true;
+    }
+    return false;
 }

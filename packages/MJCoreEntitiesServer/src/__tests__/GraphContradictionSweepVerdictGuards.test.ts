@@ -553,5 +553,45 @@ describe('MJGraphContradictionSweepVerdictEntityServer & Read Security (Decision
         expect(await EnforceContradictionSweepVerdictDirectLoadVisibility(redactedEnt, steward, provider)).toBe(true);
         expect(redactedEnt.ConceptB).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED));
         expect(redactedEnt.PromptRunID).toBeNull();
+
+        // Blocking B1: BaseEntity .Load(ID) on MJGraphContradictionSweepVerdictEntityServer must route through InnerLoad (never bypass security guards)
+        const baseInnerLoadSpy = vi
+            .spyOn(BaseEntity.prototype, 'InnerLoad')
+            .mockImplementation(async function mockBaseLoad(this: BaseEntity, key: CompositeKey): Promise<boolean> {
+                const targetId = String(key.KeyValuePairs[0]?.Value ?? '');
+                const payload =
+                    targetId === 'v-hidden-ent'
+                        ? {
+                              ID: 'v-hidden-ent',
+                              GraphID: GRAPH_1,
+                              ConceptAID: CONCEPT_A,
+                              ConceptBID: CONCEPT_HIDDEN,
+                              ConceptAFingerprint: SAMPLE_FP_A,
+                              ConceptBFingerprint: SAMPLE_FP_B,
+                              Verdict: 'Unrelated',
+                              Confidence: 0.7,
+                          }
+                        : {
+                              ...rawRows[2],
+                              ConceptAFingerprint: SAMPLE_FP_A,
+                              ConceptBFingerprint: SAMPLE_FP_B,
+                          };
+                await this.LoadFromData(payload);
+                return true;
+            });
+
+        const loadHiddenVerdict = new MJGraphContradictionSweepVerdictEntityServer(verdictEntityInfo, provider);
+        loadHiddenVerdict.ContextCurrentUser = steward;
+        expect(await loadHiddenVerdict.Load('v-hidden-ent')).toBe(false);
+        expect(loadHiddenVerdict.IsSaved).toBe(false);
+        expect(loadHiddenVerdict.ID).not.toBe('v-hidden-ent');
+        expect(loadHiddenVerdict.GraphID).toBeNull();
+
+        const loadRedactedVerdict = new MJGraphContradictionSweepVerdictEntityServer(verdictEntityInfo, provider);
+        loadRedactedVerdict.ContextCurrentUser = steward;
+        expect(await loadRedactedVerdict.Load('v-redacted')).toBe(true);
+        expect(loadRedactedVerdict.ConceptB).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED));
+        expect(loadRedactedVerdict.PromptRunID).toBeNull();
+        expect(baseInnerLoadSpy).toHaveBeenCalledTimes(2);
     });
 });

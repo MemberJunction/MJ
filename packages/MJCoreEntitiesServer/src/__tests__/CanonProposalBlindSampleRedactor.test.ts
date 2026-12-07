@@ -181,6 +181,7 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         Object.defineProperty(ownerEntity, 'ContextCurrentUser', { value: OWNER_USER, configurable: true });
         Object.defineProperty(ownerEntity, '_resultHistory', { value: [], configurable: true, writable: true });
         expect(await ownerEntity.InnerLoad({ KeyValuePairs: [{ FieldName: 'ID', Value: 'br-1' }] } as never)).toBe(false);
+        expect(await ownerEntity.Load('br-1')).toBe(false);
         expect(superLoadSpy).not.toHaveBeenCalled();
         expect(ownerEntity.LatestResult?.CompleteMessage).toMatch(/Decision A50/i);
 
@@ -191,7 +192,8 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         Object.defineProperty(sysEntity, 'ContextCurrentUser', { value: SYSTEM_USER, configurable: true });
         Object.defineProperty(sysEntity, '_resultHistory', { value: [], configurable: true, writable: true });
         expect(await sysEntity.InnerLoad({ KeyValuePairs: [{ FieldName: 'ID', Value: 'br-1' }] } as never)).toBe(true);
-        expect(superLoadSpy).toHaveBeenCalledTimes(1);
+        expect(await sysEntity.Load('br-1')).toBe(true);
+        expect(superLoadSpy).toHaveBeenCalledTimes(2);
     });
 
     it('Decision A50 (Findings 752, 771 & 810): neutralizes explicit blind Record Changes filter cleanly (no throw), injects SQL exclusion even for Owner & count_only, and strips blind review rows', async () => {
