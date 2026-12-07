@@ -97,4 +97,22 @@ export class WellKnownUserSource {
     public async GetSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
         return null;
     }
+
+    /**
+     * A configured **service principal**: an active, non-human-by-policy account an administrator
+     * named for platform work to run as (an entity action binding's `RunAsUserID`, for one), with
+     * `UserRoles` populated. Null when this process has no such identity to offer, the user does not
+     * exist, the user is inactive, or the user is the system user or of `Type = 'Owner'` — a
+     * principal is a narrowly granted account, never one of the platform's superusers.
+     *
+     * The base returns null, which is right wherever no server-side source is registered: a browser
+     * must never be able to assume another account. Implementations MUST NOT throw — callers treat
+     * null as "this principal is unavailable" and fail closed rather than run as someone else.
+     *
+     * @param provider The provider whose connection the user is resolved on (see {@link GetSystemUser}).
+     * @param userID The `MJ: Users` ID the configuration names.
+     */
+    public async GetServicePrincipal(provider: IMetadataProvider, userID: string): Promise<UserInfo | null> {
+        return null;
+    }
 }

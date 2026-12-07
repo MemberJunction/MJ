@@ -71,9 +71,9 @@ describe('ParsePnpmLockfile', () => {
     expect(lock.Kind).toBe('pnpm');
     // each entry carries the importer that declares it (#4129) — `.` for the repo root
     expect(lock.Direct).toEqual([
-      { Name: 'chalk', Version: '5.6.2', Importer: '.' },
-      { Name: '@types/node', Version: '24.10.11', Importer: '.' },
-      { Name: '@oclif/core', Version: '4.5.4', Importer: 'packages/CLI' },
+      { Name: 'chalk', Version: '5.6.2', Importer: '.', Specifier: '^5.3.0' },
+      { Name: '@types/node', Version: '24.10.11', Importer: '.', Specifier: '24.10.11' },
+      { Name: '@oclif/core', Version: '4.5.4', Importer: 'packages/CLI', Specifier: '^4.0.0' },
     ]);
   });
 
@@ -124,6 +124,34 @@ describe('ParsePnpmLockfile', () => {
     ]);
   });
 
+  it('records which packages depend on every at-depth resolution, not only @types', () => {
+    const withSnapshots = [
+      "lockfileVersion: '9.0'",
+      '',
+      'packages:',
+      '',
+      '  parse5@8.1.1:',
+      '    resolution: {integrity: sha512-a}',
+      '',
+      '  parse5-sax-parser@8.0.1:',
+      '    resolution: {integrity: sha512-b}',
+      '',
+      'snapshots:',
+      '',
+      '  parse5-sax-parser@8.0.1:',
+      '    dependencies:',
+      '      parse5: 8.1.1',
+      '',
+      '  parse5@8.1.1: {}',
+      '',
+    ].join('\n');
+    const lock = ParsePnpmLockfile(withSnapshots) as MemberLockfile;
+    expect(lock.Resolutions).toEqual([
+      { Name: 'parse5', Version: '8.1.1', Dependents: ['parse5-sax-parser'] },
+      { Name: 'parse5-sax-parser', Version: '8.0.1' },
+    ]);
+  });
+
   it('returns an UNSUPPORTED marker for pnpm lockfileVersion < 9 — never a silent zero', () => {
     const legacy = ParsePnpmLockfile("lockfileVersion: 5.4\n\nimporters:\n\n  .:\n    dependencies:\n      axios: 1.6.8\n");
     expect(legacy).toEqual({ Kind: 'unsupported', File: 'pnpm-lock.yaml', Version: '5.4' });
@@ -153,10 +181,10 @@ describe('ParseNpmLockfile', () => {
     const lock = ParseNpmLockfile(NPM_LOCK) as MemberLockfile;
     expect(lock.Kind).toBe('npm');
     // npm's root importer key is '' — recorded as '.' so both lockfile kinds name the root alike
-    expect(lock.Direct).toContainEqual({ Name: 'express', Version: '4.19.2', Importer: '.' });
-    expect(lock.Direct).toContainEqual({ Name: 'typescript', Version: '5.4.5', Importer: '.' });
+    expect(lock.Direct).toContainEqual({ Name: 'express', Version: '4.19.2', Importer: '.', Specifier: '^4.18.0' });
+    expect(lock.Direct).toContainEqual({ Name: 'typescript', Version: '5.4.5', Importer: '.', Specifier: '5.4.5' });
     // packages/core sees ITS nested lodash, not the hoisted one
-    expect(lock.Direct).toContainEqual({ Name: 'lodash', Version: '4.17.20', Importer: 'packages/core' });
+    expect(lock.Direct).toContainEqual({ Name: 'lodash', Version: '4.17.20', Importer: 'packages/core', Specifier: '^4.17.21' });
   });
 
   it('skips linked workspace entries with a reason, and collects @types (with nesting parentage) + all resolutions', () => {
@@ -165,6 +193,8 @@ describe('ParseNpmLockfile', () => {
     // hoisted top-level @types: parentage unknown -> []; nested under foo: parent derived from the key path
     expect(lock.Types).toContainEqual({ Name: '@types/express', Version: '4.17.25', Dependents: [] });
     expect(lock.Types).toContainEqual({ Name: '@types/qs', Version: '6.9.15', Dependents: ['foo'] });
+    // every nested resolution carries its nesting parent, so it can hold a pin's floor
+    expect(lock.Resolutions).toContainEqual({ Name: '@types/qs', Version: '6.9.15', Dependents: ['foo'] });
     // BOTH committed lodash versions are visible to the key-scoping pass
     expect(lock.Resolutions).toContainEqual({ Name: 'lodash', Version: '4.17.21' });
     expect(lock.Resolutions).toContainEqual({ Name: 'lodash', Version: '4.17.20' });
@@ -186,7 +216,7 @@ describe('ParseNpmLockfile', () => {
       },
     });
     const lock = ParseNpmLockfile(gitLock) as MemberLockfile;
-    expect(lock.Direct).toEqual([{ Name: 'plain', Version: '1.0.5', Importer: '.' }]);
+    expect(lock.Direct).toEqual([{ Name: 'plain', Version: '1.0.5', Importer: '.', Specifier: '^1.0.0' }]);
     expect(lock.Skipped).toContainEqual({ Name: 'git-dep', Version: 'github:user/repo#abc', Reason: 'git/url specifier' });
     expect(lock.Skipped).toContainEqual({ Name: 'url-dep', Version: 'https://example.com/x.tgz', Reason: 'git/url specifier' });
     // the git-resolved entry is also excluded from the at-depth resolutions
@@ -415,5 +445,104 @@ describe('DeriveLockfilePins', () => {
     for (const [key, value] of Object.entries(Pins)) {
       expect(IsResolvedVersion(value), `${key} -> ${value}`).toBe(true);
     }
+  });
+});
+
+describe('DeriveLockfilePins — a pin never violates a known range', () => {
+  /** A lockfile whose direct entries carry specifiers and whose resolutions carry dependents. */
+  function graph(
+    direct: Array<[string, string, string]>,
+    resolutions: Array<[string, string, string[]]> = []
+  ): MemberLockfile {
+    return {
+      Kind: 'pnpm',
+      Direct: direct.map(([Name, Version, Specifier]) => ({ Name, Version, Specifier, Importer: '.' })),
+      Types: [],
+      Resolutions: resolutions.map(([Name, Version, Dependents]) => (Dependents.length > 0 ? { Name, Version, Dependents } : { Name, Version })),
+      Skipped: [],
+    };
+  }
+
+  // The field break: bizapps-caliber declares parse5 ^8.0.0 (resolved 8.0.1) and the pin `parse5@^8: 8.0.1`
+  // reached parse5-sax-parser@8.0.1, which needs parse5 ^8.1.1 — Explorer's ng build died.
+  it('raises a pin to the highest version a non-family package in any committed graph resolved', () => {
+    const { Pins, Raised, SpecifierOverrides } = DeriveLockfilePins(
+      [
+        { Repo: 'bizapps-caliber', Lockfile: graph([['parse5', '8.0.1', '^8.0.0']], [['parse5', '8.0.1', []], ['parse5', '7.3.0', ['jsdom']]]) },
+        { Repo: 'AGRiP-MJ', Lockfile: graph([], [['parse5', '8.1.1', ['parse5-sax-parser']], ['parse5', '7.3.0', ['jsdom']]]) },
+      ],
+      new Set()
+    );
+    expect(Pins['parse5@^8']).toBe('8.1.1');
+    expect(Pins['parse5@^7']).toBeUndefined(); // still only directly-declared majors are pinned
+    expect(Raised).toEqual([
+      {
+        Package: 'parse5@^8',
+        From: { Repo: 'bizapps-caliber', Version: '8.0.1' },
+        To: { Repo: 'AGRiP-MJ', Version: '8.1.1' },
+        RequiredBy: ['parse5-sax-parser (AGRiP-MJ)'],
+      },
+    ]);
+    expect(SpecifierOverrides).toEqual([]); // 8.1.1 still satisfies caliber's ^8.0.0
+  });
+
+  it('a floor set only by registry copies of family packages does not raise the pin (round-3 authority rule)', () => {
+    const { Pins, Raised } = DeriveLockfilePins(
+      [
+        { Repo: 'MJ', Lockfile: graph([['@cerebras/cerebras_cloud_sdk', '1.64.1', '^1.64.1']]) },
+        { Repo: 'bizapps-accounting', Lockfile: graph([], [['@cerebras/cerebras_cloud_sdk', '1.91.0', ['@memberjunction/ai-cerebras']]]) },
+      ],
+      new Set(['@memberjunction/ai-cerebras'])
+    );
+    expect(Pins['@cerebras/cerebras_cloud_sdk']).toBe('1.64.1');
+    expect(Raised).toEqual([]);
+  });
+
+  it('never picks a version a declared specifier excludes', () => {
+    const { Pins, Conflicts } = DeriveLockfilePins(
+      [
+        { Repo: 'a', Lockfile: graph([['lib', '2.3.0', '^2.0.0']]) },
+        { Repo: 'b', Lockfile: graph([['lib', '2.1.4', '~2.1.0']]) },
+      ],
+      new Set()
+    );
+    // 2.3.0 is the highest, but b declares ~2.1.0 — the pin is the highest that satisfies both
+    expect(Pins.lib).toBe('2.1.4');
+    expect(Conflicts).toEqual([{ Package: 'lib', Winner: { Repo: 'b', Version: '2.1.4' }, Losers: [{ Repo: 'a', Version: '2.3.0' }] }]);
+  });
+
+  it('holds the floor over a declared range that sits below it, and reports the override', () => {
+    const { Pins, SpecifierOverrides } = DeriveLockfilePins(
+      [
+        { Repo: 'a', Lockfile: graph([['parse5', '8.0.1', '~8.0.0']]) },
+        { Repo: 'b', Lockfile: graph([], [['parse5', '8.1.1', ['parse5-sax-parser']]]) },
+      ],
+      new Set()
+    );
+    // below 8.1.1 parse5-sax-parser breaks; the member's own ~8.0.0 is the one that gets overridden
+    expect(Pins.parse5).toBe('8.1.1');
+    expect(SpecifierOverrides).toEqual([{ Package: 'parse5', Version: '8.1.1', Overridden: [{ Repo: 'a', Specifier: '~8.0.0' }] }]);
+  });
+
+  // Members that exact-pin different versions of one name cannot all be satisfied; one copy (the
+  // highest, as always) beats two, and the overridden exact specifiers are reported.
+  it('pins the highest when members exact-pin different versions, reporting what it overrides', () => {
+    const { Pins, Conflicts, SpecifierOverrides } = DeriveLockfilePins(
+      [
+        { Repo: 'MJ', Lockfile: graph([['@angular/core', '21.2.22', '21.2.22']]) },
+        { Repo: 'bizapps-caliber', Lockfile: graph([['@angular/core', '21.1.3', '21.1.3']]) },
+      ],
+      new Set()
+    );
+    expect(Pins['@angular/core']).toBe('21.2.22');
+    expect(Conflicts).toHaveLength(1);
+    expect(SpecifierOverrides).toEqual([
+      { Package: '@angular/core', Version: '21.2.22', Overridden: [{ Repo: 'bizapps-caliber', Specifier: '21.1.3' }] },
+    ]);
+  });
+
+  it('an unreadable specifier (a protocol or tag) never vetoes a pin', () => {
+    const { Pins } = DeriveLockfilePins([{ Repo: 'a', Lockfile: graph([['lib', '1.2.3', 'latest']]) }], new Set());
+    expect(Pins.lib).toBe('1.2.3');
   });
 });

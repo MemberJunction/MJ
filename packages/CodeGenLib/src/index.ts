@@ -84,6 +84,7 @@ export * from './Misc/codegen-reporter'
 
 // Manifest generation
 export * from './Manifest/GenerateClassRegistrationsManifest'
+export * from './Manifest/open-app-package-roles'
 
 // Entity name scanning
 export * from './EntityNameScanner/EntityNameScanner'

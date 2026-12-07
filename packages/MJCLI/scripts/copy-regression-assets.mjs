@@ -82,8 +82,10 @@ const repoRoot = path.resolve(pkgRoot, '..', '..');               // monorepo ro
     }
   };
   if (existsSync(srcDir)) {
-    cpSync(srcDir, destDir, { recursive: true });
+    // The src/ copy first: refreshed after dist/, it made src/ newer than every build's output, so
+    // `mj dev workspace doctor` always reported this package's build as stale.
     cpSync(srcDir, srcInitDir, { recursive: true });
+    cpSync(srcDir, destDir, { recursive: true });
     chmodShellScripts(path.join(destDir, 'scripts'));
     chmodShellScripts(path.join(srcInitDir, 'scripts'));
     console.log(`[copy-regression-assets] bundled citizen-builder → ${path.relative(pkgRoot, destDir)}/`);

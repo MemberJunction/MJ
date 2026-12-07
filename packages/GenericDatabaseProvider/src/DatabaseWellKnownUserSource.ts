@@ -7,7 +7,7 @@ import {
 } from '@memberjunction/core';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
 import { UserCache } from './UserCache.js';
-import { RegisterClassEx } from '@memberjunction/global';
+import { RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * The server-side {@link WellKnownUserSource}: resolves MJ's built-in accounts straight out of
@@ -68,14 +68,44 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             return cached;
         }
 
-        return this.querySystemUser(provider);
+        return this.queryUser(provider, SystemUserID);
+    }
+
+    /**
+     * Resolves an administrator-configured service principal by ID: {@link UserCache} when it holds
+     * the user, otherwise one read of `vwUsers` + `vwUserRoles` on the provider's own connection.
+     * Inactive or missing users resolve to null — never to some other account — so a caller can fail
+     * closed. Never throws.
+     *
+     * **Never the system user or an Owner.** A principal is a narrowly granted account whose roles
+     * hold exactly what its bindings need. The system user and `Type = 'Owner'` accounts are the
+     * platform's superusers (every Owner check in MJ reads `User.Type`), so naming one would turn a
+     * binding into a superuser hook any record save fires. Both resolve to null, so the binding stops
+     * with an error instead of running at that level.
+     */
+    public override async GetServicePrincipal(provider: IMetadataProvider, userID: string): Promise<UserInfo | null> {
+        if (!(provider instanceof DatabaseProviderBase) || !userID || UUIDsEqual(userID, SystemUserID)) {
+            return null;
+        }
+        const cached = UserCache.Instance.Users.find(u => UUIDsEqual(u.ID, userID));
+        const user = cached ?? (await this.queryUser(provider, userID));
+        return user?.IsActive && DatabaseWellKnownUserSource.MayActAsServicePrincipal(user) ? user : null;
+    }
+
+    /**
+     * Whether `user` may be a service principal: not the system user and not an Owner. `Type` is an
+     * NCHAR column, so it arrives space-padded; the comparison trims and ignores case, as every Owner
+     * check in MJ does.
+     */
+    public static MayActAsServicePrincipal(user: UserInfo): boolean {
+        return !IsSystemUser(user) && user.Type?.trim().toLowerCase() !== 'owner';
     }
 
     /**
      * The cold-cache path: one row from `vwUsers` plus its `vwUserRoles`, built with the provider's
      * own quoting so a single implementation serves both dialects.
      */
-    private async querySystemUser(provider: DatabaseProviderBase): Promise<UserInfo | null> {
+    private async queryUser(provider: DatabaseProviderBase, userID: string): Promise<UserInfo | null> {
         try {
             const schema = provider.MJCoreSchemaName;
             // Bootstrap identity used strictly while loading the system user's own row/roles so
@@ -92,12 +122,12 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
                 `WHERE ${provider.QuoteIdentifier('ID')} = ${provider.BuildParameterPlaceholder(0)}`;
             const users = await provider.ExecuteSQL<Record<string, unknown>>(
                 userSQL,
-                [SystemUserID],
-                { description: 'DatabaseWellKnownUserSource.querySystemUser(vwUsers)', ignoreLogging: true },
+                [userID],
+                { description: 'DatabaseWellKnownUserSource.queryUser(vwUsers)', ignoreLogging: true },
                 bootstrapSystemUser
             );
             if (!users || users.length === 0) {
-                return null; // no system user on this database — the caller decides how to degrade
+                return null; // no such user on this database — the caller decides how to degrade
             }
 
             // Roles matter: entity permissions and RLS are role-driven. Only field-level
@@ -107,8 +137,8 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
                 `WHERE ${provider.QuoteIdentifier('UserID')} = ${provider.BuildParameterPlaceholder(0)}`;
             const roles = await provider.ExecuteSQL<Record<string, unknown>>(
                 rolesSQL,
-                [SystemUserID],
-                { description: 'DatabaseWellKnownUserSource.querySystemUser(vwUserRoles)', ignoreLogging: true },
+                [userID],
+                { description: 'DatabaseWellKnownUserSource.queryUser(vwUserRoles)', ignoreLogging: true },
                 bootstrapSystemUser
             );
 

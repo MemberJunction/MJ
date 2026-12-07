@@ -367,6 +367,24 @@ Four things the mode does *not* change:
   durable action that writes back to its own record must set
   `EntitySaveOptions.OriginatingEntityActionIDs` — the explicit channel for exactly this case.
 
+### Running a binding as a service principal — `RunAsUserID`
+
+A record event normally runs its bindings as the user who saved the record. When the action needs
+grants that user lacks, set `EntityAction.RunAsUserID` to a service principal: an account whose roles
+hold exactly what the action needs. The action, its filters and (for a durable binding) its task-graph
+submission then run as that user.
+
+- **Record events only.** The principal applies to `Validate`, `Before*` and `After*` runs that the
+  database provider's lifecycle dispatch fires (`EntityActionInvocationParams.DispatchedByRecordEvent`).
+  An invocation somebody asked for — the `RunEntityAction` GraphQL mutation, a View or List fan-out, a
+  direct call — runs as its caller, even when it names a record-event type.
+- **Never a superuser.** `WellKnownUserSource.GetServicePrincipal` resolves only an active user that is
+  neither the system user nor of `Type = 'Owner'`. A principal that does not resolve stops the binding
+  with an error; it never falls back to the saving user.
+- **Owner-only to configure.** `MJEntityActionEntityServer` (`@memberjunction/core-entities-server`)
+  refuses a save that sets, changes or clears `RunAsUserID` unless the caller is an Owner, including a
+  `ReplayOnly` save. `mj sync push` runs as the system user, an Owner, so metadata can set it.
+
 ### Execution-log retention
 
 `Action.RetentionPeriod` (days; `NULL` means indefinite) is stamped onto each `ActionExecutionLog` row

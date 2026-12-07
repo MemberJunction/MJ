@@ -200,17 +200,48 @@ export interface ResolvedLockEntry {
   /** Concrete resolved version (peer-suffix stripped), e.g. `1.64.1` or `2.0.0-beta.3`. */
   Version: string;
   /**
-   * For at-depth `@types/*` entries only: the package names that depend on this
+   * For at-depth entries (`Types` and `Resolutions`): the package names that depend on this
    * resolution, where the lockfile makes parentage derivable (npm v3 nesting
    * paths; pnpm v9 snapshot dependencies). Undefined/empty = parentage unknown
-   * (hoisted or importer-direct) — treated as legitimate. Used to exclude
-   * `@types` that exist ONLY beneath registry copies of family packages: those
-   * graphs cannot exist in the generated workspace, where family packages are
-   * workspace-linked, so they are not pin authority.
+   * (hoisted or importer-direct). For `@types` an unknown parentage is treated as
+   * legitimate authority; it is used to exclude `@types` that exist ONLY beneath
+   * registry copies of family packages: those graphs cannot exist in the generated
+   * workspace, where family packages are workspace-linked, so they are not pin
+   * authority. For other resolutions it decides whether the version is a floor a
+   * pin may not go below (a non-family dependent needs it).
    */
   Dependents?: string[];
   /** For DIRECT entries only: the importer that declares it, repo-relative (`.` = the repo root). */
   Importer?: string;
+  /** For DIRECT entries only: the declared specifier (`^8.0.0`) — a range any pin must keep satisfying. */
+  Specifier?: string;
+}
+
+/** A lockfile pin set above every direct declaration's resolution, and the packages that needed it. */
+export interface RaisedLockfilePin {
+  /** The override key (`name` or `name@^N`). */
+  Package: string;
+  /** The highest direct declaration's resolution — what the pin would have been. */
+  From: { Repo: string; Version: string };
+  /** The pin emitted. */
+  To: { Repo: string; Version: string };
+  /** `package (repo)` entries whose committed resolution of the name is above `From`. */
+  RequiredBy: string[];
+}
+
+/**
+ * A pin that overrides a specifier a member's importer declares. Only possible when the declared
+ * specifiers cannot all be met together (members exact-pin different versions of one name), or meeting
+ * them would put the pin below a version a non-family package in a committed graph needs — the floor
+ * wins, because going below it is what breaks a package nobody chose to override.
+ */
+export interface SpecifierOverridingPin {
+  /** The override key (`name` or `name@^N`). */
+  Package: string;
+  /** The pin emitted. */
+  Version: string;
+  /** The declared specifiers the pin does not satisfy. */
+  Overridden: Array<{ Repo: string; Specifier: string }>;
 }
 
 /** A lockfile entry the pin derivation dropped — always carried to output, never silent. */
@@ -352,6 +383,10 @@ export interface ParentManifestReport {
   LockfilePinCount: number;
   /** Same-major lockfile disagreements the highest committed exact resolution won. */
   PinConflicts: DevDepConflict[];
+  /** Pins raised above every direct resolution because a committed graph needs the higher version. */
+  RaisedPins: RaisedLockfilePin[];
+  /** Pins that override a member importer's declared specifier (exact-pin disagreements, or a floor above it). */
+  SpecifierOverridingPins: SpecifierOverridingPin[];
   /** Per-member lockfile entries the derivation dropped, with reasons. */
   LockfileSkips: Array<{ Repo: string; Skip: LockfileSkip }>;
   /** Members whose committed lockfile is a format the derivation cannot read — they contribute NO pins. */
@@ -392,6 +427,11 @@ export interface ParentManifestReport {
   ShellPeerGaps: ShellPeerGap[];
   /** Client-side packages more than one member declares; the first by repo sort order is linked. */
   DuplicateClientPackages: DuplicateClientPackage[];
+  /**
+   * Members whose root has a `build` script but no package name, so the parent `build` cannot
+   * exclude it and that whole-repo build still runs inside the recursion.
+   */
+  UnexcludedRootBuilds: string[];
 }
 
 /** Result of building the parent `package.json` and the pnpm settings that accompany it. */
@@ -504,6 +544,11 @@ export interface WorkspaceStatus {
   NodeModulesExists: boolean;
   /** Member repo names parsed from pnpm-workspace.yaml (empty when the file is absent). */
   Members: string[];
+  /**
+   * Package globs the workspace file negates (`'!MJ/packages/MJAPI'`, without the `!`): packages on
+   * disk that are deliberately not workspace packages, so checks of member packages skip them.
+   */
+  ExcludedPackageGlobs: string[];
   /** Members listed in the workspace file whose directory no longer exists. */
   MissingMemberDirs: string[];
   /**

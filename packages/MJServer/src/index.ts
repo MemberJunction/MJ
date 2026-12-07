@@ -2317,7 +2317,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
     LogStatus('[TaskGraphDispatcher] Disabled by MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 — this process will neither accept nor execute task graphs.');
   } else if (runBackgroundWorkers && resumeUser && taskGraphPool instanceof sql.ConnectionPool) {
-    StartTaskGraphDispatcher(taskGraphPool, resumeUser)
+    StartTaskGraphDispatcher(taskGraphPool, resumeUser, undefined, configInfo.taskGraphDispatcher)
       .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
   }
 

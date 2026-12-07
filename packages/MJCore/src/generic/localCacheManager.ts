@@ -2351,6 +2351,17 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * the row keys and the target key (see {@link cheapKeyFromCompositeKey}) use this same format —
      * the string is never compared against CompositeKey.ToConcatenatedString().
      */
+    /**
+     * Whether `candidate` is a timestamp at or after `reference` (ISO strings or Dates). False when
+     * either is missing or unparseable, so a caller treats an unknown stamp as possibly older.
+     */
+    private static stampIsAtLeast(candidate: unknown, reference: unknown): boolean {
+        const toEpoch = (v: unknown): number => v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) : Number.NaN;
+        const c = toEpoch(candidate);
+        const r = toEpoch(reference);
+        return !Number.isNaN(c) && !Number.isNaN(r) && c >= r;
+    }
+
     private cheapRowKey(row: Record<string, unknown>, pkFieldNames: string[]): string {
         let s = '';
         for (let i = 0; i < pkFieldNames.length; i++) {
@@ -4137,7 +4148,10 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
                     if (change.Row) {
                         const rowObj = change.Row as Record<string, CacheRowValue>;
-                        if (oldRow && cached.maxUpdatedAt && oldRow.__mj_UpdatedAt === cached.maxUpdatedAt) {
+                        if (oldRow && cached.maxUpdatedAt && oldRow.__mj_UpdatedAt === cached.maxUpdatedAt
+                            && !LocalCacheManager.stampIsAtLeast(rowObj.__mj_UpdatedAt, oldRow.__mj_UpdatedAt)) {
+                            // Only an older (or unstamped) replacement can lower the slot's newest
+                            // stamp; an ordinary save moves it forward, and the delta's own max covers that.
                             displacedMaxTimestamp = true;
                         }
                         upsertsByKey.set(keyStr, rowObj);

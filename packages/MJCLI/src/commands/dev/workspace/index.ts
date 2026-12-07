@@ -9,7 +9,8 @@ import {
   BuildSentinel,
   BuildShellPeerGuidance,
   BuildWorkspaceYaml,
-  AssertAppPackageNamesUnique } from '../../../lib/dev-workspace/build.js';
+  AssertAppPackageNamesUnique,
+  DropMemberPackages } from '../../../lib/dev-workspace/build.js';
 import { ReadSentinel, RetireLegacyFiles } from '../../../lib/dev-workspace/clean.js';
 import { DetectCandidates, LoadRepo } from '../../../lib/dev-workspace/detect.js';
 import { WORKSPACE_DIR_ENV_VAR } from '../../../lib/dev-workspace/dir-flag.js';
@@ -49,20 +50,33 @@ function describeConflict(conflict: DevDepConflict): string {
  * Linking only — app REGISTRATION into a running host is deliberately phase 2.
  */
 
-/** Parses repeatable `--apps <member>=<glob>[,<glob>]` values into member -> globs (later entries for a member append). */
-export function ParseAppsFlag(values: readonly string[]): Map<string, string[]> {
+/**
+ * Parses repeatable `--<flag> <member>=<item>[,<item>]` values into member -> items (later entries
+ * for a member append). Shared by `--apps` (globs) and `--drop` (package paths).
+ */
+export function ParseMemberListFlag(flag: string, example: string, values: readonly string[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const value of values) {
     const eq = value.indexOf('=');
     if (eq <= 0 || eq === value.length - 1) {
-      throw new Error(`--apps '${value}': expected <member>=<glob>[,<glob>] (e.g. Skip-Brain=apps/API,apps/MJAPI)`);
+      throw new Error(`--${flag} '${value}': expected <member>=<item>[,<item>] (e.g. ${example})`);
     }
     const member = value.slice(0, eq).trim();
-    const globs = value.slice(eq + 1).split(',').map((g) => g.trim()).filter((g) => g.length > 0);
-    if (globs.length === 0) throw new Error(`--apps '${value}': no globs after '='`);
-    out.set(member, [...(out.get(member) ?? []), ...globs]);
+    const items = value.slice(eq + 1).split(',').map((g) => g.trim()).filter((g) => g.length > 0);
+    if (items.length === 0) throw new Error(`--${flag} '${value}': nothing after '='`);
+    out.set(member, [...(out.get(member) ?? []), ...items]);
   }
   return out;
+}
+
+/** Parses repeatable `--apps <member>=<glob>[,<glob>]` values into member -> globs (later entries for a member append). */
+export function ParseAppsFlag(values: readonly string[]): Map<string, string[]> {
+  return ParseMemberListFlag('apps', 'Skip-Brain=apps/API,apps/MJAPI', values);
+}
+
+/** Parses repeatable `--drop <member>=<path>[,<path>]` values into member -> package paths. */
+export function ParseDropFlag(values: readonly string[]): Map<string, string[]> {
+  return ParseMemberListFlag('drop', 'MJ=packages/MJAPI,packages/MJExplorer', values);
 }
 
 /** @deprecated Use {@link ParseAppsFlag}. */
@@ -107,6 +121,12 @@ export default class DevWorkspace extends Command {
         "Admit a member's app-shell packages, which the packages-rooted rule drops by default: <member>=<glob>[,<glob>] " +
         '(e.g. Skip-Brain=apps/API,apps/MJAPI). The member must be detected or --include\'d; names must be unique across the workspace.',
     }),
+    drop: Flags.string({
+      multiple: true,
+      description:
+        "Remove named packages from a member: <member>=<path>[,<path>] (e.g. MJ=packages/MJAPI,packages/MJExplorer when a " +
+        "distribution host's --apps shells replace MJ's own dev shells of the same names). Exact package paths, no globs.",
+    }),
     install: Flags.boolean({
       description: 'Run `pnpm install` at the parent after generating (disable with --no-install)',
       default: true,
@@ -131,7 +151,9 @@ export default class DevWorkspace extends Command {
 
     try {
       AssertParentDirSafe(parentDir);
-      const members = this.selectMembers(parentDir, flags.include ?? [], flags.exclude ?? [], ParseAppsFlag(flags.apps ?? []));
+      const selected = this.selectMembers(parentDir, flags.include ?? [], flags.exclude ?? [], ParseAppsFlag(flags.apps ?? []));
+      const { Members: members, Dropped: dropped } = DropMemberPackages(selected, ParseDropFlag(flags.drop ?? []));
+      if (dropped.length > 0) this.log(chalk.yellow('dropped') + ` ${dropped.join(', ')}`);
       const admittedApps = AssertAppPackageNamesUnique(members);
       if (admittedApps.length > 0) this.log(chalk.green('apps admitted') + ` ${admittedApps.join(', ')}`);
       await this.handleStandaloneInstalls(parentDir, members, flags['clean-members']);
@@ -370,6 +392,23 @@ export default class DevWorkspace extends Command {
     }
     for (const conflict of [...report.PinConflicts, ...report.BlockConflicts]) {
       this.warn(`override conflict on ${conflict.Package}: ${describeConflict(conflict)}`);
+    }
+    for (const raised of report.RaisedPins) {
+      this.log(
+        chalk.yellow(
+          `  pin ${raised.Package} raised ${raised.From.Version} (${raised.From.Repo}) -> ${raised.To.Version}: ` +
+            `a committed graph resolved it higher for ${raised.RequiredBy.join(', ')}`
+        )
+      );
+    }
+    for (const repo of report.UnexcludedRootBuilds) {
+      this.warn(`${repo}'s root package.json has a build script but no name, so the parent build cannot exclude it — that whole-repo build still runs inside \`pnpm run build\``);
+    }
+    if (report.SpecifierOverridingPins.length > 0) {
+      this.log(chalk.dim(`${report.SpecifierOverridingPins.length} pin(s) override a member's declared specifier (members disagree, or a committed consumer needs a higher version)${verbose ? ':' : ' — --verbose lists them'}`));
+      for (const pin of verbose ? report.SpecifierOverridingPins : []) {
+        this.log(chalk.dim(`  ${pin.Package} -> ${pin.Version} overrides ${pin.Overridden.map((o) => `${o.Specifier} (${o.Repo})`).join(', ')}`));
+      }
     }
     for (const unsupported of report.UnsupportedLockfiles) {
       this.warn(

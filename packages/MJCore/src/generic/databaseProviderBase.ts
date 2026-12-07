@@ -3150,7 +3150,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * @param auditLogTypeName The audit log type name (must exist in metadata)
      * @param status 'Success' or 'Failed'
      * @param details Optional details (JSON string, description, etc.)
-     * @param entityId The entity ID being audited
+     * @param entityId The entity ID being audited, or null when the record is about no entity (a query run)
      * @param recordId Optional record ID being audited
      * @param auditLogDescription Optional description for the audit log
      * @param saveOptions Save options to pass to the entity Save() call
@@ -3162,7 +3162,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         auditLogTypeName: string,
         status: string,
         details: string | null,
-        entityId: string,
+        entityId: string | null,
         recordId: string | null,
         auditLogDescription: string | null,
         saveOptions: EntitySaveOptions | null
@@ -3183,7 +3183,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             auditLog.Set('UserID', user.ID);
             auditLog.Set('AuditLogTypeID', auditLogType.ID);
             auditLog.Set('Status', status?.trim().toLowerCase() === 'success' ? 'Success' : 'Failed');
-            auditLog.Set('EntityID', entityId);
+            // A query run is about no entity: EntityID stays null (an empty string is not a GUID and fails the insert).
+            if (entityId != null && entityId.length > 0) auditLog.Set('EntityID', entityId);
             if (recordId != null) auditLog.Set('RecordID', recordId);
             if (authorization) auditLog.Set('AuthorizationID', authorization.ID);
             if (details) auditLog.Set('Details', details);

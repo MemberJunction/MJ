@@ -560,6 +560,10 @@ export class AgentActionExecutionHelper {
                         const payloadAtEndSourceStepId = endSource ? endSource.ID : null;
                         lastStep.PayloadAtEnd = payloadAtEnd;
                         lastStep.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
+                        if (ctx.FinishedStepEnds.has(lastStep)) {
+                            ctx.FinishedStepEnds.set(lastStep, { PayloadAtEnd: payloadAtEnd, PayloadAtEndSourceStepID: payloadAtEndSourceStepId });
+                        }
+                        // Queued behind the step's earlier saves, so the saved row ends with this end.
                         ctx.Hooks.QueueStepSave(lastStep, (s) => {
                             s.PayloadAtEnd = payloadAtEnd;
                             s.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;

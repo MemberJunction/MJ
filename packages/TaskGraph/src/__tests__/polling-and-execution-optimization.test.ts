@@ -121,7 +121,7 @@ function makeDependency(id: string, taskId: string, dependsOnTaskId: string): MJ
 }
 
 describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1 & 2.2)', () => {
-    it('reduces pollOnce queries to 3 + 2G for active graphs with 0 pending human tasks and loads each parent once', async () => {
+    it('reads a pass\'s graphs in one bulk read, so pollOnce costs a flat 5 queries for active graphs with 0 pending human tasks', async () => {
         const parent1 = makeParentRecord('graph-1', 'Workflow 1', { recordId: 'rec-1' });
         const parent2 = makeParentRecord('graph-2', 'Workflow 2', { recordId: 'rec-2' });
         const parentsById = new Map<string, MockParentRecord>([
@@ -202,6 +202,15 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
             }),
             RunViews: vi.fn(async (items: RunViewParams[]) => {
                 runViewQueryCount += items.length;
+                // The rollup's bulk read for a chunk of graphs: every child of the listed graphs, and the
+                // listed parent rows.
+                if (items[0]?.ExtraFilter?.startsWith('ParentID IN (')) {
+                    bulkGraphReads++;
+                    return [
+                        { Success: true, Results: [...childrenByGraph.values()].flat() },
+                        { Success: true, Results: [...parentsById.values()] },
+                    ];
+                }
                 return [
                     { Success: true, Results: [{ ParentID: 'graph-1' }, { ParentID: 'graph-2' }] },
                     { Success: true, Results: [{ ID: 'graph-1' }, { ID: 'graph-2' }] },
@@ -209,6 +218,7 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
                 ];
             }),
         };
+        let bulkGraphReads = 0;
 
         const spyFromProvider = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(rvMock as unknown as RunView);
 
@@ -266,15 +276,17 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
         await (dispatcher as unknown as { pollOnce(): Promise<void> }).pollOnce();
 
         // For G = 2 active graphs with 0 pending human tasks:
-        // - findActiveGraphIDs: 1 RunViews batch of 3 queries
-        // - Per graph (2 graphs): 1 child tasks RunView + 1 dependencies RunView = 4 queries
-        // Total = 3 + 2*2 = 7 queries (down from 6 + 13*2 = 32)
-        expect(runViewQueryCount).toBe(7);
+        // - findActiveGraphIDs: 1 RunViews batch of 2 queries (the unsettled-graph rescue scan runs
+        //   on the reconcile cadence, not every pass)
+        // - The chunk's bulk read: 1 RunViews batch (children + parents) + 1 dependencies RunView = 3
+        // Total = 2 + 3 = 5 queries, flat in G (was 2 + 3G with a parent Load per graph)
+        expect(runViewQueryCount).toBe(5);
+        expect(bulkGraphReads).toBe(1);
         expect(humanTaskQueryCount).toBe(0);
 
-        // Parent task for each graph is loaded only ONCE (during loadGraphState) and reused for rollup
-        expect(parent1.Load).toHaveBeenCalledTimes(1);
-        expect(parent2.Load).toHaveBeenCalledTimes(1);
+        // Parents come from the bulk read, so no graph loads its parent on its own
+        expect(parent1.Load).not.toHaveBeenCalled();
+        expect(parent2.Load).not.toHaveBeenCalled();
 
         spyFromProvider.mockRestore();
     });

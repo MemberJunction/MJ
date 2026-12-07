@@ -415,6 +415,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             get AgentRun() { return self._agentRun; },
             set AgentRun(v) { self._agentRun = v; },
             get StepSaveQueue() { return self._stepSaveQueue; },
+            get FinishedStepEnds() { return self._finishedStepEnds; },
             get PromptRunner() { return self._promptRunner; },
             get BudgetTracker() { return self._budgetTracker; },
             get FeedbackCoordinator() { return self._feedbackCoordinator; },

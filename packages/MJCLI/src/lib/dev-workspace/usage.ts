@@ -70,6 +70,16 @@ export const DEV_WORKSPACE_USAGE: PluginUsage = {
     DIR_FLAG,
     { name: '--include', type: 'string (repeatable)', description: 'Repo directory name to add to the detected member set' },
     { name: '--exclude', type: 'string (repeatable)', description: 'Repo directory name to drop from the member set' },
+    {
+      name: '--apps',
+      type: 'string (repeatable)',
+      description: "Admit a member's app-shell packages: <member>=<glob>[,<glob>] (e.g. Skip-Brain=apps/API,apps/MJAPI)",
+    },
+    {
+      name: '--drop',
+      type: 'string (repeatable)',
+      description: 'Remove named packages from a member: <member>=<path>[,<path>] (e.g. MJ=packages/MJAPI,packages/MJExplorer when --apps shells replace them)',
+    },
     { name: '--no-install', type: 'boolean', description: 'Generate the files but skip pnpm install' },
     { name: '--force', type: 'boolean', description: 'Overwrite existing generated files, keeping a .bak of each' },
     {

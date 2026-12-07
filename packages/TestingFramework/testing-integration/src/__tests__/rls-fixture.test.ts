@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { LocalCacheManager } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, EntityInfo, RunViewParams } from '@memberjunction/core';
-import { DiscoverRlsFixture } from '../rls-fixture';
+import { DiscoverRlsFixture, IsRlsCacheEligibleEntity } from '../rls-fixture';
 
 /** Build a mock UserInfo with just the fields discovery touches. */
 function user(id: string, email: string): UserInfo {
@@ -93,6 +93,53 @@ describe('discoverRlsFixture', () => {
 
         expect(fx.Usable).toBe(true);
         expect([fx.UserA.ID, fx.UserB.ID].sort()).toEqual(['u1', 'u2']);
+    });
+});
+
+/** A mock entity with the cache flags discovery's cache preference reads. */
+function cachedEntity(name: string, allowCaching: boolean, clauseFor: (u: UserInfo) => string): EntityInfo {
+    return {
+        Name: name,
+        AllowCaching: allowCaching,
+        TrustServerCacheCompletely: true,
+        ExternalDataSourceID: null,
+        GetUserRowLevelSecurityWhereClause: (u: UserInfo) => clauseFor(u)
+    } as unknown as EntityInfo;
+}
+
+describe('discoverRlsFixture — prefers an entity whose reads are cached', () => {
+    const users = [user('u1', 'a@x'), user('u2', 'b@x')];
+    const scoped = (u: UserInfo): string => `UserID = '${u.ID}'`;
+
+    it('skips an earlier divergent entity with AllowCaching off for a later cached one', () => {
+        // The uncached entity comes FIRST: a host's entity (e.g. a BizApps table with AllowCaching = 0)
+        // ordered before MJ's. RLS4/RLS7 assert a RunViewCache write, which never happens on it.
+        const provider = { Entities: [cachedEntity('Uncached', false, scoped), cachedEntity('Cached', true, scoped)] } as unknown as IMetadataProvider;
+
+        const fx = DiscoverRlsFixture(provider, users);
+
+        expect(fx.Usable).toBe(true);
+        expect(fx.EntityName).toBe('Cached');
+        expect(fx.CacheEligible).toBe(true);
+    });
+
+    it('falls back to an uncached divergent entity, flagged CacheEligible: false', () => {
+        const provider = { Entities: [cachedEntity('Uncached', false, scoped)] } as unknown as IMetadataProvider;
+
+        const fx = DiscoverRlsFixture(provider, users);
+
+        expect(fx.Usable).toBe(true);
+        expect(fx.EntityName).toBe('Uncached');
+        expect(fx.CacheEligible).toBe(false);
+    });
+
+    it('treats an untrusted server cache or an external data source as uncached', () => {
+        const untrusted = { ...cachedEntity('Untrusted', true, scoped), TrustServerCacheCompletely: false } as unknown as EntityInfo;
+        const external = { ...cachedEntity('External', true, scoped), ExternalDataSourceID: 'ds-1' } as unknown as EntityInfo;
+
+        expect(IsRlsCacheEligibleEntity(untrusted)).toBe(false);
+        expect(IsRlsCacheEligibleEntity(external)).toBe(false);
+        expect(IsRlsCacheEligibleEntity(cachedEntity('Cached', true, scoped))).toBe(true);
     });
 });
 

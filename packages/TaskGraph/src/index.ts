@@ -22,6 +22,7 @@ export * from './task-predicates';
 export * from './DispatcherConditionEvaluator';
 export * from './TaskGraphDispatcher';
 export * from './task-graph-kick';
+export * from './step-timeout';
 export * from './TaskGraphSubmitterImpl';
 export * from './WorkflowSpecSync';
 export * from './operations/TaskGraphOperations';

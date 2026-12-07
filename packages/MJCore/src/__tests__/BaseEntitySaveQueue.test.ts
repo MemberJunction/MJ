@@ -49,6 +49,32 @@ describe('BaseEntitySaveQueue', () => {
         expect(calls[1].ignoreDirtyState).toBe(true);
     });
 
+    it('UpdateAfter force-persists after the entity\'s INSERT AND the dependency\'s pending INSERT', async () => {
+        const q = new BaseEntitySaveQueue();
+        const order: string[] = [];
+        const timed = (name: string, ms: number): BaseEntity => ({
+            EntityInfo: { Name: 'Fake' },
+            LatestResult: { CompleteMessage: '' },
+            Save: async (): Promise<boolean> => {
+                order.push(`${name}:start`);
+                await new Promise((resolve) => setTimeout(resolve, ms));
+                order.push(`${name}:end`);
+                return true;
+            },
+        }) as unknown as BaseEntity;
+        const dependency = timed('dependency', 20);
+        const entity = timed('entity', 0);
+        q.Insert(dependency);
+        q.Insert(entity);
+        let mutatedAfterDependency = false;
+        q.UpdateAfter(entity, dependency, () => {
+            mutatedAfterDependency = order.includes('dependency:end');
+        });
+        await q.Flush();
+        expect(mutatedAfterDependency).toBe(true);
+        expect(order.lastIndexOf('entity:start')).toBeGreaterThan(order.indexOf('dependency:end'));
+    });
+
     it('Flush reports failures for saves that resolve false (not rejections)', async () => {
         const q = new BaseEntitySaveQueue();
         q.Insert(fakeEntity({ result: false }));

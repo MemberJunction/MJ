@@ -162,6 +162,12 @@ import type { AgentRealtimeModelResolution } from './realtime/BaseAgentRealtimeH
 
 import type { AgentHelperSubclassHooks } from './AgentHelperSubclassHooks';
 
+/** The end a finished step stores: its own payload, or a pointer to the earlier step that holds it. */
+export interface FinishedStepEnd {
+    PayloadAtEnd: string | null;
+    PayloadAtEndSourceStepID: string | null;
+}
+
 /**
  * Strongly-typed live per-run execution context shared across `BaseAgent` and all helper seams.
  *
@@ -179,6 +185,18 @@ export interface AgentRunContext {
     AgentRun: MJAIAgentRunEntityExtended | null;
     /** Fire-and-forget step INSERT/UPDATE queue for this run. */
     readonly StepSaveQueue: AgentRunStepSaveQueue;
+    /**
+     * The end each finished step finished with, as payload dedup must see it.
+     *
+     * A step's own fields are not a reliable record of that while its INSERT is in flight. The INSERT
+     * runs with `SaveReturnMode: 'datestamps_only'`, so when it lands the entity is re-hydrated from the
+     * snapshot taken when the save STARTED: a step finalized in the meantime reads `Running` again, with
+     * the end it was created with, until its queued finalize UPDATE re-applies the real state. A dedup
+     * lookup in that window skipped the step (or compared a stale end) and stored a full copy of a
+     * payload an earlier step already held, so how much a run stored depended on how fast the database
+     * answered. Keyed by the entity instance, so it lives exactly as long as the run's steps.
+     */
+    readonly FinishedStepEnds: WeakMap<MJAIAgentRunStepEntityExtended, FinishedStepEnd>;
     /** Shared prompt runner instance for auxiliary prompts (e.g. summarizeRange). */
     readonly PromptRunner: AIPromptRunner;
     /** Collaborator tracking hierarchical token/cost/step budgets across the agent tree. */

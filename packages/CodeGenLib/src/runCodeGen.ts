@@ -15,8 +15,9 @@ import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';
 import { ApplyIncludeSchemaScope } from './Database/schema-scope';
 import { PartitionEntitiesByOutputDirectory } from './Config/schema-output';
-import { OutputDir, Commands, configInfo, GetSettingValue, DbPlatform, GetExternalEntitySchemas, InitializeConfig, CommandInfo, ApplyInProcessAdvancedGenerationPolicy, IN_PROCESS_ADVANCED_GENERATION_ENV, FindUnknownAdvancedGenerationFeatures, KNOWN_ADVANCED_GENERATION_FEATURES } from './Config/config';
+import { OutputDir, Commands, configInfo, ConfigFilePath, CurrentWorkingDirectory, GetSettingValue, DbPlatform, GetExternalEntitySchemas, InitializeConfig, CommandInfo, ApplyInProcessAdvancedGenerationPolicy, IN_PROCESS_ADVANCED_GENERATION_ENV, FindUnknownAdvancedGenerationFeatures, KNOWN_ADVANCED_GENERATION_FEATURES } from './Config/config';
 import { ResolveDirtySchemasForEmit, SchemaKey, SchemaEmitOptions } from './Misc/schema-emit';
+import { ComputeSchemaFingerprints, ReadSchemaFingerprints, SchemaFingerprintStorePath, SchemasWithChangedMetadata, WriteSchemaFingerprints } from './Misc/schema-fingerprint';
 import { EmitStats } from './Misc/emit-stats';
 import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner, FailSpinner, WarnSpinner } from './Misc/status_logging';
 import { CodeGenReporter } from './Misc/codegen-reporter';
@@ -835,6 +836,10 @@ export class RunCodeGenBase {
    * every schema; write-if-changed still keeps mtimes stable. A full run with
    * no new/modified entities yields an empty Set — the generator then only
    * writes schema files that are missing.
+   *
+   * A schema whose generator-relevant metadata changed since the last successful
+   * emit is dirty too, whoever changed it ({@link MetadataChangedSchemas}) — CodeGen's
+   * own new/modified lists only see what CodeGen's metadata pass changed.
    */
   protected buildSchemaEmitOptions(entities: MJ.EntityInfo[], skipDB: boolean): SchemaEmitOptions {
     const fileEmit = configInfo.fileEmit;
@@ -844,9 +849,45 @@ export class RunCodeGenBase {
         [...ManageMetadataBase.newEntityList, ...ManageMetadataBase.modifiedEntityList, ...ManageMetadataBase.EntitiesWithNewJSONValidators],
         skipDB,
         fileEmit?.dirtySchemaOnly !== false,
-        ManageMetadataBase.deletedEntitySchemaList,
+        [...ManageMetadataBase.deletedEntitySchemaList, ...this.MetadataChangedSchemas],
       ),
     };
+  }
+
+  /**
+   * Schemas (lower-cased keys) whose generator-relevant metadata differs from the fingerprint
+   * recorded after the last successful file-generation phase — see `Misc/schema-fingerprint`.
+   * Set at the start of {@link runFileGenerationPhase}.
+   */
+  protected MetadataChangedSchemas: ReadonlySet<string> = new Set<string>();
+
+  /** Where this project's schema fingerprints are recorded: beside its `mj.config`. */
+  private schemaFingerprintStorePath(): string {
+    return SchemaFingerprintStorePath(ConfigFilePath ? path.dirname(ConfigFilePath) : CurrentWorkingDirectory);
+  }
+
+  /**
+   * Fingerprints the metadata every generator will read and marks the schemas that changed since
+   * the last successful emit, so a metadata-only change (an entity setting written by `mj sync push`,
+   * an admin edit) re-emits its schema even though CodeGen's own pass changed nothing there.
+   */
+  private detectMetadataChangedSchemas(entities: readonly MJ.EntityInfo[]): Map<string, string> {
+    const fingerprints = ComputeSchemaFingerprints(entities);
+    const previous = ReadSchemaFingerprints(this.schemaFingerprintStorePath());
+    this.MetadataChangedSchemas = SchemasWithChangedMetadata(fingerprints, previous);
+    if (this.MetadataChangedSchemas.size > 0 && configInfo.fileEmit?.dirtySchemaOnly !== false) {
+      const label = previous ? 'metadata changed since the last emit' : 'no previous emit recorded';
+      logStatus(`Schemas dirty because their ${label}: ${[...this.MetadataChangedSchemas].sort().join(', ')}`);
+    }
+    return fingerprints;
+  }
+
+  /** Records the fingerprints of a fully successful file-generation phase. */
+  private recordMetadataFingerprints(fingerprints: ReadonlyMap<string, string>): void {
+    const error = WriteSchemaFingerprints(this.schemaFingerprintStorePath(), fingerprints);
+    if (error) {
+      LogWarning(`Could not record schema metadata fingerprints (the next run re-emits every schema): ${error}`);
+    }
   }
 
   /**
@@ -888,6 +929,8 @@ export class RunCodeGenBase {
           .join(', ');
         logStatus('Excluded ' + excludedCount + ' entities from code generation by schema: ' + schemaDetails);
       }
+
+      const metadataFingerprints = this.detectMetadataChangedSchemas(includedEntities);
 
       const coreEntities = includedEntities.filter(
         (e) => SchemaKey(e.SchemaName) === SchemaKey(mjCoreSchema)
@@ -1252,6 +1295,9 @@ export class RunCodeGenBase {
       );
 
       SQLLogging.finishSQLLogging();
+      // Only a fully successful phase is recorded: after a failure the old fingerprints stay, so
+      // the next run still treats what it could not emit as dirty.
+      if (allSucceeded) this.recordMetadataFingerprints(metadataFingerprints);
       if (!isVerbose) {
         if (allSucceeded) SucceedSpinner('TypeScript code generation completed');
         else FailSpinner('TypeScript code generation finished with failures');

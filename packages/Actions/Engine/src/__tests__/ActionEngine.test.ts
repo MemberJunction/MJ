@@ -406,6 +406,39 @@ describe('ActionEngineServer', () => {
             await engine.RunAction(params as unknown as Record<string, Function>);
             expect(defer).not.toHaveBeenCalled();
         });
+
+        it.each(['All', 'FailuresOnly'] as const)(
+            'writes an execution log row for a NOT_HOSTED deferral (binding LoggingMode %s), as for any other failed run',
+            async (loggingMode) => {
+                // A durable binding this process can neither queue nor run returns NOT_HOSTED from its
+                // deferral. That result goes through the same log path as an executed run, so the lost
+                // run leaves a row naming why.
+                vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(true as never);
+                vi.spyOn(engine as never, 'RunFilters' as never).mockResolvedValue(true as never);
+                const logRow = { ID: 'log-1' };
+                const startSpy = vi.spyOn(engine as never, 'StartActionLog' as never).mockResolvedValue(logRow as never);
+                const endSpy = vi.spyOn(engine as never, 'EndActionLog' as never).mockResolvedValue(undefined as never);
+                const defer = vi.fn().mockResolvedValue({ Success: false, ResultCode: 'NOT_HOSTED', Message: 'not hosted here' });
+
+                const result = await engine.RunAction({
+                    Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Type: 'Custom' },
+                    ContextUser: { ID: 'user-1', Name: 'Test' },
+                    Filters: [],
+                    Params: [],
+                    SkipActionLog: false,
+                    Provenance: { EntityActionID: 'ea-1', LoggingMode: loggingMode },
+                    DeferExecution: defer,
+                } as unknown as RunActionParams);
+
+                expect(defer).toHaveBeenCalledTimes(1);
+                expect(startSpy).toHaveBeenCalledTimes(1);
+                expect(endSpy).toHaveBeenCalledTimes(1);
+                const ended = endSpy.mock.calls[0] as unknown as [object, unknown, { ResultCode: string; Success: boolean }];
+                expect(ended[0]).toBe(logRow);
+                expect(ended[2]).toMatchObject({ Success: false, ResultCode: 'NOT_HOSTED' });
+                expect(result.LogEntry).toBe(logRow);
+            },
+        );
     });
 
     describe('audience gate (RunActionParams.Audience)', () => {
@@ -793,6 +826,27 @@ describe('ActionEngineServer', () => {
             expect(mockClassFactory.CreateInstance).toHaveBeenCalledWith(
                 BaseAction, 'TestAction', { ID: 'user-1', Name: 'Test' }
             );
+        });
+
+        it("falls back to the action's Name when its DriverClass names no registered class", async () => {
+            const testAction = new TestAction();
+            mockClassFactory.CreateInstance.mockImplementation((_base: unknown, key: string) =>
+                key === 'Delay' ? testAction : null,
+            );
+
+            const params = {
+                Action: { ID: 'action-1', Name: 'Delay', DriverClass: '__Delay' },
+                ContextUser: { ID: 'user-1', Name: 'Test' },
+                Filters: [],
+                Params: [],
+                SkipActionLog: true,
+            };
+
+            const result = await (engine as unknown as Record<string, Function>)['InternalRunAction'](params as unknown as Record<string, Function>);
+
+            expect(result.Success).toBe(true);
+            expect(mockClassFactory.CreateInstance).toHaveBeenNthCalledWith(1, BaseAction, '__Delay', { ID: 'user-1', Name: 'Test' });
+            expect(mockClassFactory.CreateInstance).toHaveBeenNthCalledWith(2, BaseAction, 'Delay', { ID: 'user-1', Name: 'Test' });
         });
 
         it('should throw when ClassFactory returns null', async () => {
@@ -1306,6 +1360,38 @@ describe('ActionEngineServer', () => {
     // ========================================================================
     // Actions that authorize their own caller
     // ========================================================================
+    describe('IsActionHostedHere', () => {
+        const action = (fields: { Name: string; DriverClass?: string | null; Type?: string }) =>
+            ({ ID: 'action-1', DriverClass: null, Type: 'Custom', ...fields }) as unknown as Parameters<ActionEngineServer['IsActionHostedHere']>[0];
+
+        it('is true when a subclass of BaseAction is registered under the action name', () => {
+            mockClassFactory.GetRegistration.mockReturnValue({ SubClass: TestAction });
+            expect(engine.IsActionHostedHere(action({ Name: 'Calculate Expression' }))).toBe(true);
+        });
+
+        it('is false when nothing, or only BaseAction itself, is registered', () => {
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+            expect(engine.IsActionHostedHere(action({ Name: 'Another App Action' }))).toBe(false);
+            mockClassFactory.GetRegistration.mockReturnValue({ SubClass: BaseAction });
+            expect(engine.IsActionHostedHere(action({ Name: 'Another App Action' }))).toBe(false);
+        });
+
+        it('checks DriverClass, then the action name, as RunAction resolves the class', () => {
+            mockClassFactory.GetRegistration.mockImplementation((_base: unknown, key: string) =>
+                (key === 'Create Entity' ? { SubClass: TestAction } : null));
+            expect(engine.IsActionHostedHere(action({ Name: 'Create Entity', DriverClass: '__CreateEntity' }))).toBe(true);
+            expect(mockClassFactory.GetRegistration).toHaveBeenCalledWith(BaseAction, '__CreateEntity');
+            expect(mockClassFactory.GetRegistration).toHaveBeenCalledWith(BaseAction, 'Create Entity');
+            mockClassFactory.GetRegistration.mockReset();
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+        });
+
+        it('is true for a Runtime action, which runs without a class', () => {
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+            expect(engine.IsActionHostedHere(action({ Name: 'Runtime One', Type: 'Runtime' }))).toBe(true);
+        });
+    });
+
     describe('ActionAuthorizesCaller', () => {
         class SelfAuthorizingAction extends BaseAction {
             public static readonly AuthorizesCaller = true;

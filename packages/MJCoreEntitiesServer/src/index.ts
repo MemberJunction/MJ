@@ -19,6 +19,7 @@ export * from './custom/MJListEntityServer.server';
 export * from './custom/MJListDetailEntityServer.server';
 export * from './custom/MJDataContextItemEntityServer.server';
 export * from './custom/MJActionEntityServer.server';
+export * from './custom/MJEntityActionEntityServer.server';
 export * from './custom/MJApplicationEntityServer.server';
 export * from './custom/MJComponentEntityServer.server';
 export * from './custom/MJDashboardEntityServer.server';

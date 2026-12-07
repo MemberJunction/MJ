@@ -25060,6 +25060,12 @@ export const MJEntityActionSchema = z.object({
     *   * Durable
     *   * Inline
         * * Description: How an After* dispatch of this binding executes. Inline (the default) runs it fire-and-forget in the saving process, which is fast but lost if that process dies. Durable submits a single-node task graph instead, so the work survives a restart and is reclaimed by the dispatcher — at the cost of a Task row, a dispatcher hop of latency, and the action's parameters being persisted (redacted) at rest. Ignored for Validate and Before* invocations, which run inside the save and cannot be deferred without changing whether the save succeeds.`),
+    RunAsUserID: z.string().nullable().describe(`
+        * * Field Name: RunAsUserID
+        * * Display Name: Run As User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: The user this binding runs as, inline or durable: an administrator-chosen service principal holding the grants the action needs. NULL runs it as the user who saved the record. A principal that cannot be resolved to an active user stops the binding instead of falling back to the saving user.`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity Name
@@ -25072,6 +25078,10 @@ export const MJEntityActionSchema = z.object({
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
+    RunAsUser: z.string().nullable().describe(`
+        * * Field Name: RunAsUser
+        * * Display Name: Run As User
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJEntityActionEntityType = z.infer<typeof MJEntityActionSchema>;

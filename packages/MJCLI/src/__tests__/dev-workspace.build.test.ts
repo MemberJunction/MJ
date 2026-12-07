@@ -26,6 +26,7 @@ import {
   NPMRC_BASE_LINES,
   ONLY_BUILT_DEPENDENCIES,
   PARENT_BUILD_SCRIPT,
+  BuildParentBuildScript,
   PEER_INSTALL_SETTINGS,
   ResolveDevDependencyUnion,
   ResolveDuplicateProviderLinks,
@@ -35,6 +36,7 @@ import {
   SENTINEL_MARKER,
   SHELL_PROVIDED_PEERS,
   AssertAppPackageNamesUnique,
+  DropMemberPackages,
 } from '../lib/dev-workspace/build.js';
 import type { CandidateRepo, MemberPackageInfo, MemberPackageJson } from '../lib/dev-workspace/types.js';
 
@@ -159,6 +161,38 @@ describe('BuildWorkspaceYaml', () => {
     // two ordinary (non-app) packages sharing a name is not this guard's business
     const plain = [repo('A', { Packages: [pkg('packages/x', 'dup')] }), repo('B', { Packages: [pkg('packages/y', 'dup')] })];
     expect(AssertAppPackageNamesUnique(plain)).toEqual([]);
+  });
+
+  it('DropMemberPackages lets a host shell replace the MJ dev shell it collides with', () => {
+    const pkg = (rel: string, name: string) => ({ RelPath: rel, PackageJson: { name } });
+    const mj = repo('MJ', {
+      Reasons: ['mj-monorepo'],
+      WorkspaceGlobs: ['packages/*'],
+      Packages: [pkg('packages/MJAPI', 'mj_api'), pkg('packages/MJExplorer', 'mj_explorer'), pkg('packages/MJCore', '@memberjunction/core')],
+    });
+    const host = repo('AGRiP-MJ', { AppGlobs: ['apps/MJAPI', 'apps/MJExplorer'], Packages: [pkg('apps/MJAPI', 'mj_api'), pkg('apps/MJExplorer', 'mj_explorer')] });
+    // without the drop the collision guard still refuses, and now says how to resolve it
+    expect(() => AssertAppPackageNamesUnique([host, mj])).toThrow(/'mj_api'.*--drop/);
+
+    const { Members, Dropped } = DropMemberPackages([host, mj], new Map([['MJ', ['packages/MJAPI', 'packages/MJExplorer/']]]));
+    expect(Dropped).toEqual(['MJ/packages/MJAPI', 'MJ/packages/MJExplorer']);
+    const droppedMj = Members.find((m) => m.Name === 'MJ')!;
+    expect(droppedMj.Packages.map((p) => p.RelPath)).toEqual(['packages/MJCore']);
+    expect(Members.find((m) => m.Name === 'AGRiP-MJ')).toBe(host); // untouched members are returned as-is
+    expect(AssertAppPackageNamesUnique(Members)).toEqual(['mj_api', 'mj_explorer']);
+    const yaml = BuildWorkspaceYaml(Members);
+    expect(yaml).toContain("  - '!MJ/packages/MJAPI'");
+    expect(yaml).toContain("  - '!MJ/packages/MJExplorer'");
+    expect(yaml).toContain("  - 'AGRiP-MJ/apps/MJAPI'");
+  });
+
+  it('DropMemberPackages refuses a path that is not one of the member\'s packages, a glob, or an unknown member', () => {
+    const mj = repo('MJ', { Packages: [{ RelPath: 'packages/MJAPI', PackageJson: { name: 'mj_api' } }] });
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['packages/MJAPl']]]))).toThrow(/not a package of MJ/);
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['packages/*']]]))).toThrow(/without globs/);
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['../x']]]))).toThrow(/without globs/);
+    expect(() => DropMemberPackages([mj], new Map([['Nope', ['packages/MJAPI']]]))).toThrow(/--drop Nope: not a member/);
+    expect(DropMemberPackages([mj], new Map()).Members[0]).toBe(mj);
   });
 
   // pnpm 10 honours overrides / patches / peer rules ONLY in pnpm-workspace.yaml — a
@@ -918,6 +952,32 @@ describe('BuildRootPackageJson', () => {
     const manifest = JSON.parse(BuildRootPackageJson('ws', [repo('a')]).Content) as { scripts: Record<string, string> };
     expect(manifest.scripts).toEqual({ build: 'pnpm -r --workspace-concurrency=1 run build' });
     expect(PARENT_BUILD_SCRIPT).toBe(manifest.scripts.build);
+  });
+
+  // A member root's own `build` is a whole-repo build (MJ: turbo over every package); inside the
+  // recursion it duplicated and raced every per-package build. Roots are excluded by NAME — pnpm's
+  // path selector `!./MJ` would exclude every package under MJ too.
+  it('excludes every member ROOT from the parent build recursion, by package name', () => {
+    const members = [
+      repo('MJ', { RootPackageJson: { name: 'memberjunction-workspace', scripts: { build: 'turbo build' } } }),
+      repo('bizapps-forms', { RootPackageJson: { name: 'bizapps-forms', scripts: { build: 'pnpm run build:stream' } } }),
+    ];
+    const result = BuildRootPackageJson('ws', members);
+    const manifest = JSON.parse(result.Content) as { scripts: Record<string, string> };
+    expect(manifest.scripts.build).toBe(
+      'pnpm -r --workspace-concurrency=1 --filter=!bizapps-forms --filter=!memberjunction-workspace run build',
+    );
+    expect(result.Report.UnexcludedRootBuilds).toEqual([]);
+  });
+
+  it('reports a nameless member root whose build script cannot be excluded', () => {
+    const result = BuildParentBuildScript([
+      repo('named', { RootPackageJson: { name: 'named-root' } }),
+      repo('nameless', { RootPackageJson: { scripts: { build: 'tsc -b' } } }),
+      repo('nameless-no-build', { RootPackageJson: {} }),
+    ]);
+    expect(result.Script).toBe('pnpm -r --workspace-concurrency=1 --filter=!named-root run build');
+    expect(result.UnexcludedRoots).toEqual(['nameless']);
   });
 
   // #4129: an importer the generated workspace drops (an app shell outside packages/) must not vote.

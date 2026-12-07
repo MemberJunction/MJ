@@ -14,7 +14,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
-import { DetectCandidates } from './detect.js';
+import { DetectCandidates, GlobToRegExp } from './detect.js';
 import type { BuildOutputEntry, BuildOutputState, MemberPackageJson } from './types.js';
 
 /** Where a package builds to when its package.json names no entry point. */
@@ -115,11 +115,20 @@ function readBuildState(packageDir: string, outputDir: string, entryFile: string
  * concern. A package whose entry points into `src/` or sits at its root ships source and is left
  * out — it has no output to go stale.
  */
-export function CollectBuildOutputCensus(parentDir: string, memberNames: readonly string[]): BuildOutputEntry[] {
+export function CollectBuildOutputCensus(
+  parentDir: string,
+  memberNames: readonly string[],
+  excludedPackageGlobs: readonly string[] = [],
+): BuildOutputEntry[] {
   const inWorkspace = new Set(memberNames);
+  // A package the parent workspace negates is not a workspace package at all, however its own repo's
+  // globs list it — nothing links or loads it, so its build output is nobody's concern here.
+  const excluded = excludedPackageGlobs.map((glob) => GlobToRegExp(glob));
   const entries: BuildOutputEntry[] = [];
   for (const member of DetectCandidates(parentDir).filter((candidate) => inWorkspace.has(candidate.Name))) {
     for (const pkg of member.Packages) {
+      const workspacePath = [member.Name, ...pkg.RelPath.split(path.sep)].join('/');
+      if (excluded.some((pattern) => pattern.test(workspacePath))) continue;
       const name = pkg.PackageJson.name;
       if (name === undefined || name.length === 0 || pkg.PackageJson.scripts?.build === undefined) continue;
       const packageDir = path.join(member.Path, pkg.RelPath);

@@ -97,7 +97,8 @@ type FlowDecisionOutcome =
  *   server restarts, and is the default for a top-level run.
  * - `'inRun'`: this agent run walks the flow itself and returns the flow's final payload. Anything
  *   that needs the result as part of its own work uses it: a parent agent, or an API request that
- *   must answer its client. It is chosen automatically for a sub-agent run.
+ *   must answer its client. It is chosen automatically for a sub-agent run and for a run that is a
+ *   step of a task graph.
  *
  * Both modes choose outgoing paths with the same engine (`SelectOutgoingEdges`), so a flow takes
  * the same branches either way.
@@ -268,7 +269,9 @@ export interface FlowAgentExecuteParams {
      * steps are scheduled, so such a caller would otherwise continue before any work had happened.
      *
      * When omitted, a sub-agent run (one with `parentRun`) executes `'inRun'`, because its parent
-     * consumes the result, and a top-level run executes `'dispatch'`. Setting `'dispatch'` on a
+     * consumes the result, and so does a run that is a task-graph step (one with a
+     * `SecurityEnvelope`), because the dispatcher records the step from its result. Any other
+     * top-level run executes `'dispatch'`. Setting `'dispatch'` on a
      * sub-agent run is refused for the same reason.
      *
      * @since 6.1.3
@@ -1681,6 +1684,14 @@ export class FlowAgentType extends BaseAgentType {
      * runner passes the submitting run as `parentRun`, so a flow nested in a flow returns its result
      * to the task that started it.
      *
+     * A run that IS a task-graph step is in-run as well, with or without a submitting run. The
+     * dispatcher records the step's outcome from this run's result, and the steps after it start
+     * from that outcome, so the work has to be done when the run returns. A graph submitted by no
+     * agent (a schedule, an app's own workflow) has no `parentRun` to say so, but every step run
+     * carries its node's security envelope, which only the task-graph agent runner sets. Dispatching
+     * there re-submitted the flow as a second graph that started from nothing — none of the step's
+     * input reached it — and reported the step done before any of it had run.
+     *
      * @private
      */
     private applyExecutionMode<P>(
@@ -1688,7 +1699,12 @@ export class FlowAgentType extends BaseAgentType {
         params: ExecuteAgentParams<P>,
         flowParams: FlowAgentExecuteParams | undefined
     ): void {
-        const resolved = ResolveFlowExecutionMode(flowState.agentId, Boolean(params.parentRun), flowParams?.executionMode);
+        const resolved = ResolveFlowExecutionMode(
+            flowState.agentId,
+            Boolean(params.parentRun),
+            flowParams?.executionMode,
+            Boolean(params.SecurityEnvelope),
+        );
         flowState.executionMode = resolved.Mode;
         flowState.executionModeReason = resolved.Reason;
     }

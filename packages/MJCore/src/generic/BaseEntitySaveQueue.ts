@@ -93,6 +93,18 @@ export class BaseEntitySaveQueue {
         void this.queue.enqueue(entity, () => this.runSave(entity, label, options, applyMutation), { isOk: (ok) => ok === true, label });
     }
 
+    /**
+     * Fire-and-forget UPDATE like {@link Update}, that also waits for `dependency`'s pending tasks to
+     * settle. Use this when the UPDATE writes a foreign key to `dependency` (a self-referencing pointer
+     * to a row whose INSERT may still be in flight). `applyMutation` runs inside the task, after both
+     * waits, so it can check `dependency.IsSaved` and fall back when the dependency's INSERT failed.
+     */
+    public UpdateAfter(entity: BaseEntity, dependency: BaseEntity, applyMutation?: (entity: BaseEntity) => void): void {
+        const label = this.labelFor('Update', entity);
+        const options = this.buildSaveOptions(true);
+        void this.queue.Enqueue(entity, () => this.runSave(entity, label, options, applyMutation), { isOk: (ok) => ok === true, label, after: dependency });
+    }
+
     private buildSaveOptions(ignoreDirtyState: boolean): EntitySaveOptions | undefined {
         if (!ignoreDirtyState && !this.saveReturnMode) {
             return undefined;

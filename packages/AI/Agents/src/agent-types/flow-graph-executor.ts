@@ -191,13 +191,17 @@ export function HasActiveCustomFlowSteps(agentID: string): boolean {
 export function ResolveFlowExecutionMode(
     agentID: string,
     hasParentRun: boolean,
-    requested?: 'inRun' | 'dispatch'
+    requested?: 'inRun' | 'dispatch',
+    runsAsTaskGraphStep = false
 ): { Mode: 'inRun' | 'dispatch'; Reason: string } {
     if (requested === 'inRun') {
         return { Mode: 'inRun', Reason: 'requested by the caller' };
     }
     if (hasParentRun) {
         return { Mode: 'inRun', Reason: 'running as a sub-agent, so the calling run needs its result' };
+    }
+    if (runsAsTaskGraphStep && requested !== 'dispatch') {
+        return { Mode: 'inRun', Reason: "running as a task-graph step, so the step's outcome is this run's result" };
     }
     if (requested !== 'dispatch' && HasActiveCustomFlowSteps(agentID)) {
         return { Mode: 'inRun', Reason: 'workflow contains custom step handler(s) that run in-process' };

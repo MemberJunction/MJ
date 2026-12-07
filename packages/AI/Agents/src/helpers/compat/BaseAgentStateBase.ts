@@ -33,6 +33,7 @@ import {
     type MessageLifecycleCallback,
     type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
+    type MJAIAgentRunStepEntityExtended,
     type PendingLoopCursorState,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -82,7 +83,7 @@ import { ScratchpadManager } from '../../ScratchpadManager';
 import type { SelfCheckLinkRow } from '../../self-check';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { AgentHelperCache } from '../AgentHelperResolver';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext, FinishedStepEnd } from '../AgentRunContext';
 import {
     ACTION_FAILURE_BUDGET,
     IDENTICAL_FAILURE_THRESHOLD,
@@ -120,6 +121,8 @@ export abstract class BaseAgentStateBase {
 
     protected _promptRunner: AIPromptRunner = new AIPromptRunner();
     protected _stepSaveQueue = new AgentRunStepSaveQueue();
+    /** See {@link AgentRunContext.FinishedStepEnds}. */
+    protected readonly _finishedStepEnds = new WeakMap<MJAIAgentRunStepEntityExtended, FinishedStepEnd>();
     protected _activeProvider: IMetadataProvider = Metadata.Provider; // global-provider-ok: default until Execute() captures per-request provider
     protected _executeParams: ExecuteAgentParams | undefined;
     protected _treeBudget: AgentTreeBudget | undefined;

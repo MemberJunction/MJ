@@ -465,6 +465,7 @@ export function CreateMockAgentRunContext(
             Steps: [],
         } as unknown as MJAIAgentRunEntityExtended,
         StepSaveQueue: stepSaveQueue,
+        FinishedStepEnds: new WeakMap(),
         PromptRunner: {} as AIPromptRunner,
         BudgetTracker: budgetTracker,
         FeedbackCoordinator: {

@@ -26,6 +26,7 @@ import { TaskGraphActionRunner } from './TaskGraphActionRunner.js';
 import { TaskGraphAgentRunner } from './TaskGraphAgentRunner.js';
 import { randomBytes } from 'node:crypto';
 import { DurableEntityActionTaskSubmitter } from './DurableEntityActionTaskSubmitter.js';
+import { DispatcherConfigOverrides, type TaskGraphDispatcherSettings } from '../taskGraphDispatcherConfig.js';
 import { TaskGraphContinuationDeliverer } from './TaskGraphContinuationDeliverer.js';
 import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
@@ -59,6 +60,7 @@ export async function StartTaskGraphDispatcher(
     pool: sql.ConnectionPool,
     contextUser: UserInfo,
     instanceID?: string,
+    settings: TaskGraphDispatcherSettings = {},
 ): Promise<TaskGraphDispatcher> {
     LoadTaskGraphOperations();
 
@@ -76,6 +78,8 @@ export async function StartTaskGraphDispatcher(
         // for hosts that have a real identity to supply.
         {
             InstanceID: instanceID ?? defaultInstanceID(),
+            // mj.config.cjs `taskGraphDispatcher`; unset keys keep the dispatcher's defaults.
+            ...DispatcherConfigOverrides(settings),
             IsolationRunners: CreateDefaultIsolationRunners(),
         },
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,

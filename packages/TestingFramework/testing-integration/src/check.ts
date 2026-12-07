@@ -72,6 +72,13 @@ export interface RlsFixture {
      */
     ClauseA: string;
     ClauseB: string;
+    /**
+     * True when {@link EntityName}'s reads are cached at all (`AllowCaching`, a trusted server cache,
+     * no external data source — see IsRlsCacheEligibleEntity). Discovery prefers such an entity; the
+     * cache-slot checks (RLS4, RLS7) need one, because on any other entity no RunViewCache slot is
+     * ever written. False when `Usable` is false, or when every divergent entity is uncached.
+     */
+    CacheEligible: boolean;
     /** Why the fixture is unusable (for the skip note), when Usable is false. */
     Reason?: string;
     /**

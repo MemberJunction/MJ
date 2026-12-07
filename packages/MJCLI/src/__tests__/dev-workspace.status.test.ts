@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { BuildSentinel, BuildWorkspaceYaml } from '../lib/dev-workspace/build.js';
-import { CollectWorkspaceStatus, ParseWorkspaceMembers, RenderStatus } from '../lib/dev-workspace/status.js';
+import { CollectWorkspaceStatus, ParseWorkspaceExclusions, ParseWorkspaceMembers, RenderStatus } from '../lib/dev-workspace/status.js';
 import type { WorkspaceStatus } from '../lib/dev-workspace/types.js';
 import { CreateFixtureParent, RemoveFixture } from './dev-workspace-fixture.js';
 
@@ -22,6 +22,17 @@ afterEach(() => {
 function member(name: string, globs: string[] = ['packages/*']): { Name: string; WorkspaceGlobs: string[] } {
   return { Name: name, WorkspaceGlobs: globs };
 }
+
+describe('ParseWorkspaceExclusions', () => {
+  it('returns the negated package globs without their !, and nothing else', () => {
+    const yaml = "packages:\n  - 'MJ'\n  - 'MJ/packages/*'\n  - '!MJ/packages/MJAPI'\n  - '!MJ/packages/GeneratedEntities'\n\nonlyBuiltDependencies:\n  - esbuild\n";
+    expect(ParseWorkspaceExclusions(yaml)).toEqual(['MJ/packages/MJAPI', 'MJ/packages/GeneratedEntities']);
+  });
+
+  it('is empty for a workspace file with no exclusions', () => {
+    expect(ParseWorkspaceExclusions(BuildWorkspaceYaml([member('bizapps-x')]))).toEqual([]);
+  });
+});
 
 describe('ParseWorkspaceMembers', () => {
   it('round-trips the members out of a generated pnpm-workspace.yaml', () => {
@@ -136,6 +147,7 @@ function baseStatus(): WorkspaceStatus {
     LockfileExists: true,
     NodeModulesExists: false,
     Members: ['bizapps-x'],
+    ExcludedPackageGlobs: [],
     MissingMemberDirs: [],
     DetectedCandidates: ['bizapps-x', 'bizapps-y'],
     CandidatesNotInWorkspace: ['bizapps-y'],
