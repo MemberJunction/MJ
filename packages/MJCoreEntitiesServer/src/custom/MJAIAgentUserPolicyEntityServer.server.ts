@@ -107,7 +107,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
             result.Errors.push(
                 new ValidationErrorInfo(
                     'HomeConversationID',
-                    `Home conversation "${homeConversationId}" was not found or is not accessible.`,
+                    `Primary conversation "${homeConversationId}" was not found or is not accessible.`,
                     this.HomeConversationID,
                     ValidationErrorType.Failure
                 )
@@ -118,7 +118,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
             result.Errors.push(
                 new ValidationErrorInfo(
                     'HomeConversationID',
-                    'Home conversation must belong to the policy owner.',
+                    'Primary conversation must belong to the policy owner.',
                     this.HomeConversationID,
                     ValidationErrorType.Failure
                 )
@@ -129,7 +129,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
             result.Errors.push(
                 new ValidationErrorInfo(
                     'HomeConversationID',
-                    'An archived conversation cannot be set as a home conversation.',
+                    'An archived conversation cannot be set as a primary conversation.',
                     this.HomeConversationID,
                     ValidationErrorType.Failure
                 )

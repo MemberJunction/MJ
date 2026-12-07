@@ -78,7 +78,7 @@ export class HomeConversationResolver {
         if (!contextUser?.ID) {
             return {
                 Success: false,
-                Message: 'Authentication required to access home conversation.',
+                Message: 'Authentication required to access primary conversation.',
                 ConversationID: null,
                 AgentID: agentID,
             };
@@ -94,7 +94,7 @@ export class HomeConversationResolver {
             });
             return {
                 Success: true,
-                Message: conversationId ? 'Home conversation resolved.' : 'No home conversation configured.',
+                Message: conversationId ? 'Primary conversation resolved.' : 'No primary conversation configured.',
                 ConversationID: conversationId,
                 AgentID: agentID,
             };
@@ -123,7 +123,7 @@ export class HomeConversationResolver {
         if (!contextUser?.ID) {
             return {
                 Success: false,
-                Message: 'Authentication required to resolve or create a home conversation.',
+                Message: 'Authentication required to resolve or create a primary conversation.',
                 ConversationID: null,
                 AgentID: agentID,
                 Created: false,
@@ -142,7 +142,7 @@ export class HomeConversationResolver {
             });
             return {
                 Success: true,
-                Message: result.created ? 'Created home conversation.' : 'Resolved existing home conversation.',
+                Message: result.created ? 'Created primary conversation.' : 'Resolved existing primary conversation.',
                 ConversationID: result.conversationId,
                 AgentID: agentID,
                 Created: result.created,
@@ -172,7 +172,7 @@ export class HomeConversationResolver {
         if (!contextUser?.ID) {
             return {
                 Success: false,
-                Message: 'Authentication required to update home conversation.',
+                Message: 'Authentication required to update primary conversation.',
                 ConversationID: null,
                 AgentID: agentID,
             };
@@ -190,8 +190,8 @@ export class HomeConversationResolver {
             return {
                 Success: true,
                 Message: result.conversationId
-                    ? 'Updated home conversation pointer.'
-                    : 'Cleared home conversation pointer.',
+                    ? 'Updated primary conversation pointer.'
+                    : 'Cleared primary conversation pointer.',
                 ConversationID: result.conversationId,
                 AgentID: agentID,
             };
