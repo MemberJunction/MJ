@@ -8,12 +8,14 @@
  */
 
 import { BaseAction } from '@memberjunction/actions';
-import { RegisterClass } from '@memberjunction/global';
-import { RunActionParams, ActionResultSimple } from '@memberjunction/actions-base';
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import { RunActionParams, ActionResultSimple, RuntimeActionBridgeBuilder } from '@memberjunction/actions-base';
 import {
+    BridgeHandlerMap,
     CodeExecutionParams,
     CodeExecutionResult
 } from '@memberjunction/code-execution';
+import { MJActionEntity_IRuntimeActionConfiguration } from '@memberjunction/core-entities';
 import { LogError } from '@memberjunction/core';
 import { ExecuteCodeServiceProvider } from './execute-code-service-provider';
 
@@ -59,6 +61,10 @@ export class ExecuteCodeAction extends BaseAction {
             const inputDataStr = this.getStringParam(params, "inputData");
             const timeout = this.getNumericParam(params, "timeout", 30);
             const memoryLimit = this.getNumericParam(params, "memoryLimit", 128);
+            const enableBridge = this.getBooleanParam(params, "enableBridge", false);
+            const maxBridgeCalls = Math.min(100, Math.max(1, Math.floor(this.getNumericParam(params, "maxBridgeCalls", 50))));
+            const allowedEntities = this.getStringListParam(params, "allowedEntities");
+            const allowedActions = this.getStringListParam(params, "allowedActions");
 
             // Validate required parameters
             if (!code) {
@@ -70,7 +76,7 @@ export class ExecuteCodeAction extends BaseAction {
             }
 
             // Parse input data if provided
-            let inputData: any = undefined;
+            let inputData: unknown = undefined;
             if (inputDataStr) {
                 try {
                     inputData = JSON.parse(inputDataStr);
@@ -83,6 +89,54 @@ export class ExecuteCodeAction extends BaseAction {
                 }
             }
 
+            // Optional governed RuntimeActionBridge wiring (Lean Loop Phase 3):
+            // Exposes `utilities.rv.RunView`, `utilities.rq.RunQuery`, `utilities.md.*`, etc.
+            // strictly under `params.ContextUser` so RLS, entity/field security, and action
+            // permissions apply identically to typed actions.
+            let bridgeHandlers: BridgeHandlerMap | undefined;
+            let codeToRun = code;
+            if (enableBridge) {
+                if (!params.ContextUser) {
+                    return {
+                        Success: false,
+                        ResultCode: "MISSING_CONTEXT_USER",
+                        Message: "Parameter 'enableBridge=true' requires an authenticated ContextUser."
+                    };
+                }
+                const builder = MJGlobal.Instance.ClassFactory.CreateInstance<RuntimeActionBridgeBuilder>(
+                    RuntimeActionBridgeBuilder
+                );
+                if (!builder) {
+                    return {
+                        Success: false,
+                        ResultCode: "BRIDGE_UNAVAILABLE",
+                        Message: "RuntimeActionBridgeBuilder is not registered in this host process."
+                    };
+                }
+                const bridgeConfig: MJActionEntity_IRuntimeActionConfiguration = {
+                    permissions: {
+                        allowedEntities: allowedEntities.length > 0 ? allowedEntities : ['*'],
+                        allowedActions: allowedActions,
+                    },
+                    limits: {
+                        maxBridgeCalls,
+                    },
+                };
+                bridgeHandlers = builder.BuildHandlers({
+                    action: params.Action,
+                    config: bridgeConfig,
+                    contextUser: params.ContextUser,
+                    abortSignal: params.AbortSignal,
+                    provider: params.Provider,
+                    runScope: params.RunScope,
+                    audience: params.Audience,
+                });
+                const preamble = builder.GetPreamble();
+                if (preamble) {
+                    codeToRun = `${preamble}\n${code}`;
+                }
+            }
+
             // 2. Delegate to service (DIRECT IMPORT - not another action!)
             // Reuse the shared, process-lifetime CodeExecutionService instead of
             // `new CodeExecutionService()` per call — that used to fork a fresh
@@ -90,11 +144,12 @@ export class ExecuteCodeAction extends BaseAction {
             const executionService = ExecuteCodeServiceProvider.Instance.GetService();
 
             const executionParams: CodeExecutionParams = {
-                code,
+                code: codeToRun,
                 language,
                 inputData,
                 timeoutSeconds: timeout,
-                memoryLimitMB: memoryLimit
+                memoryLimitMB: memoryLimit,
+                ...(bridgeHandlers ? { bridgeHandlers, maxBridgeCalls } : {}),
             };
 
             const result: CodeExecutionResult = await executionService.execute(executionParams);
@@ -163,6 +218,43 @@ export class ExecuteCodeAction extends BaseAction {
         }
         const parsed = Number(param.Value);
         return isNaN(parsed) ? defaultValue : parsed;
+    }
+
+    private getBooleanParam(params: RunActionParams, name: string, defaultValue: boolean): boolean {
+        const param = params.Params.find(p => p.Name.trim().toLowerCase() === name.toLowerCase());
+        if (!param || param.Value === undefined || param.Value === null) {
+            return defaultValue;
+        }
+        if (typeof param.Value === 'boolean') {
+            return param.Value;
+        }
+        const normalized = String(param.Value).trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1') return true;
+        if (normalized === 'false' || normalized === '0') return false;
+        return defaultValue;
+    }
+
+    private getStringListParam(params: RunActionParams, name: string): string[] {
+        const param = params.Params.find(p => p.Name.trim().toLowerCase() === name.toLowerCase());
+        if (!param || param.Value === undefined || param.Value === null) {
+            return [];
+        }
+        if (Array.isArray(param.Value)) {
+            return param.Value.map(v => String(v).trim()).filter(Boolean);
+        }
+        const raw = String(param.Value).trim();
+        if (!raw) return [];
+        if (raw.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(raw) as unknown;
+                if (Array.isArray(parsed)) {
+                    return parsed.map(v => String(v).trim()).filter(Boolean);
+                }
+            } catch {
+                // Fall through to comma-separated split
+            }
+        }
+        return raw.split(',').map(v => v.trim()).filter(Boolean);
     }
 
     /**
