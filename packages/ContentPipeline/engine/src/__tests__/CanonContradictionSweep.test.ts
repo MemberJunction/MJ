@@ -1027,6 +1027,21 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         expect(ValidateCanonContradictionPayload({ verdict: 'contradicts', confidence: 1.5, reason: 'bad score' }).Valid).toBe(false);
         expect(ValidateCanonContradictionPayload({ verdict: 'consistent', confidence: 0.7, reason: '   ' }).Valid).toBe(false);
         expect(ValidateCanonContradictionPayload('not-json').Valid).toBe(false);
+        expect(
+            ValidateCanonContradictionPayload(
+                '생각을\n{"verdict":"contradicts","confidence":0.88,"reason":"Opposing quarantine windows."}',
+            ),
+        ).toEqual({
+            Valid: true,
+            Verdict: {
+                Verdict: 'contradicts',
+                Confidence: 0.88,
+                Reason: 'Opposing quarantine windows.',
+            },
+        });
+        expect(
+            ValidateCanonContradictionPayload('[{"verdict":"consistent","confidence":0.9,"reason":"arr"}]').Valid,
+        ).toBe(false);
     });
 
     it('resolution-step conflicts verdict produces Proposed Contradicts edge(s), Resolve Graph Contradiction proposal(s), and human review request(s)', async () => {

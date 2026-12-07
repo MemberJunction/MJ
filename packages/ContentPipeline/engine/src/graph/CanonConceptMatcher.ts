@@ -21,7 +21,7 @@ import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     GraphConceptTypeDescriptor,
@@ -47,7 +47,7 @@ import {
     ResolveCanonicalConceptTypeName,
     type ScoredConceptCandidate,
 } from './CanonVectorStore.js';
-import type { ExtractionRawRecord, ExtractionRawValue } from './ModelExtractionOutputValidator.js';
+import { ParseModelJSONObject, type ExtractionRawRecord, type ExtractionRawValue } from './ModelExtractionOutputValidator.js';
 
 /** Uniform author-visible reason for every suppressed concept write so authors cannot distinguish rejected vs hidden active concepts (D68, D50, Finding 172). */
 export function FormatConceptNotWrittenReason(candidateName: string): string {
@@ -150,7 +150,7 @@ export function ValidateConceptMatchPayload(
     rawPayload: ExtractionRawValue,
     offeredCandidates: readonly Pick<ConceptMatchCandidateInput, 'ConceptID'>[],
 ): ConceptMatchValidationResult {
-    const parsed = parseRawMatcherObject(rawPayload);
+    const parsed = ParseModelJSONObject(rawPayload);
     if (!parsed) {
         return { Valid: false, Error: 'Concept resolution model returned empty or malformed JSON' };
     }
@@ -801,33 +801,6 @@ async function invokeConceptResolutionModel(params: InvokeMatcherParams): Promis
 
 function nameKey(name: string): string {
     return name.trim().toLowerCase();
-}
-
-function parseRawMatcherObject(raw: ExtractionRawValue): Record<string, ExtractionRawValue> | null {
-    if (raw == null) {
-        return null;
-    }
-    if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) {
-            return null;
-        }
-        let stripped = trimmed;
-        if (stripped.startsWith('```')) {
-            const firstNewline = stripped.indexOf('\n');
-            stripped = firstNewline >= 0 ? stripped.slice(firstNewline + 1) : stripped.slice(3);
-            stripped = stripped.trimStart();
-        }
-        if (stripped.endsWith('```')) {
-            stripped = stripped.slice(0, -3).trimEnd();
-        }
-        const parsed = SafeJSONParse<Record<string, ExtractionRawValue>>(stripped);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    }
-    if (typeof raw === 'object' && !Array.isArray(raw)) {
-        return raw as Record<string, ExtractionRawValue>;
-    }
-    return null;
 }
 
 function recordMatcherSpend(costUSD: number | null | undefined, run: ExtractionRunState, costTracker: GraphExtractionCostTracker, spendKey: string): void {

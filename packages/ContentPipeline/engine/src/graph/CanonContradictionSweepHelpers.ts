@@ -22,7 +22,7 @@ import {
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
-import type { ExtractionRawValue } from './ModelExtractionOutputValidator.js';
+import { ParseModelJSONObject, type ExtractionRawValue } from './ModelExtractionOutputValidator.js';
 
 /** Allowed verdict values returned by the contradiction judge model. */
 export type CanonContradictionVerdict = 'contradicts' | 'consistent' | 'unrelated';
@@ -57,7 +57,7 @@ export function BuildCanonicalConceptPairKey(conceptID1: string, conceptID2: str
  * non-empty `reason`, and optional string `higherAuthorityNote`.
  */
 export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue): CanonContradictionValidationResult {
-    const parsed = parseRawJudgeObject(rawPayload);
+    const parsed = ParseModelJSONObject(rawPayload);
     if (!parsed) return { Valid: false, Error: 'Contradiction judge returned empty or malformed JSON' };
 
     const verdictRaw = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
@@ -89,23 +89,6 @@ export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue
             ...(higherAuthorityNote ? { HigherAuthorityNote: higherAuthorityNote } : {}),
         },
     };
-}
-
-function parseRawJudgeObject(raw: ExtractionRawValue): Record<string, ExtractionRawValue> | null {
-    if (raw == null) return null;
-    if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) return null;
-        let stripped = trimmed;
-        if (stripped.startsWith('```')) {
-            const firstNewline = stripped.indexOf('\n');
-            stripped = (firstNewline >= 0 ? stripped.slice(firstNewline + 1) : stripped.slice(3)).trimStart();
-        }
-        if (stripped.endsWith('```')) stripped = stripped.slice(0, -3).trimEnd();
-        const parsed = SafeJSONParse<Record<string, ExtractionRawValue>>(stripped);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    }
-    return typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, ExtractionRawValue>) : null;
 }
 
 /** Knowledge Hub `MJ: Application Settings` keys governing the contradiction sweep (Findings 603, 1212). */

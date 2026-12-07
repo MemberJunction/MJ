@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
     EXTRACTION_MAX_COST_PER_DOC_USD,
     MatchesPlantedContradiction,
+    SLICE44_CONTRADICTION_GROUNDING_MODE,
     SLICE44_CWRS_CORPUS_FILES,
     SLICE44_PLANTED_CONTRADICTIONS,
     type Slice56LiveContradictionReport,
@@ -101,6 +102,10 @@ describe('Canon Wave 5 Slice 5.6 live contradiction sweep report artifact (D37 /
             expect(match.ApprovalRequestID).toBeTruthy();
             expect(match.Similarity).toBeGreaterThanOrEqual(report.SettingsUsed.MinSimilarity);
         }
+    });
+
+    it('configures valid GroundingMode none for IT223 Slice 4.4 CWRS live runs (never unsupported concepts-only fallback to full-canon)', () => {
+        expect(SLICE44_CONTRADICTION_GROUNDING_MODE).toBe('none');
     });
 
     it('Finding 1233: MatchesPlantedContradiction rejects bare numeric substrings and bare role entities while matching true opposing policy pairs', () => {

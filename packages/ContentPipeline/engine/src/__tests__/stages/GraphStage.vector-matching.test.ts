@@ -24,7 +24,7 @@ import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { GraphModelExtractionError, type ExistingGraphConceptSeed, type GraphConceptTypeDescriptor, type ResolvedGraphOverlayConfig, type SchemaGroundingTarget, type StageContext, type SynthesizedGraphConcept, type SynthesizedGraphEdge, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
-import { ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY, type ConceptResolutionModelRequest, type ConceptResolutionModelResponse, type IConceptResolutionModel } from '../../graph/CanonConceptMatcher.js';
+import { ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY, ValidateConceptMatchPayload, type ConceptResolutionModelRequest, type ConceptResolutionModelResponse, type IConceptResolutionModel } from '../../graph/CanonConceptMatcher.js';
 import { CANON_VECTOR_SETTING_KEYS, DEFAULT_CANON_VECTOR_SETTINGS, type CanonVectorSettings } from '../../graph/CanonEmbeddingConfig.js';
 import { BuildConceptTemplateData, CosineSimilarity, FetchStoredVectors, RenderCanonTemplateText, type InRunConceptVectorEntry, type ResolvedCanonTemplate, type ScoredConceptCandidate } from '../../graph/CanonVectorStore.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
@@ -979,5 +979,21 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(capturedCalls[0]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
         expect(capturedCalls[1].contextUser).toBe(authorUser);
         expect(capturedCalls[1]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
+    });
+
+    it('recovers concept resolution verdicts preceded by thinking-token preambles while still rejecting arrays', () => {
+        const withPreamble =
+            '생각을\n{"decision":"distinct","matchedConceptId":null,"confidence":0.91,"reason":"Different species taxonomy."}';
+        const validated = ValidateConceptMatchPayload(withPreamble, [{ ConceptID: '11111111-1111-4111-8111-000000000001' }]);
+        expect(validated).toEqual({
+            Valid: true,
+            Verdict: {
+                Decision: 'distinct',
+                MatchedConceptID: null,
+                Confidence: 0.91,
+                Reason: 'Different species taxonomy.',
+            },
+        });
+        expect(ValidateConceptMatchPayload('[{"decision":"distinct","matchedConceptId":null,"confidence":0.9,"reason":"arr"}]', []).Valid).toBe(false);
     });
 });
