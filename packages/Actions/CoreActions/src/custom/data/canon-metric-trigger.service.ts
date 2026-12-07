@@ -1,6 +1,6 @@
 /**
  * @fileoverview Canon Metric Threshold Trigger evaluation service
- * (Wave 8 Slice 8.2 / Decisions A55, A56, A60, A61, S10, S13/S19).
+ * (Wave 8 Slice 8.2 / Decisions A55, A56, A60, A61, S10, S13/S19, and Post-Merge Q7).
  *
  * Evaluates active `MJ: Graph Metric Triggers` for a graph:
  * 1. Resolves the measuring query: explicit `trigger.QueryID` OR an approved `Measures` edge
@@ -9,7 +9,10 @@
  *    to SystemUser for query execution!).
  * 3. Extracts numeric `trigger.ValueFieldName` from row 0 and compares via {@link EvaluateMetricThreshold}.
  * 4. Persists `MJ: Graph Metric Trigger Events` inside `ServerEngine` authority (`GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION`):
- *    - Threshold crossed -> raises ONE `Breached` (`Status = 'Open'`) event (suppressing repeats inside `CooldownMinutes`).
+ *    - Threshold crossed -> raises ONE `Breached` (`Status = 'Open'`) event (suppressing repeats inside `CooldownMinutes`
+ *      and keeping one open event once breached across sweeps), dispatches notifications strictly to recipients who
+ *      hold graph `Read` permission (Q7 — skipping non-readers cleanly), executes optional `ActionID` as `RunAsUserID`,
+ *      and records notified recipients, skipped recipients with reasons, and action execution results on the event.
  *    - Returned within bounds after an open breach -> raises ONE `Recovered` (`Status = 'Resolved'`, S13/S19) event
  *      and transitions the prior open breach to `Resolved`.
  *    - Missing query, query execution failure, or non-numeric field -> raises ONE `Error` (`Status = 'Resolved'`, S13/S19).
@@ -24,9 +27,10 @@ import {
     RunQuery,
     RunView,
     ServerOperationScopeManager,
+    UserInfo,
+    UserRoleInfo,
     WellKnownUserSource,
     type IMetadataProvider,
-    type UserInfo,
 } from '@memberjunction/core';
 import {
     EvaluateMetricThreshold,
@@ -34,14 +38,83 @@ import {
     GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
     GRAPH_METRIC_TRIGGERS_ENTITY,
     GraphEngine,
+    MJActionEntity,
+    MJGraphEntity,
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
+    MJUserNotificationEntity,
+    QueryEngine,
+    ResourceTypeEngine,
+    UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineBase, RunActionParams, type ActionParam } from '@memberjunction/actions-base';
+import { NotificationEngine, type NotificationResult, type SendNotificationParams } from '@memberjunction/notifications';
+import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
+const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const QUERIES_ENTITY = 'MJ: Queries';
+const USERS_ENTITY = 'MJ: Users';
+const USER_ROLES_ENTITY = 'MJ: User Roles';
+const USER_NOTIFICATIONS_ENTITY = 'MJ: User Notifications';
+const RECORDS_RESOURCE_TYPE_NAME = 'Records';
+
+/** Seeded `MJ: User Notification Types` row name for Canon metric trigger breaches. */
+export const CANON_METRIC_TRIGGER_NOTIFICATION_TYPE = 'Canon Metric Trigger';
+
+// Leaves margin inside MJ: User Notifications.Title (nvarchar(255)).
+const NOTIFICATION_TITLE_MAX_CHARS = 250;
+// Milliseconds in one minute for CooldownMinutes threshold arithmetic.
+const MILLISECONDS_PER_MINUTE = 60_000;
+
+/** Source field(s) that nominated a notification recipient on a trigger. */
+export type MetricNotificationSource = 'NotifyUserID' | 'NotifyRoleID';
+
+/** Recorded audit entry for a user notified on a metric breach. */
+export interface MetricTriggerNotifiedRecipientRecord {
+    readonly UserID: string;
+    readonly Sources: readonly MetricNotificationSource[];
+    readonly RoleID: string | null;
+    readonly NotificationID: string | null;
+    readonly DeliveryChannels: {
+        readonly InApp: boolean;
+        readonly Email: boolean;
+        readonly SMS: boolean;
+    };
+    readonly UsedDirectFallback: boolean;
+}
+
+/** Recorded audit entry for a nominated user or role skipped on a metric breach (Decision Q7). */
+export interface MetricTriggerSkippedRecipientRecord {
+    readonly TargetType: 'User' | 'Role';
+    readonly UserID: string | null;
+    readonly RoleID: string | null;
+    readonly Sources: readonly MetricNotificationSource[];
+    readonly Reason: string;
+}
+
+/** Summary of notification delivery and Q7 permission filtering for a single breach event. */
+export interface MetricTriggerNotificationDispatchSummary {
+    readonly HasTargets: boolean;
+    readonly CandidateCount: number;
+    readonly NotifiedCount: number;
+    readonly SkippedCount: number;
+    readonly Notified: readonly MetricTriggerNotifiedRecipientRecord[];
+    readonly Skipped: readonly MetricTriggerSkippedRecipientRecord[];
+}
+
+/** Summary of optional breach action execution run strictly as `trigger.RunAsUserID`. */
+export interface MetricTriggerActionExecutionRecord {
+    readonly ActionID: string;
+    readonly ActionName: string | null;
+    readonly ExecutedAsUserID: string;
+    readonly Attempted: boolean;
+    readonly Success: boolean;
+    readonly ResultCode: string | null;
+    readonly ActionExecutionLogID: string | null;
+    readonly Message: string;
+}
 
 /** Optional caller-supplied query executor override for deterministic unit testing. */
 export type MetricQueryExecutor = (params: {
@@ -51,12 +124,35 @@ export type MetricQueryExecutor = (params: {
     readonly Provider: IMetadataProvider;
 }) => Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }>;
 
+/** Optional caller-supplied notification sender override for deterministic unit testing. */
+export type MetricNotificationSender = (params: {
+    readonly SendParams: SendNotificationParams;
+    readonly SysUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}) => Promise<NotificationResult>;
+
+/** Optional caller-supplied action executor override for deterministic unit testing. */
+export type MetricActionExecutor = (params: {
+    readonly ActionID: string;
+    readonly Trigger: MJGraphMetricTriggerEntity;
+    readonly Graph: MJGraphEntity;
+    readonly EventID: string;
+    readonly QueryID: string;
+    readonly MeasuredValue: number;
+    readonly ScheduledJobRunID: string | null;
+    readonly RunAsUser: UserInfo;
+    readonly SysUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}) => Promise<MetricTriggerActionExecutionRecord>;
+
 /** Input for {@link EvaluateCanonMetricTriggersForGraph}. */
 export interface EvaluateCanonMetricTriggersInput {
     readonly GraphID: string;
     readonly TriggerID?: string | null;
     readonly ScheduledJobRunID?: string | null;
     readonly QueryExecutor?: MetricQueryExecutor;
+    readonly NotificationSender?: MetricNotificationSender;
+    readonly ActionExecutor?: MetricActionExecutor;
 }
 
 /** Per-trigger evaluation outcome. */
@@ -69,6 +165,8 @@ export interface MetricTriggerEvaluationOutcome {
     readonly Outcome: 'Breached' | 'CooldownSuppressed' | 'StillBreached' | 'Recovered' | 'WithinThreshold' | 'Error';
     readonly EventID: string | null;
     readonly Message: string;
+    readonly NotificationSummary?: MetricTriggerNotificationDispatchSummary;
+    readonly ActionExecution?: MetricTriggerActionExecutionRecord | null;
 }
 
 /** Aggregate result of {@link EvaluateCanonMetricTriggersForGraph}. */
@@ -80,6 +178,28 @@ export interface EvaluateCanonMetricTriggersResult {
     readonly RecoveredCount: number;
     readonly ErrorCount: number;
     readonly Outcomes: readonly MetricTriggerEvaluationOutcome[];
+}
+
+interface CandidateRecipient {
+    readonly UserID: string;
+    readonly Sources: Set<MetricNotificationSource>;
+    RoleID: string | null;
+}
+
+interface UserRow {
+    ID: string;
+    Name: string;
+    FirstName?: string | null;
+    LastName?: string | null;
+    Email?: string | null;
+    Type?: UserInfo['Type'];
+    IsActive?: boolean | number | null;
+}
+
+interface UserRoleRow {
+    UserID: string;
+    RoleID: string;
+    Role?: string | null;
 }
 
 function parseQueryParameters(raw: string | null | undefined): Record<string, unknown> {
@@ -123,6 +243,30 @@ function extractNumericField(row: Record<string, unknown>, fieldName: string): n
     return null;
 }
 
+async function ensureGraphEngineConfigured(user: UserInfo, provider: IMetadataProvider): Promise<void> {
+    const needsRefresh =
+        GraphEngine.Instance.Loaded &&
+        Boolean(GraphEngine.Instance.ProviderToUse) &&
+        GraphEngine.Instance.ProviderToUse !== provider;
+    await GraphEngine.Instance.Config(needsRefresh, user, provider);
+}
+
+async function ensureQueryEngineReady(
+    queryId: string,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const needsProviderRefresh =
+        QueryEngine.Instance.Loaded &&
+        Boolean(QueryEngine.Instance.ProviderToUse) &&
+        QueryEngine.Instance.ProviderToUse !== provider;
+    await QueryEngine.Instance.Config(needsProviderRefresh, sysUser, provider);
+    if (!QueryEngine.Instance.Queries.some((q) => UUIDsEqual(q.ID, queryId))) {
+        // Pick up newly approved queries or Query Permissions added after engine startup.
+        await QueryEngine.Instance.Config(true, sysUser, provider);
+    }
+}
+
 async function resolveMeasuringQueryId(
     trigger: MJGraphMetricTriggerEntity,
     sysUser: UserInfo,
@@ -131,6 +275,7 @@ async function resolveMeasuringQueryId(
     if (trigger.QueryID && trigger.QueryID.trim().length > 0) {
         return trigger.QueryID.trim();
     }
+    await ensureGraphEngineConfigured(sysUser, provider);
     const measuresType = GraphEngine.Instance.EdgeTypes.find(
         (et) => et.Name.trim().toLowerCase() === 'measures',
     );
@@ -138,6 +283,10 @@ async function resolveMeasuringQueryId(
     if (!measuresType || !queriesEntity) {
         return null;
     }
+    const conceptsEntity = provider.EntityByName(GRAPH_CONCEPTS_ENTITY);
+    const targetEntityClause = conceptsEntity
+        ? `AND [TargetEntityID] = '${EscapeSQLString(conceptsEntity.ID)}' `
+        : '';
     const res = await RunView.FromMetadataProvider(provider).RunView<{ SourceRecordID: string }>(
         {
             EntityName: GRAPH_EDGES_ENTITY,
@@ -145,38 +294,141 @@ async function resolveMeasuringQueryId(
                 `[GraphID] = '${EscapeSQLString(trigger.GraphID)}' ` +
                 `AND [EdgeTypeID] = '${EscapeSQLString(measuresType.ID)}' ` +
                 `AND [SourceEntityID] = '${EscapeSQLString(queriesEntity.ID)}' ` +
+                targetEntityClause +
                 `AND [TargetRecordID] = '${EscapeSQLString(trigger.GraphConceptID)}' ` +
                 `AND [Status] = 'Approved'`,
             Fields: ['SourceRecordID'],
             OrderBy: 'Weight DESC, __mj_CreatedAt ASC',
             MaxRows: 1,
             ResultType: 'simple',
+            BypassCache: true,
         },
         sysUser,
     );
-    const first = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
+    if (!res.Success) {
+        throw new Error(
+            `Could not resolve Measures edge query for trigger '${trigger.ID}': ${res.ErrorMessage || 'unknown error'}`,
+        );
+    }
+    const first = Array.isArray(res.Results) ? res.Results[0] : undefined;
     return first?.SourceRecordID ?? null;
 }
 
-async function resolveRunAsUser(runAsUserId: string, provider: IMetadataProvider): Promise<UserInfo | null> {
-    const cached = UserCache.Users.find((u) => UUIDsEqual(u.ID, runAsUserId));
-    if (cached) {
-        // ADV-8: Refuse inactive RunAsUserID so disabled accounts cannot evaluate triggers.
-        return cached.IsActive ? cached : null;
+/**
+ * Loads live user rows and ALL of their role memberships directly from DB (`sysUser`),
+ * ensuring newly provisioned test users, role changes, and deactivated accounts are accurate.
+ */
+async function loadLiveUsersWithRoles(
+    userIds: readonly string[],
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Loaded: boolean; readonly UsersById: UUIDMap<UserInfo> }> {
+    const usersById = new UUIDMap<UserInfo>();
+    const validIds = Array.from(new Set(userIds.filter((id) => IsValidUUID(id))));
+    if (validIds.length === 0) {
+        return { Loaded: true, UsersById: usersById };
     }
-    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-    if (sysUser && UUIDsEqual(sysUser.ID, runAsUserId)) {
+    const inList = validIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const rv = RunView.FromMetadataProvider(provider);
+    const [usersRes, rolesRes] = await Promise.all([
+        rv.RunView<UserRow>(
+            {
+                EntityName: USERS_ENTITY,
+                ExtraFilter: `[ID] IN (${inList})`,
+                Fields: ['ID', 'Name', 'FirstName', 'LastName', 'Email', 'Type', 'IsActive'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            sysUser,
+        ),
+        rv.RunView<UserRoleRow>(
+            {
+                EntityName: USER_ROLES_ENTITY,
+                ExtraFilter: `[UserID] IN (${inList})`,
+                Fields: ['UserID', 'RoleID', 'Role'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            sysUser,
+        ),
+    ]);
+    if (!usersRes.Success || !rolesRes.Success) {
+        LogError(
+            `EvaluateCanonMetricTriggersForGraph: failed loading user/role records: ${usersRes.ErrorMessage || rolesRes.ErrorMessage || 'unknown error'}`,
+        );
+        return { Loaded: false, UsersById: usersById };
+    }
+    const rolesByUser = new UUIDMap<UserRoleInfo[]>();
+    for (const roleRow of rolesRes.Results ?? []) {
+        if (!roleRow.UserID || !roleRow.RoleID) {
+            continue;
+        }
+        const list = rolesByUser.Get(roleRow.UserID) ?? [];
+        list.push(
+            new UserRoleInfo({
+                UserID: roleRow.UserID,
+                RoleID: roleRow.RoleID,
+                Role: roleRow.Role ?? '',
+            }),
+        );
+        rolesByUser.Set(roleRow.UserID, list);
+    }
+    for (const userRow of usersRes.Results ?? []) {
+        if (!userRow.ID) {
+            continue;
+        }
+        const isActive = userRow.IsActive === true || userRow.IsActive === 1;
+        const userInfo = new UserInfo(provider, {
+            ID: userRow.ID,
+            Name: userRow.Name,
+            FirstName: userRow.FirstName ?? undefined,
+            LastName: userRow.LastName ?? undefined,
+            Email: userRow.Email ?? undefined,
+            Type: userRow.Type ?? 'User',
+            IsActive: isActive,
+            UserRoles: rolesByUser.Get(userRow.ID) ?? [],
+        });
+        usersById.Set(userRow.ID, userInfo);
+    }
+    return { Loaded: true, UsersById: usersById };
+}
+
+async function resolveRunAsUser(
+    runAsUserId: string,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UserInfo | null> {
+    if (!IsValidUUID(runAsUserId)) {
+        return null;
+    }
+    const loaded = await loadLiveUsersWithRoles([runAsUserId], sysUser, provider);
+    if (!loaded.Loaded) {
+        return null;
+    }
+    const resolved = loaded.UsersById.Get(runAsUserId);
+    if (resolved) {
+        // ADV-8: Refuse inactive RunAsUserID so disabled accounts cannot evaluate triggers.
+        return resolved.IsActive ? resolved : null;
+    }
+    if (UUIDsEqual(sysUser.ID, runAsUserId)) {
         return sysUser.IsActive ? sysUser : null;
     }
     return null;
 }
 
-async function defaultQueryExecutor(params: {
-    readonly QueryID: string;
-    readonly Parameters: Record<string, unknown>;
-    readonly RunAsUser: UserInfo;
-    readonly Provider: IMetadataProvider;
-}): Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }> {
+async function defaultQueryExecutor(
+    params: {
+        readonly QueryID: string;
+        readonly Parameters: Record<string, unknown>;
+        readonly RunAsUser: UserInfo;
+        readonly Provider: IMetadataProvider;
+    },
+    sysUser: UserInfo,
+): Promise<{ readonly Success: boolean; readonly Results?: readonly Record<string, unknown>[]; readonly ErrorMessage?: string }> {
+    // Ensure QueryEngine has loaded queries & Query Permissions for this provider before RunQuery executes strictly as RunAsUser.
+    await ensureQueryEngineReady(params.QueryID, sysUser, params.Provider);
     // ADV-8: Always route RunQuery through the supplied DatabaseProviderBase rather than the global provider.
     const rq = params.Provider instanceof DatabaseProviderBase ? new RunQuery(params.Provider) : new RunQuery();
     const res = await rq.RunQuery(
@@ -199,7 +451,7 @@ async function isEventTypeInsideCooldown(
     sysUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<boolean> {
-    const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
+    const cooldownMs = Math.max(0, trigger.CooldownMinutes) * MILLISECONDS_PER_MINUTE;
     if (cooldownMs <= 0) {
         return false;
     }
@@ -211,6 +463,7 @@ async function isEventTypeInsideCooldown(
             OrderBy: 'TriggeredAt DESC',
             MaxRows: 1,
             ResultType: 'simple',
+            BypassCache: true,
         },
         sysUser,
     );
@@ -292,6 +545,619 @@ async function persistTriggerEvent(
     );
 }
 
+async function updateTriggerEventDetails(
+    eventId: string,
+    details: Record<string, unknown>,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_METRIC_TRIGGER_WRITE_EVENT_OPERATION,
+            allowedEntities: [GRAPH_METRIC_TRIGGER_EVENTS_ENTITY],
+            source: 'ServerEngine',
+            userId: sysUser.ID,
+            targetRecordId: eventId,
+        },
+        async () => {
+            const ev = await provider.GetEntityObject<MJGraphMetricTriggerEventEntity>(
+                GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                sysUser,
+            );
+            const loaded = await ev.Load(eventId);
+            if (!loaded) {
+                const msg = `Failed loading metric trigger event '${eventId}' to record dispatch details.`;
+                LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+                throw new Error(msg);
+            }
+            ev.Details = JSON.stringify(details);
+            if (!(await ev.Save())) {
+                const msg =
+                    ev.LatestResult?.CompleteMessage ??
+                    `Failed saving dispatch details on metric trigger event '${eventId}'.`;
+                LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+                throw new Error(msg);
+            }
+        },
+    );
+}
+
+async function resolveRecordsResourceTypeId(
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | undefined> {
+    try {
+        const needsRefresh =
+            ResourceTypeEngine.Instance.Loaded &&
+            Boolean(ResourceTypeEngine.Instance.ProviderToUse) &&
+            ResourceTypeEngine.Instance.ProviderToUse !== provider;
+        await ResourceTypeEngine.Instance.Config(needsRefresh, sysUser, provider);
+        return ResourceTypeEngine.Instance.ByName(RECORDS_RESOURCE_TYPE_NAME)?.ID;
+    } catch {
+        return undefined;
+    }
+}
+
+async function defaultNotificationSender(params: {
+    readonly SendParams: SendNotificationParams;
+    readonly SysUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<NotificationResult> {
+    const hasTriggerType =
+        UserInfoEngine.Instance.Loaded &&
+        UserInfoEngine.Instance.NotificationTypes.some(
+            (t) => t.Name.trim().toLowerCase() === CANON_METRIC_TRIGGER_NOTIFICATION_TYPE.toLowerCase(),
+        );
+    const needsRefresh =
+        (NotificationEngine.Instance.Loaded &&
+            Boolean(NotificationEngine.Instance.ProviderToUse) &&
+            NotificationEngine.Instance.ProviderToUse !== params.Provider) ||
+        (UserInfoEngine.Instance.Loaded &&
+            Boolean(UserInfoEngine.Instance.ProviderToUse) &&
+            UserInfoEngine.Instance.ProviderToUse !== params.Provider) ||
+        (UserInfoEngine.Instance.Loaded && !hasTriggerType);
+    await NotificationEngine.Instance.Config(needsRefresh, params.SysUser, params.Provider);
+    return NotificationEngine.Instance.SendNotification(params.SendParams, params.SysUser);
+}
+
+async function writeDirectInAppNotification(
+    sendParams: SendNotificationParams,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Saved: boolean; readonly NotificationID: string | null; readonly ErrorMessage?: string }> {
+    try {
+        const notification = await provider.GetEntityObject<MJUserNotificationEntity>(
+            USER_NOTIFICATIONS_ENTITY,
+            sysUser,
+        );
+        notification.NewRecord();
+        notification.UserID = sendParams.userId;
+        notification.Title = sendParams.title;
+        notification.Message = sendParams.message;
+        notification.Unread = true;
+        if (sendParams.resourceTypeId) {
+            notification.ResourceTypeID = sendParams.resourceTypeId;
+        }
+        if (sendParams.resourceRecordId) {
+            notification.ResourceRecordID = sendParams.resourceRecordId;
+        }
+        if (sendParams.resourceConfiguration) {
+            notification.ResourceConfiguration = JSON.stringify(sendParams.resourceConfiguration);
+        }
+        if (!(await notification.Save())) {
+            const msg = notification.LatestResult?.CompleteMessage ?? 'Direct in-app notification save returned false.';
+            LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+            return { Saved: false, NotificationID: null, ErrorMessage: msg };
+        }
+        return { Saved: true, NotificationID: notification.ID };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`EvaluateCanonMetricTriggersForGraph: direct in-app notification threw: ${msg}`);
+        return { Saved: false, NotificationID: null, ErrorMessage: msg };
+    }
+}
+
+function formatBreachNotificationTitle(trigger: MJGraphMetricTriggerEntity): string {
+    const raw = `Metric breach (${trigger.Severity}): ${trigger.Name}`;
+    return raw.length > NOTIFICATION_TITLE_MAX_CHARS ? raw.slice(0, NOTIFICATION_TITLE_MAX_CHARS) : raw;
+}
+
+function formatBreachNotificationMessage(
+    trigger: MJGraphMetricTriggerEntity,
+    graph: MJGraphEntity,
+    measuredValue: number,
+): string {
+    const bounds =
+        trigger.UpperThresholdValue != null
+            ? `${trigger.ThresholdValue} .. ${trigger.UpperThresholdValue}`
+            : `${trigger.ThresholdValue}`;
+    return `${graph.Name}: Metric trigger '${trigger.Name}' measured ${measuredValue} (${trigger.ComparisonOperator} ${bounds}; field '${trigger.ValueFieldName}').`;
+}
+
+async function collectNotificationCandidates(
+    trigger: MJGraphMetricTriggerEntity,
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+    skipped: MetricTriggerSkippedRecipientRecord[],
+): Promise<CandidateRecipient[]> {
+    const candidates = new UUIDMap<CandidateRecipient>();
+    const addCandidate = (userId: string, source: MetricNotificationSource, roleId: string | null): void => {
+        const existing = candidates.Get(userId);
+        if (existing) {
+            existing.Sources.add(source);
+            if (!existing.RoleID && roleId) {
+                existing.RoleID = roleId;
+            }
+            return;
+        }
+        candidates.Set(userId, {
+            UserID: userId,
+            Sources: new Set<MetricNotificationSource>([source]),
+            RoleID: roleId,
+        });
+    };
+
+    const notifyUserId = trigger.NotifyUserID?.trim();
+    if (notifyUserId && IsValidUUID(notifyUserId)) {
+        addCandidate(notifyUserId, 'NotifyUserID', null);
+    } else if (notifyUserId) {
+        skipped.push({
+            TargetType: 'User',
+            UserID: notifyUserId,
+            RoleID: null,
+            Sources: ['NotifyUserID'],
+            Reason: 'NotifyUserID is not a valid UUID.',
+        });
+    }
+
+    const notifyRoleId = trigger.NotifyRoleID?.trim();
+    if (notifyRoleId && IsValidUUID(notifyRoleId)) {
+        const roleMembersRes = await RunView.FromMetadataProvider(provider).RunView<{ UserID: string }>(
+            {
+                EntityName: USER_ROLES_ENTITY,
+                ExtraFilter: `[RoleID] = '${EscapeSQLString(notifyRoleId)}'`,
+                Fields: ['UserID'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            sysUser,
+        );
+        if (!roleMembersRes.Success) {
+            const msg = roleMembersRes.ErrorMessage || 'unknown error';
+            LogError(`EvaluateCanonMetricTriggersForGraph: failed reading members of NotifyRoleID '${notifyRoleId}': ${msg}`);
+            skipped.push({
+                TargetType: 'Role',
+                UserID: null,
+                RoleID: notifyRoleId,
+                Sources: ['NotifyRoleID'],
+                Reason: `NotifyRoleID lookup failed; skipped fail-closed (${msg}).`,
+            });
+        } else {
+            const uniqueMemberIds = new UUIDSet(
+                (roleMembersRes.Results ?? []).map((r) => r.UserID).filter((id) => IsValidUUID(id)),
+            );
+            if (uniqueMemberIds.Size === 0) {
+                skipped.push({
+                    TargetType: 'Role',
+                    UserID: null,
+                    RoleID: notifyRoleId,
+                    Sources: ['NotifyRoleID'],
+                    Reason: 'NotifyRoleID has no assigned users.',
+                });
+            } else {
+                for (const memberId of uniqueMemberIds) {
+                    addCandidate(memberId, 'NotifyRoleID', notifyRoleId);
+                }
+            }
+        }
+    } else if (notifyRoleId) {
+        skipped.push({
+            TargetType: 'Role',
+            UserID: null,
+            RoleID: notifyRoleId,
+            Sources: ['NotifyRoleID'],
+            Reason: 'NotifyRoleID is not a valid UUID.',
+        });
+    }
+
+    return Array.from(candidates.Values());
+}
+
+/**
+ * Dispatches at most one notification per unique candidate (`NotifyUserID` / `NotifyRoleID`)
+ * who holds graph `Read` permission (Decision Q7). Non-readers and inactive/unknown principals
+ * receive zero notifications and every skip is recorded with its reason.
+ */
+async function dispatchBreachNotifications(
+    params: {
+        readonly Trigger: MJGraphMetricTriggerEntity;
+        readonly Graph: MJGraphEntity;
+        readonly EventID: string;
+        readonly MeasuredValue: number;
+        readonly ScheduledJobRunID: string | null;
+        readonly NotificationSender?: MetricNotificationSender;
+    },
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<MetricTriggerNotificationDispatchSummary> {
+    const hasTargets = Boolean(params.Trigger.NotifyUserID?.trim() || params.Trigger.NotifyRoleID?.trim());
+    if (!hasTargets) {
+        return {
+            HasTargets: false,
+            CandidateCount: 0,
+            NotifiedCount: 0,
+            SkippedCount: 0,
+            Notified: [],
+            Skipped: [],
+        };
+    }
+
+    const skipped: MetricTriggerSkippedRecipientRecord[] = [];
+    const notified: MetricTriggerNotifiedRecipientRecord[] = [];
+    const candidates = await collectNotificationCandidates(params.Trigger, sysUser, provider, skipped);
+
+    if (candidates.length === 0) {
+        return {
+            HasTargets: true,
+            CandidateCount: 0,
+            NotifiedCount: 0,
+            SkippedCount: skipped.length,
+            Notified: notified,
+            Skipped: skipped,
+        };
+    }
+
+    const { Loaded, UsersById } = await loadLiveUsersWithRoles(
+        candidates.map((c) => c.UserID),
+        sysUser,
+        provider,
+    );
+    if (!Loaded) {
+        for (const candidate of candidates) {
+            skipped.push({
+                TargetType: 'User',
+                UserID: candidate.UserID,
+                RoleID: candidate.RoleID,
+                Sources: Array.from(candidate.Sources),
+                Reason: 'Recipient lookup failed; skipped fail-closed.',
+            });
+        }
+        return {
+            HasTargets: true,
+            CandidateCount: candidates.length,
+            NotifiedCount: 0,
+            SkippedCount: skipped.length,
+            Notified: notified,
+            Skipped: skipped,
+        };
+    }
+
+    await ensureGraphEngineConfigured(sysUser, provider);
+    const recordsResourceTypeId = await resolveRecordsResourceTypeId(sysUser, provider);
+    const sendNotification = params.NotificationSender ?? defaultNotificationSender;
+    const title = formatBreachNotificationTitle(params.Trigger);
+    const message = formatBreachNotificationMessage(params.Trigger, params.Graph, params.MeasuredValue);
+
+    for (const candidate of candidates) {
+        const sources = Array.from(candidate.Sources);
+        const candidateUser =
+            UsersById.Get(candidate.UserID) ?? (UUIDsEqual(sysUser.ID, candidate.UserID) ? sysUser : undefined);
+        if (!candidateUser || !candidateUser.IsActive) {
+            skipped.push({
+                TargetType: 'User',
+                UserID: candidate.UserID,
+                RoleID: candidate.RoleID,
+                Sources: sources,
+                Reason: candidateUser ? 'Recipient user is inactive.' : 'Recipient user was not found.',
+            });
+            continue;
+        }
+
+        const canReadGraph = await GraphEngine.Instance.CanUserReadGraph(
+            candidateUser,
+            params.Trigger.GraphID,
+            provider,
+        );
+        if (!canReadGraph) {
+            skipped.push({
+                TargetType: 'User',
+                UserID: candidate.UserID,
+                RoleID: candidate.RoleID,
+                Sources: sources,
+                Reason: `Recipient lacks Read permission on graph '${params.Graph.Name}' (Q7).`,
+            });
+            continue;
+        }
+
+        const sendParams: SendNotificationParams = {
+            userId: candidate.UserID,
+            typeNameOrId: CANON_METRIC_TRIGGER_NOTIFICATION_TYPE,
+            title,
+            message,
+            resourceTypeId: recordsResourceTypeId,
+            resourceRecordId: params.EventID,
+            resourceConfiguration: {
+                Entity: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                RecordID: params.EventID,
+                GraphID: params.Trigger.GraphID,
+                MetricTriggerID: params.Trigger.ID,
+                EventID: params.EventID,
+            },
+            templateData: {
+                graphId: params.Trigger.GraphID,
+                graphName: params.Graph.Name,
+                triggerId: params.Trigger.ID,
+                triggerName: params.Trigger.Name,
+                eventId: params.EventID,
+                severity: params.Trigger.Severity,
+                measuredValue: params.MeasuredValue,
+                thresholdValue: params.Trigger.ThresholdValue,
+                upperThresholdValue: params.Trigger.UpperThresholdValue ?? '',
+                comparisonOperator: params.Trigger.ComparisonOperator,
+                scheduledJobRunId: params.ScheduledJobRunID ?? '',
+            },
+        };
+
+        let engineRes: NotificationResult | null = null;
+        let engineError: string | null = null;
+        try {
+            engineRes = await sendNotification({ SendParams: sendParams, SysUser: sysUser, Provider: provider });
+        } catch (err: unknown) {
+            engineError = err instanceof Error ? err.message : String(err);
+        }
+
+        if (engineRes?.success) {
+            const { inApp, email, sms } = engineRes.deliveryChannels;
+            if (!inApp && !email && !sms) {
+                skipped.push({
+                    TargetType: 'User',
+                    UserID: candidate.UserID,
+                    RoleID: candidate.RoleID,
+                    Sources: sources,
+                    Reason: 'Recipient opted out or all delivery channels disabled by notification configuration.',
+                });
+                continue;
+            }
+            notified.push({
+                UserID: candidate.UserID,
+                Sources: sources,
+                RoleID: candidate.RoleID,
+                NotificationID: engineRes.inAppNotificationId ?? null,
+                DeliveryChannels: { InApp: inApp, Email: email, SMS: sms },
+                UsedDirectFallback: false,
+            });
+            continue;
+        }
+
+        const fallbackError = engineError ?? (engineRes?.errors ?? []).join('; ');
+        // Notification type unavailable or NotificationEngine failed: fall back to direct in-app row.
+        const fallback = await writeDirectInAppNotification(sendParams, sysUser, provider);
+        if (fallback.Saved) {
+            notified.push({
+                UserID: candidate.UserID,
+                Sources: sources,
+                RoleID: candidate.RoleID,
+                NotificationID: fallback.NotificationID,
+                DeliveryChannels: { InApp: true, Email: false, SMS: false },
+                UsedDirectFallback: true,
+            });
+        } else {
+            skipped.push({
+                TargetType: 'User',
+                UserID: candidate.UserID,
+                RoleID: candidate.RoleID,
+                Sources: sources,
+                Reason: `Notification delivery failed (${fallbackError || 'unknown error'}; fallback: ${fallback.ErrorMessage || 'unknown error'}).`,
+            });
+        }
+    }
+
+    return {
+        HasTargets: true,
+        CandidateCount: candidates.length,
+        NotifiedCount: notified.length,
+        SkippedCount: skipped.length,
+        Notified: notified,
+        Skipped: skipped,
+    };
+}
+
+function buildActionParamsForBreach(
+    action: MJActionEntity,
+    breachValues: Readonly<Record<string, unknown>>,
+): ActionParam[] {
+    const paramDefs = ActionEngineServer.Instance.ActionParams.filter((p) => UUIDsEqual(p.ActionID, action.ID));
+    const lowerMap = new Map<string, unknown>();
+    for (const [k, v] of Object.entries(breachValues)) {
+        lowerMap.set(k.toLowerCase(), v);
+    }
+
+    return paramDefs.map((def) => {
+        const lowerName = def.Name.trim().toLowerCase();
+        let value: unknown = null;
+        if ((def.Type === 'Input' || def.Type === 'Both') && lowerMap.has(lowerName)) {
+            value = lowerMap.get(lowerName);
+        } else if (def.ValueType === 'Simple Object' && def.DefaultValue) {
+            value = SafeJSONParse(def.DefaultValue) ?? def.DefaultValue;
+        } else {
+            value = def.DefaultValue ?? null;
+        }
+        return {
+            Name: def.Name,
+            Type: def.Type,
+            Value: value,
+        };
+    });
+}
+
+async function defaultActionExecutor(params: {
+    readonly ActionID: string;
+    readonly Trigger: MJGraphMetricTriggerEntity;
+    readonly Graph: MJGraphEntity;
+    readonly EventID: string;
+    readonly QueryID: string;
+    readonly MeasuredValue: number;
+    readonly ScheduledJobRunID: string | null;
+    readonly RunAsUser: UserInfo;
+    readonly SysUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<MetricTriggerActionExecutionRecord> {
+    const priorContextUser = ActionEngineServer.Instance.ContextUser;
+    try {
+        const needsRefresh =
+            ActionEngineServer.Instance.Loaded &&
+            Boolean(ActionEngineBase.Instance.ProviderToUse) &&
+            ActionEngineBase.Instance.ProviderToUse !== params.Provider;
+        await ActionEngineServer.Instance.Config(needsRefresh, params.SysUser, params.Provider);
+        // Ensure ActionExecutionLog saves execute under SysUser while the action runs strictly as RunAsUser.
+        ActionEngineServer.Instance.ContextUser = params.SysUser;
+
+        let actionEntity = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
+        if (!actionEntity) {
+            await ActionEngineServer.Instance.Config(true, params.SysUser, params.Provider);
+            ActionEngineServer.Instance.ContextUser = params.SysUser;
+            actionEntity = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
+        }
+
+        if (!actionEntity) {
+            const msg = `Configured ActionID '${params.ActionID}' was not found.`;
+            LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+            return {
+                ActionID: params.ActionID,
+                ActionName: null,
+                ExecutedAsUserID: params.RunAsUser.ID,
+                Attempted: false,
+                Success: false,
+                ResultCode: 'ACTION_NOT_FOUND',
+                ActionExecutionLogID: null,
+                Message: msg,
+            };
+        }
+
+        if (actionEntity.Status !== 'Active') {
+            const msg = `Configured action '${actionEntity.Name}' (${actionEntity.ID}) is not Active (status '${actionEntity.Status}').`;
+            LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+            return {
+                ActionID: actionEntity.ID,
+                ActionName: actionEntity.Name,
+                ExecutedAsUserID: params.RunAsUser.ID,
+                Attempted: false,
+                Success: false,
+                ResultCode: 'ACTION_INACTIVE',
+                ActionExecutionLogID: null,
+                Message: msg,
+            };
+        }
+
+        const breachValues: Record<string, unknown> = {
+            TriggerID: params.Trigger.ID,
+            TriggerName: params.Trigger.Name,
+            EventID: params.EventID,
+            GraphID: params.Trigger.GraphID,
+            GraphName: params.Graph.Name,
+            GraphConceptID: params.Trigger.GraphConceptID,
+            QueryID: params.QueryID,
+            MeasuredValue: params.MeasuredValue,
+            ThresholdValue: params.Trigger.ThresholdValue,
+            UpperThresholdValue: params.Trigger.UpperThresholdValue ?? null,
+            ComparisonOperator: params.Trigger.ComparisonOperator,
+            Severity: params.Trigger.Severity,
+            ScheduledJobRunID: params.ScheduledJobRunID,
+        };
+
+        const runParams = new RunActionParams();
+        runParams.Action = actionEntity;
+        runParams.ContextUser = params.RunAsUser;
+        runParams.Filters = [];
+        runParams.Params = buildActionParamsForBreach(actionEntity, breachValues);
+        runParams.Provider = params.Provider;
+        runParams.Context = {
+            ScheduledJobRunID: params.ScheduledJobRunID ?? undefined,
+            MetricTriggerBreach: breachValues,
+        };
+
+        const actionResult = await ActionEngineServer.Instance.RunAction(runParams);
+        if (actionResult.LogEntryPersisted) {
+            await actionResult.LogEntryPersisted;
+        }
+        return {
+            ActionID: actionEntity.ID,
+            ActionName: actionEntity.Name,
+            ExecutedAsUserID: params.RunAsUser.ID,
+            Attempted: true,
+            Success: actionResult.Success,
+            ResultCode: actionResult.Result?.ResultCode ?? actionResult.ResultCode ?? null,
+            ActionExecutionLogID: actionResult.LogEntry?.ID ?? null,
+            Message: actionResult.Message ?? '',
+        };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`EvaluateCanonMetricTriggersForGraph: breach action '${params.ActionID}' failed: ${msg}`);
+        return {
+            ActionID: params.ActionID,
+            ActionName: null,
+            ExecutedAsUserID: params.RunAsUser.ID,
+            Attempted: true,
+            Success: false,
+            ResultCode: 'ACTION_EXECUTION_ERROR',
+            ActionExecutionLogID: null,
+            Message: msg,
+        };
+    } finally {
+        if (priorContextUser) {
+            ActionEngineServer.Instance.ContextUser = priorContextUser;
+        }
+    }
+}
+
+async function dispatchBreachAction(
+    params: {
+        readonly Trigger: MJGraphMetricTriggerEntity;
+        readonly Graph: MJGraphEntity;
+        readonly EventID: string;
+        readonly QueryID: string;
+        readonly MeasuredValue: number;
+        readonly ScheduledJobRunID: string | null;
+        readonly RunAsUser: UserInfo;
+        readonly ActionExecutor?: MetricActionExecutor;
+    },
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<MetricTriggerActionExecutionRecord | null> {
+    const actionId = params.Trigger.ActionID?.trim();
+    if (!actionId) {
+        return null;
+    }
+    if (!IsValidUUID(actionId)) {
+        const msg = `Configured ActionID '${actionId}' is not a valid UUID.`;
+        LogError(`EvaluateCanonMetricTriggersForGraph: ${msg}`);
+        return {
+            ActionID: actionId,
+            ActionName: null,
+            ExecutedAsUserID: params.RunAsUser.ID,
+            Attempted: false,
+            Success: false,
+            ResultCode: 'INVALID_ACTION_ID',
+            ActionExecutionLogID: null,
+            Message: msg,
+        };
+    }
+    const executeAction = params.ActionExecutor ?? defaultActionExecutor;
+    return executeAction({
+        ActionID: actionId,
+        Trigger: params.Trigger,
+        Graph: params.Graph,
+        EventID: params.EventID,
+        QueryID: params.QueryID,
+        MeasuredValue: params.MeasuredValue,
+        ScheduledJobRunID: params.ScheduledJobRunID,
+        RunAsUser: params.RunAsUser,
+        SysUser: sysUser,
+        Provider: provider,
+    });
+}
+
 /**
  * Evaluates all active `MJ: Graph Metric Triggers` (or a single `TriggerID`) in a Canon graph.
  * Caller must hold `Approve` (or Owner/System) on the graph to invoke sweeps.
@@ -301,7 +1167,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<EvaluateCanonMetricTriggersResult> {
-    await GraphEngine.Instance.Config(false, contextUser, provider);
+    await ensureGraphEngineConfigured(contextUser, provider);
     const graph = await GraphEngine.Instance.GetGraphForUser(input.GraphID, contextUser, undefined, provider, 'Read');
     if (!graph) {
         throw new Error(`Graph '${input.GraphID}' does not exist or caller lacks access.`);
@@ -326,6 +1192,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
             ExtraFilter: triggerFilter,
             ResultType: 'entity_object',
             IgnoreMaxRows: true,
+            BypassCache: true,
         },
         sysUser,
     );
@@ -334,7 +1201,8 @@ export async function EvaluateCanonMetricTriggersForGraph(
         throw new Error(`Could not load metric triggers for graph '${graph.ID}': ${triggersRes.ErrorMessage || 'unknown error'}`);
     }
     const triggers = Array.isArray(triggersRes.Results) ? triggersRes.Results : [];
-    const executeQuery = input.QueryExecutor ?? defaultQueryExecutor;
+    const executeQuery: MetricQueryExecutor =
+        input.QueryExecutor ?? ((queryParams) => defaultQueryExecutor(queryParams, sysUser));
 
     const outcomes: MetricTriggerEvaluationOutcome[] = [];
     let breachedCount = 0;
@@ -369,7 +1237,10 @@ export async function EvaluateCanonMetricTriggersForGraph(
                 EventType: 'Error',
                 MeasuredValue: null,
                 Status: 'Resolved',
-                Details: details,
+                Details: {
+                    ...details,
+                    scheduledJobRunId: input.ScheduledJobRunID ?? null,
+                },
             },
             sysUser,
             provider,
@@ -400,7 +1271,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                 continue;
             }
 
-            const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, provider);
+            const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, sysUser, provider);
             if (!runAsUser) {
                 await recordTriggerError(
                     trigger,
@@ -447,6 +1318,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                         OrderBy: 'TriggeredAt DESC',
                         MaxRows: 1,
                         ResultType: 'simple',
+                        BypassCache: true,
                     },
                     sysUser,
                 ),
@@ -457,6 +1329,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                         Fields: ['ID'],
                         IgnoreMaxRows: true,
                         ResultType: 'simple',
+                        BypassCache: true,
                     },
                     sysUser,
                 ),
@@ -480,7 +1353,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
             );
 
             if (isBreached) {
-                const cooldownMs = Math.max(0, trigger.CooldownMinutes) * 60_000;
+                const cooldownMs = Math.max(0, trigger.CooldownMinutes) * MILLISECONDS_PER_MINUTE;
                 const lastMs = latestBreach ? new Date(latestBreach.TriggeredAt).getTime() : 0;
                 // ADV-9: Cooldown applies from the latest Breached event regardless of its current Status.
                 if (latestBreach && cooldownMs > 0 && Date.now() - lastMs < cooldownMs) {
@@ -512,6 +1385,9 @@ export async function EvaluateCanonMetricTriggersForGraph(
                     });
                     continue;
                 }
+
+                // Persist the Open Breached event BEFORE dispatching notifications/action so unique-open
+                // constraints prevent duplicate side effects and notifications can deep-link to eventId.
                 const eventId = await persistTriggerEvent(
                     {
                         Trigger: trigger,
@@ -524,11 +1400,55 @@ export async function EvaluateCanonMetricTriggersForGraph(
                             valueFieldName: trigger.ValueFieldName,
                             runAsUserId: runAsUser.ID,
                             measuredValue,
+                            scheduledJobRunId: input.ScheduledJobRunID ?? null,
                         },
                     },
                     sysUser,
                     provider,
                 );
+
+                const notificationSummary = await dispatchBreachNotifications(
+                    {
+                        Trigger: trigger,
+                        Graph: graph,
+                        EventID: eventId,
+                        MeasuredValue: measuredValue,
+                        ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                        NotificationSender: input.NotificationSender,
+                    },
+                    sysUser,
+                    provider,
+                );
+
+                const actionExecution = await dispatchBreachAction(
+                    {
+                        Trigger: trigger,
+                        Graph: graph,
+                        EventID: eventId,
+                        QueryID: queryId,
+                        MeasuredValue: measuredValue,
+                        ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                        RunAsUser: runAsUser,
+                        ActionExecutor: input.ActionExecutor,
+                    },
+                    sysUser,
+                    provider,
+                );
+
+                await updateTriggerEventDetails(
+                    eventId,
+                    {
+                        valueFieldName: trigger.ValueFieldName,
+                        runAsUserId: runAsUser.ID,
+                        measuredValue,
+                        scheduledJobRunId: input.ScheduledJobRunID ?? null,
+                        notifications: notificationSummary,
+                        actionExecution,
+                    },
+                    sysUser,
+                    provider,
+                );
+
                 breachedCount += 1;
                 outcomes.push({
                     TriggerID: trigger.ID,
@@ -539,6 +1459,8 @@ export async function EvaluateCanonMetricTriggersForGraph(
                     Outcome: 'Breached',
                     EventID: eventId,
                     Message: `Threshold breached (${measuredValue} ${trigger.ComparisonOperator} ${trigger.ThresholdValue}).`,
+                    NotificationSummary: notificationSummary,
+                    ActionExecution: actionExecution,
                 });
             } else if (hasOpenBreach) {
                 const eventId = await persistTriggerEvent(
@@ -553,6 +1475,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                             valueFieldName: trigger.ValueFieldName,
                             recoveredFromEventIds: openBreachIds,
                             measuredValue,
+                            scheduledJobRunId: input.ScheduledJobRunID ?? null,
                         },
                         ResolveOpenBreachEventIDs: openBreachIds,
                     },

@@ -9,6 +9,7 @@ import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } f
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RunActionParams } from '@memberjunction/actions-base';
 import { EvaluateCanonMetricTriggersAction } from '../custom/data/evaluate-canon-metric-triggers.action';
+import * as triggerService from '../custom/data/canon-metric-trigger.service';
 
 const GRAPH_APPROVABLE = '11111111-1111-4111-8111-111111111111';
 const GRAPH_READ_ONLY = '22222222-2222-4222-8222-222222222222';
@@ -75,6 +76,74 @@ describe('EvaluateCanonMetricTriggersAction (ADV-5)', () => {
             approveSpy.mockRestore();
             getGraphSpy.mockRestore();
             rvSpy.mockRestore();
+        }
+    });
+
+    it('reads ScheduledJobRunID from params.Context.ScheduledJobRunID and forwards explicit ScheduledJobRunID precedence', async () => {
+        const owner = {
+            ID: '55555555-5555-4555-8555-555555555555',
+            Type: 'Owner',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+        const gApprovable = { ID: GRAPH_APPROVABLE, Name: 'Approvable Graph' } as unknown as MJGraphEntity;
+        const JOB_RUN_FROM_CTX = '66666666-6666-4666-8666-666666666666';
+        const JOB_RUN_EXPLICIT = '77777777-7777-4777-8777-777777777777';
+
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const resolveSpy = vi
+            .spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs')
+            .mockResolvedValue([gApprovable]);
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(owner);
+        const evalSpy = vi.spyOn(triggerService, 'EvaluateCanonMetricTriggersForGraph').mockResolvedValue({
+            GraphID: GRAPH_APPROVABLE,
+            GraphName: 'Approvable Graph',
+            EvaluatedCount: 0,
+            BreachedCount: 0,
+            RecoveredCount: 0,
+            ErrorCount: 0,
+            Outcomes: [],
+        });
+
+        try {
+            const action = new EvaluateCanonMetricTriggersAction();
+
+            // 1. Scheduler path: ScheduledJobRunID passed via RunActionParams.Context
+            const ctxParams = new RunActionParams();
+            ctxParams.ContextUser = owner;
+            ctxParams.Provider = mockProvider;
+            ctxParams.Context = { ScheduledJobRunID: JOB_RUN_FROM_CTX, Heartbeat: () => {} };
+            ctxParams.Params = [];
+            const res1 = await action.Run(ctxParams);
+            expect(res1.Success).toBe(true);
+            expect(evalSpy).toHaveBeenCalledWith(
+                expect.objectContaining({ GraphID: GRAPH_APPROVABLE, ScheduledJobRunID: JOB_RUN_FROM_CTX }),
+                owner,
+                mockProvider,
+            );
+
+            // 2. Explicit parameter takes precedence over Context
+            evalSpy.mockClear();
+            const explicitParams = new RunActionParams();
+            explicitParams.ContextUser = owner;
+            explicitParams.Provider = mockProvider;
+            explicitParams.Context = { ScheduledJobRunID: JOB_RUN_FROM_CTX };
+            explicitParams.Params = [{ Name: 'ScheduledJobRunID', Value: JOB_RUN_EXPLICIT, Type: 'Input' }];
+            const res2 = await action.Run(explicitParams);
+            expect(res2.Success).toBe(true);
+            expect(evalSpy).toHaveBeenCalledWith(
+                expect.objectContaining({ GraphID: GRAPH_APPROVABLE, ScheduledJobRunID: JOB_RUN_EXPLICIT }),
+                owner,
+                mockProvider,
+            );
+        } finally {
+            cfgSpy.mockRestore();
+            resolveSpy.mockRestore();
+            sysSpy.mockRestore();
+            evalSpy.mockRestore();
         }
     });
 });

@@ -30,6 +30,7 @@ import {
     GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE,
     GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR,
     GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR,
+    GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR,
     GRAPH_TRIGGER_S19_NON_BREACH_STATUS_ERROR,
     LoadReadableGraphIdsForTriggerRead,
     MJGraphMetricTriggerEntityServer,
@@ -120,7 +121,7 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             EntityByName: () => ({ ID: 'ent-1' }),
             RunView: async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Graph Concepts') {
-                    return { Success: true, Results: [{ ID: CONCEPT_B, GraphID: GRAPH_B }] };
+                    return { Success: true, Results: [{ ID: CONCEPT_B, GraphID: GRAPH_B, ConceptType: 'Metric' }] };
                 }
                 if (params.EntityName === 'MJ: Graph Metric Triggers') {
                     return { Success: true, Results: [{ ID: TRIGGER_ID, GraphID: GRAPH_A, GraphConceptID: CONCEPT_A }] };
@@ -133,10 +134,10 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
         const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(
             async (_u, gid) => gid === GRAPH_B,
         );
-        const superValSpy = vi.spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'ValidateAsync').mockResolvedValue({
+        const superValSpy = vi.spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'ValidateAsync').mockImplementation(async () => ({
             Success: true,
             Errors: [],
-        });
+        }));
 
         try {
             const trigger = Object.create(MJGraphMetricTriggerEntityServer.prototype) as MJGraphMetricTriggerEntityServer;
@@ -270,5 +271,102 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
         });
         expect(empImport.EligibleForApprovalOffering).toBe(true);
         expect(empImport.DefaultPromotionRoute).toBe('Human');
+    });
+
+    it('refuses triggers on non-Metric concepts on both create and update (including SkipAsyncValidation bypass) and allows Metric concepts via ConceptTypeID fallback', async () => {
+        const ownerActor = { ID: 'a1111111-1111-4111-8111-111111111111', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const sysUser = { ID: 'a2222222-2222-4222-8222-222222222222', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const METRIC_TYPE_ID = 'b1111111-1111-4111-8111-111111111111';
+        const TERM_TYPE_ID = 'b2222222-2222-4222-8222-222222222222';
+        const CONCEPT_TERM = 'c1111111-1111-4111-8111-111111111111';
+        const CONCEPT_METRIC = 'c2222222-2222-4222-8222-222222222222';
+
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: () => ({ ID: 'ent-1' }),
+            RunView: async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    if (filter.includes(CONCEPT_TERM)) {
+                        return { Success: true, Results: [{ ID: CONCEPT_TERM, GraphID: GRAPH_A, ConceptTypeID: TERM_TYPE_ID, ConceptType: 'Term' }] };
+                    }
+                    // Omit ConceptType string to also exercise the ConceptTypeID -> MJ: Graph Concept Types lookup fallback.
+                    return { Success: true, Results: [{ ID: CONCEPT_METRIC, GraphID: GRAPH_A, ConceptTypeID: METRIC_TYPE_ID, ConceptType: null }] };
+                }
+                if (params.EntityName === 'MJ: Graph Concept Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: METRIC_TYPE_ID, Name: 'Metric' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Metric Triggers') {
+                    if (filter.toLowerCase().includes('graphconceptid')) {
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: [{ ID: TRIGGER_ID, GraphID: GRAPH_A, GraphConceptID: CONCEPT_TERM, Name: 'Test Trigger' }] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const ctSpy = vi.spyOn(GraphEngine.Instance, 'ConceptTypes', 'get').mockReturnValue([] as unknown as typeof GraphEngine.Instance.ConceptTypes);
+        const superValSpy = vi.spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'ValidateAsync').mockImplementation(async () => ({
+            Success: true,
+            Errors: [],
+        }));
+
+        const buildTriggerStub = (conceptId: string, isSaved: boolean): MJGraphMetricTriggerEntityServer => {
+            const trigger = Object.create(MJGraphMetricTriggerEntityServer.prototype) as MJGraphMetricTriggerEntityServer;
+            Object.defineProperty(trigger, 'ResultHistory', { value: [], writable: true });
+            Object.defineProperty(trigger, 'IsSaved', { value: isSaved, writable: true });
+            Object.defineProperty(trigger, 'ID', { get: () => TRIGGER_ID });
+            Object.defineProperty(trigger, 'Name', { get: () => 'Test Trigger' });
+            Object.defineProperty(trigger, 'GraphConceptID', { get: () => conceptId });
+            let graphIdVal = GRAPH_A;
+            Object.defineProperty(trigger, 'GraphID', {
+                get: () => graphIdVal,
+                set: (v: string) => { graphIdVal = v; },
+            });
+            Object.defineProperty(trigger, 'RunAsUserID', { get: () => ownerActor.ID });
+            Object.defineProperty(trigger, 'ComparisonOperator', { get: () => 'Greater Than' });
+            Object.defineProperty(trigger, 'ThresholdValue', { get: () => 5 });
+            Object.defineProperty(trigger, 'UpperThresholdValue', { get: () => null });
+            Object.defineProperty(trigger, 'CooldownMinutes', { get: () => 10 });
+            Object.defineProperty(trigger, 'ContextCurrentUser', { value: ownerActor, writable: true });
+            Object.defineProperty(trigger, 'ProviderToUse', { value: mockProvider, writable: true });
+            Object.defineProperty(trigger, 'GetFieldByName', { value: () => undefined });
+            return trigger;
+        };
+
+        try {
+            // 1. Create on Term -> refused by ValidateAsync and by Save({ SkipAsyncValidation: true })
+            const createTerm = buildTriggerStub(CONCEPT_TERM, false);
+            const createTermVal = await createTerm.ValidateAsync();
+            expect(createTermVal.Success).toBe(false);
+            expect(createTermVal.Errors[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+            expect(await createTerm.Save({ SkipAsyncValidation: true })).toBe(false);
+            expect(createTerm.ResultHistory[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+
+            // 2. Update existing trigger on Term -> refused by ValidateAsync and by Save({ SkipAsyncValidation: true })
+            const updateTerm = buildTriggerStub(CONCEPT_TERM, true);
+            const updateTermVal = await updateTerm.ValidateAsync();
+            expect(updateTermVal.Success).toBe(false);
+            expect(updateTermVal.Errors[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+            expect(await updateTerm.Save({ SkipAsyncValidation: true })).toBe(false);
+            expect(updateTerm.ResultHistory[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+
+            // 3. Create on Metric -> allowed (resolving ConceptTypeID via MJ: Graph Concept Types)
+            const createMetric = buildTriggerStub(CONCEPT_METRIC, false);
+            const createMetricVal = await createMetric.ValidateAsync();
+            expect(createMetricVal.Errors).toEqual([]);
+            expect(createMetricVal.Success).toBe(true);
+        } finally {
+            sysSpy.mockRestore();
+            cfgSpy.mockRestore();
+            ctSpy.mockRestore();
+            superValSpy.mockRestore();
+        }
     });
 });

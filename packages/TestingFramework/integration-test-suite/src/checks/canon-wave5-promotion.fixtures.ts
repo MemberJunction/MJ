@@ -64,6 +64,7 @@ export const W5P_FIXTURE_TAG = '(mj-it216-w5p — safe to delete)';
 export interface Wave5Lookups {
     readonly CanonGraphTypeID: string;
     readonly TermConceptTypeID: string;
+    readonly MetricConceptTypeID: string;
     readonly PolicyConceptTypeID: string;
     readonly ProcessConceptTypeID: string;
     readonly BylawsAuthorityTierID: string;
@@ -118,7 +119,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     ] = await rv.RunViews<{ ID: string; Name?: string }>(
         [
             { EntityName: 'MJ: Graph Types', Fields: ['ID', 'Name'], ExtraFilter: '[IsCanon] = 1', MaxRows: 1, ResultType: 'simple' },
-            { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Term', 'Policy', 'Process')", ResultType: 'simple' },
+            { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Term', 'Metric', 'Policy', 'Process')", ResultType: 'simple' },
             { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('SourcedFrom', 'Contradicts', 'Supersedes', 'RelatedTo')", ResultType: 'simple' },
             { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Developer', 'UI')", ResultType: 'simple' },
             { EntityName: 'MJ: AI Models', Fields: ['ID', 'Name'], ExtraFilter: '[IsActive] = 1', OrderBy: 'Name ASC', MaxRows: 2, ResultType: 'simple' },
@@ -137,6 +138,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const canonGraphTypeID = graphTypes.Results?.[0]?.ID;
     const ctRows = conceptTypes.Results ?? [];
     const termConceptTypeID = ctRows.find((r) => r.Name === 'Term')?.ID;
+    const metricConceptTypeID = ctRows.find((r) => r.Name === 'Metric')?.ID;
     const policyConceptTypeID = ctRows.find((r) => r.Name === 'Policy')?.ID;
     const processConceptTypeID = ctRows.find((r) => r.Name === 'Process')?.ID;
     const bylawsAuthorityTierID = authorityTiers.Results?.[0]?.ID;
@@ -176,6 +178,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         Boolean(
             canonGraphTypeID &&
                 termConceptTypeID &&
+                metricConceptTypeID &&
                 policyConceptTypeID &&
                 processConceptTypeID &&
                 bylawsAuthorityTierID &&
@@ -208,6 +211,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     return {
         CanonGraphTypeID: canonGraphTypeID!,
         TermConceptTypeID: termConceptTypeID!,
+        MetricConceptTypeID: metricConceptTypeID!,
         PolicyConceptTypeID: policyConceptTypeID!,
         ProcessConceptTypeID: processConceptTypeID!,
         BylawsAuthorityTierID: bylawsAuthorityTierID!,

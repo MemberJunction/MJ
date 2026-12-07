@@ -18,6 +18,22 @@ import {
 } from './canon-metric-trigger.service';
 import { GetGraphActionString, SetGraphActionOutput } from './graph-action-params';
 
+/** Reads `ScheduledJobRunID` from explicit input parameters or `params.Context.ScheduledJobRunID` (scheduler path). */
+function resolveScheduledJobRunId(params: RunActionParams): string | undefined {
+    const fromParam = GetGraphActionString(params, 'ScheduledJobRunID');
+    if (fromParam) {
+        return fromParam;
+    }
+    const ctx = params.Context as { readonly ScheduledJobRunID?: unknown } | undefined;
+    if (typeof ctx?.ScheduledJobRunID === 'string') {
+        const trimmed = ctx.ScheduledJobRunID.trim();
+        if (trimmed.length > 0) {
+            return trimmed;
+        }
+    }
+    return undefined;
+}
+
 @RegisterClass(BaseAction, 'Evaluate Canon Metric Triggers')
 export class EvaluateCanonMetricTriggersAction extends BaseAction {
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -32,7 +48,7 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
             }
             const graphName = GetGraphActionString(params, 'GraphName');
             const triggerId = GetGraphActionString(params, 'TriggerID');
-            const scheduledJobRunId = GetGraphActionString(params, 'ScheduledJobRunID');
+            const scheduledJobRunId = resolveScheduledJobRunId(params);
 
             await GraphEngine.Instance.Config(false, params.ContextUser, provider);
             const readableGraphs = graphName

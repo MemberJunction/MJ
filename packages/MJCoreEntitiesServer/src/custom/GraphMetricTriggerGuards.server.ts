@@ -69,12 +69,17 @@ import {
 } from './ProtectedEntityReadHookHelper';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
+const METRIC_CONCEPT_TYPE_NAME = 'metric';
 
 export const GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE =
     'Access denied: MJ: Graph Metric Trigger Events is a system-written table; use Graph.AcknowledgeMetricTriggerEvent to acknowledge or resolve events (Decisions A55 & A60).';
 
 export const GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR =
     'GraphID on MJ: Graph Metric Triggers must match the owning GraphID of GraphConceptID (Decision A61).';
+
+export const GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR =
+    'MJ: Graph Metric Triggers may only monitor concepts whose type is Metric.';
 
 export const GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR =
     'Cannot move an existing MJ: Graph Metric Triggers record to a different GraphID or GraphConceptID after creation (Decision A61).';
@@ -145,11 +150,65 @@ async function resolveSystemUser(provider: IMetadataProvider, fallback?: UserInf
     }
 }
 
+interface ResolvedConceptTriggerScope {
+    readonly GraphID: string;
+    readonly IsMetric: boolean;
+}
+
+async function ensureGraphEngineConfigured(user: UserInfo, provider: IMetadataProvider): Promise<void> {
+    const needsRefresh =
+        GraphEngine.Instance.Loaded &&
+        Boolean(GraphEngine.Instance.ProviderToUse) &&
+        GraphEngine.Instance.ProviderToUse !== provider;
+    await GraphEngine.Instance.Config(needsRefresh, user, provider);
+}
+
+async function isConceptTypeMetric(
+    conceptTypeName: string | null | undefined,
+    conceptTypeId: string | null | undefined,
+    provider: IMetadataProvider,
+    sysUser: UserInfo,
+): Promise<boolean> {
+    if (typeof conceptTypeName === 'string' && conceptTypeName.trim().length > 0) {
+        return conceptTypeName.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
+    }
+    if (!conceptTypeId || !IsValidUUID(conceptTypeId)) {
+        return false;
+    }
+    try {
+        await ensureGraphEngineConfigured(sysUser, provider);
+        const engineMatch = GraphEngine.Instance.ConceptTypes.find((ct) => UUIDsEqual(ct.ID, conceptTypeId));
+        if (engineMatch) {
+            return engineMatch.Name.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
+        }
+    } catch {
+        // Fall through to authoritative RunView lookup when GraphEngine cache is unavailable.
+    }
+    const typeRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
+        {
+            EntityName: GRAPH_CONCEPT_TYPES_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(conceptTypeId)}'`,
+            Fields: ['ID', 'Name'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        sysUser,
+    );
+    if (!typeRes.Success) {
+        LogError(`GraphMetricTriggerGuards: failed resolving concept type '${conceptTypeId}': ${typeRes.ErrorMessage || 'unknown error'}`);
+        return false;
+    }
+    const typeRow = Array.isArray(typeRes.Results) ? typeRes.Results[0] : undefined;
+    return typeof typeRow?.Name === 'string' && typeRow.Name.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
+}
+
 async function resolveConceptGraphId(
     conceptId: string,
     provider: IMetadataProvider,
     fallbackUser?: UserInfo,
-): Promise<string | null> {
+): Promise<ResolvedConceptTriggerScope | null> {
     if (!IsValidUUID(conceptId)) {
         return null;
     }
@@ -157,11 +216,16 @@ async function resolveConceptGraphId(
     if (!sysUser) {
         return null;
     }
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string }>(
+    const res = await RunView.FromMetadataProvider(provider).RunView<{
+        ID: string;
+        GraphID: string;
+        ConceptTypeID?: string | null;
+        ConceptType?: string | null;
+    }>(
         {
             EntityName: GRAPH_CONCEPTS_ENTITY,
             ExtraFilter: `[ID] = '${EscapeSQLString(conceptId)}'`,
-            Fields: ['ID', 'GraphID'],
+            Fields: ['ID', 'GraphID', 'ConceptTypeID', 'ConceptType'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -170,7 +234,14 @@ async function resolveConceptGraphId(
         sysUser,
     );
     const row = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
-    return row?.GraphID ?? null;
+    if (!row?.GraphID) {
+        return null;
+    }
+    const isMetric = await isConceptTypeMetric(row.ConceptType, row.ConceptTypeID, provider, sysUser);
+    return {
+        GraphID: row.GraphID,
+        IsMetric: isMetric,
+    };
 }
 
 async function resolveTriggerScope(
@@ -221,7 +292,7 @@ async function canManageTriggerOnGraph(
     if (IsProtectedHookSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
         return true;
     }
-    await GraphEngine.Instance.Config(false, user, provider);
+    await ensureGraphEngineConfigured(user, provider);
     return GraphEngine.Instance.CanUserApproveGraph(user, graphId, provider);
 }
 
@@ -252,14 +323,15 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
         }
 
         // A61: Derive GraphID exclusively from GraphConceptID; refuse mismatched client-supplied GraphID.
-        const derivedGraphId = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
-        if (!derivedGraphId) {
+        const conceptScope = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
+        if (!conceptScope) {
             result.Errors.push(
                 new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
             );
             result.Success = false;
             return result;
         }
+        const derivedGraphId = conceptScope.GraphID;
         const suppliedGraphId = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
         if (suppliedGraphId.length > 0 && !UUIDsEqual(suppliedGraphId, derivedGraphId)) {
             result.Errors.push(
@@ -316,6 +388,15 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
                     return result;
                 }
             }
+        }
+
+        // Require the monitored concept to be of type 'Metric' on both create and update.
+        if (!conceptScope.IsMetric) {
+            result.Errors.push(
+                new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
+            );
+            result.Success = false;
+            return result;
         }
 
         // Require graph Approve (or Owner/System) on the derived GraphID.
@@ -427,12 +508,29 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
         const provider = isMetadataProviderLike(this.ProviderToUse)
             ? this.ProviderToUse
             : this.ContextCurrentUser?.OwningProvider;
+        const operation = this.IsSaved ? 'update' : 'create';
+        let conceptScope: ResolvedConceptTriggerScope | null = null;
         if (provider && IsValidUUID(this.GraphConceptID)) {
             // A61: Pre-derive GraphID before BaseEntity sync Validate() runs (GraphID is NOT NULL).
-            const derivedGraphId = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
+            conceptScope = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
+            const derivedGraphId = conceptScope?.GraphID ?? null;
             const supplied = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
             if (derivedGraphId && (!supplied || UUIDsEqual(supplied, derivedGraphId))) {
                 this.GraphID = derivedGraphId;
+            }
+        }
+        if (options?.SkipAsyncValidation) {
+            // Close the SkipAsyncValidation bypass so non-Metric concepts and cross-graph mismatches
+            // cannot slip past ValidateAsync() on either create or update.
+            if (!conceptScope) {
+                return buildRefusedResult(this, operation, GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR);
+            }
+            const suppliedGraphId = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
+            if (suppliedGraphId.length > 0 && !UUIDsEqual(suppliedGraphId, conceptScope.GraphID)) {
+                return buildRefusedResult(this, operation, GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR);
+            }
+            if (!conceptScope.IsMetric) {
+                return buildRefusedResult(this, operation, GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
             }
         }
         return super.Save(options);
@@ -827,7 +925,7 @@ export async function LoadReadableGraphIdsForTriggerRead(
     if (IsProtectedHookSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
         return null;
     }
-    await GraphEngine.Instance.Config(false, user, provider);
+    await ensureGraphEngineConfigured(user, provider);
     const readableGraphs = await GraphEngine.Instance.FilterReadableGraphs(
         GraphEngine.Instance.Graphs,
         user,
