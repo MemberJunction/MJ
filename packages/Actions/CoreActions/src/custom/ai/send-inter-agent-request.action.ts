@@ -6,7 +6,12 @@ import { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
+import {
+    DoesAgentMatchNameOrPrototype,
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    VerifyApprovedAgentRequest,
+} from './chief-of-staff-approval-helper';
 
 
 /**
@@ -179,15 +184,16 @@ export class SendInterAgentRequestAction extends BaseAction {
                 }
                 const callingAgentId =
                     (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-                    AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+                    GetSafeActiveExecutingAgentID();
                 const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
                 if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Coordinator' && callingAgentId) {
                     const approvalMd = params.Provider ?? Metadata.Provider;
+                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(senderAgent.ID, callingAgentId);
                     const approved = confirmedApprovalRequestId
                         ? await VerifyApprovedAgentRequest(
                               confirmedApprovalRequestId,
                               contextUser.ID,
-                              senderAgent.ID,
+                              allowedAgentIds,
                               contextUser,
                               approvalMd
                           )
@@ -412,7 +418,10 @@ export class SendInterAgentRequestAction extends BaseAction {
                         },
                     };
                 }
-                if (rawAgentName && rawAgentName.trim().toLowerCase() !== agent.Name.trim().toLowerCase()) {
+                if (
+                    rawAgentName &&
+                    !DoesAgentMatchNameOrPrototype(agent.ID, rawAgentName, AIEngine.Instance.Agents)
+                ) {
                     return {
                         errorResult: {
                             Success: false,

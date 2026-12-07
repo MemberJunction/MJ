@@ -1091,30 +1091,35 @@ export class RunAIAgentResolver extends ResolverBase {
                 // Not a workflow step's request (OriginatingTaskID): the graph's own run is its provenance, so a
                 // follow-up message to that run is not an answer to it. A person answers a workflow step on purpose,
                 // through the request itself; resumption and AgentWake skip those requests the same way.
-                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND Status='Requested' AND OriginatingTaskID IS NULL`,
+                // Also match inline-chat responses that already persisted Status + ResponseSource='Conversation'
+                // prior to emitting the follow-up message so ResumingAgentRunID still gets linked cleanly.
+                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND OriginatingTaskID IS NULL AND (Status='Requested' OR (Status IN ('Approved','Rejected','Responded') AND ResponseSource='Conversation' AND ResumingAgentRunID IS NULL))`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'entity_object'
             }, contextUser);
 
             if (!result.Success || !result.Results || result.Results.length === 0) {
-                return; // No pending request for this run — normal for non-Chat continuations
+                return; // No pending or unlinked conversation-answered request for this run
             }
 
             const request = result.Results[0];
-            request.Status = 'Responded';
-            request.RespondedAt = new Date();
-            request.ResponseByUserID = contextUser.ID;
-            request.ResumingAgentRunID = newRunId;
-            if (userMessage) {
-                request.Response = userMessage;
+            if (request.Status === 'Requested') {
+                request.Status = 'Responded';
+                request.RespondedAt = new Date();
+                request.ResponseByUserID = contextUser.ID;
+                request.ResponseSource = 'Conversation';
+                if (userMessage) {
+                    request.Response = userMessage;
+                }
             }
+            request.ResumingAgentRunID = newRunId;
 
             // The user's own reply, made through this request: saved as their client request, so the server
             // records them as the responder (`MJAIAgentRequestEntityServer`), as it does for a CRUD save.
             const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
             if (saved) {
-                LogStatus(`📋 Synced feedback request ${request.ID} → Responded (via conversation)`);
+                LogStatus(`📋 Synced feedback request ${request.ID} → ${request.Status} (via conversation)`);
             } else {
                 LogError(`Failed to save feedback request sync for ${request.ID}`);
             }

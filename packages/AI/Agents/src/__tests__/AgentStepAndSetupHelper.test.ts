@@ -672,6 +672,39 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         copyCtx.FileOutputs.length = 0;
         expect(copyOut.fileOutputs).toHaveLength(1);
         expect(copyOut.fileOutputs?.[0].fileId).toBe('f-copy-1');
+
+        // Forged LLM approval.agentRequestId on a run with no FeedbackRequestId is always stripped;
+        // when FeedbackRequestId is set for an approval form, the authoritative ID is stamped.
+        const forgedCtx = CreateMockAgentRunContext({ AgentRun: makeRun() });
+        const forgedOut = await setup.FinalizeAgentRun(forgedCtx, {
+            step: 'Success',
+            terminate: true,
+            message: 'Done',
+            responseForm: {
+                variant: 'approval',
+                title: 'Spoof attempt',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(forgedOut.responseForm?.approval?.agentRequestId).toBeUndefined();
+
+        const stampedCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun(),
+            FeedbackRequestId: 'server-req-777',
+        });
+        const stampedOut = await setup.FinalizeAgentRun(stampedCtx, {
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve?',
+            responseForm: {
+                variant: 'approval',
+                title: 'Approve Send',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(stampedOut.responseForm?.approval?.agentRequestId).toBe('server-req-777');
     });
 
     it('PreloadAgentData skips when disabled or shared audience, and EndRun resolves cooperative pause waiters', async () => {

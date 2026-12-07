@@ -626,7 +626,16 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         isNowResponded: boolean,
         md: IMetadataProvider | undefined,
     ): void {
-        const shouldResume = wasRequested && isNowResponded && this.OriginatingAgentRunID != null && this.ResumingAgentRunID == null && this.OriginatingTaskID == null;
+        // Conversation-originated inline responses submit their follow-up message directly in chat
+        // (`RunAIAgentFromConversationDetail` -> `syncFeedbackRequestFromConversation`), so skipping
+        // `resumeAgent()` here prevents spawning a duplicate concurrent run.
+        const shouldResume =
+            wasRequested &&
+            isNowResponded &&
+            this.ResponseSource !== 'Conversation' &&
+            this.OriginatingAgentRunID != null &&
+            this.ResumingAgentRunID == null &&
+            this.OriginatingTaskID == null;
         if (shouldResume) {
             this.resumeAgent().catch(error => {
                 LogError(`Failed to resume agent for request ${this.ID}: ${(error as Error).message}`, undefined, error);
@@ -897,16 +906,34 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
      */
     private composeUserMessage(): string {
         const parts: string[] = [];
+        const isApprovalRequest = this.Status === 'Approved' && Boolean(this.ID);
 
         // Include structured form data as @{...} token if present
+        let includedStructuredForm = false;
         if (this.ResponseData) {
             try {
                 const data = JSON.parse(this.ResponseData) as Record<string, unknown>;
                 const entries = Object.entries(data);
                 if (entries.length > 0) {
+                    const schema = this.parseResponseSchema();
                     const fields = this.buildFormResponseFields(data);
                     const title = this.resolveFormTitle();
-                    parts.push(ConversationUtility.CreateFormResponse('formSubmit', fields, title));
+                    const approvalMeta = isApprovalRequest
+                        ? {
+                              decision: 'approve' as const,
+                              ConfirmedApprovalRequestID: this.ID,
+                              ...(schema?.approval?.actionLabel ? { actionLabel: schema.approval.actionLabel } : {}),
+                              ...(schema?.approval?.targetSummary ? { targetSummary: schema.approval.targetSummary } : {}),
+                          }
+                        : this.Status === 'Rejected'
+                          ? {
+                                decision: 'reject' as const,
+                                ...(schema?.approval?.actionLabel ? { actionLabel: schema.approval.actionLabel } : {}),
+                                ...(schema?.approval?.targetSummary ? { targetSummary: schema.approval.targetSummary } : {}),
+                            }
+                          : undefined;
+                    parts.push(ConversationUtility.CreateFormResponse('formSubmit', fields, title, approvalMeta));
+                    includedStructuredForm = true;
                 }
             } catch {
                 // If ResponseData isn't valid JSON, include it raw
@@ -919,9 +946,12 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             parts.push(this.Response);
         }
 
-        // Prefix with the action taken for clarity
+        // Prefix with the action taken for clarity; include ConfirmedApprovalRequestID for
+        // Approved Dashboard/API resumes even when no ResponseData fields were submitted.
         const statusPrefix = this.Status === 'Approved'
-            ? 'Approved.'
+            ? (this.ID && !includedStructuredForm
+                ? `Approved (ConfirmedApprovalRequestID: ${this.ID}).`
+                : 'Approved.')
             : this.Status === 'Rejected'
                 ? 'Rejected.'
                 : '';
@@ -970,9 +1000,16 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
 
     /** Parse the ResponseSchema JSON into an AgentResponseForm, or null if unavailable */
     private parseResponseSchema(): AgentResponseForm | null {
-        if (!this.ResponseSchema) return null;
+        let rawSchema: string | null | undefined;
         try {
-            return JSON.parse(this.ResponseSchema) as AgentResponseForm;
+            rawSchema = this.ResponseSchema;
+        } catch {
+            // Unhydrated entity instances created via Object.create() lack BaseEntity field storage
+            return null;
+        }
+        if (!rawSchema) return null;
+        try {
+            return JSON.parse(rawSchema) as AgentResponseForm;
         } catch (err: unknown) {
             LogWarning(`MJAIAgentRequestEntityServer: invalid ResponseSchema JSON on request ${this.ID}: ${err instanceof Error ? err.message : String(err)}`);
             return null;

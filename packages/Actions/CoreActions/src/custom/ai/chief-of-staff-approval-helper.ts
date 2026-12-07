@@ -3,24 +3,105 @@ import {
     MJAIAgentRequestEntity,
     MJAIAgentRhythmTemplateEntity,
 } from '@memberjunction/core-entities';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+
+/**
+ * Safely reads `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()`, returning `null`
+ * if the singleton or method is absent (e.g. in partial unit-test mocks).
+ */
+export function GetSafeActiveExecutingAgentID(): string | null {
+    const engine = AgentUserPolicyEngine.Instance;
+    if (engine && typeof engine.GetActiveExecutingAgentID === 'function') {
+        const id = engine.GetActiveExecutingAgentID();
+        return typeof id === 'string' && id.trim().length > 0 ? id.trim() : null;
+    }
+    return null;
+}
+
+/**
+ * Deduplicates non-empty agent IDs eligible to satisfy `VerifyApprovedAgentRequest` —
+ * typically `[targetAgentId, callingAgentId]` so an action verifies approvals issued for
+ * either the resolved target agent or the executing user-instance agent (without widening
+ * to unrelated sibling instances).
+ */
+export function ResolveAllowedApprovalAgentIds(
+    targetAgentId: string | null | undefined,
+    callingAgentId?: string | null
+): string[] {
+    const allowed: string[] = [];
+    for (const raw of [targetAgentId, callingAgentId]) {
+        const trimmed = (raw ?? '').trim();
+        if (trimmed && !allowed.some((existing) => UUIDsEqual(existing, trimmed))) {
+            allowed.push(trimmed);
+        }
+    }
+    return allowed;
+}
+
+/**
+ * Returns `true` when `agentId` itself OR any prototype ancestor along its `BaseAgentID`
+ * inheritance chain matches `targetName` (case-insensitive).
+ */
+export function DoesAgentMatchNameOrPrototype(
+    agentId: string,
+    targetName: string,
+    agents: ReadonlyArray<{ ID: string; Name?: string | null; BaseAgentID?: string | null }>
+): boolean {
+    const normalizedTarget = targetName.trim().toLowerCase();
+    if (!normalizedTarget || !agentId.trim()) {
+        return false;
+    }
+    const visited = new Set<string>();
+    let currentId: string | null | undefined = agentId;
+    while (currentId) {
+        const key = currentId.trim().toLowerCase();
+        if (visited.has(key)) {
+            break;
+        }
+        visited.add(key);
+        const current = agents.find((a) => UUIDsEqual(a.ID, currentId));
+        if (!current) {
+            break;
+        }
+        if ((current.Name ?? '').trim().toLowerCase() === normalizedTarget) {
+            return true;
+        }
+        currentId = current.BaseAgentID ?? null;
+    }
+    return false;
+}
 
 /**
  * Verifies that `approvalRequestId` refers to a real `MJ: AI Agent Requests` row in the database
  * whose `Status === 'Approved'`, `RequestForUserID` matches `ownerUserId`, and `AgentID` matches
- * `targetAgentId`. Never trusts self-attested boolean flags supplied by an executing LLM.
+ * `targetAgentIdOrAllowed`. Never trusts self-attested boolean flags supplied by an executing LLM.
  */
 export async function VerifyApprovedAgentRequest(
     approvalRequestId: string | null | undefined,
     ownerUserId: string,
-    targetAgentId: string,
+    targetAgentIdOrAllowed: string | readonly string[],
     contextUser: UserInfo,
     md: IMetadataProvider
 ): Promise<boolean> {
     const trimmedId = (approvalRequestId ?? '').trim();
-    if (!trimmedId || !ownerUserId.trim() || !targetAgentId.trim()) {
+    const rawAllowed = (Array.isArray(targetAgentIdOrAllowed) ? targetAgentIdOrAllowed : [targetAgentIdOrAllowed])
+        .map((id) => (id ?? '').trim())
+        .filter((id) => id.length > 0);
+    const allowedIds: string[] = [];
+    for (const id of rawAllowed) {
+        if (!allowedIds.some((existing) => UUIDsEqual(existing, id))) {
+            allowedIds.push(id);
+        }
+    }
+    if (!trimmedId || !ownerUserId.trim() || allowedIds.length === 0) {
         return false;
     }
+
+    const agentFilter =
+        allowedIds.length === 1
+            ? `AgentID='${EscapeSQLString(allowedIds[0])}'`
+            : `AgentID IN (${allowedIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`;
 
     const rv = RunView.FromMetadataProvider(md);
     const res = await rv.RunView<MJAIAgentRequestEntity>(
@@ -28,7 +109,7 @@ export async function VerifyApprovedAgentRequest(
             EntityName: 'MJ: AI Agent Requests',
             ExtraFilter: `ID='${EscapeSQLString(trimmedId)}' AND RequestForUserID='${EscapeSQLString(
                 ownerUserId
-            )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
+            )}' AND ${agentFilter} AND Status='Approved'`,
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'entity_object',
@@ -43,7 +124,7 @@ export async function VerifyApprovedAgentRequest(
     return (
         row.Status === 'Approved' &&
         UUIDsEqual(row.RequestForUserID, ownerUserId) &&
-        UUIDsEqual(row.AgentID, targetAgentId)
+        allowedIds.some((id) => UUIDsEqual(row.AgentID, id))
     );
 }
 

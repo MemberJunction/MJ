@@ -32,7 +32,12 @@ import {
     type UserDelegatedOAuthToken,
 } from './user-delegated-oauth-resolver';
 import { ReadProviderUserOAuthGates } from './communication-oauth-service';
-import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
+import {
+    DoesAgentMatchNameOrPrototype,
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    VerifyApprovedAgentRequest,
+} from './chief-of-staff-approval-helper';
 
 
 /**
@@ -197,15 +202,26 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     ): Promise<{ agentId: string | null; policy: MJAIAgentUserPolicyEntity | null }> {
         await AIEngine.Instance.Config(false, contextUser);
         const rawAgentId = this.getStringParam(params, 'AgentID');
-        const rawAgentName = this.getStringParam(params, 'AgentName') ?? 'Chief of Staff';
+        const explicitAgentName = this.getStringParam(params, 'AgentName');
+        const rawAgentName = explicitAgentName ?? 'Chief of Staff';
+        const callingAgentId = this.resolveCallingAgentId(params);
         const allAgents = AIEngine.Instance.Agents ?? [];
 
-        const agent = rawAgentId
-            ? allAgents.find((a) => UUIDsEqual(a.ID, rawAgentId))
-            : (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
-                  ? AIEngine.Instance.ResolveAgentForUser(rawAgentName, contextUser)
-                  : undefined) ??
-              allAgents.find((a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase());
+        let agent = rawAgentId ? allAgents.find((a) => UUIDsEqual(a.ID, rawAgentId)) : undefined;
+        if (
+            !agent &&
+            callingAgentId &&
+            (!explicitAgentName || DoesAgentMatchNameOrPrototype(callingAgentId, explicitAgentName, allAgents))
+        ) {
+            agent = allAgents.find((a) => UUIDsEqual(a.ID, callingAgentId));
+        }
+        if (!agent) {
+            agent =
+                (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? AIEngine.Instance.ResolveAgentForUser(rawAgentName, contextUser)
+                    : undefined) ??
+                allAgents.find((a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase());
+        }
 
         if (!agent) {
             return { agentId: null, policy: null };
@@ -323,7 +339,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     protected resolveCallingAgentId(params: RunActionParams): string | null {
         return (
             (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-            AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()
+            GetSafeActiveExecutingAgentID()
         );
     }
 
@@ -1407,16 +1423,16 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
             let approvalVerified = false;
             if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
-                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                 const approvalMd =
                     params.Provider ??
                     (contextUser.OwningProvider as IMetadataProvider | undefined) ??
                     Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
-                approvalVerified = expectedAgentId
+                approvalVerified = allowedAgentIds.length > 0
                     ? await VerifyApprovedAgentRequest(
                           confirmedApprovalId,
                           contextUser.ID,
-                          expectedAgentId,
+                          allowedAgentIds,
                           contextUser,
                           approvalMd
                       )
@@ -1825,11 +1841,11 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     };
                 }
                 if (callingAgentId) {
-                    const expectedAgentId = agentId ?? callingAgentId;
+                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                     approvalVerified = await VerifyApprovedAgentRequest(
                         confirmedApprovalId,
                         contextUser.ID,
-                        expectedAgentId,
+                        allowedAgentIds,
                         contextUser,
                         approvalMd
                     );
@@ -1874,13 +1890,13 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             }
 
             if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !approvalVerified) {
-                const expectedAgentId = agentId ?? callingAgentId ?? '';
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                 const delegatedApproved =
-                    confirmedApprovalId && expectedAgentId
+                    confirmedApprovalId && allowedAgentIds.length > 0
                         ? await VerifyApprovedAgentRequest(
                               confirmedApprovalId,
                               contextUser.ID,
-                              expectedAgentId,
+                              allowedAgentIds,
                               contextUser,
                               approvalMd
                           )

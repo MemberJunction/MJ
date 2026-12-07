@@ -16,6 +16,9 @@ import {
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    DoesAgentMatchNameOrPrototype,
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
     VerifyActiveRhythmTemplate,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
@@ -183,14 +186,15 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
             // creating OneShot/Adaptive wakes remain allowed.
             const callingAgentId =
                 (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+                GetSafeActiveExecutingAgentID();
             const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
             if (scheduleMode === 'Recurring' && !existingRoutine && callingAgentId) {
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
                 const approved = confirmedApprovalRequestId
                     ? await VerifyApprovedAgentRequest(
                           confirmedApprovalRequestId,
                           contextUser.ID,
-                          agentId,
+                          allowedAgentIds,
                           contextUser,
                           md
                       )
@@ -311,23 +315,39 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
         await AIEngine.Instance.Config(false, params.ContextUser);
         const rawId = this.getStringParam(params, 'AgentID');
         const rawName = this.getStringParam(params, 'AgentName');
-        const contextAgentId = (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() || null;
+        const contextAgentId =
+            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+            GetSafeActiveExecutingAgentID();
+        const allAgents = AIEngine.Instance.Agents;
+        const byId = rawId ? allAgents.find((a) => UUIDsEqual(a.ID, rawId)) : undefined;
 
-        let agent: (typeof AIEngine.Instance.Agents)[number] | undefined;
+        let agent: (typeof allAgents)[number] | undefined;
         let requestedLabel: string;
 
-        if (rawName) {
+        if (byId) {
+            requestedLabel = rawId!;
+            agent = byId;
+        } else if (
+            contextAgentId &&
+            (!rawName || DoesAgentMatchNameOrPrototype(contextAgentId, rawName, allAgents))
+        ) {
+            requestedLabel = rawName ?? contextAgentId;
+            agent = allAgents.find((a) => UUIDsEqual(a.ID, contextAgentId));
+        } else if (rawName) {
             requestedLabel = rawName;
-            agent = AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === rawName.trim().toLowerCase());
+            agent =
+                (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? AIEngine.Instance.ResolveAgentForUser(rawName, params.ContextUser)
+                    : undefined) ??
+                allAgents.find((a) => a.Name.trim().toLowerCase() === rawName.trim().toLowerCase());
         } else {
-            const byId = rawId ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, rawId)) : undefined;
-            const byContext = contextAgentId
-                ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, contextAgentId))
-                : undefined;
             const defaultCos = !contextAgentId
-                ? AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === 'chief of staff')
+                ? (typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                      ? AIEngine.Instance.ResolveAgentForUser('Chief of Staff', params.ContextUser)
+                      : undefined) ??
+                  allAgents.find((a) => a.Name.trim().toLowerCase() === 'chief of staff')
                 : undefined;
-            agent = byId ?? byContext ?? defaultCos;
+            agent = defaultCos;
             requestedLabel = rawId ?? contextAgentId ?? 'Chief of Staff';
         }
 

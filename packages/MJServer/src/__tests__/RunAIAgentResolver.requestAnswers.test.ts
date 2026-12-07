@@ -95,4 +95,36 @@ describe('RunAIAgentResolver: a person answering an agent request', () => {
         expect(result.success).toBe(true);
         expect(seen.client).toBe(true);
     });
+
+    it('conversation reply sync preserves Status=Approved for inline approval cards while linking ResumingAgentRunID', async () => {
+        const seen: { client?: boolean } = {};
+        const preApproved = {
+            ID: 'req-inline-approved',
+            Status: 'Approved',
+            ResponseSource: 'Conversation',
+            Response: 'Approved',
+            ResponseData: '{"decision":"approve"}',
+            ResumingAgentRunID: null as string | null,
+            Save: vi.fn(async () => {
+                seen.client = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
+                return true;
+            }),
+        };
+        runViewMock.mockResolvedValue({ Success: true, Results: [preApproved] });
+        const resolver = new RunAIAgentResolver() as unknown as SyncCallable;
+
+        await resolver.syncFeedbackRequestFromConversation(
+            LAST_RUN_ID,
+            'new-resumed-run',
+            '@{...}',
+            USER,
+            {} as IMetadataProvider,
+        );
+
+        expect(preApproved.Status).toBe('Approved');
+        expect(preApproved.Response).toBe('Approved');
+        expect(preApproved.ResumingAgentRunID).toBe('new-resumed-run');
+        expect(preApproved.Save).toHaveBeenCalledTimes(1);
+        expect(seen.client).toBe(true);
+    });
 });

@@ -17,6 +17,9 @@ import {
 } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    DoesAgentMatchNameOrPrototype,
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
     VerifyActiveRhythmTemplate,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
@@ -82,13 +85,29 @@ function buildAgentIdInClause(agentIds: readonly string[]): string {
 }
 
 function resolveTargetAgent(params: RunActionParams): MJAIAgentEntityExtended | null {
-    const explicitId = readStringParam(params, 'AgentID') ?? extractContextAgentId(params.Context as ActionRunContext | null | undefined);
+    const contextAgentId =
+        extractContextAgentId(params.Context as ActionRunContext | null | undefined) ??
+        GetSafeActiveExecutingAgentID() ??
+        undefined;
+    const explicitId = readStringParam(params, 'AgentID');
+    const explicitName = readStringParam(params, 'AgentName');
+    const allAgents = AIEngine.Instance.Agents;
+
     if (explicitId) {
-        return AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
+        const byId = allAgents.find((a) => UUIDsEqual(a.ID, explicitId));
+        if (byId) {
+            return byId;
+        }
     }
-    const explicitName = readStringParam(params, 'AgentName') ?? DEFAULT_AGENT_NAME;
+    if (contextAgentId && (!explicitName || DoesAgentMatchNameOrPrototype(contextAgentId, explicitName, allAgents))) {
+        const byContext = allAgents.find((a) => UUIDsEqual(a.ID, contextAgentId));
+        if (byContext) {
+            return byContext;
+        }
+    }
+    const targetName = explicitName ?? DEFAULT_AGENT_NAME;
     const found =
-        AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()) ??
+        allAgents.find((a) => a.Name.trim().toLowerCase() === targetName.toLowerCase()) ??
         null;
     if (
         found &&
@@ -409,14 +428,15 @@ export class EnableAgentRhythmAction extends BaseAction {
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const callingAgentId =
                 extractContextAgentId(params.Context) ||
-                AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+                GetSafeActiveExecutingAgentID();
             if (callingAgentId) {
                 const confirmedApprovalRequestId = readStringParam(params, 'ConfirmedApprovalRequestID');
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agent.ID, callingAgentId);
                 const approved = confirmedApprovalRequestId
                     ? await VerifyApprovedAgentRequest(
                           confirmedApprovalRequestId,
                           contextUser.ID,
-                          agent.ID,
+                          allowedAgentIds,
                           contextUser,
                           md
                       )

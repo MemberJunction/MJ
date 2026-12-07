@@ -24,7 +24,7 @@ import { GetToolCallingDecision } from '@memberjunction/ai-prompts';
 
 import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, ExecuteAgentParams, AgentConfiguration, AgentAction, AgentClientToolInvocation, AgentPayloadChangeRequest,
          FormatValidationErrors, GetMaxTasksPerAgentGraph, ValidateTaskGraphSpec, type TaskGraphSpec,
-    ConfigOf, AgentResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
+    ConfigOf, AgentResponseForm, SanitizeUntrustedResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
 import { LimitsConfigResolver, LogError, LogStatusEx } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, type AgentToolCallRequest } from '@memberjunction/ai-core-plus';
 import { LoopAgentResponse, LOOP_NEXT_STEP_TYPES } from './loop-agent-response-type';
@@ -668,11 +668,22 @@ export class LoopAgentType extends BaseAgentType {
         // An optional structured form rides along exactly as `responseForm` does on the envelope's Chat.
         const form = ask.call.arguments?.responseForm;
         if (form !== undefined && form !== null) {
+            if (typeof form !== 'object' || Array.isArray(form)) {
+                return this.createRetryStep('ask_user.responseForm must be an object (see the Response Forms section), or be omitted.');
+            }
             const candidate = form as Partial<AgentResponseForm>;
-            if (typeof candidate !== 'object' || !Array.isArray(candidate.questions) || candidate.questions.length === 0) {
+            const isApproval = candidate.variant === 'approval';
+            if (candidate.questions !== undefined && !Array.isArray(candidate.questions)) {
+                return this.createRetryStep('ask_user.responseForm.questions must be an array of FormQuestion objects (see the Response Forms section).');
+            }
+            if (!isApproval && (!Array.isArray(candidate.questions) || candidate.questions.length === 0)) {
                 return this.createRetryStep('ask_user.responseForm must be an object with a non-empty questions array (see the Response Forms section), or be omitted.');
             }
-            return this.createNextStep('Chat', { message, terminate: true, responseForm: candidate as AgentResponseForm });
+            const sanitizedForm = SanitizeUntrustedResponseForm({
+                ...(candidate as AgentResponseForm),
+                questions: Array.isArray(candidate.questions) ? candidate.questions : []
+            });
+            return this.createNextStep('Chat', { message, terminate: true, responseForm: sanitizedForm });
         }
         return this.createNextStep('Chat', { message, terminate: true });
     }
@@ -1009,7 +1020,7 @@ export class LoopAgentType extends BaseAgentType {
                     ...this.inlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands,
                     reasoning: response.reasoning,
@@ -1038,7 +1049,7 @@ export class LoopAgentType extends BaseAgentType {
                     ...this.inlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands
                 });
@@ -1055,7 +1066,7 @@ export class LoopAgentType extends BaseAgentType {
                 payloadChangeRequest: response.payloadChangeRequest,
                 artifactDirective: response.artifactDirective,
                 terminate: hasFinishIfStep ? false : response.taskComplete,
-                responseForm: response.responseForm,
+                responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                 actionableCommands: response.actionableCommands,
                 automaticCommands: response.automaticCommands
             }
