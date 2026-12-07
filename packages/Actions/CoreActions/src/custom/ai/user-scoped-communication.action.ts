@@ -36,6 +36,7 @@ import {
     ResolveBatchMessageIDs,
     RespondToCalendarEventParams,
     UpdateCalendarEventParams,
+    type VerifyMailboxAccessResult,
 } from '@memberjunction/communication-types';
 import {
     type BrokenDelegatedConnectionInfo,
@@ -96,6 +97,7 @@ export interface MailboxGateDecision {
         | 'MISSING_USER_EMAIL'
         | 'DOMAIN_MISMATCH'
         | 'UTILITY_MAILBOXES_ONLY'
+        | 'UTILITY_MAILBOX_NOT_CONFIGURED'
         | 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY'
         | 'TOKEN_EXPIRED_REAUTH_REQUIRED'
         | 'INSUFFICIENT_PROVIDER_SCOPES'
@@ -671,22 +673,55 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             providerEntity.EnterpriseScopeMode ?? 'UtilityMailboxesOnly';
         const userEmail = contextUser.Email?.trim().toLowerCase() ?? '';
 
-        // Resolve any configured agent utility mailbox before deciding whether to bypass personal
-        // delegated OAuth: `SendAsAgent` only bypasses personal delegated OAuth when a utility
-        // mailbox actually exists; otherwise it evaluates personal delegated OAuth cleanly.
+        // Resolve any configured agent utility mailbox before deciding how to route `SendAsAgent`
+        // outbound operations. When `EmailChannelMode === 'SendAsAgent'` (`preferUtilityMailbox=true`)
+        // and NO dedicated agent utility mailbox exists, fail closed rather than silently sending as
+        // the user's personal OAuth identity.
         let utilityAddress: string | null = null;
         if (channel === 'Mail' && (preferUtilityMailbox || scopeMode === 'UtilityMailboxesOnly')) {
             const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, metadataProvider);
             utilityAddress = utilityIdentity?.IdentityValue?.trim().toLowerCase() ?? null;
         }
-        const usePreferredUtilityMailbox = preferUtilityMailbox && channel === 'Mail' && Boolean(utilityAddress);
+        if (preferUtilityMailbox && channel === 'Mail') {
+            if (utilityAddress) {
+                return {
+                    Allowed: true,
+                    TargetMailbox: utilityAddress,
+                    UsingUtilityMailbox: true,
+                    ScopeMode: scopeMode,
+                    ReasonCode: 'ALLOWED_UTILITY_MAILBOX',
+                    Message: `Using dedicated agent utility mailbox '${utilityAddress}' under EmailChannelMode='SendAsAgent'.`,
+                    CanReadMail: true,
+                    CanReadCalendar: false,
+                };
+            }
+            const missingUtilityMessage =
+                "Email Channel Mode is set to 'Send as Agent', but this agent does not have a dedicated utility mailbox configured. Configure an agent utility mailbox or switch Email Channel Mode to 'Draft Only' or 'Send as User' in Governance.";
+            return {
+                Allowed: false,
+                TargetMailbox: userEmail,
+                UsingUtilityMailbox: false,
+                UsingDelegatedOAuth: false,
+                ScopeMode: scopeMode,
+                ReasonCode: 'UTILITY_MAILBOX_NOT_CONFIGURED',
+                Message: missingUtilityMessage,
+                CanReadMail: false,
+                CanReadCalendar: false,
+                StructuredError: BuildPolicyBlockedStructuredError({
+                    Message: missingUtilityMessage,
+                    PolicyField: 'EmailChannelMode',
+                    CurrentPolicyMode: 'SendAsAgent',
+                    RequiredPolicyMode: 'DraftOnly or SendAsUser (or configure an agent utility mailbox)',
+                }),
+            };
+        }
 
         // User-token-first: ONLY active when EnterpriseScopeMode permits personal mailboxes AND
         // AllowUserDelegatedOAuth === true, enforcing server-stamped caller bindings, AllowedEmailDomains,
         // and AllowedOAuthTenantIDs BEFORE granting delegated access. Refuses silent org fallback if the
         // user's connected account is denied, revoked, expired, or blocked (SF-1 / SF2).
         const oauthGates = ReadProviderUserOAuthGates(providerEntity);
-        if (!usePreferredUtilityMailbox && scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
+        if (scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
             const delegatedDecision = await this.resolveDelegatedOAuthDecision(
                 providerEntity.Name,
                 contextUser,
@@ -902,7 +937,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                     GrantedScopes: delegated.GrantedScopes ?? null,
                 };
             }
-        } else if (!usePreferredUtilityMailbox) {
+        } else {
             const hasAccount = await this.hasNonDisconnectedPersonalAccount(
                 providerEntity.Name,
                 contextUser,
@@ -923,11 +958,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             }
         }
 
-        if (
-            (preferUtilityMailbox || scopeMode === 'UtilityMailboxesOnly') &&
-            channel === 'Mail' &&
-            utilityAddress
-        ) {
+        if (scopeMode === 'UtilityMailboxesOnly' && channel === 'Mail' && utilityAddress) {
             return {
                 Allowed: true,
                 TargetMailbox: utilityAddress,
@@ -992,14 +1023,82 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             };
         }
 
-        const preflight = await providerInstance.VerifyMailboxAccess({
-            Identifier: userEmail,
-            CheckMailRead: channel === 'Mail',
-            CheckCalendarRead: channel === 'Calendar',
-        });
+        const buildMissingEnterpriseCredentialsDecision = (rawReason: string): MailboxGateDecision => {
+            const providerLabel = ResolveProviderDisplayLabel(providerEntity.Name);
+            const accountTypeCode = MapCommunicationProviderToAccountTypeCode(providerEntity.Name) || undefined;
+            if (oauthGates.AllowUserDelegatedOAuth) {
+                const requiredScopes = ResolveRequiredScopesForOperation(
+                    providerEntity.Name,
+                    channel === 'Mail' ? 'MailRead' : 'CalendarRead'
+                );
+                const connectMessage = `Your ${providerLabel} account is not connected yet, and no organization-wide ${providerLabel} enterprise credentials are configured. Connect your ${providerLabel} account to access your ${channel.toLowerCase()}.`;
+                return {
+                    Allowed: false,
+                    TargetMailbox: userEmail,
+                    UsingUtilityMailbox: false,
+                    UsingDelegatedOAuth: false,
+                    ScopeMode: scopeMode,
+                    ReasonCode: 'ACCOUNT_NOT_CONNECTED',
+                    Message: connectMessage,
+                    CanReadMail: false,
+                    CanReadCalendar: false,
+                    AccountTypeCode: accountTypeCode ?? null,
+                    StructuredError: {
+                        Code: 'ACCOUNT_NOT_CONNECTED',
+                        Message: `${connectMessage} (${rawReason})`,
+                        UserActionMessage: connectMessage,
+                        ProviderSlug: accountTypeCode,
+                        AccountTypeCode: accountTypeCode,
+                        MissingScopes: requiredScopes.length > 0 ? requiredScopes : undefined,
+                        RemediationKind: 'connect_account',
+                    },
+                };
+            }
+            return {
+                Allowed: false,
+                TargetMailbox: userEmail,
+                UsingUtilityMailbox: false,
+                UsingDelegatedOAuth: false,
+                ScopeMode: scopeMode,
+                ReasonCode: 'PROVIDER_NOT_SUPPORTED',
+                Message: `Enterprise credentials for '${providerEntity.Name}' are not configured (${rawReason}).`,
+                CanReadMail: false,
+                CanReadCalendar: false,
+            };
+        };
+
+        const isMissingCredentialsText = (text: string | undefined | null): boolean =>
+            Boolean(text && /missing required credential|tenantid.*clientid|clientsecret|service account|credentials.*not configured/i.test(text));
+
+        let preflight: VerifyMailboxAccessResult;
+        try {
+            preflight = await providerInstance.VerifyMailboxAccess({
+                Identifier: userEmail,
+                CheckMailRead: channel === 'Mail',
+                CheckCalendarRead: channel === 'Calendar',
+            });
+        } catch (preflightErr) {
+            const rawErr = preflightErr instanceof Error ? preflightErr.message : String(preflightErr);
+            if (isMissingCredentialsText(rawErr)) {
+                return buildMissingEnterpriseCredentialsDecision(rawErr);
+            }
+            return {
+                Allowed: false,
+                TargetMailbox: userEmail,
+                UsingUtilityMailbox: false,
+                ScopeMode: scopeMode,
+                ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+                Message: `Enterprise credential for '${providerEntity.Name}' failed verifying ${channel.toLowerCase()} access for '${userEmail}': ${rawErr}`,
+                CanReadMail: false,
+                CanReadCalendar: false,
+            };
+        }
 
         const channelAllowed = channel === 'Mail' ? preflight.CanReadMail : preflight.CanReadCalendar;
         if (!channelAllowed) {
+            if (isMissingCredentialsText(preflight.ErrorMessage)) {
+                return buildMissingEnterpriseCredentialsDecision(preflight.ErrorMessage ?? 'Missing enterprise credentials');
+            }
             return {
                 Allowed: false,
                 TargetMailbox: userEmail,

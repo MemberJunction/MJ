@@ -711,7 +711,7 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(resolveDecisionMock).toHaveBeenCalledTimes(4);
     });
 
-    it('falls back to personal delegated OAuth for CreateDraft/Send under SendAsAgent when NO utility mailbox is configured, and prefers utility mailbox when one IS configured', async () => {
+    it('fails closed with UTILITY_MAILBOX_NOT_CONFIGURED for SendAsAgent outbound Send/CreateDraft when no utility mailbox exists, and prefers utility mailbox when configured', async () => {
         delete process.env[MJ_MOCK_COMM_DIR_ENV];
         const policyObj = {
             ID: 'pol-send-as-agent-2',
@@ -761,7 +761,7 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
             ResolveTokenDecisionForCommunicationProvider: resolveDecisionMock,
         };
 
-        // Case A: NO utility mailbox configured -> CreateDraft and Send fall back to personal delegated OAuth
+        // Case A: NO utility mailbox configured -> Send and CreateDraft MUST fail closed (never silently send as personal OAuth identity)
         AgentUserPolicyEngine.Instance.ClearCache();
         mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
             if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
@@ -771,32 +771,22 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         });
 
         const action = new ManageMyEmailInboxAction();
-        const draftRes = await action.Run(
-            makeParams({ Operation: 'CreateDraft', To: 'bob@company.com', Subject: 'Draft', Body: 'Hi' })
-        );
-        expect(draftRes.Success).toBe(true);
-        expect(createDraftMock).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
-        );
-        // VerifyMailboxAccess must ONLY have been called with delegated credentials (never unauthenticated)
-        expect(verifyMock).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
-        );
+        const draftParams = makeParams({ Operation: 'CreateDraft', To: 'bob@company.com', Subject: 'Draft', Body: 'Hi' });
+        const draftRes = await action.Run(draftParams);
+        expect(draftRes.Success).toBe(false);
+        expect(draftRes.ResultCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(createDraftMock).not.toHaveBeenCalled();
+        expect(verifyMock).not.toHaveBeenCalled();
+        expect(resolveDecisionMock).not.toHaveBeenCalled();
 
-        const sendFallbackRes = await action.Run(
-            makeParams({ Operation: 'Send', To: 'bob@company.com', Subject: 'Hello', Body: 'Body' })
-        );
-        expect(sendFallbackRes.Success).toBe(true);
-        expect(sendMock).toHaveBeenCalledWith(
-            expect.objectContaining({ From: 'alice@company.com' }),
-            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice', allowDelegatedSend: true })
-        );
+        const sendParams = makeParams({ Operation: 'Send', To: 'bob@company.com', Subject: 'Hello', Body: 'Body' });
+        const sendRes = await action.Run(sendParams);
+        expect(sendRes.Success).toBe(false);
+        expect(sendRes.ResultCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(sendRes.Message).toMatch(/dedicated utility mailbox/i);
+        expect(sendMock).not.toHaveBeenCalled();
 
         // Case B: Utility mailbox IS configured -> Send prefers the utility mailbox without delegated OAuth
-        sendMock.mockClear();
-        resolveDecisionMock.mockClear();
         mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
             if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
                 return { Success: true, Results: [policyObj] };
@@ -821,5 +811,53 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(getOutput(sendUtilityParams, 'TargetMailbox')).toBe('juan-alice@company.com');
         expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ From: 'juan-alice@company.com' }));
         expect(resolveDecisionMock).not.toHaveBeenCalled();
+    });
+
+    it('returns structured ACCOUNT_NOT_CONNECTED with inline OAuth connect CTA instead of throwing when no personal OAuth or enterprise credentials exist', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        mockPolicyAndEmailSettings({ EmailChannelMode: 'DraftOnly' }, { allowInboxOrganization: true });
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        const verifyMock = vi.fn().mockRejectedValue(
+            new Error('Missing required credentials for Microsoft Graph: tenantId, clientId, clientSecret')
+        );
+        mockGetProvider.mockReturnValue({
+            supportsOperation: vi.fn(() => true),
+            VerifyMailboxAccess: verifyMock,
+            CreateFolder: vi.fn(),
+        } as unknown as BaseCommunicationProvider);
+
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: vi.fn().mockResolvedValue({
+                Status: 'none',
+                Reason: 'no_connected_account',
+            }),
+        };
+
+        const action = new ManageMyEmailInboxAction();
+        const runParams = makeParams({ Operation: 'CreateFolder', FolderName: 'Low Priority' });
+        const res = await action.Run(runParams);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('ACCOUNT_NOT_CONNECTED');
+        const structured = JSON.parse(
+            String(getOutput(runParams, 'StructuredErrorJSON'))
+        ) as CommunicationStructuredError;
+        expect(structured.Code).toBe('ACCOUNT_NOT_CONNECTED');
+        expect(structured.RemediationKind).toBe('connect_account');
+        expect(structured.AccountTypeCode).toBe('microsoft365');
+        const cmd = JSON.parse(String(getOutput(runParams, 'ActionableCommandJSON'))) as InvokeUICommand;
+        expect(cmd.type).toBe('invoke:handler');
+        expect(cmd.handler).toBe('connected-accounts:oauth-consent');
+        expect(cmd.params?.accountTypeCode).toBe('microsoft365');
     });
 });
