@@ -12,6 +12,7 @@ import {
   EntityLifecyclePolicyEngine,
   EntityPermissionType,
   EntitySaveOptions,
+  GetEntitySingleRecordReadChecker,
   IMetadataProvider,
   IRunViewProvider,
   KeyValuePair,
@@ -34,7 +35,7 @@ import {
   ViewPropertyValues,
   WellKnownUserSource,
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine, type MJConversationEntity } from '@memberjunction/core-entities';
 import { IsValidUUID } from '@memberjunction/global';
 
 /**
@@ -112,12 +113,19 @@ import { Subscription } from 'rxjs';
  * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
  * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
  * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
+ *
+ * `mj: comments` and `mj: field suggestions` gate anchor/comment-type constraints, post-create field
+ * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
+ * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
+ * always come from the stored row rather than client-supplied `OldValues___`.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
+  'mj: comments',
+  'mj: field suggestions',
   'mj: ai agent sessions',
   'mj: ai agent runs',
   'mj: ai agent notes',
@@ -371,8 +379,18 @@ export class ResolverBase {
       CollectionID?: string | null;
       ArtifactVersionID?: string | null;
       ConversationID?: string | null;
-      AnchorType?: string | null;
+      ConversationDetailID?: string | null;
+      AnchorType?: MJConversationEntity['AnchorType'] | null;
       UserID?: string | null;
+      ParentID?: string | null;
+      ProjectID?: string | null;
+      AdditionalData?: string | null;
+      LinkedEntityID?: string | null;
+      LinkedRecordID?: string | null;
+      AnchorKey?: string | null;
+      AnchorMetadata?: string | null;
+      TypeID?: string | null;
+      ExternalID?: string | null;
     },
     contextUser?: UserInfo,
     provider?: IMetadataProvider
@@ -424,9 +442,49 @@ export class ResolverBase {
 
     if (
       entityName === 'MJ: Artifact Working States' ||
-      entityName === 'MJ: Artifact Guest Share Links'
+      entityName === 'MJ: Artifact Guest Share Links' ||
+      entityName === 'MJ: User Connected Account Tokens'
     ) {
       return false;
+    }
+
+    const resolvedProviderForCheck = provider ?? contextUser?.OwningProvider ?? Metadata.Provider ?? null;
+    let singleRecordChecker = GetEntitySingleRecordReadChecker(entityName);
+    if (!singleRecordChecker && resolvedProviderForCheck) {
+      let parentCursor = resolvedProviderForCheck.EntityByName?.(entityName)?.ParentEntityInfo ?? null;
+      while (parentCursor && !singleRecordChecker) {
+        singleRecordChecker = GetEntitySingleRecordReadChecker(parentCursor.Name);
+        parentCursor = parentCursor.ParentEntityInfo;
+      }
+    }
+    if (singleRecordChecker) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isSystem = Boolean(
+        contextUser &&
+          ((sysId && UUIDsEqual(contextUser.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(contextUser))
+      );
+      if (isSystem) {
+        return true;
+      }
+      if (!contextUser || !resolvedProviderForCheck) {
+        return false;
+      }
+      try {
+        return await singleRecordChecker(
+          resolvedProviderForCheck,
+          contextUser,
+          entityName,
+          dataObject as Record<string, unknown>
+        );
+      } catch (err) {
+        LogError(
+          `ResolverBase.canMapEntityRecordForUser failed single-record ACL check on ${entityName}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return false;
+      }
     }
 
     const gatedEntities = new Set<string>([
@@ -681,7 +739,10 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
-    if (entityName === 'MJ: Artifact Working States') {
+    if (
+      entityName === 'MJ: Artifact Working States' ||
+      entityName === 'MJ: User Connected Account Tokens'
+    ) {
       return [];
     }
     if (GetImpersonationSession(contextUser)) {
@@ -1409,6 +1470,19 @@ export class ResolverBase {
         );
       }
 
+      if (entityInfo.Name === 'MJ: User Connected Account Tokens') {
+        const sysId = UserCache.Instance.GetSystemUser()?.ID;
+        const isStrictSystem = Boolean(
+          (sysId && UUIDsEqual(userInfo.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(userInfo)
+        );
+        if (!isStrictSystem) {
+          throw new AuthorizationError(
+            `Access to '${entityInfo.Name}' is restricted to System.`
+          );
+        }
+      }
+
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
         throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
@@ -1504,7 +1578,11 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`);
     }
 
-    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, options);
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    const screenOptions = protectedBaseTables
+      ? { ...options, ProtectedBaseTables: protectedBaseTables }
+      : options;
+    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, screenOptions);
     this.assertClauseSubqueriesAllowedForImpersonation(clause, dialect, provider, user, label);
   }
 
@@ -1582,6 +1660,13 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`);
     }
     const dialect = this.dialectForProvider(provider);
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    if (protectedBaseTables) {
+      ClientClauseScreen.AssertStatementRelationsAllowListed(sqlText, provider?.Entities ?? [], dialect, {
+        ProtectedBaseTables: protectedBaseTables,
+        Label: label,
+      });
+    }
     ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
     const reads = this.strictReadOnlyStatementReads(sqlText, dialect, label);
     ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);
@@ -2085,7 +2170,32 @@ export class ResolverBase {
       ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
     if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
 
-    return entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    const baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    if (
+      entityInfo.Name === 'MJ: User Connected Account Tokens' ||
+      entityInfo.Name === 'MJ: User Connected Accounts' ||
+      entityInfo.Name === 'MJ: User Work Surface Preferences' ||
+      entityInfo.Name === 'MJ: Work Activities'
+    ) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isStrictSystem = Boolean(
+        (sysId && UUIDsEqual(user.ID, sysId)) ||
+          WellKnownUserSource.Instance.IsSystemUser(user)
+      );
+      if (!isStrictSystem) {
+        const guardClause =
+          entityInfo.Name === 'MJ: User Connected Account Tokens'
+            ? '(1 = 0)'
+            : entityInfo.Name === 'MJ: Work Activities'
+              ? `(${provider.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
+              : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
+        if (!baseClause || baseClause.trim().length === 0) {
+          return `${returnPrefix} ${guardClause}`;
+        }
+        return `${baseClause} AND ${guardClause}`;
+      }
+    }
+    return baseClause;
   }
 
   protected async createAuditLogRecord(

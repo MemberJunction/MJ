@@ -14,7 +14,10 @@
  *  - QS5: the forbidden calls are refused at save and, for rows stored past the save, at run time;
  *  - QS6–QS7: injection probes against shipped queries (`query-security-injection.ts`);
  *  - QS8: the external-data-source read-only screen, per dialect (`query-security-eds.ts`);
- *  - QS9–QS10: field-level security on saved queries (`query-security-fls.ts`).
+ *  - QS9–QS10: field-level security on saved queries (`query-security-fls.ts`);
+ *  - QS11: standard read syntax (GROUPING SETS, and on PostgreSQL MATERIALIZED CTEs, FILTER … OVER,
+ *    PARTITION BY expressions and WINDOW clauses) passes the caller-SQL screen, and a base-table
+ *    read hidden in it is still refused (`query-security-read-syntax.ts`).
  *
  * The canary schema `mjit_security` and a per-run `zzz-it142` query category are created in
  * Setup and removed in Teardown.
@@ -32,6 +35,7 @@ import type { LookAlikeRead, RefusedProbe } from './query-security-probes';
 import { InjectionChecks, SetupInjectionFixture, TeardownInjectionFixture } from './query-security-injection';
 import { EdsScreenChecks } from './query-security-eds';
 import { FlsQueryChecks, TeardownFlsQueryFixture } from './query-security-fls';
+import { ReadSyntaxChecks } from './query-security-read-syntax';
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle(SECURITY_BUNDLE, {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
@@ -180,6 +184,7 @@ export const QuerySecurityChecks: NamedCheck[] = [
     ...InjectionChecks,
     ...EdsScreenChecks,
     ...FlsQueryChecks,
+    ...ReadSyntaxChecks,
 ];
 
 for (const check of QuerySecurityChecks) {

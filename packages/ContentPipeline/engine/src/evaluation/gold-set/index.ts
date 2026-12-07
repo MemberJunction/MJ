@@ -14,3 +14,4 @@ export * from './D73ScorerRescore.js';
 export * from './JudgedPrecisionEvaluator.js';
 export * from './JudgedPrecisionAuditRequest.js';
 export * from './MultimodalEvalCorpus.js';
+export * from './ExtractionEvaluationPersistence.js';

@@ -33,6 +33,11 @@ const logStatusMock = vi.fn();
 vi.mock('@memberjunction/core', () => {
     return {
         UserInfo: class UserInfo { ID = 'user-1' },
+        RLSSessionContext: {
+            Instance: {
+                RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+            },
+        },
         Metadata: class MockMetadata {
             async GetEntityObject(): Promise<Record<string, unknown>> {
                 return {

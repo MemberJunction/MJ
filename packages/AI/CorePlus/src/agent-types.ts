@@ -929,6 +929,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      */
     conversationToolCalls?: { tool: string; input: Record<string, unknown> }[];
     /**
+     * In-flight memory search & graph expansion tool calls from the agent's response.
+     * Processed inline (zero turn cost) alongside conversation tool calls; only honored
+     * when the agent has `AllowInFlightMemorySearch` enabled (Wave 6 / Slice 6.3).
+     */
+    memoryToolCalls?: { tool: string; input: Record<string, unknown> }[];
+    /**
      * Durable memory writes from the agent's response. Each entry records a
      * fact/preference that persists across runs as a provisional agent note.
      * Processed inline (zero turn cost) alongside artifact tool calls; only
@@ -2249,6 +2255,41 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * are always rejected regardless of source.
      */
     helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
+
+    /**
+     * Optional per-run opt-out for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / Findings 485 & 504).
+     * May ONLY turn the resolver OFF (`false`); setting `true` or omitting it defers to the single
+     * host setting `canon.contextResolver.enabled` (Knowledge Hub application setting or
+     * `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**).
+     */
+    useCanonContextResolver?: boolean;
+
+    /**
+     * Optional settings forwarded to `CanonContextResolver` when enabled.
+     */
+    canonContextOptions?: {
+        graphName?: string;
+        graphNames?: readonly string[];
+        /**
+         * SERVER-CALLER-ONLY explicit graph seed references. Never expose as a model-facing tool
+         * input or populate from test/fixture answer keys; question-driven runs must omit `seeds`.
+         */
+        seeds?: ReadonlyArray<{ entityName: string; recordId: string; entityId?: string }>;
+        maxDepth?: number;
+        maxNodes?: number;
+        includeProposed?: boolean;
+        asOfDate?: Date | string;
+        includeSynonymsInPrompt?: boolean;
+        recordRetrievedTelemetry?: boolean;
+        emitGapAlerts?: boolean;
+        gapAlertPolicy?: 'all-unknown' | 'hidden-only';
+        maxTotalItems?: number;
+        maxTotalChars?: number;
+        maxConcepts?: number;
+        maxNotes?: number;
+        maxExamples?: number;
+        maxSearchResults?: number;
+    };
 
     /**
      * Optional flag to convert UI markup (@{...} syntax) in user messages to plain text

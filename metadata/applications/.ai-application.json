@@ -93,12 +93,20 @@
             "type": "widget",
             "driverClass": "AIAgentActivityWidget",
             "defaultColSpan": 6,
-            "supportedSurfaces": ["home", "dashboard", "companion"],
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "companion"
+            ],
             "selfHeaded": false
           }
         },
         "primaryKey": {
           "ID": "FF2A131F-B9FC-4730-A737-D833E7116834"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.205Z",
+          "checksum": "832bf99b91375e54793f0d5387b1eb53736c5d91362c6e7402704176377271d7"
         }
       }
     ]

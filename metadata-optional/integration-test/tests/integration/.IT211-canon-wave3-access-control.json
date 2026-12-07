@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT211 - Canon Wave 3: Unified Visibility, Per-Graph Permissions, and Concept Read Security",
+    "Description": "Real-database deterministic security checks for Canon Factory Run Wave 3 (D6, D7, D3, D4, D31, D43, Finding 298, Frozen Tests #1-#6 and #10; W3A1-W3A5) against SQL Server and PostgreSQL as restricted non-Owner users.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All five Wave 3 access-control checks (W3A1-W3A5) pass against SQL Server and PostgreSQL with zero visibility leaks, RLS-vs-preload parity, and clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave3-access-control"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D7000011-0000-4000-B000-000000000211"
+  }
+}

@@ -333,6 +333,28 @@
     },
     "primaryKey": {
       "ID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.417Z",
+      "checksum": "39f5ca3be08a078f2cf3be8bbe1aa6eaf3ce9703ebe25cc9d78f3ab54c0ec43d"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Tagged",
+      "Description": "Connects a record or concept to an active tag applied via MJ: Tagged Items. Derived on read by the Tag edge provider; never stored, and tags are never Canon members (D22).",
+      "IsDirected": true,
+      "InverseName": "Tags",
+      "DefaultWeight": 0.7,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "D2200001-0000-4000-B000-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.432Z",
+      "checksum": "20228031aa14da21b110f9b9c344d62a6ca57f6e682f8d5ad7d6235ba8e2d86d"
     }
   }
 ]

@@ -1,0 +1,81 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Proposal AI Review",
+      "Description": "Independent AI reviewer prompt for Canon learning-cycle proposals (Wave 5 Slice 5.2 / D33 / D41). Always invoked with an explicit model override distinct from ProposingModelID, incorporating per-graph human overrule few-shot examples and returning a strict JSON recommendation with CaseFor/CaseAgainst arguments.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-proposal-ai-review.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Opus 4.6",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "175C4ADD-C77C-4566-BE39-688225B112E8"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.2 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8446FED9-1CB3-4AB0-8923-A780A95AD2B5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1464B0BA-BC77-4F12-AF38-163B772ACFFA"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "30838A00-7F82-4F68-9F11-FA157658B92D"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7A3C9E15-2F84-4B6D-8E21-5C9D0A7F4B38"
+    }
+  }
+]

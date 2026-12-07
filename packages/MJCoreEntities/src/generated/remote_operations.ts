@@ -584,6 +584,10 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -833,7 +837,8 @@ export type PredictiveStudioTransitionRefusal =
     | { readonly kind: 'not-servable'; readonly reason: string }
     | { readonly kind: 'model-not-found'; readonly modelId: string }
     | { readonly kind: 'reason-required' }
-    | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string };
+    | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string }
+    | { readonly kind: 'feature-version-not-activated'; readonly featureName: string; readonly pipelineVersion: number };
 
 /** Output of `PredictiveStudio.PromoteModel`: whether the gate applied the transition, the model's status, and why not. */
 export interface PredictiveStudioPromoteModelOutput {
@@ -2813,7 +2818,7 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_72f5a5123e7c6025";
+    public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
 }
 
 // ============================================================
@@ -2898,7 +2903,7 @@ export class PredictiveStudioPromoteModelOperation extends BaseRemotableOperatio
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "predictive:execute";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_707dcd50e5ccc5f2";
+    public readonly ContractFingerprint = "ro_fp_3468a5f4b34aa417";
 }
 
 // ============================================================

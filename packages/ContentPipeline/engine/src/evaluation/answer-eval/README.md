@@ -15,7 +15,7 @@ Server-side evaluation harness for measuring whether **Canon ON** (`Get Graph Co
    - Presents each `(Canon-ON, Canon-OFF)` pair twice — forward (`A=Canon-ON, B=Canon-OFF`) and reversed (`A=Canon-OFF, B=Canon-ON`).
    - Only order-consistent verdicts count as `canon-win` or `canon-loss`; conflicting orders are neutralized to `tie` with `PositionBiasDetected: true`.
 4. **Baseline Persistence**:
-   - Live-model baseline results are recorded per graph in [`plans/canon-wave0-answer-eval-baseline.json`](../../../../../../plans/canon-wave0-answer-eval-baseline.json).
+   - Live-model baseline results are recorded per graph in [`plans/complete/canon/canon-wave0-answer-eval-baseline.json`](../../../../../../plans/complete/canon/canon-wave0-answer-eval-baseline.json).
 
 ## Deterministic Fixture Unit Tests (Harness Mechanics Only)
 

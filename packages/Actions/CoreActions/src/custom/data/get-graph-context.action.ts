@@ -1,11 +1,20 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import {
+    CanonContextResolver,
+    FilterUsableCanonGraphs,
+    IsCanonContextResolverEnabled,
+    type CanonAnswerability,
+    type CanonContextBudgetStats,
+} from '@memberjunction/ai-agents';
+import { LogError, LogWarning, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     ComputeTermCoverageScore,
     GraphEngine,
+    IsConceptEffectiveAsOf,
     IsGraphConceptStatusVisible,
+    ResolveEffectiveAsOfDate,
     type ConceptMatch,
     type ConceptResolution,
     type FindConceptsOptions,
@@ -16,10 +25,11 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     DescribeConceptCandidates,
     GetGraphActionBoolean,
+    GetGraphActionDate,
     GetGraphActionNumber,
     GetGraphActionParam,
     GetGraphActionString,
@@ -50,6 +60,10 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
     Candidates?: ConceptMatch[];
     /** Semantic coverage score in `[0, 1]` (D44) when concepts were resolved semantically. */
     CoverageScore?: number;
+    /** Structured D44 answerability returned when the host Canon context resolver flag is enabled. */
+    Answerability?: CanonAnswerability;
+    /** D38 budget & cap stats returned when routed through `CanonContextResolver` (Finding 487). */
+    BudgetStats?: CanonContextBudgetStats;
 }
 
 /** Seeds resolved from the inputs, and any concepts a piece of text fitted equally well. */
@@ -125,8 +139,31 @@ export class GetGraphContextAction extends BaseAction {
                         Message: 'No active graph names were provided.',
                     };
                 }
+                const provider = params.Provider ?? Metadata.Provider;
+                const graphsEntity = provider?.EntityByName('MJ: Graphs');
+                const canReadGraphsEntity = graphsEntity ? Boolean(graphsEntity.GetUserPermisions(params.ContextUser)?.CanRead) : true;
+                if (!canReadGraphsEntity) {
+                    const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+                    SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+                    SetGraphActionOutput(params, 'PromptText', '');
+                    SetGraphActionOutput(params, 'NodeCount', 0);
+                    SetGraphActionOutput(params, 'EdgeCount', 0);
+                    SetGraphActionOutput(params, 'Candidates', []);
+                    SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                    return {
+                        Success: true,
+                        ResultCode: 'ACCESS_DENIED',
+                        Resolution: 'NoAccess',
+                        Subgraph: emptySubgraph,
+                        PromptText: '',
+                        NodeCount: 0,
+                        EdgeCount: 0,
+                        Candidates: [],
+                        Message: `Caller does not have permission to read requested graph(s): ${scope.Names.join(', ')}.`,
+                    };
+                }
                 for (const name of scope.Names) {
-                    if (!GraphEngine.Instance.GetGraph(name)) {
+                    if (!(await GraphEngine.Instance.GetGraphForUser(name, params.ContextUser, undefined, params.Provider, 'Read'))) {
                         return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
                     }
                 }
@@ -136,6 +173,20 @@ export class GetGraphContextAction extends BaseAction {
             if (!question && ParseGraphActionItemList(rawSeeds).length === 0) {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
+
+            const asOfDate = GetGraphActionDate(params, 'AsOfDate');
+            if (asOfDate.Provided && !asOfDate.Valid) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'AsOfDate' must be a valid ISO date or timestamp with timezone offset (for example, '2024-06-15' or '2024-06-15T00:00:00Z').",
+                };
+            }
+            // Findings 247 & 249: resolve "now" ONCE per action call when AsOfDate is omitted, and preserve
+            // date-only strings verbatim so action and engine agree on whole-UTC-day overlap semantics.
+            const effectiveAsOf: Date | string = asOfDate.Provided && asOfDate.AsOfValue !== undefined
+                ? asOfDate.AsOfValue
+                : ResolveEffectiveAsOfDate(undefined);
 
             const visibleGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(
                 scope.Explicit ? scope.Names : undefined,
@@ -183,15 +234,35 @@ export class GetGraphContextAction extends BaseAction {
                 };
             }
 
-            const options = this.buildTraversalOptions(params);
+            const options = this.buildTraversalOptions(params, effectiveAsOf);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
+            // Finding 485: model-controlled `UseCanonContextResolver` may opt OUT (`false`), NEVER opt IN.
+            // Enabling CanonContextResolver is controlled solely by the single host setting/env flag.
+            const rawUseCanonParam = GetGraphActionParam(params, 'UseCanonContextResolver');
+            const explicitlyOptedOut =
+                rawUseCanonParam === false ||
+                (typeof rawUseCanonParam === 'string' && rawUseCanonParam.trim().toLowerCase() === 'false');
+            const useCanonResolver = explicitlyOptedOut
+                ? false
+                : await IsCanonContextResolverEnabled(params.ContextUser, params.Provider);
+            if (useCanonResolver) {
+                return await this.runViaCanonContextResolver(params, scope, visibleGraphs, question, rawSeeds, options);
+            }
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
                 IncludeProposed: options.IncludeProposed === true,
+                AsOfDate: effectiveAsOf,
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
-            const resolved = await this.resolveSeeds(visibleGraphIds, question, rawSeeds, conceptSearch, params);
+            // Wave 7 D38 / ADV-1: lazily load concepts for only the visible graphs in scope before
+            // seed resolution and multi-graph expansion (Config() no longer preloads all concepts).
+            await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+                visibleGraphs.map((g) => g.ID),
+                params.ContextUser,
+                params.Provider,
+            );
+            const resolved = await this.resolveSeeds(visibleGraphs, visibleGraphIds, question, rawSeeds, conceptSearch, params);
             const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
             const explicitLabel = scope.Explicit ? scope.Names.join(', ') : undefined;
             const result = this.buildResult(params, explicitLabel, question, subgraph, resolved);
@@ -223,7 +294,7 @@ export class GetGraphContextAction extends BaseAction {
         return visibleGraphs[0];
     }
 
-    private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
+    private buildTraversalOptions(params: RunActionParams, asOfDate?: Date | string): GraphTraversalOptions {
         const depth = GetGraphActionNumber(params, 'Depth', GetGraphContextAction.DEFAULT_DEPTH);
         const maxNodes = GetGraphActionNumber(params, 'MaxNodes', GetGraphContextAction.DEFAULT_MAX_NODES);
         return {
@@ -233,6 +304,7 @@ export class GetGraphContextAction extends BaseAction {
             EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
             MinWeight: GetGraphActionWeight(params, 'MinWeight'),
             IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
+            ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
         };
     }
 
@@ -313,7 +385,8 @@ export class GetGraphContextAction extends BaseAction {
         if (visibleGraphs.length === 1) {
             return GraphEngine.Instance.Subgraph(visibleGraphs[0].Name, [...seeds], options, params.ContextUser, params.Provider);
         }
-        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
+        const conceptById = IndexByUUID(scopedConcepts.length > 0 ? scopedConcepts : GraphEngine.Instance.Concepts);
         const unscopedSeeds: GraphNodeRef[] = [];
         const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
         for (const seed of seeds) {
@@ -351,6 +424,7 @@ export class GetGraphContextAction extends BaseAction {
     }
 
     private async resolveSeeds(
+        visibleGraphs: readonly MJGraphEntity[],
         graphIds: UUIDSet,
         question: string | undefined,
         rawSeeds: unknown,
@@ -369,15 +443,41 @@ export class GetGraphContextAction extends BaseAction {
         if (question) {
             await this.addTextSeeds(question, GetGraphContextAction.QUESTION_SEEDS, conceptSearch, params, result, pushSeed);
         }
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
         const allConceptsById = IndexByUUID(GraphEngine.Instance.Concepts);
-        const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)));
+        const conceptsById = IndexByUUID(
+            scopedConcepts.length > 0
+                ? scopedConcepts
+                : GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)),
+        );
+        const provider = params.Provider ?? GraphEngine.Instance.ProviderToUse;
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const record = ParseGraphRecordRef(item);
             if (record) {
                 if (record.EntityName.trim().toLowerCase() === 'mj: graph concepts') {
-                    const owning = allConceptsById.Get(record.RecordID);
-                    if (owning && !graphIds.Has(owning.GraphID)) {
-                        continue;
+                    const owning = conceptsById.Get(record.RecordID) ?? allConceptsById.Get(record.RecordID);
+                    if (owning) {
+                        if (!graphIds.Has(owning.GraphID)) {
+                            continue;
+                        }
+                    } else if (provider) {
+                        // ADV-1: Under D38 lazy loading, an uncached concept ID may belong to an out-of-scope
+                        // graph. Probe its owning GraphID and drop the seed if outside `graphIds` or unresolvable.
+                        const probe = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string }>(
+                            {
+                                EntityName: 'MJ: Graph Concepts',
+                                ExtraFilter: `[ID] = '${EscapeSQLString(record.RecordID)}'`,
+                                Fields: ['ID', 'GraphID'],
+                                MaxRows: 1,
+                                SkipTotalRowCount: true,
+                                ResultType: 'simple',
+                            },
+                            params.ContextUser,
+                        );
+                        const row = probe.Success && Array.isArray(probe.Results) ? probe.Results[0] : undefined;
+                        if (row && !graphIds.Has(row.GraphID)) {
+                            continue;
+                        }
                     }
                 }
                 pushSeed(record);
@@ -385,7 +485,10 @@ export class GetGraphContextAction extends BaseAction {
                 const text = item.trim();
                 const byId = conceptsById.Get(text);
                 if (byId) {
-                    if (IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true)) {
+                    if (
+                        IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true) &&
+                        IsConceptEffectiveAsOf(byId.EffectiveFrom, byId.EffectiveTo, conceptSearch.AsOfDate)
+                    ) {
                         pushSeed({ EntityName: 'MJ: Graph Concepts', RecordID: byId.ID });
                     }
                 } else {
@@ -416,6 +519,7 @@ export class GetGraphContextAction extends BaseAction {
                       GraphNames: conceptSearch.GraphNames,
                       AudienceReaders: conceptSearch.AudienceReaders,
                       IncludeProposed: conceptSearch.IncludeProposed,
+                      ...(conceptSearch.AsOfDate !== undefined ? { AsOfDate: conceptSearch.AsOfDate } : {}),
                   },
               )
             : await CanonGraphEngine.Instance.ResolveConcepts(text, params.ContextUser, conceptSearch);
@@ -572,5 +676,127 @@ export class GetGraphContextAction extends BaseAction {
             0,
             GetGraphContextAction.MAX_AUDIT_DESCRIPTION_LENGTH,
         );
+    }
+
+    /** Routes `Get Graph Context` through {@link CanonContextResolver} when enabled via the single host flag (U5 / Findings 485, 487, 489). */
+    private async runViaCanonContextResolver(
+        params: RunActionParams,
+        scope: { readonly Explicit: boolean; readonly Names: readonly string[] },
+        visibleGraphs: readonly MJGraphEntity[],
+        question: string | undefined,
+        rawSeeds: unknown,
+        options: GraphTraversalOptions,
+    ): Promise<GetGraphContextActionResult> {
+        // A36 / Finding 489: require `Use` permission on each graph whose Canon concepts are injected.
+        const usableGraphs = await FilterUsableCanonGraphs(visibleGraphs, params.ContextUser, params.Provider);
+        if (usableGraphs.length === 0) {
+            const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+            SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+            SetGraphActionOutput(params, 'PromptText', '');
+            SetGraphActionOutput(params, 'NodeCount', 0);
+            SetGraphActionOutput(params, 'EdgeCount', 0);
+            SetGraphActionOutput(params, 'Candidates', []);
+            if (scope.Explicit) {
+                SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                return {
+                    Success: true,
+                    ResultCode: 'ACCESS_DENIED',
+                    Resolution: 'NoAccess',
+                    Subgraph: emptySubgraph,
+                    PromptText: '',
+                    NodeCount: 0,
+                    EdgeCount: 0,
+                    Candidates: [],
+                    Message: `Caller lacks Use permission on requested graph(s): ${scope.Names.join(', ')}.`,
+                };
+            }
+            SetGraphActionOutput(params, 'Resolution', 'NoMatch');
+            return {
+                Success: true,
+                ResultCode: 'NO_MATCH',
+                Resolution: 'NoMatch',
+                Subgraph: emptySubgraph,
+                PromptText: '',
+                NodeCount: 0,
+                EdgeCount: 0,
+                Candidates: [],
+                Message: 'No matching graph nodes found for the supplied inputs.',
+            };
+        }
+
+        const recordSeeds: GraphNodeRef[] = [];
+        for (const item of ParseGraphActionItemList(rawSeeds)) {
+            const parsed = ParseGraphRecordRef(item);
+            if (parsed) {
+                recordSeeds.push(parsed);
+            }
+        }
+        const includeSynonymsInPrompt = GetGraphActionBoolean(params, 'IncludeSynonymsInPrompt', true);
+        const resolved = await new CanonContextResolver().Resolve({
+            Question: recordSeeds.length === 0 ? question : undefined,
+            Seeds: recordSeeds.length > 0 ? recordSeeds : undefined,
+            GraphNames: usableGraphs.map((g) => g.Name),
+            MaxDepth: options.Depth,
+            MaxNodes: options.MaxNodes,
+            EdgeTypes: options.EdgeTypes,
+            IncludeProposed: options.IncludeProposed === true,
+            AsOfDate: options.AsOfDate,
+            IncludeSynonymsInPrompt: includeSynonymsInPrompt,
+            ContextUser: params.ContextUser,
+            Provider: params.Provider,
+        });
+
+        const nodeCount = resolved.Subgraph.Nodes.length;
+        const edgeCount = resolved.Subgraph.Edges.length;
+        const resolution: GetGraphContextActionResult['Resolution'] =
+            resolved.Answerability.AmbiguousTerms.length > 0
+                ? 'Ambiguous'
+                : resolved.Concepts.length > 0 || nodeCount > 0
+                  ? 'Matched'
+                  : 'NoMatch';
+
+        const ambiguousCandidates = resolved.Answerability.AmbiguousTerms.flatMap((t) =>
+            t.Candidates.map((c) => ({
+                RecordID: c.ConceptID,
+                Name: c.ConceptName,
+                GraphID: c.GraphID,
+                GraphName: c.GraphName,
+                Score: c.Score,
+            })),
+        );
+        SetGraphActionOutput(params, 'Subgraph', resolved.Subgraph);
+        SetGraphActionOutput(params, 'PromptText', resolved.PromptText);
+        SetGraphActionOutput(params, 'NodeCount', nodeCount);
+        SetGraphActionOutput(params, 'EdgeCount', edgeCount);
+        SetGraphActionOutput(params, 'Resolution', resolution);
+        SetGraphActionOutput(params, 'Candidates', ambiguousCandidates);
+        SetGraphActionOutput(params, 'CoverageScore', resolved.Answerability.CoverageScore);
+        SetGraphActionOutput(params, 'Answerability', resolved.Answerability);
+        SetGraphActionOutput(params, 'BudgetStats', resolved.BudgetStats);
+
+        const resultCode =
+            resolution === 'Ambiguous'
+                ? 'AMBIGUOUS_CONCEPT'
+                : resolution === 'NoMatch'
+                  ? 'NO_MATCH'
+                  : 'SUCCESS';
+
+        return {
+            Success: true,
+            ResultCode: resultCode,
+            Resolution: resolution,
+            Subgraph: resolved.Subgraph,
+            PromptText: resolved.PromptText,
+            NodeCount: nodeCount,
+            EdgeCount: edgeCount,
+            CoverageScore: resolved.Answerability.CoverageScore,
+            Answerability: resolved.Answerability,
+            BudgetStats: resolved.BudgetStats,
+            Message:
+                resolved.PromptText ||
+                (resolved.Answerability.UnavailableReason
+                    ? `No matching graph nodes found. ${resolved.Answerability.UnavailableReason}`
+                    : 'No matching graph nodes found for the supplied inputs.'),
+        };
     }
 }

@@ -147,6 +147,39 @@ async function grantGraph(
     graph: MJGraphEntity,
     principal: { UserID: string } | { RoleID: string },
 ): Promise<void> {
+    const principalFilter =
+        'UserID' in principal
+            ? `UserID = '${EscapeSQLString(principal.UserID)}'`
+            : `RoleID = '${EscapeSQLString(principal.RoleID)}'`;
+    const existingRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphPermissionEntity>(
+        {
+            EntityName: 'MJ: Graph Permissions',
+            ExtraFilter: `GraphID = '${EscapeSQLString(graph.ID)}' AND ${principalFilter}`,
+            ResultType: 'entity_object',
+            MaxRows: 1,
+        },
+        ctx.User,
+    );
+    Assert(existingRes.Success, `Failed checking existing graph permission: ${existingRes.ErrorMessage}`);
+    if (existingRes.Results.length > 0) {
+        // Wave 3 A27 auto-grants the graph creator an initial Approve row on graph creation;
+        // reuse that row instead of tripping UX_GraphPermission_Graph_User.
+        const existing = existingRes.Results[0];
+        const priorLevel = existing.PermissionLevel;
+        if (priorLevel !== 'Read') {
+            existing.PermissionLevel = 'Read';
+            Assert(await existing.Save(), `Failed updating existing graph permission: ${existing.LatestResult?.CompleteMessage}`);
+            cleanups.push(async () => {
+                const reload = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
+                if (await reload.Load(existing.ID)) {
+                    reload.PermissionLevel = priorLevel;
+                    await reload.Save();
+                }
+            });
+        }
+        return;
+    }
+
     const grant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
     grant.NewRecord();
     grant.GraphID = graph.ID;

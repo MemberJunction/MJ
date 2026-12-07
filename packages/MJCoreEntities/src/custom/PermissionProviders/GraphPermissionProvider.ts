@@ -75,6 +75,36 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         return ['Graphs'];
     }
 
+    public async GetDirectUserDeniedGraphIds(
+        user: UserInfo,
+        graphIds: readonly string[],
+        provider?: IMetadataProvider
+    ): Promise<UUIDSet> {
+        const unique = Array.from(new UUIDSet(graphIds.filter((g) => typeof g === 'string' && g.trim().length > 0)));
+        if (unique.length === 0) {
+            return new UUIDSet();
+        }
+        if (this.validateActiveUser(user)) {
+            return new UUIDSet(unique);
+        }
+        const escapedUserId = EscapeSQLString(user.ID);
+        const inList = unique.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const rows = await this.runGraphPermissionView(
+            `UserID='${escapedUserId}' AND PermissionLevel='None' AND GraphID IN (${inList})`,
+            ['ID', 'GraphID', 'UserID', 'PermissionLevel'],
+            'GetDirectUserDeniedGraphIds',
+            provider,
+            user
+        );
+        const denied = new UUIDSet();
+        for (const row of rows) {
+            if (this.isUserDirectDeny(user, row)) {
+                denied.Add(row.GraphID);
+            }
+        }
+        return denied;
+    }
+
     public async CheckPermission(
         user: UserInfo,
         _resourceType: string,
@@ -99,7 +129,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             };
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const rows = (await this.fetchPermissionsForGraph(resourceId, provider, user)).filter((r) =>
+            UUIDsEqual(r.GraphID, resourceId),
+        );
         const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
         if (deniedByRow) {
             return {
@@ -140,7 +172,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             return [];
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const rows = (await this.fetchPermissionsForGraph(resourceId, provider, user)).filter((r) =>
+            UUIDsEqual(r.GraphID, resourceId),
+        );
         const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
         if (deniedByRow || actions.length === 0) {
             return [];
@@ -240,12 +274,17 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 ExtraFilter: extraFilter,
                 Fields: fields,
                 ResultType: 'simple',
+                // Finding 526: explicitly unbounded so users with many graph grants are never silently capped.
+                IgnoreMaxRows: true,
             },
             runViewUser
         );
         if (!result.Success) {
-            LogError(`${this.constructor.name}.${methodName}: ${result.ErrorMessage}`);
-            return [];
+            const errMsg = `${this.constructor.name}.${methodName}: ${result.ErrorMessage || 'RunView failed'}`;
+            LogError(errMsg);
+            // Finding 373: fail closed loudly so callers (explicit None deny checks, allow checks,
+            // and graph guards) never mistake a transient read error for "no deny / empty table".
+            throw new Error(errMsg);
         }
         return result.Results ?? [];
     }

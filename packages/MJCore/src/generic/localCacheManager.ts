@@ -1,7 +1,7 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
-import { AggregateExpression, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
+import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
 import { ViewPropertyValuesKey } from "../views/viewProperties";
 import { CompositeFilter } from "./filters/compositeFilter";
@@ -3090,6 +3090,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const rls = (rlsWhereClause ?? '').trim();
         if (rls.length > 0) {
             parts.push(`rls:${this.HashSecuritySegment(rls)}`);
+        }
+
+        // Server-authored PreRunView security predicates (Finding 427): attached via the
+        // AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint so callers
+        // with different server security predicates never share a cache slot, and
+        // hasNarrowingSegment classifies the slot as filtered.
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        if (serverSecurityPredicates.length > 0) {
+            parts.push(`sec:${this.HashSecuritySegment(serverSecurityPredicates.join(' AND '))}`);
         }
 
         // Field-Level-Security segment — the column counterpart of `rls:`.

@@ -116,6 +116,13 @@ describe('ResolverBase.MustLoadTruthFromDatabase & hasCompleteOldValues', () => 
         expect(probe.MustLoad({ Name: ' mj: ai agent notes ', TrackRecordChanges: false }, true)).toBe(true);
     });
 
+    it('always loads Comments and Field Suggestions, so client OldValues cannot mask stored anchor, immutability, or Outcome state', () => {
+        expect(probe.MustLoad({ Name: 'MJ: Comments', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: comments ', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: 'MJ: Field Suggestions', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: field suggestions ', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
     it('still trusts OldValues on other untracked entities without field security when OldValues___ covers all writable fields', () => {
         const fields = buildTagEntityFields();
         const completeOldValues = [

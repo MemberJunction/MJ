@@ -3,10 +3,13 @@ import {
     AuthorizationInfo,
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
+    FieldValueCollection,
     IMetadataProvider,
     LogError,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
@@ -22,16 +25,33 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import {
+    DetachProposalReferencesForGraphTarget,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphBuildingEnabled,
     IsGraphDataProvider,
+    IsPersonApprovedCanonConstraintConcept,
     MJContentSourceEntity,
     MJGraphConceptEntity,
     ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
+import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
+import {
+    AttachD62ConstraintScanWarning,
+    ResolveConceptTypeNameForConstraintScan,
+    ScanAndNotifyConflictingInstancesForConstraint,
+} from './AgentConstraintConflictService';
+import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
+import {
+    ResolveProposalAutoApprovalScope,
+    VerifyAutoApprovalInEntityServerAsync,
+    type GraphProposalAutoApprovalScope,
+} from './canonAutoPromotionServerGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
+
+EnsureGraphConceptReadHookRegistered();
 
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
@@ -362,6 +382,8 @@ export interface GraphConceptApprovalInput {
      * server operation scope bound to this caller for `'MJ: Graph Concepts'`.
      */
     readonly InPipelineApprovalScope: boolean;
+    /** Non-human approval mode authorized by an active Slice 5.3 proposal promotion scope (`'Policy' | 'AI Reviewer'`). */
+    readonly ProposalAutoApprovalMode?: 'Policy' | 'AI Reviewer' | null;
 }
 
 function isEditableUnapprovedStatus(status: unknown): status is 'Draft' | 'Proposed' {
@@ -408,12 +430,27 @@ export function IsPipelinePolicyApprovedConceptCreate(input: GraphConceptApprova
     return input.InPipelineApprovalScope && !input.IsSaved && input.NextStatus === 'Approved' && !input.StatusOrIdSetByVariable;
 }
 
+/** True when a Slice 5.3 governed proposal promotion scope promotes a saved unapproved concept to `Approved` or `Provisional` (D42 / Finding 588). */
+export function IsProposalAutoApprovedConceptTransition(input: GraphConceptApprovalInput): boolean {
+    return (
+        input.ProposalAutoApprovalMode != null &&
+        input.IsSaved &&
+        !input.StatusOrIdSetByVariable &&
+        isApprovedOrProvisionalConceptStatus(input.NextStatus) &&
+        isEditableUnapprovedStatus(input.PreviousStatus)
+    );
+}
+
 /**
  * Pure fail-closed gate for `MJ: Graph Concepts` approval, deprecation/rejection, and edits to
  * governed concepts (see {@link GraphConceptSaveNeedsApproval}).
  */
 export function EvaluateGraphConceptApproval(input: GraphConceptApprovalInput): ValidationErrorInfo | null {
-    if (!GraphConceptSaveNeedsApproval(input) || IsPipelinePolicyApprovedConceptCreate(input)) {
+    if (
+        !GraphConceptSaveNeedsApproval(input) ||
+        IsPipelinePolicyApprovedConceptCreate(input) ||
+        IsProposalAutoApprovedConceptTransition(input)
+    ) {
         return null;
     }
     const denial = ApproveEdgesDenialReason(input.User, input.Authorizations);
@@ -486,6 +523,24 @@ export function IsInGraphConceptPipelineApprovalScope(user: UserInfo | undefined
     return ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], GRAPH_CONCEPTS_ENTITY_NAME, user);
 }
 
+/** Resolves an active Slice 5.3 auto-approval scope for a SAVED concept (Findings 587 & 588). */
+export function ResolveGraphConceptProposalAutoApprovalScope(
+    conceptId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): GraphProposalAutoApprovalScope | null {
+    return ResolveProposalAutoApprovalScope(GRAPH_CONCEPTS_ENTITY_NAME, conceptId, isSaved, user);
+}
+
+/** Returns `'AI Reviewer'` or `'Policy'` when inside a Slice 5.3 auto-approval scope bound to this saved concept (D42 / Finding 588). */
+export function ResolveGraphConceptProposalAutoApprovalMode(
+    conceptId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): 'Policy' | 'AI Reviewer' | null {
+    return ResolveProposalAutoApprovalScope(GRAPH_CONCEPTS_ENTITY_NAME, conceptId, isSaved, user)?.Mode ?? null;
+}
+
 /**
  * True while the current async call chain is inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION}
  * scoped to `'MJ: Graph Concepts'` for `user`. Client CRUD boundaries mask every outer scope.
@@ -523,7 +578,35 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Graph Concepts' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return EnforceGraphConceptDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
+    public override NewRecord(newValues?: FieldValueCollection): boolean {
+        MarkConceptEntityRedacted(this, false);
+        return super.NewRecord(newValues);
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
+        if (IsRedactedConceptEntity(this)) {
+            const res = new ValidationResult();
+            res.Success = false;
+            res.Errors.push(new ValidationErrorInfo('Name', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE, null, ValidationErrorType.Failure));
+            return res;
+        }
         const result = await super.ValidateAsync();
         if (!result.Success) {
             return result;
@@ -536,9 +619,16 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             return result;
         }
 
-        const error = this.evaluateApprovalError();
+        const error = await this.evaluateApprovalErrorAsync();
         if (error) {
             result.Errors.push(error);
+            result.Success = false;
+            return result;
+        }
+
+        const useError = await this.evaluateUseAccessErrorAsync();
+        if (useError) {
+            result.Errors.push(useError);
             result.Success = false;
             return result;
         }
@@ -549,14 +639,21 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
 
     /** Enforces the same governance gate and D42 stamp lifecycle when `ReplayOnly` or `SkipAsyncValidation` would skip `ValidateAsync`. */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (IsRedactedConceptEntity(this)) {
+            return this.refuseOperation(this.IsSaved ? 'update' : 'create', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', stampError.Message);
             }
-            const error = this.evaluateApprovalError();
+            const error = await this.evaluateApprovalErrorAsync();
             if (error) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', error.Message);
+            }
+            const useError = await this.evaluateUseAccessErrorAsync();
+            if (useError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', useError.Message);
             }
             this.applyServerApprovalStamp();
         }
@@ -571,13 +668,61 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             !isDeprecating &&
             this.Status !== 'Deprecated' &&
             this.hasVectorSyncRelevantChanges();
+        const wasNewRecord = !this.IsSaved;
+        const shouldScanD62ConceptConstraint =
+            !options?.ReplayOnly &&
+            this.Status === 'Approved' &&
+            (wasNewRecord ||
+                this.previousStatus() !== 'Approved' ||
+                this.GetFieldByName('ApprovalMode')?.Dirty === true ||
+                this.GetFieldByName('Name')?.Dirty === true ||
+                this.GetFieldByName('Description')?.Dirty === true ||
+                this.GetFieldByName('Specification')?.Dirty === true ||
+                this.GetFieldByName('ConceptTypeID')?.Dirty === true);
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
+            if (wasNewRecord && !options?.ReplayOnly && this.Origin === 'Inferred' && this.Status === 'Proposed') {
+                RecordInitialProvenanceConceptCreation(this.ID, this.ContextCurrentUser);
+            }
             if (isDeprecating) {
                 await this.invokeVectorDeleteHook(this.ID, this.GraphID);
             } else if (shouldSyncVector) {
                 await this.invokeVectorSyncHook();
+            }
+            if (shouldScanD62ConceptConstraint && IsGraphDataProvider(this.ProviderToUse)) {
+                try {
+                    const typeName = await ResolveConceptTypeNameForConstraintScan(
+                        this.ConceptTypeID,
+                        this.ContextCurrentUser,
+                        this.ProviderToUse,
+                    );
+                    if (
+                        IsPersonApprovedCanonConstraintConcept({
+                            Status: this.Status,
+                            ConceptType: typeName,
+                            ApprovalMode: this.ApprovalMode,
+                        })
+                    ) {
+                        const text = [this.Specification?.trim(), this.Description?.trim()].filter(Boolean).join(' ') || this.Name;
+                        await ScanAndNotifyConflictingInstancesForConstraint(
+                            {
+                                Kind: 'GraphConcept',
+                                ID: this.ID,
+                                Title: this.Name,
+                                Text: text,
+                                GraphID: this.GraphID,
+                            },
+                            this.ContextCurrentUser,
+                            this.ProviderToUse,
+                        );
+                    }
+                } catch (scanErr: unknown) {
+                    LogError(
+                        `MJGraphConceptEntityServer: D62 constraint conflict scan failed after saving concept '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
+                    );
+                    AttachD62ConstraintScanWarning(this, 'Status', this.Status, wasNewRecord);
+                }
             }
         }
         return saved;
@@ -650,26 +795,113 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     }
 
     /**
-     * Refuses deleting an `Approved`, `Deprecated`, `Provisional`, or unknown/unloaded stored-status
-     * concept without `Graph: Approve Edges`, except an `Inferred` non-`Deprecated` concept deleted
-     * inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION}. Saved records read stored `Status`
-     * and `Origin` (`OldValue`) and never fall back to in-memory property values.
+     * Async variant of {@link CheckDeleteRefusal} that also evaluates per-graph `Approve` and `Use`
+     * permissions via `MJ: Graph Permissions` (D3 / 5b).
      */
+    public async CheckDeleteRefusalAsync(): Promise<string | null> {
+        const provider = this.ProviderToUse;
+        const graphProvider = IsGraphDataProvider(provider) ? provider : undefined;
+        const authorizations = graphProvider?.Authorizations;
+        const storedStatus = this.IsSaved ? this.previousStatus() : this.Status;
+        const storedOrigin = this.IsSaved ? this.previousOrigin() : this.Origin;
+        const inRetractionScope = IsInGraphConceptPipelineRetractionScope(this.ContextCurrentUser);
+        const storedGraphId = this.storedGraphId();
+
+        if (isEditableUnapprovedStatus(storedStatus)) {
+            if (inRetractionScope) {
+                return null;
+            }
+            const useErr = await CheckGraphUseAuthorization(this.ContextCurrentUser, [storedGraphId], graphProvider);
+            return useErr ? useErr.Message : null;
+        }
+        if (
+            storedStatus != null &&
+            storedStatus !== 'Deprecated' &&
+            storedStatus !== 'Rejected' &&
+            inRetractionScope &&
+            storedOrigin === 'Inferred'
+        ) {
+            return null;
+        }
+        const globalDenial = ApproveEdgesDenialReason(this.ContextCurrentUser, authorizations);
+        const approvalDenial = await CheckGraphApproveAuthorization(
+            this.ContextCurrentUser,
+            [storedGraphId],
+            graphProvider,
+            globalDenial,
+        );
+        if (!approvalDenial) {
+            return null;
+        }
+        const label = storedStatus ? `"${storedStatus}"` : 'unknown-status';
+        return `Deleting a ${label} graph concept is a governance decision and ${approvalDenial}.`;
+    }
+
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        const refusal = this.CheckDeleteRefusal();
+        if (IsRedactedConceptEntity(this)) {
+            return this.refuseOperation('delete', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
+        const refusal = await this.CheckDeleteRefusalAsync();
         if (refusal) {
             return this.refuseOperation('delete', refusal);
         }
         const conceptID = this.ID;
         const graphID = this.GraphID;
-        const deleted = await super.Delete(options);
+        let deleted = false;
+        if (options?.ReplayOnly) {
+            deleted = await super.Delete(options);
+        } else {
+            const provider = this.ProviderToUse;
+            const txProvider =
+                provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                    ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                    : undefined;
+            const deleteAbort = Symbol('concept-delete-aborted');
+            try {
+                await RunInEntityTransaction(txProvider, async () => {
+                    // Findings 455 & 457: detach AppliedGraphConceptID / SourceGraphConceptID on linked
+                    // proposal rows in the same tx (keeping proposals as history) before deleting.
+                    if (conceptID && IsGraphDataProvider(provider)) {
+                        await DetachProposalReferencesForGraphTarget('Concept', conceptID, this.ContextCurrentUser, provider);
+                    }
+                    deleted = await super.Delete(options);
+                    if (!deleted) {
+                        throw deleteAbort;
+                    }
+                });
+            } catch (err: unknown) {
+                if (err === deleteAbort) {
+                    return false;
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                LogError(`MJGraphConceptEntityServer.Delete failed for concept '${conceptID}': ${message}`);
+                return this.refuseOperation('delete', message);
+            }
+        }
         if (deleted && !options?.ReplayOnly) {
             await this.invokeVectorDeleteHook(conceptID, graphID);
         }
         return deleted;
     }
 
-    private evaluateApprovalError(): ValidationErrorInfo | null {
+    private affectedGraphIds(): Array<string | null | undefined> {
+        const ids: Array<string | null | undefined> = [this.GraphID];
+        const graphIdField = this.GetFieldByName('GraphID');
+        if (this.IsSaved && graphIdField?.Dirty && typeof graphIdField.OldValue === 'string') {
+            ids.push(graphIdField.OldValue);
+        }
+        return ids;
+    }
+
+    private storedGraphId(): string | null | undefined {
+        const graphIdField = this.GetFieldByName('GraphID');
+        if (this.IsSaved && typeof graphIdField?.OldValue === 'string' && graphIdField.OldValue.trim().length > 0) {
+            return graphIdField.OldValue;
+        }
+        return this.GraphID;
+    }
+
+    private async evaluateApprovalErrorAsync(): Promise<ValidationErrorInfo | null> {
         const provider = this.ProviderToUse;
         if (!IsGraphDataProvider(provider)) {
             return new ValidationErrorInfo(
@@ -680,18 +912,80 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             );
         }
 
-        const governedFieldsChanged = HasGovernedConceptFieldChanges(this);
-
-        return EvaluateGraphConceptApproval({
+        const autoScope = ResolveGraphConceptProposalAutoApprovalScope(this.ID, this.IsSaved, this.ContextCurrentUser);
+        const approvalInput: GraphConceptApprovalInput = {
             IsSaved: this.IsSaved,
             PreviousStatus: this.previousStatus(),
             NextStatus: this.Status,
-            GovernedFieldsChanged: governedFieldsChanged,
+            GovernedFieldsChanged: HasGovernedConceptFieldChanges(this),
             StatusOrIdSetByVariable: IsSetByTransactionVariable(this, ['Status', 'ID']),
             User: this.ContextCurrentUser,
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser),
-        });
+            ProposalAutoApprovalMode: autoScope?.Mode ?? null,
+        };
+        if (!GraphConceptSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedConceptCreate(approvalInput)) {
+            return null;
+        }
+        // Findings 587, 588, 590, 593: NEVER trust an open auto-approval frame alone; enforce D30,
+        // D32, D61, A36 Use, A43 target status, and proposal binding strictly from DB facts!
+        if (autoScope) {
+            return VerifyAutoApprovalInEntityServerAsync(
+                {
+                    Kind: 'Concept',
+                    ID: this.ID,
+                    GraphID: this.GraphID,
+                    GraphIDChanged: Boolean(this.GetFieldByName('GraphID')?.Dirty),
+                    IsSaved: this.IsSaved,
+                    PreviousStatus: approvalInput.PreviousStatus,
+                    NextStatus: approvalInput.NextStatus,
+                    EntityContextUserID: this.ContextCurrentUser?.ID ?? null,
+                },
+                autoScope.Mode,
+                autoScope.OperationToken,
+                provider,
+                autoScope.FrameUserID,
+            );
+        }
+        const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
+        const denial = await CheckGraphApproveAuthorization(
+            approvalInput.User,
+            this.affectedGraphIds(),
+            provider,
+            globalDenial,
+        );
+        if (!denial) {
+            return null;
+        }
+        return new ValidationErrorInfo(
+            'Status',
+            `Saving this graph concept as "${approvalInput.NextStatus ?? ''}" or modifying a governed concept ${denial}. ` +
+                'Save new or unratified concepts as "Draft" or "Proposed" for a steward instead.',
+            approvalInput.NextStatus,
+            ValidationErrorType.Failure,
+        );
+    }
+
+    private async evaluateUseAccessErrorAsync(): Promise<ValidationErrorInfo | null> {
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return new ValidationErrorInfo(
+                'GraphID',
+                'GraphID on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.GraphID,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (
+            IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser) ||
+            (this.IsSaved && ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null)
+        ) {
+            return null;
+        }
+        const provider = this.ProviderToUse;
+        if (!IsGraphDataProvider(provider)) {
+            return null;
+        }
+        return CheckGraphUseAuthorization(this.ContextCurrentUser, this.affectedGraphIds(), provider);
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {
@@ -799,16 +1093,22 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (enteringOrStayingApproved) {
             const inPipelineScope = IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser);
             const isPipelineCreate = !this.IsSaved && effectiveNextStatus === 'Approved' && inPipelineScope;
+            const proposalAutoMode = ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser);
+            const isProposalAutoPromotion =
+                proposalAutoMode !== null && (!this.IsSaved || isEditableUnapprovedStatus(previousStatus));
             const statusChanged = !this.IsSaved || previousStatus !== effectiveNextStatus;
             const governedChanged = this.IsSaved && HasGovernedConceptFieldChanges(this);
 
-            if (isPipelineCreate) {
+            if (isPipelineCreate || isProposalAutoPromotion) {
+                const mode: NonNullable<MJGraphConceptEntity['ApprovalMode']> = isProposalAutoPromotion
+                    ? proposalAutoMode!
+                    : 'Policy';
                 const now = new Date();
-                this.ApprovalMode = 'Policy';
+                this.ApprovalMode = mode;
                 this.ApprovedByUserID = null;
                 this.ApprovedAt = now;
                 this._serverStampedApproval = {
-                    ApprovalMode: 'Policy',
+                    ApprovalMode: mode,
                     ApprovedByUserID: null,
                     ApprovedAtMs: now.getTime(),
                 };

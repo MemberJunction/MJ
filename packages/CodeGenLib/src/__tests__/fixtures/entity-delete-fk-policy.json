@@ -222,6 +222,16 @@
       ]
     },
     {
+      "table": "ConversationDetail",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable provenance reference; cleared with SourceRecordID so conversation history survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
+    },
+    {
       "table": "DataContextItem",
       "column": "EntityID",
       "nullable": true,
@@ -327,6 +337,13 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "EntityIndex",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "EntityOrganicKey",
       "column": "EntityID",
       "nullable": false,
@@ -397,6 +414,17 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "FieldSuggestion",
+      "column": "EvidenceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable evidence reference; cleared with EvidenceRecordID and EvidencePassageRef (CK_FieldSuggestion_EvidencePair both-or-neither CHECK) so the suggestion row survives without the entity.",
+      "alsoNull": [
+        "EvidenceRecordID",
+        "EvidencePassageRef"
+      ]
+    },
+    {
       "table": "FileEntityRecordLink",
       "column": "EntityID",
       "nullable": false,
@@ -440,6 +468,13 @@
     },
     {
       "table": "GraphEdgeTypeEndpoint",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "GraphLink",
       "column": "EntityID",
       "nullable": false,
       "action": "delete",
@@ -507,6 +542,33 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_NotetakerSession_HostPair) so the session survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerSessionParticipant",
+      "column": "ParticipantEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic participant reference; cleared with ParticipantRecordID (CK_NotetakerSessionParticipant_EntityPair) so the participant row survives without the entity.",
+      "alsoNull": [
+        "ParticipantRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerType",
+      "column": "TargetEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared so the notetaker type survives without the target entity."
     },
     {
       "table": "ProcessRunDetail",
@@ -723,8 +785,35 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "Transcript",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_Transcript_HostPair) so the transcript survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "TranscriptSegment",
+      "column": "SpeakerEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic speaker reference; cleared with SpeakerRecordID (CK_TranscriptSegment_SpeakerPair) so the segment survives without the entity.",
+      "alsoNull": [
+        "SpeakerRecordID"
+      ]
+    },
+    {
       "table": "UserApplicationEntity",
       "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "UserConnectedAccountBinding",
+      "column": "TargetEntityID",
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
@@ -777,6 +866,16 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "WorkActivity",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic source reference; cleared with SourceRecordID so the work activity row survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
     }
   ],
   "dependents": [
@@ -835,6 +934,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first."
+    },
+    {
+      "table": "AIAgentProposalBlindReview",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL 1:1 blind-sample holdout reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first (Decision A50/A52)."
     },
     {
       "table": "AIAgentLearningCycleProposalSource",
@@ -1067,6 +1174,22 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a EntityField row this proc deletes; deleted first."
+    },
+    {
+      "table": "EntityIndexField",
+      "column": "EntityFieldID",
+      "references": "EntityField",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to an EntityField row this proc deletes; deleted rather than nulled because CK_EntityIndexField_ColumnOrExpression forbids both EntityFieldID and Expression being NULL."
+    },
+    {
+      "table": "EntityIndexField",
+      "column": "EntityIndexID",
+      "references": "EntityIndex",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to an EntityIndex row this proc deletes; deleted first (the FK is also ON DELETE CASCADE)."
     },
     {
       "table": "QueryField",
@@ -1515,6 +1638,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserView row this proc deletes; deleted first."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "CalendarEventLinkID",
+      "references": "CalendarEventLink",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a CalendarEventLink row this proc deletes; cleared before deleting CalendarEventLink."
     }
   ]
 }

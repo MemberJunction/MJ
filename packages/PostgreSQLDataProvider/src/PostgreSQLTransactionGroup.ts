@@ -1,7 +1,21 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError } from '@memberjunction/core';
+import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from '@memberjunction/core';
 import pg from 'pg';
 import { PostgreSQLDataProvider } from './PostgreSQLDataProvider.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
+import { ApplyPostgreSQLSessionStamp } from './rlsSessionStamping.js';
+
+function rlsStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+    ]);
+}
 
 /**
  * PostgreSQL implementation of the TransactionGroupBase.
@@ -312,8 +326,33 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
             parts.push(inlined.endsWith(';') ? inlined : `${inlined};`);
         }
 
+        // When native RLS session stamping is enabled, verify every item in the batch resolves
+        // to the same RLS identity; if items span multiple identities, fall back to sequential
+        // execution so each item stamps its own exact identity before running.
+        let batchStamp: RLSSessionStamp | undefined;
+        if (pgProvider.EnableRLSSessionStamping) {
+            let firstKey: string | null = null;
+            for (const item of items) {
+                const stamp = pgProvider.ResolveRLSSessionStamp(
+                    item.BaseEntity?.ContextCurrentUser,
+                    `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`
+                );
+                const key = rlsStampKey(stamp);
+                if (firstKey === null) {
+                    firstKey = key;
+                    batchStamp = stamp;
+                } else if (key !== firstKey) {
+                    await this.executeWithoutVariables(items, client, pgProvider, returnResults);
+                    return;
+                }
+            }
+        }
+
         let rawResults: pg.QueryResult[];
         try {
+            if (pgProvider.EnableRLSSessionStamping && batchStamp) {
+                await ApplyPostgreSQLSessionStamp(client, batchStamp, true);
+            }
             const combined = await client.query(parts.join('\n'));
             rawResults = Array.isArray(combined) ? combined : [combined];
         } catch (e) {
@@ -367,6 +406,12 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         // transaction creation) or in Vars (set by AddTransaction in the base class).
         const rawParams = item.ExtraData?.parameters ?? item.Vars;
         const params = PGQueryParameterProcessor.ProcessParameters(rawParams);
+        const description = `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`;
+
+        if (pgProvider.EnableRLSSessionStamping) {
+            const stamp = pgProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description);
+            await ApplyPostgreSQLSessionStamp(client, stamp, true);
+        }
 
         const rows =
             typeof pgProvider.ExecuteObservedQuery === 'function'
@@ -375,7 +420,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                       item.Instruction,
                       params,
                       {
-                          description: `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`,
+                          description,
                           isMutation: true,
                       },
                       item.BaseEntity?.ContextCurrentUser,
