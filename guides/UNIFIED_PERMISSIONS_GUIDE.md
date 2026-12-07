@@ -212,6 +212,28 @@ Granting a parent implicitly grants descendants. Use this to gate **whether a us
 
 Each verb's filter belongs to its `Can<Op>` flag: saving a row with a flag cleared also clears that verb's filter (`ReadRLSFilterID` with `CanRead`, and so on). Ticking the flag again later grants that verb **unfiltered** until a filter is set again, so re-add the filter in the same save if the role should stay limited.
 
+### 5.3 Who may change access records — Owners only
+
+The records that define access are written only by an **Owner** (a user whose `MJ: Users.Type` is `'Owner'`; the system user is one):
+
+| Entity | What it decides |
+|---|---|
+| `MJ: Entity Permissions` | Which records each role can read, create, update or delete |
+| `MJ: Entity Field Permissions` | Which columns each role can read, update or create |
+| `MJ: Row Level Security Filters` | Which rows a filtered permission lets a role see or change |
+| `MJ: Authorization Roles` | Which features a role gets, including every child authorization |
+| `MJ: Application Roles` | Who may open or administer each application |
+
+Turning `EnableFieldLevelSecurity` on or off for an entity is Owner-only too: switching it on writes per-field rules, and switching it off stops every rule applying.
+
+**Why.** Entity permissions alone cannot express this. On a stock install the Developer role (and for most of these, Integration) holds unfiltered create, update and delete on these entities, so a non-Owner holding Developer could grant a role they hold access they were never given — full rights on any entity, a `1=1` row filter, any authorization, any app. It is the same rule as `MJ: Roles`: roles are the containers authority is expressed in, and these records are what fills them. The Owner rule narrows the entity permissions; an Owner still needs `CanCreate`/`CanUpdate`/`CanDelete` through one of their roles.
+
+**Where it is enforced.** In the server entity classes, so it holds on every write path that goes through entity objects — GraphQL, REST, actions, remote operations, metadata sync, server code — and a `ReplayOnly` save cannot skip it. Raw SQL (migrations, CodeGen) is unaffected. Metadata sync, CodeGen reconciliation, runtime schema updates, Open App installs and magic-link provisioning all run as the system user, which is an Owner. Cloning an Application copies its Application Roles, so the Applications clone configuration requires an Owner, as the Roles one already does.
+
+**Two related rules on `MJ: Users`.** No save or delete may leave the platform without an active Owner other than the system user (it applies to Owners as well — the usual way there is an Owner demoting or deactivating themselves). And a non-Owner may not change the columns linking their account to a business record (`EmployeeID`, `LinkedRecordType`, `LinkedEntityID`, `LinkedEntityRecordID`), because row-level security filters can scope rows through `{{UserEmployeeID}}` and `{{UserLinkedEntityRecordID}}`.
+
+Admin UI that writes these records should offer the edit only to Owners and show the server's refusal message when it comes back.
+
 ---
 
 ## 6. Where to look

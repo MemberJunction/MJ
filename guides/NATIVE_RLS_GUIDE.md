@@ -370,6 +370,9 @@ Setting `MJ_RLS_STAMPING_CENSUS=1` on server integration runs arms `EnableRLSSes
 5. **Use `RLSSessionContext.Instance.RunWithoutUser(fn)`** whenever a nested block must explicitly mask an outer user context.
 6. **Enable `LogUnstampedRLSStatements = true` (or attach `OnUnstampedRLSStatement`)** during staging/pre-rollout testing to surface any missed caller path by exact label before enabling enforcement.
 
+### Who May Change Filters
+Creating, changing or deleting a `MJ: Row Level Security Filters` record — or the entity permission that assigns it — is Owner-only, because a filter's text decides which rows every role it is assigned to can read or change. See the [Unified Permissions Guide §5.3](UNIFIED_PERMISSIONS_GUIDE.md#53-who-may-change-access-records--owners-only).
+
 ### When Authoring Native RLS Policies
 1. **SQL Server:** Always use inline table-valued functions with `WITH SCHEMABINDING`, exact comma-delimited role matching (`CHARINDEX(',' + LOWER(...) + ',', ',' + LOWER(...) + ',') > 0`), and all four write `BLOCK PREDICATE` clauses (`AFTER INSERT`, `BEFORE UPDATE`, `AFTER UPDATE`, `BEFORE DELETE`).
 2. **PostgreSQL:** Always enable **both** `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, wrap every `current_setting('mj.*', true)` in `NULLIF(..., '')`, and declare entity base views `WITH (security_invoker = true, security_barrier = true)`.
