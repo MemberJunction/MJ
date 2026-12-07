@@ -6,12 +6,16 @@ import { ContainerDirectivesModule } from '@memberjunction/ng-container-directiv
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { FormsModule } from '@angular/forms';
 import { EntityPermissionsSelectorWithGridComponent } from './entity-selector-with-grid/entity-selector-with-grid.component';
+import { FieldPermissionsGridComponent } from './field-grid/field-permissions-grid.component';
+import { FieldAccessSimulatorComponent } from './field-simulator/field-access-simulator.component';
 import { MJButtonDirective, MJDropdownComponent } from '@memberjunction/ng-ui-components';
 
 @NgModule({
   declarations: [
     EntityPermissionsGridComponent,
-    EntityPermissionsSelectorWithGridComponent
+    EntityPermissionsSelectorWithGridComponent,
+    FieldPermissionsGridComponent,
+    FieldAccessSimulatorComponent
   ],
   imports: [
     CommonModule,
@@ -23,7 +27,9 @@ import { MJButtonDirective, MJDropdownComponent } from '@memberjunction/ng-ui-co
   ],
   exports: [
     EntityPermissionsGridComponent,
-    EntityPermissionsSelectorWithGridComponent
+    EntityPermissionsSelectorWithGridComponent,
+    FieldPermissionsGridComponent,
+    FieldAccessSimulatorComponent
   ]
 })
 export class EntityPermissionsModule { }

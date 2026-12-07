@@ -13,6 +13,7 @@ export * from './lib/user-management/user-management.component';
 export * from './lib/role-management/role-management.component';
 export * from './lib/application-management/application-management.component';
 export * from './lib/entity-permissions/entity-permissions.component';
+export * from './lib/security-center/security-center.component';
 export * from './lib/user-profile-settings/user-profile-settings.component';
 export * from './lib/notification-preferences/notification-preferences.component';
 

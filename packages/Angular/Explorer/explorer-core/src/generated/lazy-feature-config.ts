@@ -179,7 +179,7 @@ const loadNgDashboardsWorkflowsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/workflows-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-explorer-settings → ./settings.module (6 entries) ---
+// --- @memberjunction/ng-explorer-settings → ./settings.module (7 entries) ---
 const loadNgExplorerSettingsSettingsModule = {
   chunkId: '@memberjunction/ng-explorer-settings/settings.module',
   load: () => import('@memberjunction/ng-explorer-settings/settings.module').then(() => {})
@@ -405,6 +405,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboard::ApplicationManagement': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::EntityPermissions': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::RoleManagement': loadNgExplorerSettingsSettingsModule,
+  'BaseDashboard::SecurityCenter': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::SqlLogging': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::UserManagement': loadNgExplorerSettingsSettingsModule,
   'BaseNavigationComponent::Settings': loadNgExplorerSettingsSettingsModule,
@@ -414,4 +415,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 158;
+export const LAZY_FEATURE_CONFIG_COUNT = 159;

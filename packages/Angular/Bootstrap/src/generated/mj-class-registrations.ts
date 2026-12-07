@@ -785,11 +785,12 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-settings (6 classes)
+// @memberjunction/ng-explorer-settings (7 classes)
 import {
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -1778,6 +1779,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -2041,7 +2043,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 945;
+export const CLASS_REGISTRATIONS_COUNT = 946;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

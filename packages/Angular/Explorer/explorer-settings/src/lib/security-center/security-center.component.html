@@ -1,0 +1,121 @@
+<mj-page-header-interior
+  Title="Security Center"
+  Subtitle="Entity, field, and role-based access control">
+  <div meta>
+    @if (PendingCount > 0) {
+      <mj-stat-badge Variant="warning" [Count]="PendingCount" Label="unsaved changes"></mj-stat-badge>
+    }
+  </div>
+  <div actions>
+    <mj-refresh-button [Loading]="IsSaving" (Clicked)="RefreshAll()"></mj-refresh-button>
+    <button mjButton variant="secondary" size="sm" [disabled]="PendingCount === 0 || IsSaving" (click)="Discard()">
+      Discard
+    </button>
+    <button mjButton variant="primary" size="sm" [disabled]="PendingCount === 0 || IsSaving" (click)="SaveAll()">
+      <i class="fa-solid fa-floppy-disk"></i> Save All…
+    </button>
+  </div>
+</mj-page-header-interior>
+
+@if (StatusMessage) {
+  <mj-alert [Variant]="StatusMessage.Kind" [Dismissible]="true" (Dismissed)="DismissStatus()">
+    {{ StatusMessage.Text }}
+  </mj-alert>
+}
+
+<div class="sc-workbench">
+
+  <!-- ZONE 1: entity browser -->
+  <aside class="sc-browser">
+    <div class="sc-browser__header">
+      <span class="sc-browser__title">Entities</span>
+      <mj-stat-badge [Count]="ProviderToUse.Entities.length" Label=""></mj-stat-badge>
+    </div>
+    <div class="sc-browser__search">
+      <mj-page-search Placeholder="Search entities..." [Value]="EntitySearch" (ValueChange)="EntitySearch = $event"></mj-page-search>
+    </div>
+    <div class="sc-browser__list">
+      @for (group of BrowserGroups; track group.SchemaName) {
+        <div class="sc-browser__group-label">{{ group.SchemaName }}</div>
+        @for (entity of group.Entities; track entity.ID) {
+          @if (IsSecurityEntity(entity)) {
+            <div class="sc-entity-row sc-entity-row--locked" title="Part of the security configuration and identity surface — field security is not available">
+              <i class="fa-solid fa-lock"></i>
+              <span class="sc-entity-row__name">{{ entity.Name }}</span>
+            </div>
+          } @else {
+            <button type="button" class="sc-entity-row" [class.sc-entity-row--selected]="IsSelected(entity)" (click)="SelectEntity(entity)">
+              <span class="sc-entity-row__name">{{ entity.Name }}</span>
+              <span class="sc-entity-row__badges">
+                @if (entity.EnableFieldLevelSecurity) {
+                  <span class="sc-badge sc-badge--on">FLS on</span>
+                  @if (RestrictedFieldCount(entity) > 0) {
+                    <span class="sc-badge sc-badge--restricted">{{ RestrictedFieldCount(entity) }} restricted</span>
+                  }
+                } @else {
+                  <span class="sc-badge">FLS off</span>
+                }
+              </span>
+              @if (IsSelected(entity)) { <i class="fa-solid fa-caret-right sc-entity-row__caret"></i> }
+            </button>
+          }
+        }
+      }
+    </div>
+  </aside>
+
+  <!-- ZONE 2: entity detail -->
+  <section class="sc-detail">
+    @if (SelectedEntity; as entity) {
+      <div class="sc-detail__header">
+        <div class="sc-detail__crumbs">
+          <span class="sc-detail__crumb-muted">Entities / {{ entity.SchemaName }} /</span>
+          <span class="sc-detail__name">{{ entity.Name }}</span>
+        </div>
+        <div class="sc-detail__fls">
+          <mj-switch [ngModel]="entity.EnableFieldLevelSecurity" (ngModelChange)="ToggleFieldSecurity()" [disabled]="IsTogglingFLS"
+                     OnLabel="" OffLabel=""></mj-switch>
+          <span class="sc-detail__fls-label">
+            Field-level security {{ entity.EnableFieldLevelSecurity ? 'enabled' : 'disabled' }}
+            <span class="sc-detail__fls-hint">{{ entity.EnableFieldLevelSecurity ? 'disable keeps rules inactive' : 'enabling snapshots current access' }}</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="sc-tabs">
+        <button type="button" class="sc-tab" [class.sc-tab--active]="ActiveTab === 'fields'" (click)="ActiveTab = 'fields'">Field Security</button>
+        <button type="button" class="sc-tab" [class.sc-tab--active]="ActiveTab === 'entity'" (click)="ActiveTab = 'entity'">Entity Permissions</button>
+      </div>
+
+      <div class="sc-tab-body" [hidden]="ActiveTab !== 'fields'">
+        @if (!entity.EnableFieldLevelSecurity) {
+          <mj-empty-state
+            Icon="fa-solid fa-lock-open"
+            Title="Field-level security is off"
+            Message="Entity-level permissions govern every column. Enable field security to tighten specific fields — the snapshot preserves every role's current access, so nothing changes until you do.">
+          </mj-empty-state>
+        } @else {
+          <mj-field-permissions-grid
+            [Provider]="Provider"
+            [EntityName]="entity.Name"
+            (PendingCountChanged)="OnPendingCountChanged($event)">
+          </mj-field-permissions-grid>
+        }
+      </div>
+      <div class="sc-tab-body" [hidden]="ActiveTab !== 'entity'">
+        <mj-entity-permissions-grid [Provider]="Provider" Mode="Entity" [EntityName]="entity.Name"></mj-entity-permissions-grid>
+      </div>
+    } @else {
+      <mj-empty-state Icon="fa-solid fa-table-list" Title="Select an entity" Message="Choose an entity from the browser to manage its security."></mj-empty-state>
+    }
+  </section>
+
+  <!-- ZONE 3: simulate access -->
+  <aside class="sc-simulate">
+    <mj-field-access-simulator
+      [Provider]="Provider"
+      [EntityName]="SelectedEntityName ?? ''"
+      [RuleSource]="FieldGrid?.WorkingSet ?? null">
+    </mj-field-access-simulator>
+  </aside>
+</div>
