@@ -20,6 +20,8 @@ import {
     FindMeetingTimesParams,
     GetEventsParams,
     GetFreeBusyParams,
+    GetMessagesParams,
+    ListFoldersParams,
     ProcessedMessage,
     RespondToCalendarEventParams,
     UpdateCalendarEventParams,
@@ -1983,13 +1985,16 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 return {
                     Success: false,
                     ResultCode: 'INVALID_OPERATION',
-                    Message: `Unknown Operation '${rawOperation}'. Use one of: ListMessages, SearchMessages, GetSingleMessage, CreateDraft, Send, Reply, Forward.`,
+                    Message: `Unknown Operation '${rawOperation}'. Use one of: ListMessages, SearchMessages, GetSingleMessage, ListFolders, CreateDraft, Send, Reply, Forward.`,
                     Params: params.Params,
                 };
             }
 
             const opCategory: 'Read' | 'Draft' | 'Send' =
-                operation === 'ListMessages' || operation === 'SearchMessages' || operation === 'GetSingleMessage'
+                operation === 'ListMessages' ||
+                operation === 'SearchMessages' ||
+                operation === 'GetSingleMessage' ||
+                operation === 'ListFolders'
                     ? 'Read'
                     : operation === 'CreateDraft'
                     ? 'Draft'
@@ -2122,11 +2127,43 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 }
             }
 
+            if (operation === 'ListFolders') {
+                const parentFolderId = this.getStringParam(params, 'ParentFolderID') ?? undefined;
+                const listFoldersParams: ListFoldersParams = {
+                    ParentFolderID: parentFolderId,
+                    ContextData: { Email: gate.TargetMailbox },
+                };
+                const res = gate.DelegatedCredentials
+                    ? await resolved.providerInstance.ListFolders(listFoldersParams, gate.DelegatedCredentials)
+                    : await resolved.providerInstance.ListFolders(listFoldersParams);
+                if (!res.Success) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PROVIDER_ERROR',
+                        Message: res.ErrorMessage ?? 'Failed to list mail folders.',
+                        Params: params.Params,
+                    };
+                }
+                const folders = res.Folders ?? [];
+                this.setOutputParam(params, 'Folders', folders);
+                this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: `Retrieved ${folders.length} mail folder(s) for ${gate.TargetMailbox}${parentFolderId ? ` under '${parentFolderId}'` : ''}.`,
+                    Params: params.Params,
+                };
+            }
+
             if (operation === 'ListMessages') {
-                const listParams = {
+                const includeFolders = this.parseStringArrayParam(params, 'IncludeFolders');
+                const excludeFolders = this.parseStringArrayParam(params, 'ExcludeFolders');
+                const listParams: GetMessagesParams = {
                     Identifier: gate.TargetMailbox,
                     NumMessages: this.getNumericParam(params, 'MaxMessages') ?? 20,
                     UnreadOnly: this.getBooleanParam(params, 'UnreadOnly') ?? false,
+                    ...(includeFolders.length > 0 ? { IncludeFolders: includeFolders } : {}),
+                    ...(excludeFolders.length > 0 ? { ExcludeFolders: excludeFolders } : {}),
                     ContextData: { Email: gate.TargetMailbox },
                 };
                 const res = gate.DelegatedCredentials
@@ -2142,10 +2179,18 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 }
                 this.setOutputParam(params, 'Messages', res.Messages);
                 this.setOutputParam(params, 'TargetMailbox', gate.TargetMailbox);
+                const filterDetails: string[] = [];
+                if (includeFolders.length > 0) {
+                    filterDetails.push(`IncludeFolders=[${includeFolders.join(', ')}]`);
+                }
+                if (excludeFolders.length > 0) {
+                    filterDetails.push(`ExcludeFolders=[${excludeFolders.join(', ')}]`);
+                }
+                const filterSuffix = filterDetails.length > 0 ? ` (${filterDetails.join('; ')})` : '';
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: `Retrieved ${res.Messages.length} message(s) for ${gate.TargetMailbox}.`,
+                    Message: `Retrieved ${res.Messages.length} message(s) for ${gate.TargetMailbox}${filterSuffix}.`,
                     Params: params.Params,
                 };
             }
@@ -2382,6 +2427,8 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 return 'SearchMessages';
             case 'getsinglemessage':
                 return 'GetSingleMessage';
+            case 'listfolders':
+                return 'ListFolders';
             case 'createdraft':
                 return 'CreateDraft';
             case 'send':
@@ -2409,4 +2456,4 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
 }
 
 /** Operations of `Manage My Email Inbox and Drafts` after alias normalization. */
-type EmailOperation = 'ListMessages' | 'SearchMessages' | 'GetSingleMessage' | 'CreateDraft' | 'Send' | 'Reply' | 'Forward';
+type EmailOperation = 'ListMessages' | 'SearchMessages' | 'GetSingleMessage' | 'ListFolders' | 'CreateDraft' | 'Send' | 'Reply' | 'Forward';
