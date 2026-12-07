@@ -1291,7 +1291,8 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         expect(res.ContradictionsFound).toBe(4);
         expect(res.Matches.map((m) => m.Similarity)).toEqual([0.9, 0.85, 0.8, 0.75]);
 
-        // Cost cap halts queued pairs cleanly under concurrency (Concurrency=2, MaxCostUSD=0.05 -> only the 2 already in-flight calls execute, never 6)
+        // Cost cap reserves in-flight spend cleanly under concurrency (Finding 1364):
+        // Concurrency=2, MaxCostUSD=0.05, $0.05/call -> call 1 probes, exhausts $0.05 budget, and worker 2 halts without overshooting.
         let capJudgeCalls = 0;
         const capConcepts = [10, 11, 12, 13, 14, 15, 16].map((i) => makeConceptRow(i));
         const capProvider = createMockSweepProvider({
@@ -1322,7 +1323,152 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 },
             },
         });
-        expect(capJudgeCalls).toBe(2);
+        expect(capJudgeCalls).toBe(1);
         expect(capRes.StoppedByCostCap).toBe(true);
+        expect(capRes.CostCapOvershootUSD).toBe(0);
+    });
+
+    it('Finding 1364: caps in-flight concurrent judge calls with Concurrency=8 & cap fitting 3 calls (<=3 start) and reports overshoot', async () => {
+        const capConcepts = Array.from({ length: 11 }, (_, i) => makeConceptRow(100 + i));
+
+        // Sub-case 1: Cold-start auto-calibration (no EstimatedCallCostUSD) -> max 3 calls start out of 10 pairs
+        let autoCallsStarted = 0;
+        const autoProvider = createMockSweepProvider({
+            concepts: capConcepts,
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const autoRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: autoProvider,
+            Concurrency: 8,
+            MaxCostUSD: 0.03,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.95 - idx * 0.01 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    autoCallsStarted++;
+                    await new Promise((r) => setTimeout(r, 10));
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.85, reason: 'Consistent' },
+                        CostUSD: 0.01,
+                        PromptRunID: `pr-1364-auto-${autoCallsStarted}`,
+                    };
+                },
+            },
+        });
+        expect(autoCallsStarted).toBeLessThanOrEqual(3);
+        expect(autoCallsStarted).toBe(3);
+        expect(autoRes.StoppedByCostCap).toBe(true);
+        expect(autoRes.TotalCostUSD).toBe(0.03);
+        expect(autoRes.CostCapOvershootUSD).toBe(0);
+
+        // Sub-case 2: Explicit EstimatedCallCostUSD=0.01 allows 3 concurrent in-flight slots simultaneously without overshooting
+        let estCallsStarted = 0;
+        let estInFlight = 0;
+        let estMaxInFlight = 0;
+        const estProvider = createMockSweepProvider({
+            concepts: capConcepts,
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const estRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: estProvider,
+            Concurrency: 8,
+            MaxCostUSD: 0.03,
+            EstimatedCallCostUSD: 0.01,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.95 - idx * 0.01 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    estCallsStarted++;
+                    estInFlight++;
+                    if (estInFlight > estMaxInFlight) estMaxInFlight = estInFlight;
+                    await new Promise((r) => setTimeout(r, 15));
+                    estInFlight--;
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.85, reason: 'Consistent' },
+                        CostUSD: 0.01,
+                        PromptRunID: `pr-1364-est-${estCallsStarted}`,
+                    };
+                },
+            },
+        });
+        expect(estMaxInFlight).toBe(3);
+        expect(estCallsStarted).toBeLessThanOrEqual(3);
+        expect(estCallsStarted).toBe(3);
+        expect(estRes.StoppedByCostCap).toBe(true);
+        expect(estRes.TotalCostUSD).toBe(0.03);
+        expect(estRes.CostCapOvershootUSD).toBe(0);
+
+        // Sub-case 3: When actual call cost exceeds optimistic EstimatedCallCostUSD, CostCapOvershootUSD is recorded accurately in result + audit log
+        const overshootSavedAudit: Array<Record<string, unknown>> = [];
+        const baseOvershootProvider = createMockSweepProvider({
+            concepts: capConcepts.slice(0, 5),
+            captures: { savedEdges: [], savedProposals: [], savedSources: [], savedRequests: [] },
+        });
+        const origGetEntity = baseOvershootProvider.GetEntityObject.bind(baseOvershootProvider);
+        const origEntityByName = baseOvershootProvider.EntityByName.bind(baseOvershootProvider);
+        const overshootProvider = {
+            ...baseOvershootProvider,
+            AuditLogTypes: [{ ID: 'AA000000-0000-4000-8000-000000000A01', Name: 'Graph Contradiction Sweep' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Audit Logs' ? { ID: 'AA000000-0000-4000-8000-0000000000E7', Name: name } : origEntityByName(name),
+            GetEntityObject: async <T>(entityName: string, user: UserInfo) => {
+                if (entityName === 'MJ: Audit Logs') {
+                    const auditRec: Record<string, unknown> = {
+                        ID: 'AA000000-0000-4000-8000-000000000A99',
+                        NewRecord: () => true,
+                        Save: async () => {
+                            overshootSavedAudit.push({ ...auditRec });
+                            return true;
+                        },
+                    };
+                    return auditRec as unknown as T;
+                }
+                return origGetEntity(entityName, user) as Promise<T>;
+            },
+        } as unknown as IMetadataProvider;
+        let overshootCalls = 0;
+        const overshootRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: overshootProvider,
+            Concurrency: 4,
+            MaxCostUSD: 0.02,
+            EstimatedCallCostUSD: 0.01,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, capConcepts[0].ID)
+                        ? capConcepts.slice(1, 5).map((c, idx) => ({ ConceptID: c.ID, Similarity: 0.9 - idx * 0.02 }))
+                        : [],
+            },
+            Judge: {
+                JudgePair: async () => {
+                    overshootCalls++;
+                    await new Promise((r) => setTimeout(r, 15));
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.9, reason: 'Ok' },
+                        CostUSD: 0.015,
+                        PromptRunID: `pr-overshoot-${overshootCalls}`,
+                    };
+                },
+            },
+        });
+        expect(overshootCalls).toBe(2);
+        expect(overshootRes.StoppedByCostCap).toBe(true);
+        expect(overshootRes.TotalCostUSD).toBe(0.03);
+        expect(overshootRes.CostCapOvershootUSD).toBe(0.01);
+        expect(overshootSavedAudit).toHaveLength(1);
+        expect(JSON.parse(String(overshootSavedAudit[0]?.Details)).costCapOvershootUSD).toBe(0.01);
     });
 });

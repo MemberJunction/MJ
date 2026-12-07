@@ -451,6 +451,7 @@ export interface ContradictionSweepRunRecordInput {
     readonly MalformedPairs: readonly CanonContradictionMalformedPair[];
     readonly FailedPairs: readonly CanonContradictionFailedPair[];
     readonly TotalCostUSD: number;
+    readonly CostCapOvershootUSD?: number;
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppedByCostCap: boolean;
     readonly StoppedByUnknownCost: boolean;
@@ -519,6 +520,7 @@ export async function PersistCanonContradictionSweepRunRecord(
             failedPairCount: input.FailedPairs.length,
             failedPairs: input.FailedPairs,
             totalCostUSD: input.TotalCostUSD,
+            ...(input.CostCapOvershootUSD !== undefined ? { costCapOvershootUSD: input.CostCapOvershootUSD } : {}),
             stopReason: input.StopReason,
             stoppedByCostCap: input.StoppedByCostCap,
             stoppedByUnknownCost: input.StoppedByUnknownCost,

@@ -226,6 +226,7 @@ export interface Slice56LiveContradictionReport {
     readonly MalformedReplyCount: number;
     readonly FailedPairCount: number;
     readonly TotalSweepCostUSD: number;
+    readonly SweepCostCapOvershootUSD?: number;
     readonly SweepDurationMs: number;
     readonly StopReason: CanonContradictionSweepResult['StopReason'];
     readonly RunAuditLogID: string | null;
@@ -765,6 +766,7 @@ function buildSlice56LiveReport(input: {
         MalformedReplyCount: input.SweepRes.MalformedReplyCount,
         FailedPairCount: input.SweepRes.FailedPairCount,
         TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
+        ...(input.SweepRes.CostCapOvershootUSD !== undefined ? { SweepCostCapOvershootUSD: input.SweepRes.CostCapOvershootUSD } : {}),
         SweepDurationMs: input.SweepDurationMs,
         StopReason: input.SweepRes.StopReason,
         RunAuditLogID: input.SweepRes.RunAuditLogID,

@@ -1065,7 +1065,8 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(res.Concepts[1]?.ExistingConceptID).toBe(anchor.ConceptID);
         expect(res.Edges[1]?.SourceRecordID).toBe(anchor.ConceptID);
 
-        // Cost cap halts remaining queued candidates (Concurrency: 2, MaxCostPerRunUSD: 0.05 -> only the 2 initial in-flight calls run, never 6)
+        // Cost cap reserves in-flight spend cleanly under concurrency (Finding 1364):
+        // Concurrency=2, MaxCostPerRunUSD=0.05, $0.05/call -> call 1 probes, reaches $0.05, and queued workers halt without starting a 2nd call.
         let capCalls = 0;
         const capRun = NewExtractionRunState({});
         const capTracker = CreateGraphExtractionCostTracker();
@@ -1109,9 +1110,166 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
                 },
             },
         });
-        expect(capCalls).toBe(2);
+        expect(capCalls).toBe(1);
         expect(capRes.Failed).toBe(true);
         expect(capRun.StoppedAtCostCap).toBe(true);
+        expect(capRes.CostCapOvershootUSD).toBe(0);
+
+        // Finding 1364: Concurrency=8 with a cap fitting 3 calls starts <=3 (3) calls (both cold-start & explicit estimate) and tracks overshoot
+        let burstAutoCalls = 0;
+        const burstAutoRun = NewExtractionRunState({});
+        const burstAutoTracker = CreateGraphExtractionCostTracker();
+        const burstAutoRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-burst-auto',
+                ContentItemID: 'item-burst-auto',
+                ContentSourceID: 'src-burst-auto',
+                Sequence: 0,
+                Text: 'Burst cap section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: Array.from({ length: 10 }, (_, idx) => concept(`BurstAuto${idx + 1}`)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.03,
+            } as ResolvedGraphOverlayConfig,
+            Run: burstAutoRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: burstAutoTracker,
+            SpendKey: 'spend-burst-auto',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 8,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    burstAutoCalls++;
+                    await new Promise((r) => setTimeout(r, 10));
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.01, PromptRunID: null };
+                },
+            },
+        });
+        expect(burstAutoCalls).toBeLessThanOrEqual(3);
+        expect(burstAutoCalls).toBe(3);
+        expect(burstAutoRes.Failed).toBe(true);
+        expect(burstAutoRun.StoppedAtCostCap).toBe(true);
+        expect(burstAutoRes.CostCapOvershootUSD).toBe(0);
+
+        let burstEstCalls = 0;
+        let burstEstInFlight = 0;
+        let burstEstMaxInFlight = 0;
+        const burstEstRun = NewExtractionRunState({});
+        const burstEstTracker = CreateGraphExtractionCostTracker();
+        const burstEstRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-burst-est',
+                ContentItemID: 'item-burst-est',
+                ContentSourceID: 'src-burst-est',
+                Sequence: 0,
+                Text: 'Burst estimate section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: Array.from({ length: 10 }, (_, idx) => concept(`BurstEst${idx + 1}`)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.03,
+            } as ResolvedGraphOverlayConfig,
+            Run: burstEstRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: burstEstTracker,
+            SpendKey: 'spend-burst-est',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 8,
+            EstimatedCallCostUSD: 0.01,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    burstEstCalls++;
+                    burstEstInFlight++;
+                    if (burstEstInFlight > burstEstMaxInFlight) burstEstMaxInFlight = burstEstInFlight;
+                    await new Promise((r) => setTimeout(r, 15));
+                    burstEstInFlight--;
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.01, PromptRunID: null };
+                },
+            },
+        });
+        expect(burstEstMaxInFlight).toBe(3);
+        expect(burstEstCalls).toBeLessThanOrEqual(3);
+        expect(burstEstCalls).toBe(3);
+        expect(burstEstRes.Failed).toBe(true);
+        expect(burstEstRun.StoppedAtCostCap).toBe(true);
+        expect(burstEstRes.CostCapOvershootUSD).toBe(0);
+
+        // Overshoot above cap when optimistic EstimatedCallCostUSD under-estimates actual call cost
+        let overshootMatchCalls = 0;
+        const overshootMatchRun = NewExtractionRunState({});
+        const overshootMatchTracker = CreateGraphExtractionCostTracker();
+        const overshootMatchRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-overshoot',
+                ContentItemID: 'item-overshoot',
+                ContentSourceID: 'src-overshoot',
+                Sequence: 0,
+                Text: 'Overshoot section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: ['O1', 'O2', 'O3', 'O4'].map((n) => concept(n)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.02,
+            } as ResolvedGraphOverlayConfig,
+            Run: overshootMatchRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: overshootMatchTracker,
+            SpendKey: 'spend-overshoot',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 4,
+            EstimatedCallCostUSD: 0.01,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    overshootMatchCalls++;
+                    await new Promise((r) => setTimeout(r, 15));
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.015, PromptRunID: null };
+                },
+            },
+        });
+        expect(overshootMatchCalls).toBe(2);
+        expect(overshootMatchRes.Failed).toBe(true);
+        expect(overshootMatchRun.StoppedAtCostCap).toBe(true);
+        expect(overshootMatchRes.CostCapOvershootUSD).toBe(0.01);
 
         // When prior extraction had unknown cost (e.g. a non-billing/test extractor omitting CostUSD)
         // AND candidate has ZERO vector neighbors, MatchSectionConcepts needs zero LLM calls and must

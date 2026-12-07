@@ -6,6 +6,7 @@
 
 import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import { Outcome, type ExistingGraphConceptSeed, type ResolvedGraphOverlayConfig, type StageContext, type StageOutcome } from '@memberjunction/content-pipeline-base';
+import { ComputeCostCapOvershootUSD } from '../BoundedConcurrency.js';
 import type { InRunConceptVectorEntry } from '../graph/CanonVectorStore.js';
 import type { ConceptReadabilityMemo } from './EntityConceptReadabilityReader.js';
 import type { GraphStageExecutionSummary } from './GraphStage.js';
@@ -36,6 +37,8 @@ export interface ExtractionRunState {
     NewFatalSectionHashes: Map<string, string>;
     StoppedAtCostCap: boolean;
     CostUnknown: boolean;
+    /** Highest observed per-call USD cost from concept matching in this run (avoids re-probing on subsequent sections). */
+    MatcherEstimatedCallCostUSD?: number;
     /** True when the run stopped (cost cap or unknown cost) with sections still to extract (finding 110). */
     SectionsLeft: boolean;
     UnavailableReason: string | null;
@@ -102,6 +105,7 @@ export function BuildExecutionSummary(
         ModelCallCount: run.ModelCallCount,
         AccumulatedCostUSD: accumulatedCostUSD,
         CostCapUSD: overlayConfig.MaxCostPerRunUSD,
+        CostCapOvershootUSD: ComputeCostCapOvershootUSD(accumulatedCostUSD, overlayConfig.MaxCostPerRunUSD),
         StoppedAtCostCap: run.StoppedAtCostCap,
         CostUnknown: run.CostUnknown,
         RejectedEntryCount: run.RejectedEntryCount,

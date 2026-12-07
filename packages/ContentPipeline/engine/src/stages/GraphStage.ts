@@ -265,6 +265,8 @@ export interface GraphStageExecutionSummary {
     ModelCallCount: number;
     AccumulatedCostUSD: number;
     CostCapUSD: number;
+    /** Non-negative USD amount by which accumulated spend exceeded `CostCapUSD` (`0` when within budget). */
+    CostCapOvershootUSD?: number;
     StoppedAtCostCap: boolean;
     /**
      * True when a model call's cost was unknown (finding 86): it is never counted as zero, the run

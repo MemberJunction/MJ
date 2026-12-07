@@ -38,7 +38,7 @@ import {
     IsTransientModelError,
     NeutralizeDataBlockMarkers,
 } from '../ManagedPromptConceptSynthesizer.js';
-import { DEFAULT_CONCEPT_MATCH_CONCURRENCY, RunWithBoundedConcurrency } from '../BoundedConcurrency.js';
+import { ComputeCostCapOvershootUSD, ConcurrentSpendBudget, DEFAULT_CONCEPT_MATCH_CONCURRENCY, RunWithBoundedConcurrency } from '../BoundedConcurrency.js';
 import type { GraphExtractionCostTracker } from '../stages/GraphExtractionCostTracker.js';
 import type { ExtractionRunState } from '../stages/GraphStageRunState.js';
 import { FilterReadableConcepts } from '../stages/GraphStageSectionPersister.js';
@@ -336,6 +336,8 @@ export interface MatchSectionConceptsParams {
     readonly ResolutionModel: IConceptResolutionModel;
     /** Optional worker concurrency limit (defaults to {@link DEFAULT_CONCEPT_MATCH_CONCURRENCY}). */
     readonly Concurrency?: number;
+    /** Optional per-call USD estimate reserved across concurrent workers; auto-calibrates on 1st call when unset. */
+    readonly EstimatedCallCostUSD?: number;
 }
 
 /** Output of {@link MatchSectionConcepts}. */
@@ -351,6 +353,8 @@ export interface MatchSectionConceptsResult {
     readonly Notices: string[];
     /** Uniform generic author-visible reasons (`concept '<name>': not written`) for concepts suppressed during matching (Finding 172). */
     readonly RejectedReasons: string[];
+    /** Non-negative USD amount by which spend exceeded `OverlayConfig.MaxCostPerRunUSD` (`0` when within budget). */
+    readonly CostCapOvershootUSD?: number;
 }
 
 /**
@@ -393,6 +397,7 @@ export async function MatchSectionConcepts(
     const notices: string[] = [];
     const rejectedReasons: string[] = [];
 
+    const getOvershootUSD = (): number => ComputeCostCapOvershootUSD(costTracker.GetSpend(spendKey), overlayConfig.MaxCostPerRunUSD);
     const failMatch = (reason: string): MatchSectionConceptsResult => ({
         Failed: true,
         FailureReasons: [reason],
@@ -402,6 +407,7 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        CostCapOvershootUSD: getOvershootUSD(),
     });
 
     const sectionContext = [
@@ -425,6 +431,19 @@ export async function MatchSectionConcepts(
     const resolvedByIndex = new Map<number, UnresolvedCandidateOutcome>();
     let haltReason: string | null = null;
     const isAborted = (): boolean => Boolean(context.Signal.aborted);
+    const spendBudget = new ConcurrentSpendBudget({
+        MaxCostUSD: overlayConfig.MaxCostPerRunUSD,
+        GetActualSpend: () => costTracker.GetSpend(spendKey),
+        IsCostUnknown: () => Boolean(run.CostUnknown || costTracker.IsCostUnknown?.(spendKey)),
+        EstimatedCallCostUSD: params.EstimatedCallCostUSD ?? run.MatcherEstimatedCallCostUSD,
+        ShouldAbortWait: () => Boolean(haltReason || isAborted()),
+    });
+    const setHaltReason = (reason: string): void => {
+        if (!haltReason) {
+            haltReason = reason;
+        }
+        spendBudget.NotifyChange();
+    };
 
     await RunWithBoundedConcurrency(
         unresolvedItems,
@@ -502,18 +521,19 @@ export async function MatchSectionConcepts(
                         Context: context,
                         CostTracker: costTracker,
                         SpendKey: spendKey,
+                        SpendBudget: spendBudget,
                         ResolutionModel: resolutionModel,
                         SectionID: section.SectionID,
                         IsIsolatedRejectedCheck: true,
                     });
                 } catch (err) {
                     if (isAborted()) {
-                        haltReason ??= err instanceof Error ? err.message : String(err);
+                        setHaltReason(err instanceof Error ? err.message : String(err));
                         throw err;
                     }
                     const budgetReason = checkMatcherBudgetProblem(candidate.Name, run, costTracker, spendKey, overlayConfig.MaxCostPerRunUSD);
                     if (budgetReason) {
-                        haltReason ??= budgetReason;
+                        setHaltReason(budgetReason);
                         resolvedByIndex.set(index, { Kind: 'halt', Reason: budgetReason });
                         return;
                     }
@@ -528,7 +548,7 @@ export async function MatchSectionConcepts(
                 if (!isolatedRes.Ok || !isolatedRes.Verdict) {
                     if (isolatedRes.Halted || run.CostUnknown || costTracker.IsCostUnknown?.(spendKey) || run.StoppedAtCostCap) {
                         const reason = isolatedRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`;
-                        haltReason ??= reason;
+                        setHaltReason(reason);
                         resolvedByIndex.set(index, { Kind: 'halt', Reason: reason });
                         return;
                     }
@@ -588,17 +608,18 @@ export async function MatchSectionConcepts(
                     Context: context,
                     CostTracker: costTracker,
                     SpendKey: spendKey,
+                    SpendBudget: spendBudget,
                     ResolutionModel: resolutionModel,
                     SectionID: section.SectionID,
                     IsIsolatedRejectedCheck: false,
                 });
             } catch (err) {
-                haltReason ??= err instanceof Error ? err.message : String(err);
+                setHaltReason(err instanceof Error ? err.message : String(err));
                 throw err;
             }
             if (!readableRes.Ok || !readableRes.Verdict) {
                 const reason = readableRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`;
-                haltReason ??= reason;
+                setHaltReason(reason);
                 resolvedByIndex.set(index, { Kind: 'halt', Reason: reason });
                 return;
             }
@@ -626,21 +647,25 @@ export async function MatchSectionConcepts(
         { ShouldStop: () => Boolean(haltReason || isAborted()) },
     );
 
+    if (spendBudget.MaxObservedCallCostUSD > 0) {
+        run.MatcherEstimatedCallCostUSD = Math.max(run.MatcherEstimatedCallCostUSD ?? 0, spendBudget.MaxObservedCallCostUSD);
+    }
     if (haltReason) {
         return failMatch(haltReason);
     }
 
     // 3. Apply all verdicts sequentially in exact input candidate order so edges, concepts, and
     //    rejected reasons remain completely deterministic regardless of async completion order.
+    const recordRejectedCandidate = (candidateName: string, matchedConceptID: string | undefined, adminLog: string): void => {
+        workingEdges = dropEdgesForConcept(workingEdges, candidateName, matchedConceptID);
+        rejectedReasons.push(FormatConceptNotWrittenReason(candidateName));
+        LogStatus(adminLog);
+    };
     for (let index = 0; index < inputConcepts.length; index++) {
         const candidate = inputConcepts[index];
         if (candidate.ExistingConceptID) {
             if (preBoundRejected.Has(candidate.ExistingConceptID)) {
-                workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, candidate.ExistingConceptID);
-                rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
-                LogStatus(
-                    `[CanonAdmin][D68] section '${section.SectionID}': pre-bound concept '${candidate.Name}' not written (matched rejected concept '${candidate.ExistingConceptID}').`,
-                );
+                recordRejectedCandidate(candidate.Name, candidate.ExistingConceptID, `[CanonAdmin][D68] section '${section.SectionID}': pre-bound concept '${candidate.Name}' not written (matched rejected concept '${candidate.ExistingConceptID}').`);
                 continue;
             }
             outConcepts.push(candidate);
@@ -648,18 +673,12 @@ export async function MatchSectionConcepts(
         }
 
         const resolved = resolvedByIndex.get(index);
-        if (!resolved) {
-            continue;
-        }
-        if (resolved.Kind === 'halt') {
-            return failMatch(resolved.Reason);
-        }
+        if (!resolved) continue;
+        if (resolved.Kind === 'halt') return failMatch(resolved.Reason);
         conceptVectorsByName.set(nameKey(candidate.Name), resolved.Vector);
 
         if (resolved.Kind === 'dropped') {
-            workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, resolved.MatchedRejectedID);
-            rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
-            LogStatus(resolved.AdminLog);
+            recordRejectedCandidate(candidate.Name, resolved.MatchedRejectedID, resolved.AdminLog);
             continue;
         }
         if (resolved.Kind === 'keep') {
@@ -671,11 +690,7 @@ export async function MatchSectionConcepts(
         if (isMatchedRejected) {
             // D68 + Finding 172: ANY match verdict (same, broader, narrower, conflicts) against a Rejected concept
             // drops the candidate AND ALL touching edges with the identical generic author-visible outcome.
-            workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, matchedSeed.ConceptID);
-            rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
-            LogStatus(
-                `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (matcher verdict '${verdict.Decision}' against readable rejected concept '${matchedSeed.ConceptID}').`,
-            );
+            recordRejectedCandidate(candidate.Name, matchedSeed.ConceptID, `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (matcher verdict '${verdict.Decision}' against readable rejected concept '${matchedSeed.ConceptID}').`);
             continue;
         }
 
@@ -776,6 +791,7 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        CostCapOvershootUSD: getOvershootUSD(),
     };
 }
 
@@ -793,20 +809,20 @@ type UnresolvedCandidateOutcome =
           readonly IsMatchedRejected: boolean;
       };
 
-function checkMatcherBudgetProblem(
-    candidateName: string,
-    run: ExtractionRunState,
-    costTracker: GraphExtractionCostTracker,
-    spendKey: string,
-    maxCostPerRunUSD: number,
-): string | null {
+function formatSpendHaltMessage(kind: 'unknown_cost' | 'cost_cap' | 'aborted', candidateName: string, maxCostPerRunUSD: number): string {
+    if (kind === 'unknown_cost') return `Concept resolution for '${candidateName}' halted because a model call had unknown cost`;
+    if (kind === 'cost_cap') return `Concept resolution for '${candidateName}' halted at cost cap ($${maxCostPerRunUSD.toFixed(4)} USD)`;
+    return `Concept resolution for '${candidateName}' halted due to cancellation`;
+}
+
+function checkMatcherBudgetProblem(candidateName: string, run: ExtractionRunState, costTracker: GraphExtractionCostTracker, spendKey: string, maxCostPerRunUSD: number): string | null {
     if (run.CostUnknown || costTracker.IsCostUnknown?.(spendKey)) {
         run.CostUnknown = true;
-        return `Concept resolution for '${candidateName}' halted because a model call had unknown cost`;
+        return formatSpendHaltMessage('unknown_cost', candidateName, maxCostPerRunUSD);
     }
     if (run.StoppedAtCostCap || costTracker.GetSpend(spendKey) >= maxCostPerRunUSD) {
         run.StoppedAtCostCap = true;
-        return `Concept resolution for '${candidateName}' halted at cost cap ($${maxCostPerRunUSD.toFixed(4)} USD)`;
+        return formatSpendHaltMessage('cost_cap', candidateName, maxCostPerRunUSD);
     }
     return null;
 }
@@ -836,6 +852,7 @@ interface InvokeMatcherParams {
     readonly Context: StageContext;
     readonly CostTracker: GraphExtractionCostTracker;
     readonly SpendKey: string;
+    readonly SpendBudget: ConcurrentSpendBudget;
     readonly ResolutionModel: IConceptResolutionModel;
     readonly SectionID: string;
     readonly IsIsolatedRejectedCheck: boolean;
@@ -848,13 +865,25 @@ interface InvokeMatcherOutcome {
     readonly Reason?: string;
 }
 
+function mapSpendHaltReason(kind: 'aborted' | 'unknown_cost' | 'cost_cap', candidateName: string, run: ExtractionRunState, maxCostPerRunUSD: number): string {
+    if (kind === 'unknown_cost') run.CostUnknown = true;
+    else if (kind === 'cost_cap') run.StoppedAtCostCap = true;
+    return formatSpendHaltMessage(kind, candidateName, maxCostPerRunUSD);
+}
+
 async function invokeConceptResolutionModel(params: InvokeMatcherParams): Promise<InvokeMatcherOutcome> {
-    const { Candidate: candidate, OfferedNeighbors: offered, SectionContext: sectionContext, OverlayConfig: overlayConfig, Run: run, Context: context, CostTracker: costTracker, SpendKey: spendKey, ResolutionModel: resolutionModel, SectionID: sectionID, IsIsolatedRejectedCheck: isIsolated } = params;
-    const budgetProblem = checkMatcherBudgetProblem(candidate.Name, run, costTracker, spendKey, overlayConfig.MaxCostPerRunUSD);
-    if (budgetProblem) {
-        return { Ok: false, Halted: true, Reason: budgetProblem };
+    const { Candidate: candidate, OfferedNeighbors: offered, SectionContext: sectionContext, OverlayConfig: overlayConfig, Run: run, Context: context, CostTracker: costTracker, SpendKey: spendKey, SpendBudget: spendBudget, ResolutionModel: resolutionModel, SectionID: sectionID, IsIsolatedRejectedCheck: isIsolated } = params;
+    const reservation = await spendBudget.AcquireReservation(context.Signal);
+    if (reservation.Kind !== 'acquired') {
+        return { Ok: false, Halted: true, Reason: mapSpendHaltReason(reservation.Kind, candidate.Name, run, overlayConfig.MaxCostPerRunUSD) };
     }
 
+    let observedCostUSD: number | null | undefined;
+    const recordObservedCall = (costUSD: number | null | undefined): void => {
+        observedCostUSD = costUSD;
+        run.ModelCallCount++;
+        recordMatcherSpend(costUSD, run, costTracker, spendKey);
+    };
     let modelRes: ConceptResolutionModelResponse;
     try {
         modelRes = await resolutionModel.ResolveConcept({
@@ -867,17 +896,15 @@ async function invokeConceptResolutionModel(params: InvokeMatcherParams): Promis
             Signal: context.Signal,
             ...(isIsolated ? { IsIsolatedRejectedCheck: true } : {}),
         });
+        recordObservedCall(modelRes.CostUSD);
     } catch (err) {
-        if (err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) {
-            if (err.CostUSD !== undefined || err.PromptRunID !== null) {
-                run.ModelCallCount++;
-                recordMatcherSpend(err.CostUSD, run, costTracker, spendKey);
-            }
+        if ((err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) && (err.CostUSD !== undefined || err.PromptRunID !== null)) {
+            recordObservedCall(err.CostUSD);
         }
         throw err;
+    } finally {
+        reservation.Release(observedCostUSD);
     }
-    run.ModelCallCount++;
-    recordMatcherSpend(modelRes.CostUSD, run, costTracker, spendKey);
 
     const validated = ValidateConceptMatchPayload(modelRes.RawPayload, offered);
     if (!validated.Valid || !validated.Verdict) {
