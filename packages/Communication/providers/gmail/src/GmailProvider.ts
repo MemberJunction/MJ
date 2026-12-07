@@ -142,6 +142,40 @@ interface ResolvedGmailCredentials {
 }
 
 /**
+ * Cached Gmail label index on a mailbox client, kept with a short TTL.
+ */
+interface CachedGmailLabelIndex {
+  fetchedAt: number;
+  byId: Map<string, { id: string; name: string; isSystem: boolean }>;
+  byNameLower: Map<string, { id: string; name: string; isSystem: boolean }>;
+}
+
+/**
+ * Resolved Gmail label target for include/exclude search query composition.
+ */
+interface ResolvedGmailLabelTarget {
+  id: string;
+  name: string;
+  queryTerm: string;
+  negatedTerm: string;
+  isSpamOrTrash: boolean;
+}
+
+/**
+ * Outcome of resolving GetMessages IncludeFolders / ExcludeFolders for Gmail.
+ */
+interface ResolvedGmailFolderPlan {
+  queryClauses: string[];
+  includeApplied: boolean;
+  excludeApplied: boolean;
+  includeSpamTrash: boolean;
+  preferredLabelIds: string[];
+  shortCircuitEmpty: boolean;
+  errorMessage?: string;
+  labelIndex: CachedGmailLabelIndex | null;
+}
+
+/**
  * Cached Gmail client with associated user email
  */
 interface CachedGmailClient {
@@ -151,7 +185,45 @@ interface CachedGmailClient {
   auth: InstanceType<typeof googleApis.google.auth.OAuth2>;
   /** Built on first calendar use only, so mail-only callers never construct it. */
   calendar?: googleApis.calendar_v3.Calendar;
+  /** Short-TTL label index for folder/label filtering and FolderName resolution. */
+  labelCache?: CachedGmailLabelIndex;
 }
+
+/** Short TTL (5 minutes) for per-mailbox Gmail label cache so newly created labels resolve quickly. */
+const GMAIL_LABEL_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Canonical system label metadata used when mapping well-known aliases and message labelIds. */
+const GMAIL_SYSTEM_LABEL_ALIASES: Record<string, { id: string; name: string; queryTerm: string; negatedTerm: string; isSpamOrTrash: boolean }> = {
+  'inbox': { id: 'INBOX', name: 'Inbox', queryTerm: 'in:inbox', negatedTerm: '-in:inbox', isSpamOrTrash: false },
+  'sent': { id: 'SENT', name: 'Sent', queryTerm: 'in:sent', negatedTerm: '-in:sent', isSpamOrTrash: false },
+  'sent items': { id: 'SENT', name: 'Sent', queryTerm: 'in:sent', negatedTerm: '-in:sent', isSpamOrTrash: false },
+  'sentitems': { id: 'SENT', name: 'Sent', queryTerm: 'in:sent', negatedTerm: '-in:sent', isSpamOrTrash: false },
+  'draft': { id: 'DRAFT', name: 'Drafts', queryTerm: 'in:drafts', negatedTerm: '-in:drafts', isSpamOrTrash: false },
+  'drafts': { id: 'DRAFT', name: 'Drafts', queryTerm: 'in:drafts', negatedTerm: '-in:drafts', isSpamOrTrash: false },
+  'trash': { id: 'TRASH', name: 'Trash', queryTerm: 'in:trash', negatedTerm: '-in:trash', isSpamOrTrash: true },
+  'deleted': { id: 'TRASH', name: 'Trash', queryTerm: 'in:trash', negatedTerm: '-in:trash', isSpamOrTrash: true },
+  'deleted items': { id: 'TRASH', name: 'Trash', queryTerm: 'in:trash', negatedTerm: '-in:trash', isSpamOrTrash: true },
+  'deleteditems': { id: 'TRASH', name: 'Trash', queryTerm: 'in:trash', negatedTerm: '-in:trash', isSpamOrTrash: true },
+  'bin': { id: 'TRASH', name: 'Trash', queryTerm: 'in:trash', negatedTerm: '-in:trash', isSpamOrTrash: true },
+  'spam': { id: 'SPAM', name: 'Spam', queryTerm: 'in:spam', negatedTerm: '-in:spam', isSpamOrTrash: true },
+  'junk': { id: 'SPAM', name: 'Spam', queryTerm: 'in:spam', negatedTerm: '-in:spam', isSpamOrTrash: true },
+  'junk email': { id: 'SPAM', name: 'Spam', queryTerm: 'in:spam', negatedTerm: '-in:spam', isSpamOrTrash: true },
+  'junkemail': { id: 'SPAM', name: 'Spam', queryTerm: 'in:spam', negatedTerm: '-in:spam', isSpamOrTrash: true },
+  'starred': { id: 'STARRED', name: 'Starred', queryTerm: 'is:starred', negatedTerm: '-is:starred', isSpamOrTrash: false },
+  'important': { id: 'IMPORTANT', name: 'Important', queryTerm: 'is:important', negatedTerm: '-is:important', isSpamOrTrash: false },
+};
+
+/** Friendly display names for Gmail's built-in system folder label IDs. */
+const GMAIL_PRIMARY_SYSTEM_LABELS: Record<string, string> = {
+  'INBOX': 'Inbox',
+  'SENT': 'Sent',
+  'DRAFT': 'Drafts',
+  'TRASH': 'Trash',
+  'SPAM': 'Spam',
+};
+
+/** State/category label IDs that do not represent a message's primary folder. */
+const GMAIL_META_LABEL_IDS = new Set<string>(['UNREAD', 'STARRED', 'IMPORTANT', 'CHAT']);
 
 /**
  * Gmail's mailbox watch (a `users.watch` registration) expires after roughly 7 days,
@@ -214,11 +286,11 @@ function GmailBoundSeconds(when: Date, bound: 'after' | 'before'): number {
 @RegisterClass(BaseCommunicationProvider, 'Gmail')
 export class GmailProvider extends BaseCommunicationProvider {
   /**
-   * Gmail filters both server-side via search operators, so neither is emulated here. Note the date
+   * Gmail filters all three server-side via search operators, so none are emulated here. Note the date
    * bound is approximate at second granularity — see `GmailBoundSeconds`.
    */
   public override get MessageRetrieval(): MessageRetrievalCapabilities {
-    return { FilterByReceivedDate: true, FilterByUnread: true };
+    return { FilterByReceivedDate: true, FilterByUnread: true, FilterByFolder: true };
   }
 
   /** Cached Gmail client for environment credentials */
@@ -552,8 +624,30 @@ export class GmailProvider extends BaseCommunicationProvider {
       // Build query. COMPOSED, not assigned. The ContextData branch below used to overwrite the
       // whole query, so a caller passing it alongside UnreadOnly silently got read mail back. Every
       // term now narrows: Gmail joins search terms with an implicit AND, hence the space operator.
-      const applied: AppliedMessageFilters = { ReceivedAfter: false, ReceivedBefore: false, UnreadOnly: false };
+      const applied: AppliedMessageFilters = {
+        ReceivedAfter: false,
+        ReceivedBefore: false,
+        UnreadOnly: false,
+        IncludeFolders: false,
+        ExcludeFolders: false,
+      };
       const clauses: string[] = [];
+
+      const folderPlan = await this.buildGmailFolderFilterPlan(
+        cached,
+        params.IncludeFolders,
+        params.ExcludeFolders
+      );
+      if (folderPlan.errorMessage) {
+        return {
+          Success: false,
+          Messages: [],
+          ErrorMessage: folderPlan.errorMessage,
+          AppliedFilters: applied,
+        };
+      }
+      applied.IncludeFolders = folderPlan.includeApplied;
+      applied.ExcludeFolders = folderPlan.excludeApplied;
 
       if (params.UnreadOnly) {
         clauses.push('is:unread');
@@ -570,6 +664,16 @@ export class GmailProvider extends BaseCommunicationProvider {
         applied.ReceivedBefore = true;
       }
 
+      if (folderPlan.shortCircuitEmpty) {
+        return {
+          Success: true,
+          Messages: [],
+          AppliedFilters: applied,
+        };
+      }
+
+      clauses.push(...folderPlan.queryClauses);
+
       if (params.ContextData?.query) {
         clauses.push(String(params.ContextData.query));
       }
@@ -577,11 +681,15 @@ export class GmailProvider extends BaseCommunicationProvider {
       const query: string = CombineFilterClauses(clauses, ' ');
 
       // Get messages
-      const response = await cached.client.users.messages.list({
+      const listRequest: googleApis.gmail_v1.Params$Resource$Users$Messages$List = {
         userId: 'me',
         maxResults: params.NumMessages,
         q: query
-      });
+      };
+      if (folderPlan.includeSpamTrash) {
+        listRequest.includeSpamTrash = true;
+      }
+      const response = await cached.client.users.messages.list(listRequest);
 
       if (!response.data.messages || response.data.messages.length === 0) {
         // AppliedFilters belongs on the EMPTY result too. Zero messages is precisely when a caller
@@ -607,6 +715,15 @@ export class GmailProvider extends BaseCommunicationProvider {
 
       const fullMessages = await Promise.all(messagePromises);
 
+      // Load label index if not already loaded and any returned message carries a custom label ID
+      let labelIndex = folderPlan.labelIndex ?? this.getCachedGmailLabelIndex(cached);
+      const hasUnknownCustomLabel = fullMessages.some((m) =>
+        (m.labelIds ?? []).some((lid) => this.isCustomGmailLabelId(lid) && !labelIndex?.byId.has(lid))
+      );
+      if (hasUnknownCustomLabel) {
+        labelIndex = await this.getOrLoadGmailLabelIndex(cached);
+      }
+
       // Process messages into standard format
       const processedMessages: GetMessageMessage[] = fullMessages.map(message => {
         // Extract headers
@@ -624,6 +741,11 @@ export class GmailProvider extends BaseCommunicationProvider {
         // Extract body by recursively walking the full MIME tree (handles
         // embedded images, multipart/alternative, and HTML-only messages).
         const body = this.extractBody(message.payload);
+        const primaryFolder = this.resolveMessagePrimaryFolder(
+          message.labelIds,
+          labelIndex,
+          folderPlan.preferredLabelIds
+        );
 
         return {
           From: from || '',
@@ -634,7 +756,9 @@ export class GmailProvider extends BaseCommunicationProvider {
           Subject: subject || '',
           Body: body,
           ExternalSystemRecordID: message.id || '',
-          ThreadID: message.threadId || ''
+          ThreadID: message.threadId || '',
+          FolderID: primaryFolder.FolderID,
+          FolderName: primaryFolder.FolderName,
         };
       });
 
@@ -2497,6 +2621,273 @@ export class GmailProvider extends BaseCommunicationProvider {
       ReceivedAt: receivedAt,
       CreatedAt: createdAt
     };
+  }
+
+  /**
+   * Returns a non-expired label index from the mailbox client cache, or null if absent/stale.
+   */
+  private getCachedGmailLabelIndex(cached: CachedGmailClient): CachedGmailLabelIndex | null {
+    if (!cached.labelCache) {
+      return null;
+    }
+    if (Date.now() - cached.labelCache.fetchedAt > GMAIL_LABEL_CACHE_TTL_MS) {
+      return null;
+    }
+    return cached.labelCache;
+  }
+
+  /**
+   * Fetches (or returns cached) Gmail labels for the authenticated mailbox.
+   */
+  private async getOrLoadGmailLabelIndex(cached: CachedGmailClient): Promise<CachedGmailLabelIndex> {
+    const existing = this.getCachedGmailLabelIndex(cached);
+    if (existing) {
+      return existing;
+    }
+    const byId = new Map<string, { id: string; name: string; isSystem: boolean }>();
+    const byNameLower = new Map<string, { id: string; name: string; isSystem: boolean }>();
+    try {
+      const response = await cached.client.users.labels.list({ userId: 'me' });
+      for (const raw of response.data.labels ?? []) {
+        const id = raw.id ?? '';
+        const name = raw.name ?? id;
+        if (!id) {
+          continue;
+        }
+        const entry = { id, name, isSystem: raw.type === 'system' };
+        byId.set(id, entry);
+        byNameLower.set(name.toLowerCase(), entry);
+      }
+    } catch (error: unknown) {
+      LogError('Failed to list Gmail labels for folder filtering', undefined, error);
+    }
+    const index: CachedGmailLabelIndex = { fetchedAt: Date.now(), byId, byNameLower };
+    cached.labelCache = index;
+    return index;
+  }
+
+  /**
+   * Formats a Gmail `label:"..."` query term with backslashes and quotes escaped.
+   */
+  private formatGmailLabelTerm(labelName: string): string {
+    const escaped = labelName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `label:"${escaped}"`;
+  }
+
+  /**
+   * Resolves a single folder/label specifier to a Gmail query target (supporting system
+   * aliases, custom user labels by name or ID, and the synthetic `'archive'` folder).
+   */
+  private resolveGmailLabelSpecifier(
+    specifier: string,
+    labelIndex: CachedGmailLabelIndex
+  ): ResolvedGmailLabelTarget | null {
+    const trimmed = specifier.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const lower = trimmed.toLowerCase();
+
+    // 1. Check explicit custom label match by ID or display name first (handles user label named "Archive", etc.)
+    const byId = labelIndex.byId.get(trimmed);
+    if (byId && !byId.isSystem) {
+      const term = this.formatGmailLabelTerm(byId.name);
+      return { id: byId.id, name: byId.name, queryTerm: term, negatedTerm: `-${term}`, isSpamOrTrash: false };
+    }
+    const byName = labelIndex.byNameLower.get(lower);
+    if (byName && !byName.isSystem) {
+      const term = this.formatGmailLabelTerm(byName.name);
+      return { id: byName.id, name: byName.name, queryTerm: term, negatedTerm: `-${term}`, isSpamOrTrash: false };
+    }
+
+    // 2. Built-in system folder alias (inbox, sent, drafts, trash, spam, starred, important)
+    const sysAlias = GMAIL_SYSTEM_LABEL_ALIASES[lower];
+    if (sysAlias) {
+      return sysAlias;
+    }
+
+    // 3. Synthetic Gmail Archive view (messages outside Inbox, Trash, and Spam)
+    if (lower === 'archive' || lower === 'archived') {
+      return {
+        id: '__ARCHIVE__',
+        name: 'Archive',
+        queryTerm: '(-in:inbox -in:trash -in:spam)',
+        negatedTerm: 'in:inbox',
+        isSpamOrTrash: false,
+      };
+    }
+
+    // 4. Direct match against a system label returned by users.labels.list (e.g. CATEGORY_UPDATES)
+    const sysEntry = byId ?? byName;
+    if (sysEntry) {
+      const term = this.formatGmailLabelTerm(sysEntry.name);
+      return {
+        id: sysEntry.id,
+        name: sysEntry.name,
+        queryTerm: term,
+        negatedTerm: `-${term}`,
+        isSpamOrTrash: sysEntry.id === 'TRASH' || sysEntry.id === 'SPAM',
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves `IncludeFolders` and `ExcludeFolders` into Gmail search query clauses and flags.
+   */
+  private async buildGmailFolderFilterPlan(
+    cached: CachedGmailClient,
+    includeFolders?: string[],
+    excludeFolders?: string[]
+  ): Promise<ResolvedGmailFolderPlan> {
+    const includeSpecs = (includeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+    const excludeSpecs = (excludeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+
+    if (includeSpecs.length === 0 && excludeSpecs.length === 0) {
+      return {
+        queryClauses: [],
+        includeApplied: false,
+        excludeApplied: false,
+        includeSpamTrash: false,
+        preferredLabelIds: [],
+        shortCircuitEmpty: false,
+        labelIndex: null,
+      };
+    }
+
+    const labelIndex = await this.getOrLoadGmailLabelIndex(cached);
+
+    const resolvedIncludes: ResolvedGmailLabelTarget[] = [];
+    const includeSeen = new Set<string>();
+    const unresolvedIncludes: string[] = [];
+    for (const spec of includeSpecs) {
+      const target = this.resolveGmailLabelSpecifier(spec, labelIndex);
+      if (!target) {
+        unresolvedIncludes.push(spec);
+      } else if (!includeSeen.has(target.id)) {
+        includeSeen.add(target.id);
+        resolvedIncludes.push(target);
+      }
+    }
+
+    if (includeSpecs.length > 0 && resolvedIncludes.length === 0) {
+      return {
+        queryClauses: [],
+        includeApplied: false,
+        excludeApplied: false,
+        includeSpamTrash: false,
+        preferredLabelIds: [],
+        shortCircuitEmpty: false,
+        errorMessage: `Could not resolve requested IncludeFolders (${unresolvedIncludes.join(', ')}) in Gmail mailbox. Call ListFolders to inspect available labels.`,
+        labelIndex,
+      };
+    }
+
+    const resolvedExcludes: ResolvedGmailLabelTarget[] = [];
+    const excludeSeen = new Set<string>();
+    for (const spec of excludeSpecs) {
+      const target = this.resolveGmailLabelSpecifier(spec, labelIndex);
+      if (target && !excludeSeen.has(target.id)) {
+        excludeSeen.add(target.id);
+        resolvedExcludes.push(target);
+      }
+    }
+
+    const effectiveIncludes = resolvedIncludes.filter((t) => !excludeSeen.has(t.id));
+    if (includeSpecs.length > 0 && effectiveIncludes.length === 0) {
+      return {
+        queryClauses: [],
+        includeApplied: true,
+        excludeApplied: excludeSpecs.length > 0,
+        includeSpamTrash: false,
+        preferredLabelIds: [],
+        shortCircuitEmpty: true,
+        labelIndex,
+      };
+    }
+
+    const queryClauses: string[] = [];
+    if (effectiveIncludes.length === 1) {
+      queryClauses.push(effectiveIncludes[0].queryTerm);
+    } else if (effectiveIncludes.length > 1) {
+      queryClauses.push(`(${effectiveIncludes.map((t) => t.queryTerm).join(' OR ')})`);
+    }
+
+    // Unlike single-folder mailboxes, Gmail messages carry multiple labels simultaneously,
+    // so every excluded label must remain in the query even when IncludeFolders is set.
+    for (const ex of resolvedExcludes) {
+      queryClauses.push(ex.negatedTerm);
+    }
+
+    return {
+      queryClauses,
+      includeApplied: effectiveIncludes.length > 0,
+      excludeApplied: excludeSpecs.length > 0,
+      includeSpamTrash: effectiveIncludes.some((t) => t.isSpamOrTrash),
+      preferredLabelIds: effectiveIncludes.map((t) => t.id),
+      shortCircuitEmpty: false,
+      labelIndex,
+    };
+  }
+
+  /**
+   * Returns true if a Gmail label ID represents a user-defined label rather than a system/category label.
+   */
+  private isCustomGmailLabelId(labelId: string): boolean {
+    if (!labelId) {
+      return false;
+    }
+    if (labelId in GMAIL_PRIMARY_SYSTEM_LABELS || GMAIL_META_LABEL_IDS.has(labelId)) {
+      return false;
+    }
+    return !labelId.startsWith('CATEGORY_');
+  }
+
+  /**
+   * Picks the primary folder/label ID and display name for a Gmail message from its `labelIds`.
+   */
+  private resolveMessagePrimaryFolder(
+    labelIds: string[] | null | undefined,
+    labelIndex: CachedGmailLabelIndex | null,
+    preferredLabelIds: string[]
+  ): { FolderID?: string; FolderName?: string } {
+    const ids = (labelIds ?? []).filter((id) => id.length > 0);
+    if (ids.length === 0) {
+      return {};
+    }
+
+    const resolveName = (id: string): string => {
+      const fromIndex = labelIndex?.byId.get(id);
+      if (fromIndex) {
+        return fromIndex.isSystem ? (GMAIL_PRIMARY_SYSTEM_LABELS[id] ?? fromIndex.name) : fromIndex.name;
+      }
+      return GMAIL_PRIMARY_SYSTEM_LABELS[id] ?? id;
+    };
+
+    // 1. Prefer a label that matched the caller's IncludeFolders
+    for (const pref of preferredLabelIds) {
+      if (ids.includes(pref)) {
+        return { FolderID: pref, FolderName: resolveName(pref) };
+      }
+    }
+
+    // 2. Prefer a custom user label (most specific folder assignment in Gmail)
+    const customLabel = ids.find((id) => this.isCustomGmailLabelId(id));
+    if (customLabel) {
+      return { FolderID: customLabel, FolderName: resolveName(customLabel) };
+    }
+
+    // 3. Fall back to primary system folders (INBOX, SENT, DRAFT, TRASH, SPAM)
+    for (const sysId of Object.keys(GMAIL_PRIMARY_SYSTEM_LABELS)) {
+      if (ids.includes(sysId)) {
+        return { FolderID: sysId, FolderName: GMAIL_PRIMARY_SYSTEM_LABELS[sysId] };
+      }
+    }
+
+    // 4. Last resort: first non-meta label, else first label
+    const nonMeta = ids.find((id) => !GMAIL_META_LABEL_IDS.has(id)) ?? ids[0];
+    return { FolderID: nonMeta, FolderName: resolveName(nonMeta) };
   }
 
   /**
