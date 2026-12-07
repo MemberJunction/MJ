@@ -8,7 +8,10 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-reply"
+      "IconClass": "fa-solid fa-reply",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -173,6 +176,28 @@
           },
           "primaryKey": {
             "ID": "E5A9C101-7D3B-4B4E-9A21-5C108F020007"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNTRUSTED_SENDER_REPLY_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Outbound reply to an unverified external sender or during an untrusted-sender turn was refused without explicit owner approval."
+          },
+          "primaryKey": {
+            "ID": "2609992C-7E1F-4626-A683-60D790C1E9C8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNVERIFIED_INBOUND_LOG",
+            "IsSuccess": false,
+            "Description": "Target MJ: Communication Logs record lacks valid server-stamped inbound ingress attestation."
+          },
+          "primaryKey": {
+            "ID": "1F959B6D-504A-4236-87E2-172A629B264F"
           }
         }
       ]

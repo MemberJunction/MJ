@@ -20,5 +20,16 @@
     "primaryKey": {
       "ID": "ECEDFC73-1136-4A09-9937-2A7CB8FBAC2B"
     }
+  },
+  {
+    "fields": {
+      "Name": "Non-System: Communication Logs - Sending Direction Only",
+      "Description": "Restricts non-System Create/Update/Delete operations on MJ: Communication Logs to outbound (Direction = Sending) rows so inbound Receiving rows can only be persisted by the verified server ingress pipeline.",
+      "FilterText": "[Direction] = 'Sending'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"Direction\\\" = 'Sending'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E25CA319-AD26-4BF5-88C3-67429294F08B"
+    }
   }
 ]
