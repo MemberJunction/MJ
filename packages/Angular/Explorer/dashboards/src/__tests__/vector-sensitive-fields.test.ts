@@ -372,9 +372,21 @@ describe('calibration against MJ core entity field names', () => {
         // Raised to 75 for Chief of Staff inbound comms security hashes (`VerificationCodeHash` on
         // CommunicationEndpointPrincipal and `ClientStateHash` on CommunicationSubscription), both
         // of which genuinely MUST be refused from vector embeddings.
+        //
+        // Raised to 81 for `MJ: Meeting Providers` credential-reference columns (`UserCredentialTypeID`,
+        // `UserCredentialType`, `OrgCredentialTypeID`, `OrgCredentialType`, `OrgCredentialID`, and
+        // `OrgCredential`, all matching `credential`). They are credential-adjacent metadata FKs
+        // counted here rather than exempted.
+        //
+        // Raised to 82 for Canon Waves 6–8 `GraphExtractionEvaluationRun.PromptHash` (matching `hash`).
+        //
+        // Raised to 86 for `MJ: User Connected Account Types` schema metadata columns (`AuthFlow`,
+        // `OAuthConfigJSON`, all matching `auth`, and `OrgAppCredentialID`, `OrgAppCredential`, both
+        // matching `credential`). Neither holds a secret (org OAuth credentials live in `Credential`,
+        // user tokens live in `EncryptedTokenJSON`); they are counted here rather than exempted.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(75);
+        expect(refused.length).toBeLessThanOrEqual(86);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

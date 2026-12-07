@@ -1010,7 +1010,7 @@ The effective co-agent config gained a `session` sub-section that flows into the
 
 ### Turn detection — catalog-driven, per model (`ModelConfiguration`)
 
-Turn detection is configurable through the same pact, with an extra base layer sourced from the **model catalog** (see [`plans/model-configuration.md`](../plans/model-configuration.md)). The `ModelConfiguration` JSONType column exists on `MJ: AI Model Types` < `MJ: AI Models` < `MJ: AI Model Vendors` (inherit-with-override, deep-merged per key by `AIEngine.GetEffectiveModelConfiguration`), and its `Realtime.TurnDetection` section is folded into the session Config bag as the normalized `turnDetection` key on **both** topologies. Full precedence, lowest to highest:
+Turn detection is configurable through the same pact, with an extra base layer sourced from the **model catalog** (see [`plans/complete/model-configuration.md`](../plans/complete/model-configuration.md)). The `ModelConfiguration` JSONType column exists on `MJ: AI Model Types` < `MJ: AI Models` < `MJ: AI Model Vendors` (inherit-with-override, deep-merged per key by `AIEngine.GetEffectiveModelConfiguration`), and its `Realtime.TurnDetection` section is folded into the session Config bag as the normalized `turnDetection` key on **both** topologies. Full precedence, lowest to highest:
 
 ```
 profile hard default

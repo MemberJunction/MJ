@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
 import {
     BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
     GenerateEntityRLSEnforcementPlan,
 } from '@memberjunction/generic-database-provider';
 import { SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
@@ -314,5 +315,48 @@ describe('SQLServerRLSEnforcementDriver', () => {
         );
         const missingViolations = missingDigest.IntegrityViolationsByTable.get('__mj.conversation') ?? [];
         expect(missingViolations.some(v => v.includes('missing MJ_RLS_IntegrityDigest'))).toBe(true);
+    });
+
+    it('sanitizes hostile EntityName, RoleName, and FilterName in generated SQL Server comments without breaking out of comment lines', () => {
+        const driver = new SQLServerRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: "Evil\nDROP TABLE [__mj].[User]; -- */ $$",
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'UserID', SQLFullType: 'UNIQUEIDENTIFIER' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: "UI */ -- $$ \r\nSELECT 1",
+            CanRead: true,
+            ReadRLSFilterID: FILTER_OWN_ID,
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_OWN_ID,
+            Name: "Filter */ -- $mj_rls_fn$ \nDROP VIEW x",
+            FilterText: `UserID = '{{UserID}}'`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_OWN_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'sqlserver'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read'] });
+        expect(ddl).not.toMatch(/^\s*DROP TABLE/m);
+        expect(ddl).not.toMatch(/^\s*DROP VIEW/m);
+        expect(ddl).not.toContain('$$');
+        expect(ddl).not.toContain('$mj_rls_fn$');
+        const viewDDL = driver.GenerateViewWrapper(entity, rules, { BaseViewSelectSQL: 'SELECT * FROM [__mj].[Conversation]' });
+        expect(viewDDL).not.toMatch(/^\s*DROP TABLE/m);
+        const dropDDL = driver.GenerateDropEnforcement(entity);
+        expect(dropDDL).not.toMatch(/^\s*DROP TABLE/m);
     });
 });

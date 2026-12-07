@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunInEntityTransaction, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import {
-    FormatGraphNodeKey,
+    CanonicalizeUndirectedEdgeEndpoints,
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
     GraphEdgeEndpointAllows,
     GraphEngine,
@@ -26,6 +26,7 @@ import {
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
     MJGraphTypeEntity,
+    RunWithCanonExtractionReadMemo,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -186,7 +187,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const state = createRunTrackingState();
         this.runTrackingByToken.set(runToken, state);
         try {
-            return await this.activeRunTokenALS.run(runToken, work);
+            return await RunWithCanonExtractionReadMemo(() => this.activeRunTokenALS.run(runToken, work));
         } finally {
             const finished = this.runTrackingByToken.get(runToken);
             if (finished) {
@@ -786,16 +787,31 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 this.rejectEdge(edge, 'self-loop edges (identical source and target) are not allowed');
                 continue;
             }
-            // Canonicalize undirected edges (IsDirected === false) to match MJGraphEdgeEntityServer.Save()
-            // so reversed duplicates (A<->B vs B<->A) deduplicate cleanly against both DB rows and the batch.
+            // Canonicalize undirected edges (IsDirected === false) via the shared helper (Finding 571)
+            // so reversed duplicates (A<->B vs B<->A) match MJGraphEdgeEntityServer.Save() and deduplicate cleanly.
             const edgeTypeRow = this.edgeTypeRowByID.Get(contract.EdgeTypeID);
-            const shouldSwap =
-                edgeTypeRow?.IsDirected === false &&
-                FormatGraphNodeKey(contract.SourceEntityID, sourceRecordID) >
-                    FormatGraphNodeKey(contract.TargetEntityID, targetRecordID);
-            const key: GraphEdgeKey = shouldSwap
-                ? { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.TargetEntityID, SourceRecordID: targetRecordID, TargetEntityID: contract.SourceEntityID, TargetRecordID: sourceRecordID }
-                : { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.SourceEntityID, SourceRecordID: sourceRecordID, TargetEntityID: contract.TargetEntityID, TargetRecordID: targetRecordID };
+            const endpoints =
+                edgeTypeRow?.IsDirected === false
+                    ? CanonicalizeUndirectedEdgeEndpoints(
+                          contract.SourceEntityID,
+                          sourceRecordID,
+                          contract.TargetEntityID,
+                          targetRecordID,
+                      )
+                    : {
+                          SourceEntityID: contract.SourceEntityID,
+                          SourceRecordID: sourceRecordID,
+                          TargetEntityID: contract.TargetEntityID,
+                          TargetRecordID: targetRecordID,
+                      };
+            const key: GraphEdgeKey = {
+                GraphID: graphID,
+                EdgeTypeID: contract.EdgeTypeID,
+                SourceEntityID: endpoints.SourceEntityID,
+                SourceRecordID: endpoints.SourceRecordID,
+                TargetEntityID: endpoints.TargetEntityID,
+                TargetRecordID: endpoints.TargetRecordID,
+            };
             candidates.push({ Edge: edge, Key: key });
         }
 

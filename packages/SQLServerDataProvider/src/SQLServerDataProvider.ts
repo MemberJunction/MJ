@@ -4122,6 +4122,7 @@ IF ${varName} IS NOT NULL
     const transaction = this._transaction;
     await this.enqueueTransactionAction('commit', transaction, async () => {
       await this.waitForActiveRequest();
+      await this.clearRLSSessionContextOnTransaction(transaction);
       try {
         await transaction.commit();
       } finally {
@@ -4167,6 +4168,7 @@ IF ${varName} IS NOT NULL
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
         await this.waitForActiveRequest();
+        await this.clearRLSSessionContextOnTransaction(transaction);
         try {
           await transaction.rollback();
         } finally {
@@ -4181,6 +4183,27 @@ IF ${varName} IS NOT NULL
 
   protected override async OnBeginFailedAtDepthZero(): Promise<void> {
     await this.AbandonPhysicalTransaction();
+  }
+
+  /**
+   * Defense-in-depth cleanup: clears all `mj.*` `SESSION_CONTEXT` keys on a transaction's
+   * dedicated connection right before `commit()` / `rollback()` returns the connection to the
+   * pool (SQL Server `SESSION_CONTEXT` is session-scoped and survives `ROLLBACK`). Best-effort:
+   * if the transaction is already doomed/aborted (`XACT_STATE() = -1`), errors are ignored and
+   * every subsequent `ExecuteSQL` call through this provider still overwrites all 10 keys.
+   */
+  private async clearRLSSessionContextOnTransaction(transaction: sql.Transaction): Promise<void> {
+    if (!this.EnableRLSSessionStamping) {
+      return;
+    }
+    try {
+      const req = new sql.Request(transaction);
+      const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
+      BindSQLServerSessionStampParameters(req, Parameters);
+      await req.query(PrefixSQL);
+    } catch {
+      // Doomed or already-aborted transaction; subsequent ExecuteSQL calls still overwrite all keys.
+    }
   }
 
   /**

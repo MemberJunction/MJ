@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.000 --> 00:00:18.500
+<v Alex Mercer>Good morning everyone. Let us kick off our Q2 Executive Strategy Sync and lock in our top three company priorities for the next three weeks. Priority one is launching Enterprise Self-Serve Onboarding by Day 18. Priority two is expanding into the US Association Market Vertical by Day 21. Priority three is cutting customer onboarding time-to-value by forty percent.
+
+00:00:19.000 --> 00:00:34.000
+<v Sarah Chen>Thanks Alex. On Enterprise Self-Serve Onboarding, my engineering team finished the workspace provisioning API skeleton last Friday. Our first milestone for SSO self-service setup is scheduled for Day 12, assuming we keep the core platform squad protected from ad-hoc support escalations.
+
+00:00:35.000 --> 00:00:51.000
+<v Priya Nair>From Product, the self-serve onboarding checklist UI is in final design review and ready for handoff to Sarah's team tomorrow. We also mapped the onboarding time-to-value funnel and identified three manual data-import steps we can automate to get close to the forty percent reduction target.
+
+00:00:52.000 --> 00:01:09.000
+<v Marcus Vance>On Priority two, Sales already has twelve mid-size trade and professional associations in early discovery for Q2. Before I finalize our vertical go-to-market pricing deck and headcount assumptions for the board update, we have a major data gap.
+
+00:01:10.000 --> 00:01:26.000
+<v Alex Mercer>What is the exact market question we need answered before you lock the vertical pitch?
+
+00:01:27.000 --> 00:01:41.000
+<v Marcus Vance>How big is the market for associations in the US, and roughly how many employees work at associations? We need credible external figures with authoritative sources so our board deck and territory plan are grounded in real numbers.
+
+00:01:42.000 --> 00:01:57.500
+<v Priya Nair>That is a great question. Along with overall market size and workforce headcount, we should also know what are the average annual software budgets and typical AMS replacement cycles for mid-size trade associations in North America?
+
+00:01:58.000 --> 00:02:13.000
+<v Alex Mercer>Let us make sure both questions are captured. Chief of Staff can research the US association market size and total employment right away, and we can review whether to commission a second deep dive on association software budgets and AMS replacement cycles later this week.
+
+00:02:14.000 --> 00:02:29.000
+<v David Morales>On Operations and Priority three, our onboarding specialists currently spend fourteen hours per new enterprise customer doing manual role setup and data validation. If Priya's automated import flow lands with Enterprise Self-Serve Onboarding, we can drop that below eight hours.
+
+00:02:30.000 --> 00:02:45.000
+<v Sarah Chen>One risk to flag early: several legacy enterprise accounts have been filing custom CSV export requests directly through account managers. If those bypass triage and hit my core platform engineers, they will eat directly into Enterprise Self-Serve Onboarding capacity.
+
+00:02:46.000 --> 00:03:02.000
+<v Alex Mercer>Decision for the record: All legacy custom export requests must go through Operations triage first and are capped at fifteen percent of platform engineering capacity during Q2. Priority one Enterprise Self-Serve Onboarding gets protected engineering focus through Day 18.
+
+00:03:03.000 --> 00:03:17.000
+<v David Morales>Understood. I will own the legacy triage queue and publish a weekly capacity split by Friday.
+
+00:03:18.000 --> 00:03:33.000
+<v Marcus Vance>Second decision check: Are we aligned on packaging a dedicated Association Starter tier in the Q2 pricing deck once we verify the market sizing data?
+
+00:03:34.000 --> 00:03:49.000
+<v Alex Mercer>Yes, approved. Marcus owns the Association Vertical Pricing Deck with a Day 10 draft milestone so Catherine and the board can review it ahead of our Day 21 launch window.
+
+00:03:50.000 --> 00:04:04.000
+<v Priya Nair>I will pair with Marcus on Wednesday to align the self-serve onboarding templates with association membership workflows.
+
+00:04:05.000 --> 00:04:19.000
+<v Sarah Chen>Sounds good. I will share the Day 3 engineering 1:1 status update on SSO provisioning and billing webhook readiness.
+
+00:04:20.000 --> 00:04:32.000
+<v Alex Mercer>Great sync everyone. Let us execute tightly on our three Q2 priorities and reconvene at our functional check-ins this week.
