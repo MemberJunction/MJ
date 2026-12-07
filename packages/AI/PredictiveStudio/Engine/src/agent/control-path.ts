@@ -732,13 +732,17 @@ export class AgentControlPath {
    * Asking the person (Chat) stays allowed. Null when the step is not such a Success.
    */
   private static unfinishedPlanRefusal(step: BaseAgentNextStep, payload: Partial<ModelingPlanSpec> | undefined): BaseAgentNextStep | null {
-    if (String(step.step) !== 'Success') return null;
+    const kind = String(step.step);
+    // A chat that asks the person nothing is a turn ending mid-plan (Task 14c, A7b N1c Pure Noise 1 r2: "Now, I'm
+    // calling the Data Scout" as a terminal Chat, no call); a chat with a question is the person's to answer.
+    const silentChat = kind === 'Chat' && !(step.message || '').includes('?');
+    if (kind !== 'Success' && !silentChat) return null;
     const missing = AgentControlPath.MissingPlanSlices(payload);
     if (missing.length === 0) return null;
     return {
       step: 'Retry',
       terminate: false,
-      retryReason: `A Success step is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
+      retryReason: `A ${kind} step that asks the person nothing is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
       previousPayload: step.previousPayload,
       newPayload: step.newPayload ?? step.previousPayload,
     };

@@ -1116,8 +1116,23 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
       return consult;
     }
+    const resumed = await this.silentChatMidPlan<P>(params, payload, decided, facts);
+    if (resumed !== null) return resumed;
     if (!decided.terminate || this.noted) return decided;
     return this.noteStep<P>(params, decided, facts);
+  }
+
+  /**
+   * A prompt Chat that asks the person nothing while a started plan is incomplete, in `gather` (Task 14c, A7b N1c Pure
+   * Noise 1 r2: "Now, I'm calling the Data Scout" as a terminal Chat, no call): the gate's Retry naming the missing
+   * slices, so the prompt decides again, and the request the framework raised for the Chat is canceled. Null otherwise.
+   */
+  private async silentChatMidPlan<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, decided: BaseAgentNextStep<P>, facts: AgentControlFacts): Promise<BaseAgentNextStep<P> | null> {
+    if (String(decided.step) !== 'Chat' || AgentControlPath.StateOf(facts) !== 'gather') return null;
+    const gated = AgentControlPath.Gate('gather', decided, payload);
+    if (gated === decided || gated.step !== 'Retry') return null;
+    await this.CancelPromptRaisedRequests(params);
+    return gated as BaseAgentNextStep<P>;
   }
 
   /**

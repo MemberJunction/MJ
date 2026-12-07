@@ -716,3 +716,26 @@ describe('Task 14c: a target on a table the request does not name, when it names
     expect(AgentControlPath.Next('request-build', drafts({ TargetUnnamed: UNNAMED }, { Approval: APPROVAL })).Kind).toBe('request-build');
   });
 });
+
+describe('Task 14c: a chat that asks the person nothing while the plan is incomplete is not the end of the turn', () => {
+  // A7b N1c Pure Noise 1 r2 (Task 14c run on 3bce3aa806, agent run 104F76CD): after the Goal Analyst drafted the target
+  // the prompt replied "Now, I'm calling the **Data Scout** …" as a terminal Chat and called nothing; the run ended with a
+  // target and no features, no decision row, and no no-signal decline.
+  const STARTED: Partial<ModelingPlanSpec> = { Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const chat = (message: string): BaseAgentNextStep => step({ step: 'Chat', terminate: true, message });
+
+  it('a chat with no question is refused into a Retry naming the missing slices', () => {
+    const s = AgentControlPath.Gate('gather', chat("Now, I'm calling the **Data Scout** to inspect columns A, B, C, and D."), STARTED);
+    expect(s.step).toBe('Retry');
+    expect(s.retryReason).toContain('CandidateFeatures');
+  });
+
+  it('a chat that asks the person something stands', () => {
+    expect(AgentControlPath.Gate('gather', chat('Which column holds the outcome you want to predict?'), STARTED).step).toBe('Chat');
+  });
+
+  it('no plan started, or a complete plan: the chat stands', () => {
+    expect(AgentControlPath.Gate('gather', chat('Hello.'), {}).step).toBe('Chat');
+    expect(AgentControlPath.Gate('gather', chat('Done.'), PLAN).step).toBe('Chat');
+  });
+});

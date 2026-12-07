@@ -934,3 +934,31 @@ describe('Task 14c: the target the Goal Analyst returns replaces the merged one 
     expect((afterFailed.newPayload as PredictiveStudioBuilderPayload).TargetDefinition).toEqual(WINDOWED.TargetDefinition);
   });
 });
+
+describe('Task 14c: a prompt chat that asks nothing while the plan is incomplete does not end the run', () => {
+  // A7b N1c Pure Noise 1 r2 (agent run 104F76CD): after the Goal Analyst, "Now, I'm calling the **Data Scout** …" as a
+  // terminal Chat, nothing called; the run ended mid-plan.
+  const STARTED: PredictiveStudioBuilderPayload = { Goal: 'g', TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const gathering = (): AgentControlFacts => facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } });
+
+  it('the prompt decides again instead (its next reply calls the Data Scout)', async () => {
+    const o = new TestOrchestrator(gathering());
+    superNext
+      .mockResolvedValueOnce({ step: 'Chat', terminate: true, message: "Now, I'm calling the **Data Scout** to inspect columns A, B, C, and D.", newPayload: { ...STARTED } } as BaseAgentNextStep)
+      .mockResolvedValueOnce({ ...sub('Data Scout'), newPayload: { ...STARTED } } as BaseAgentNextStep);
+    const s = await o.Next(params(['Draft and run a binary prediction for N1c'], { ...STARTED }), retry({ ...STARTED }));
+    expect(s.step).toBe('Retry');
+    expect(s.retryReason).toContain('CandidateFeatures');
+    expect(o.CanceledPromptRequests).toBe(1);
+    const next = await o.Next(params(['Draft and run a binary prediction for N1c'], { ...STARTED }), s);
+    expect(superNext).toHaveBeenCalledTimes(2);
+    expect(next.step).toBe('Sub-Agent');
+  });
+
+  it('a chat that asks the person a question ends the turn as before', async () => {
+    const o = new TestOrchestrator(gathering());
+    superNext.mockResolvedValueOnce({ step: 'Chat', terminate: true, message: 'Which column is the outcome?', newPayload: { ...STARTED } } as BaseAgentNextStep);
+    const s = await o.Next(params(['Draft a prediction for N1c'], { ...STARTED }), retry({ ...STARTED }));
+    expect(s.step).toBe('Chat');
+  });
+});
