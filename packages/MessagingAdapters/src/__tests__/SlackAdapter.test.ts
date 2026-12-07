@@ -96,10 +96,35 @@ vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
     };
 });
 
+vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-core-plus')>();
+    return {
+        ...orig,
+        AgentUserPolicyEngine: {
+            get Instance() {
+                return {
+                    ResolvePolicyForAgentAndUser: vi.fn().mockResolvedValue({ status: 'none', policy: null }),
+                    ClearCache: vi.fn(),
+                };
+            },
+        },
+        LoadAndResolveEffectiveChannelPolicy: vi.fn().mockResolvedValue({ Mode: 'Reply Autonomous', Settings: null }),
+    };
+});
+
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: vi.fn().mockImplementation(() => ({
-        RunAgent: vi.fn().mockResolvedValue({ success: true, payload: 'ok', agentRun: { Steps: [] } })
-    }))
+        RunAgent: vi.fn().mockResolvedValue({ success: true, payload: 'ok', agentRun: { Steps: [] } }),
+        RunAgentInConversation: vi.fn().mockResolvedValue({
+            agentResult: { success: true, payload: 'ok', agentRun: { Steps: [] } },
+            conversationId: 'slack-convo-1',
+            userMessageDetailId: 'u-1',
+            agentResponseDetailId: 'a-1',
+        }),
+        FollowHandoffs: vi.fn().mockResolvedValue([]),
+    })),
+    ResolveOrCreateHomeConversation: vi.fn().mockResolvedValue({ conversationId: '' }),
+    ResolveHandoffTarget: vi.fn(),
 }));
 
 // ─── Test setup ──────────────────────────────────────────────────────────────

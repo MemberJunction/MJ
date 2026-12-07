@@ -1,57 +1,22 @@
 import {
-    EntityInfo,
-    FormatVisibilityNodeKey,
-    GetDataHooks,
-    IMetadataProvider,
-    LogError,
-    Metadata,
-    PostRunViewHook,
-    PreRunViewHook,
-    RegisterDataHook,
-    RegisterPostRunViewProtectedEntity,
-    RegisterRecordChangeQueryRowFilter,
-    ResolveVisibility,
-    RunView,
-    RunViewParams,
-    RunViewResult,
-    UserInfo,
-    WellKnownUserSource,
-    type RecordChangeQueryRowFilterResult,
-    type VisibilityNodeRef,
+    EntityInfo, FormatVisibilityNodeKey, GetDataHooks, IMetadataProvider, LogError, Metadata,
+    PostRunViewHook, PreRunViewHook, RegisterDataHook, RegisterPostRunViewProtectedEntity,
+    RegisterRecordChangeQueryRowFilter, ResolveVisibility, RunView, RunViewParams, RunViewResult,
+    UserInfo, WellKnownUserSource, type RecordChangeQueryRowFilterResult, type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GraphEngine, GraphPermissionProvider, LoadCoreVisibilityRules, PROPOSAL_BLIND_REVIEW_ENTITY } from '@memberjunction/core-entities';
+import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
+import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
 import {
-    GraphEngine,
-    GraphPermissionProvider,
-    LoadCoreVisibilityRules,
-} from '@memberjunction/core-entities';
-import {
-    EntityNamesMatch,
-    ExtractSingleUuidFieldFromFilter,
-    ResolveTargetEntityNameAsync,
-    StripSyntheticFieldsFromRow,
-} from './ArtifactSecurityHookHelpers';
-import { IsProtectedHookExemptUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
-import {
-    BuildRecordChangeEntityFieldNamesSet,
-    ExtractConceptEndpointsFromEdgeChangePayloads,
-    ExtractGraphIdsFromRecordChangePayloads,
-    ExtractParentIdsFromConceptChangePayloads,
-    ExtractSingleRecordIdFromChange,
-    ReadRecordChangeRowField,
-    RECORD_CHANGE_SECURITY_FIELDS,
-    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
-    RedactRecordChangeRowByAllowList,
-    SanitizeGraphRecordChangeQueryRow,
-    SanitizeNonGraphRecordChangeQueryRow,
-    StripParentNameFromRecordChangePayload,
+    BuildRecordChangeEntityFieldNamesSet, ExtractConceptEndpointsFromEdgeChangePayloads, ExtractGraphIdsFromRecordChangePayloads,
+    ExtractParentIdsFromConceptChangePayloads, ExtractSingleRecordIdFromChange, ReadRecordChangeRowField,
+    RECORD_CHANGE_SECURITY_FIELDS, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS, RedactRecordChangeRowByAllowList,
+    SanitizeGraphRecordChangeQueryRow, SanitizeNonGraphRecordChangeQueryRow, StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
 
-export {
-    ExtractGraphIdsFromRecordChangePayloads,
-    ExtractSingleRecordIdFromChange,
-    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
-};
+export { ExtractGraphIdsFromRecordChangePayloads, ExtractSingleRecordIdFromChange, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS };
 
 const RECORD_CHANGES_ENTITY_NAME = 'MJ: Record Changes';
 
@@ -65,39 +30,44 @@ export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
     'MJ: Graph Concepts',
     'MJ: Graph Edges',
     'MJ: Graph Links',
+    'MJ: Graph Scorecard Runs',
+    'MJ: Graph Scorecard Measures',
+    'MJ: Graph Extraction Evaluation Runs',
+    'MJ: Graph Extraction Evaluation Items',
+    'MJ: Graph Metric Triggers',
+    'MJ: Graph Metric Trigger Events',
 ] as const;
+
+const CHILD_TO_PARENT_GRAPH_TABLE: Readonly<Record<string, { readonly ForeignKeyField: string; readonly ParentEntityName: string }>> = {
+    'MJ: Graph Scorecard Measures': { ForeignKeyField: 'ScorecardRunID', ParentEntityName: 'MJ: Graph Scorecard Runs' },
+    'MJ: Graph Extraction Evaluation Items': { ForeignKeyField: 'EvaluationRunID', ParentEntityName: 'MJ: Graph Extraction Evaluation Runs' },
+};
 
 const REQUIRED_SECURITY_FIELDS = RECORD_CHANGE_SECURITY_FIELDS;
 
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_GRAPH_RC_SECURITY_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
+const GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS = '__MJ_BLIND_BLOCKED_GRAPH_RC_PARAMS__';
 
 function getInternalParamsSet(): WeakSet<object> {
     const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
-        if (existing instanceof WeakSet) {
-            return existing;
-        }
-        const created = new WeakSet<object>();
-        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
-        return created;
-    }
-    return new WeakSet<object>();
+    if (!store) return new WeakSet<object>();
+    if (!(store[GLOBAL_KEY_INTERNAL_PARAMS] instanceof WeakSet)) store[GLOBAL_KEY_INTERNAL_PARAMS] = new WeakSet<object>();
+    return store[GLOBAL_KEY_INTERNAL_PARAMS] as WeakSet<object>;
+}
+
+function getBlindBlockedRecordChangesSet(): WeakSet<RunViewParams> {
+    const store = GetGlobalObjectStore();
+    if (!store) return new WeakSet<RunViewParams>();
+    if (!(store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] instanceof WeakSet)) store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] = new WeakSet<RunViewParams>();
+    return store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] as WeakSet<RunViewParams>;
 }
 
 function getOriginalFieldsMap(): WeakMap<RunViewParams, string[]> {
     const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_ORIGINAL_FIELDS];
-        if (existing instanceof WeakMap) {
-            return existing;
-        }
-        const created = new WeakMap<RunViewParams, string[]>();
-        store[GLOBAL_KEY_ORIGINAL_FIELDS] = created;
-        return created;
-    }
-    return new WeakMap<RunViewParams, string[]>();
+    if (!store) return new WeakMap<RunViewParams, string[]>();
+    if (!(store[GLOBAL_KEY_ORIGINAL_FIELDS] instanceof WeakMap)) store[GLOBAL_KEY_ORIGINAL_FIELDS] = new WeakMap<RunViewParams, string[]>();
+    return store[GLOBAL_KEY_ORIGINAL_FIELDS] as WeakMap<RunViewParams, string[]>;
 }
 
 function resolveProvider(hookProvider: IMetadataProvider | undefined, contextUser: UserInfo | undefined): IMetadataProvider | null {
@@ -238,6 +208,63 @@ async function lookupLiveGraphIdsByRecordIds(
         return out;
     }
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
+    const childParentSpec = CHILD_TO_PARENT_GRAPH_TABLE[entity.Name];
+    if (childParentSpec) {
+        // Resolve child evidence rows (e.g. Scorecard Measures, Extraction Evaluation Items) via parent run's GraphID (A55).
+        const childParams: RunViewParams = {
+            EntityName: entity.Name,
+            ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            Fields: [pkName, childParentSpec.ForeignKeyField],
+            ResultType: 'simple',
+        };
+        getInternalParamsSet().add(childParams);
+        try {
+            const childRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(childParams, systemUser);
+            if (!childRes.Success || !Array.isArray(childRes.Results)) {
+                return out;
+            }
+            const parentIds: string[] = [];
+            const parentIdByChild = new UUIDMap<string>();
+            for (const row of childRes.Results) {
+                const cid = row[pkName];
+                const pid = row[childParentSpec.ForeignKeyField];
+                if (typeof cid === 'string' && typeof pid === 'string' && pid.trim().length > 0) {
+                    parentIdByChild.Set(cid, pid.trim());
+                    parentIds.push(pid.trim());
+                }
+            }
+            const uniqueParents = Array.from(new Set(parentIds));
+            if (uniqueParents.length === 0) {
+                return out;
+            }
+            const parentParams: RunViewParams = {
+                EntityName: childParentSpec.ParentEntityName,
+                ExtraFilter: `${QuoteSqlColumnForProvider(provider, 'ID')} IN (${uniqueParents.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                Fields: ['ID', 'GraphID'],
+                ResultType: 'simple',
+            };
+            getInternalParamsSet().add(parentParams);
+            const parentRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(parentParams, systemUser);
+            if (parentRes.Success && Array.isArray(parentRes.Results)) {
+                const graphByParent = new UUIDMap<string>();
+                for (const row of parentRes.Results) {
+                    if (typeof row['ID'] === 'string' && typeof row['GraphID'] === 'string' && row['GraphID'].trim().length > 0) {
+                        graphByParent.Set(row['ID'], row['GraphID'].trim());
+                    }
+                }
+                for (const [cid, pid] of parentIdByChild) {
+                    const gid = graphByParent.Get(pid);
+                    if (gid) {
+                        out.Set(cid, gid);
+                    }
+                }
+            }
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphRecordChangesReadSecurityHook: live parent GraphID lookup failed for '${entity.Name}': ${msg}`);
+        }
+        return out;
+    }
     const params: RunViewParams = {
         EntityName: entity.Name,
         ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
@@ -591,7 +618,7 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     contextUser: UserInfo | undefined,
     hookProvider?: IMetadataProvider,
 ): Promise<RunViewParams> => {
-    if (!params || !contextUser || getInternalParamsSet().has(params) || isExemptUser(contextUser)) {
+    if (!params || !contextUser || getInternalParamsSet().has(params) || IsProtectedHookSystemUser(contextUser)) {
         return params;
     }
     const provider = resolveProvider(hookProvider, contextUser);
@@ -602,13 +629,43 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     if (!entityName || !EntityNamesMatch(entityName, RECORD_CHANGES_ENTITY_NAME, provider)) {
         return params;
     }
+    // Decision A50 (Findings 752, 771 & 810): block any Record Changes query explicitly targeting the
+    // server-only blind review entity via clean neutralization (never throwing out of PreRunView),
+    // AND unconditionally exclude blind-review rows in SQL for EVERY non-system caller (including
+    // Owner and count_only / ChangesJSON probes!).
+    const blindEntity = provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
+    const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
+    if (blindEntity && filteredEntityId && UUIDsEqual(filteredEntityId, blindEntity.ID)) {
+        const blocked: RunViewParams = { ...params, ExtraFilter: '1 = 0', MaxRows: 0, BypassCache: true };
+        getBlindBlockedRecordChangesSet().add(blocked);
+        return blocked;
+    }
+    if (blindEntity) {
+        const entityIdCol = QuoteSqlColumnForProvider(provider, 'EntityID');
+        const excludeBlindClause = `(${entityIdCol} <> '${EscapeSQLString(blindEntity.ID)}')`;
+        const existingFilter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.trim() : '';
+        params.ExtraFilter = existingFilter.length > 0 ? `(${existingFilter}) AND ${excludeBlindClause}` : excludeBlindClause;
+    }
     if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
         return params;
     }
-    // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
-    // non-graph EntityID (zero overhead for ordinary entity Record Changes queries).
-    const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
+    const isExemptOwner = isExemptUser(contextUser);
+    if (isExemptOwner) {
+        // Owner only needs EntityID projected when blindEntity exists so PostRunView can drop any stray blind-review rows.
+        if (!blindEntity || filteredEntityId) {
+            return params;
+        }
+        const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
+        if (existingLower.has('entityid')) {
+            return params;
+        }
+        getOriginalFieldsMap().set(params, [...params.Fields]);
+        params.Fields = [...params.Fields, 'EntityID'];
+        return params;
+    }
     if (filteredEntityId) {
+        // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
+        // non-graph EntityID (zero overhead for ordinary entity Record Changes queries).
         const index = buildGraphScopedEntityIndex(provider);
         if (!index.ByEntityId.Has(filteredEntityId)) {
             return params;
@@ -625,10 +682,11 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
 };
 
 /**
- * Server-side `PostRunView` hook for `MJ: Record Changes` (Finding 298).
+ * Server-side `PostRunView` hook for `MJ: Record Changes` (Findings 298 & 752 / Decision A50).
  * Filters out change-history rows for `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
  * `MJ: Graph Links` whenever the caller lacks `Read` permission on the owning graph (including
- * `count_only` queries). Never mutates `results.Results` in place.
+ * `count_only` queries), AND drops any `MJ: AI Agent Proposal Blind Reviews` audit rows for ALL
+ * non-system callers (including `Owner`). Never mutates `results.Results` in place.
  */
 export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
@@ -639,6 +697,18 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     const originalFieldsMap = getOriginalFieldsMap();
     const originalFields = originalFieldsMap.get(params);
     originalFieldsMap.delete(params);
+
+    if (params && getBlindBlockedRecordChangesSet().has(params)) {
+        getBlindBlockedRecordChangesSet().delete(params);
+        return {
+            ...results,
+            Success: false,
+            ErrorMessage: BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+        };
+    }
 
     if (!results?.Success || getInternalParamsSet().has(params)) {
         return results;
@@ -656,16 +726,38 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
         return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
     if (isExemptUser(contextUser)) {
+        if (
+            !IsProtectedHookSystemUser(contextUser) &&
+            params.ResultType !== 'count_only' &&
+            Array.isArray(results.Results) &&
+            results.Results.length > 0
+        ) {
+            const filtered = FilterBlindReviewRecordChangeRows(results.Results as unknown[], contextUser, provider);
+            if (filtered.RemovedCount > 0) {
+                return stripSyntheticFieldsIfNeeded(
+                    {
+                        ...results,
+                        Results: filtered.Rows,
+                        RowCount: filtered.Rows.length,
+                        TotalRowCount: Math.max(
+                            filtered.Rows.length,
+                            (results.TotalRowCount ?? results.RowCount ?? results.Results.length) - filtered.RemovedCount,
+                        ),
+                    },
+                    originalFields,
+                );
+            }
+        }
         return stripSyntheticFieldsIfNeeded(results, originalFields);
     }
 
     const index = buildGraphScopedEntityIndex(provider);
-    if (index.ByEntityId.Size === 0) {
-        return stripSyntheticFieldsIfNeeded(results, originalFields);
-    }
 
     try {
         if (params.ResultType === 'count_only') {
+            if (index.ByEntityId.Size === 0) {
+                return results;
+            }
             return await adjustCountOnlyResult(params, results, index, contextUser, provider);
         }
 
@@ -674,35 +766,48 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             return results;
         }
 
-        const {
-            Denied: denied,
-            Redacted: redacted,
-            StripParentFromPayload: stripParent,
-        } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-        if (denied.size === 0 && redacted.size === 0 && stripParent.size === 0) {
+        let survivingRows: unknown[] = rows;
+        let graphChanged = false;
+        if (index.ByEntityId.Size > 0) {
+            const {
+                Denied: denied,
+                Redacted: redacted,
+                StripParentFromPayload: stripParent,
+            } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+            if (denied.size > 0 || redacted.size > 0 || stripParent.size > 0) {
+                graphChanged = true;
+                survivingRows = [];
+                for (let idx = 0; idx < rows.length; idx++) {
+                    if (denied.has(idx)) {
+                        continue;
+                    }
+                    let row = rows[idx];
+                    if (redacted.has(idx)) {
+                        row = RedactRecordChangeRowByAllowList(row);
+                    } else if (stripParent.has(idx)) {
+                        row = StripParentNameFromRecordChangePayload(row);
+                    }
+                    survivingRows.push(row);
+                }
+            }
+        }
+
+        const blindFiltered = FilterBlindReviewRecordChangeRows(survivingRows, contextUser, provider);
+        const workingRows = blindFiltered.RemovedCount > 0 ? blindFiltered.Rows : survivingRows;
+        if (!graphChanged && blindFiltered.RemovedCount === 0) {
             return stripSyntheticFieldsIfNeeded(results, originalFields);
         }
 
-        const filteredRows: unknown[] = [];
-        for (let idx = 0; idx < rows.length; idx++) {
-            if (denied.has(idx)) {
-                continue;
-            }
-            let row = rows[idx];
-            if (redacted.has(idx)) {
-                row = RedactRecordChangeRowByAllowList(row);
-            } else if (stripParent.has(idx)) {
-                row = StripParentNameFromRecordChangePayload(row);
-            }
-            filteredRows.push(originalFields ? stripRowSyntheticFields(row, originalFields) : row);
-        }
-        const removedCount = rows.length - filteredRows.length;
+        const finalRows = originalFields
+            ? workingRows.map((row) => stripRowSyntheticFields(row, originalFields))
+            : workingRows;
+        const removedCount = rows.length - finalRows.length;
         return {
             ...results,
-            Results: filteredRows,
-            RowCount: filteredRows.length,
+            Results: finalRows,
+            RowCount: finalRows.length,
             TotalRowCount: Math.max(
-                filteredRows.length,
+                finalRows.length,
                 (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
             ),
         };
@@ -787,29 +892,14 @@ function extractNonEmptyRowId(row: Record<string, unknown>): string | null {
 }
 
 /**
- * Maximum number of unique `MJ: Record Changes` IDs included in a single authoritative
- * `RunView` re-read chunk during saved-query row filtering (Finding 498 / A39).
- *
- * Rationale: keeping each SQL `IN (...)` clause at or below 500 GUID literals (~20 KB) avoids
- * SQL Server / PostgreSQL statement-size and query-plan compilation cliffs while bounding
- * round-trips (at most 10 chunks for the 5,000-row query ceiling).
+ * Maximum number of unique `MJ: Record Changes` IDs per authoritative `RunView` re-read chunk
+ * during saved-query row filtering (Finding 498 / A39).
  */
 export const RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE = 500;
 
 /**
- * Saved-query row filter for `MJ: Record Changes` (Findings 428, 442, 469 & 498 / A39):
- * - Step 1: Every row MUST carry a valid UUID Record Changes `ID` (`IsValidUUID`). If ANY row
- *   lacks `ID` or carries a non-UUID `ID` (including aggregates), refuses the query before any re-read.
- * - Step 2: Re-reads those unique `ID`s from `MJ: Record Changes` in chunked `RunView` calls
- *   ({@link RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE} IDs per chunk) as `contextUser` (never system
- *   user, never marked internal) so `PostRunView` enforces graph visibility, redaction, and
- *   parent-stripping. Drops any row whose `ID` does not come back from that re-read.
- * - Step 3: Rebuilds EVERY surviving row from its authoritative re-read row (NEVER pushes raw
- *   `rows[idx]`):
- *   - Graph-scoped entity rows keep the stricter allow-list from `rereadRow` and null all other columns.
- *   - Non-graph entity rows take values from `rereadRow` for columns matching an `MJ: Record Changes`
- *     entity field and null every other projected/aliased/computed column (blocking spoofed-ID and
- *     self-join payload smuggling).
+ * Saved-query row filter for `MJ: Record Changes` (Findings 428, 442, 469, 498 & 752):
+ * validates UUID IDs, re-reads in chunks as `contextUser`, and rebuilds surviving rows authoritatively.
  */
 export async function EvaluateGraphRecordChangeQueryRows(
     rows: readonly Record<string, unknown>[],
@@ -818,7 +908,9 @@ export async function EvaluateGraphRecordChangeQueryRows(
     provider: IMetadataProvider,
 ): Promise<RecordChangeQueryRowFilterResult> {
     if (isExemptUser(contextUser)) {
-        return { Allowed: true, Rows: [...rows] };
+        // Decision A50 (Finding 752): drop any stray blind-review change rows even for Owner.
+        const filtered = FilterBlindReviewRecordChangeRows(rows, contextUser, provider);
+        return { Allowed: true, Rows: filtered.Rows as Record<string, unknown>[] };
     }
     const index = buildGraphScopedEntityIndex(provider);
     if (index.ByEntityId.Size === 0) {

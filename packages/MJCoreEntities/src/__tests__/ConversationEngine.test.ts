@@ -249,8 +249,11 @@ vi.mock('../engines/artifacts', () => ({
 // Import the module under test AFTER mocks
 // ---------------------------------------------------------------------------
 import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     ConversationEngine,
     ConversationWindowFields,
+    GetBuiltInConversationDetailSourceTypeMeta,
+    IsProactiveConversationDetailSource,
     BuildProjectVisibilityFilter,
     ExplainProjectDeleteFailure,
     ShouldReplaceDetailAgentRun,
@@ -2050,6 +2053,62 @@ describe('ConversationEngine', () => {
             expect(window).toHaveLength(3); // summary + boundary raw + tail
         });
 
+        it('drops an orphaned leading assistant message when maxTailMessages slices mid-exchange', () => {
+            // 23 alternating messages: U1, A2, U3, A4, ..., U21, A22, U23
+            const rows = Array.from({ length: 23 }, (_, idx) =>
+                row(idx + 1, idx % 2 === 0 ? 'User' : 'AI', `m${idx + 1}`)
+            );
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 20 });
+            // Slicing the last 20 starts on A4 (sequence 4); dropping orphaned A4 yields 19 messages starting on U5.
+            expect(window).toHaveLength(19);
+            expect(window[0].role).toBe('user');
+            expect(window[0].content).toBe('m5');
+            expect(window[window.length - 1].content).toBe('m23');
+        });
+
+        it('keeps an all-assistant capped window intact rather than emptying it', () => {
+            const rows = [1, 2, 3, 4, 5].map(n => row(n, 'AI', `a${n}`));
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => m.content)).toEqual(['a3', 'a4', 'a5']);
+        });
+
+        it('drops multiple consecutive orphaned leading assistant messages and keeps a 2-message [assistant, user] or 1-message window intact', () => {
+            const multiAssistantRows = [
+                row(1, 'User', 'u1'),
+                row(2, 'AI', 'a1'),
+                row(3, 'AI', 'a2'),
+                row(4, 'User', 'u2'),
+                row(5, 'AI', 'a3'),
+                row(6, 'User', 'u3'),
+            ];
+            expect(ConversationEngine.AssembleContextWindow(multiAssistantRows, { maxTailMessages: 5 }).map(m => m.content))
+                .toEqual(['u2', 'a3', 'u3']);
+
+            const twoMsgWindowRows = [row(1, 'User', 'u1'), row(2, 'AI', 'a2'), row(3, 'User', 'u3')];
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 2 }).map(m => m.content))
+                .toEqual(['a2', 'u3']);
+
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['u3']);
+            expect(ConversationEngine.AssembleContextWindow([row(1, 'User', 'u1'), row(2, 'AI', 'a2')], { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['a2']);
+        });
+
+        it('preserves a leading system message on a capped window', () => {
+            const rows = [
+                row(1, 'User', 'u1'),
+                row(2, 'System', 'sys'),
+                row(3, 'User', 'u2'),
+                row(4, 'AI', 'a2'),
+            ];
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => ({ role: m.role, content: m.content }))).toEqual([
+                { role: 'system', content: 'sys' },
+                { role: 'user', content: 'u2' },
+                { role: 'assistant', content: 'a2' },
+            ]);
+        });
+
         it('folds at the highest-sequence summary and includes the boundary row raw', () => {
             const rows = [1, 2, 3, 4].map(n => row(n, 'User', `m${n}`, n === 2 || n === 3 ? `SUMMARY@${n}` : undefined));
             const window = ConversationEngine.AssembleContextWindow(rows);
@@ -2252,6 +2311,90 @@ describe('ConversationEngine', () => {
         it('does not query branches for the trunk', async () => {
             await ConversationEngine.LoadWindowRowsFresh('conv-1', contextUser, undefined, undefined, null);
             expect(runViewParamsLog).toHaveLength(1);
+        });
+    });
+
+    describe('LoadWindowRowsFromLatestBoundaryFresh & Home Thread Context', () => {
+        it('probes the latest summary boundary and reads only rows at or after that Sequence', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 42 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd42', Sequence: 42, Role: 'User', Message: 'hi', SummaryOfEarlierConversation: 'Prior summary' }],
+            });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-home', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[0].MaxRows).toBe(1);
+            expect(runViewParamsLog[0].OrderBy).toBe('Sequence DESC');
+            expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
+            expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
+            expect(runViewParamsLog[1].Fields).toEqual(expect.arrayContaining(['SourceTypeID', 'SourceType', 'SourceEntityID', 'SourceRecordID']));
+        });
+
+        it('ADV-4: falls back to full LoadWindowRowsFresh when the latest non-null summary row is blank/whitespace', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 50 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' }],
+            });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [
+                    { ID: 'd20', Sequence: 20, Role: 'User', Message: 'earlier', SummaryOfEarlierConversation: 'Real earlier summary' },
+                    { ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' },
+                ],
+            });
+
+            const rows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-blank', contextUser);
+            expect(runViewParamsLog).toHaveLength(3);
+            expect(rows).toHaveLength(2);
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled[0].content).toContain('Real earlier summary');
+        });
+
+        it('falls back to loading all live rows when no summary boundary exists yet', async () => {
+            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-fresh', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[1].ExtraFilter).toBe(`[ConversationID]='conv-fresh' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL`);
+        });
+
+        it('caps the post-boundary tail when capTailAfterBoundary is true while preserving the summary message', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'old', SummaryOfEarlierConversation: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'b2', SummaryOfEarlierConversation: 'Prior summary' },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'a3', SummaryOfEarlierConversation: null },
+                { ID: 'd4', Sequence: 4, Role: 'User', Message: 'u4', SummaryOfEarlierConversation: null },
+                { ID: 'd5', Sequence: 5, Role: 'AI', Message: 'a5', SummaryOfEarlierConversation: null },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows, {
+                maxTailMessages: 2,
+                capTailAfterBoundary: true,
+            });
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled.slice(1).map((m) => m.content)).toEqual(['u4', 'a5']);
+        });
+
+        it('stamps [Source: <Name>] prefix on non-chat user turns while leaving direct chat turns untouched', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'Hello directly', SummaryOfEarlierConversation: null, SourceTypeID: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'Check overdue tasks', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'Checked!', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].content).toBe('Hello directly');
+            expect(assembled[1].content).toBe('[Source: Wake] Check overdue tasks');
+            expect(assembled[1].metadata?.sourceTypeName).toBe('Wake');
+            expect(assembled[1].metadata?.rawContent).toBe('Check overdue tasks');
+            expect(assembled[2].content).toBe('Checked!');
+            expect(IsProactiveConversationDetailSource(null)).toBe(false);
+            expect(IsProactiveConversationDetailSource(BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL)).toBe(true);
+            expect(GetBuiltInConversationDetailSourceTypeMeta('SMS')?.IconClass).toBe('fa-solid fa-comment-sms');
         });
     });
 

@@ -1825,6 +1825,25 @@
   box-shadow: var(--mj-shadow-lg);
 }
 
+:host ::ng-deep .form-response-pill.single-field.approval-pill--rejected {
+  background: var(--mj-status-error);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .pill-header {
+  background: var(--mj-status-error);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .pill-fields {
+  background: color-mix(in srgb, var(--mj-status-error) 8%, transparent);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .field-question {
+  color: var(--mj-status-error-text);
+}
+
 :host ::ng-deep .form-response-pill.multi-field:hover {
   transform: translateY(-1px);
 }
@@ -2762,5 +2781,35 @@
   outline-offset: 2px;
   border-radius: 12px;
   transition: outline-color 0.3s ease;
+}
+
+.message-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 24%, var(--mj-border-default));
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.message-source-badge i {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.message-source-badge-detail {
+  font-weight: 500;
+  color: var(--mj-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 

@@ -8,6 +8,8 @@ export * from './lib/custom/custom-forms.module';
 // Custom entity form components (must be individually exported for manifest builder)
 export { MJEntityFormComponentExtended } from './lib/custom/Entities/entity-form.component';
 export { MJFileFormComponentExtended } from './lib/custom/Files/file-form.component';
+export { MJContentItemFormComponentExtended, LoadMJContentItemFormComponentExtended } from './lib/custom/ContentItems/content-item-form.component';
+export { MJContentSourceFormComponentExtended, LoadMJContentSourceFormComponentExtended } from './lib/custom/ContentSources/content-source-form.component';
 export { MJEntityActionFormComponentExtended } from './lib/custom/EntityActions/entityaction.form.component';
 export { MJTemplateFormComponentExtended } from './lib/custom/Templates/templates-form.component';
 export { MJAIPromptFormComponentExtended } from './lib/custom/AIPrompts/ai-prompt-form.component';
@@ -86,6 +88,9 @@ export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
 // Brand Kit Form Panels
 export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
 export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
+
+// Row-Level Security Enforcement Form Panel
+export { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel, type RLSEnforcementLayerValue } from './lib/panels/rls-enforcement/rls-enforcement-badge-panel.component';
 
 // Content Source Form Panels
 export {

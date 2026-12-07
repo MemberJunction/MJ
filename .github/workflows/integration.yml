@@ -548,6 +548,50 @@ jobs:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
         run: node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
 
+      - name: Verify no unfiltered non-System grants on transcript/notetaker entities (D5 gate)
+        run: |
+          UNFILTERED=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
+            -Q "SET NOCOUNT ON;
+                SELECT e.Name + ':' + r.Name
+                FROM __mj.EntityPermission ep
+                JOIN __mj.Entity e ON e.ID = ep.EntityID
+                JOIN __mj.Role r ON r.ID = ep.RoleID
+                WHERE e.Name IN (
+                  'MJ: Transcripts', 'MJ: Transcription Runs', 'MJ: Transcript Segments',
+                  'MJ: Notetaker Templates', 'MJ: Notetaker Sessions',
+                  'MJ: Notetaker Session Participants', 'MJ: Notetaker Recording Shards',
+                  'MJ: Notetaker Notes'
+                )
+                  AND r.Name <> 'System'
+                  AND ep.Type = 'Allow'
+                  AND (
+                    (ep.CanRead = 1 AND ep.ReadRLSFilterID IS NULL) OR
+                    (ep.CanCreate = 1 AND ep.CreateRLSFilterID IS NULL) OR
+                    (ep.CanUpdate = 1 AND ep.UpdateRLSFilterID IS NULL) OR
+                    (ep.CanDelete = 1 AND ep.DeleteRLSFilterID IS NULL)
+                  );" | tr -d '\r' | sed '/^$/d')
+          if [ -n "${UNFILTERED}" ]; then
+            echo "::error::Found unfiltered non-System EntityPermission grant(s) on sensitive transcript/notetaker entities: ${UNFILTERED}" >&2
+            exit 1
+          fi
+          TYPE_WRITES=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
+            -Q "SET NOCOUNT ON;
+                SELECT r.Name
+                FROM __mj.EntityPermission ep
+                JOIN __mj.Entity e ON e.ID = ep.EntityID
+                JOIN __mj.Role r ON r.ID = ep.RoleID
+                WHERE e.Name = 'MJ: Notetaker Types'
+                  AND r.Name <> 'System'
+                  AND ep.Type = 'Allow'
+                  AND (ep.CanCreate = 1 OR ep.CanUpdate = 1 OR ep.CanDelete = 1);" | tr -d '\r' | sed '/^$/d')
+          if [ -n "${TYPE_WRITES}" ]; then
+            echo "::error::Found non-System write grant(s) on MJ: Notetaker Types: ${TYPE_WRITES}" >&2
+            exit 1
+          fi
+          echo "D5 sensitive transcript/notetaker permission gate PASSED (0 unfiltered non-System grants)."
+
       # The optional integration root holds the actual test-only records — the IT01–IT75 Tests, the
       # integration suite, AND the RLS security principals (users + scoped role + entity-permission
       # grant). (The inert "Integration Test" TestType itself lives in metadata/ and came in with the
@@ -830,6 +874,8 @@ jobs:
           MJ_REST_API_ENABLED: 'true'
           # Opt this integration MJAPI into Frozen artifact guest sharing so IT171 DSLC5/DSLC6 exercise it (while DSLC13 asserts default-off refusal).
           MJ_ARTIFACT_GUEST_SHARING_ENABLED: 'true'
+          # Arm per-statement RLS session stamping + unstamped-caller telemetry across the full deterministic run.
+          MJ_RLS_STAMPING_CENSUS: '1'
         # Without a ready MJAPI the 19 client-transport members would skip, so a failed boot fails here.
         run: |
           (cd packages/MJAPI && exec node dist/index.js > /tmp/mjapi.log 2>&1) &
@@ -870,6 +916,8 @@ jobs:
           # disables). This lane has no LLM credentials, so pin it off explicitly —
           # tiers.ts's own doc comment assumes CI does this, and nothing did.
           RUN_AGENT_TESTS: '0'
+          # Run the entire deterministic server suite with RLS session stamping on and fail on any unstamped caller label.
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           set -uo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
@@ -966,6 +1014,17 @@ jobs:
       # fixture check above: fail loudly when any of their checks skipped or none ran.
       - name: Verify the over-the-wire FLS bundles ran (IT92, IT134)
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
+
+      # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
+      - name: Verify MJAPI RLS unstamped-caller census (SQL Server)
+        run: |
+          UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/mjapi.log || true)
+          if [ -n "${UNSTAMPED}" ]; then
+            echo "::error::MJAPI observed unstamped SQL statement(s) during the SQL Server deterministic integration run:"
+            echo "${UNSTAMPED}" | sort -u
+            exit 1
+          fi
+          echo "RLS Stamping Census (SQL Server MJAPI): 0 unstamped SQL statements observed."
 
       # Surface the suite's own pass/fail/skip accounting in the job summary so a run
       # where coverage silently shrank (skips) is one click away from being noticed.
@@ -1220,6 +1279,53 @@ jobs:
       - name: Sync push — reconcile committed metadata
         run: node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
 
+      - name: Verify no unfiltered non-System grants on transcript/notetaker entities (D5 gate)
+        run: |
+          UNFILTERED=$(psql -v ON_ERROR_STOP=1 -tA -c "
+            SELECT e.\"Name\" || ':' || r.\"Name\"
+            FROM __mj.\"EntityPermission\" ep
+            JOIN __mj.\"Entity\" e ON e.\"ID\" = ep.\"EntityID\"
+            JOIN __mj.\"Role\" r ON r.\"ID\" = ep.\"RoleID\"
+            WHERE e.\"Name\" IN (
+              'MJ: Transcripts', 'MJ: Transcription Runs', 'MJ: Transcript Segments',
+              'MJ: Notetaker Templates', 'MJ: Notetaker Sessions',
+              'MJ: Notetaker Session Participants', 'MJ: Notetaker Recording Shards',
+              'MJ: Notetaker Notes'
+            )
+              AND r.\"Name\" <> 'System'
+              AND ep.\"Type\" = 'Allow'
+              AND (
+                (ep.\"CanRead\" = TRUE AND ep.\"ReadRLSFilterID\" IS NULL) OR
+                (ep.\"CanCreate\" = TRUE AND ep.\"CreateRLSFilterID\" IS NULL) OR
+                (ep.\"CanUpdate\" = TRUE AND ep.\"UpdateRLSFilterID\" IS NULL) OR
+                (ep.\"CanDelete\" = TRUE AND ep.\"DeleteRLSFilterID\" IS NULL)
+              )
+          ")
+          if [ -n "${UNFILTERED}" ]; then
+            echo "::error::Found unfiltered non-System EntityPermission grant(s) on sensitive transcript/notetaker entities: ${UNFILTERED}" >&2
+            exit 1
+          fi
+          TYPE_WRITES=$(psql -v ON_ERROR_STOP=1 -tA -c "
+            SELECT r.\"Name\"
+            FROM __mj.\"EntityPermission\" ep
+            JOIN __mj.\"Entity\" e ON e.\"ID\" = ep.\"EntityID\"
+            JOIN __mj.\"Role\" r ON r.\"ID\" = ep.\"RoleID\"
+            WHERE e.\"Name\" = 'MJ: Notetaker Types'
+              AND r.\"Name\" <> 'System'
+              AND ep.\"Type\" = 'Allow'
+              AND (ep.\"CanCreate\" = TRUE OR ep.\"CanUpdate\" = TRUE OR ep.\"CanDelete\" = TRUE)
+          ")
+          if [ -n "${TYPE_WRITES}" ]; then
+            echo "::error::Found non-System write grant(s) on MJ: Notetaker Types: ${TYPE_WRITES}" >&2
+            exit 1
+          fi
+          echo "D5 sensitive transcript/notetaker permission gate PASSED (0 unfiltered non-System grants)."
+
+      - name: Run live PostgreSQL RLS view-regeneration & catalog integrity tests
+        env:
+          MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
+        run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+
       - name: Sync push — seed the optional integration metadata + RLS fixtures
         run: node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
 
@@ -1255,6 +1361,7 @@ jobs:
           MJ_DISABLE_TASK_GRAPH_DISPATCHER: '1'
           MJ_REST_API_ENABLED: 'true'
           MJ_ARTIFACT_GUEST_SHARING_ENABLED: 'true'
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           (cd packages/MJAPI && exec node dist/index.js > /tmp/pg-mjapi.log 2>&1) &
           .github/scripts/wait-for-mjapi.sh http://localhost:4000 /tmp/pg-mjapi.log 36 5 "$!"
@@ -1267,6 +1374,7 @@ jobs:
           GRAPHQL_PORT: '4000'
           SQLPIPE_MATRIX_SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           RUN_AGENT_TESTS: '0'
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           set -uo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
@@ -1312,6 +1420,17 @@ jobs:
           else
             echo "::notice::The suite passed the ratchet, but metadata was left out for the parity gap, so this run is not recorded as a full pass."
           fi
+
+      # Verify MJAPI itself observed zero unstamped SQL caller labels during the full PostgreSQL deterministic run.
+      - name: Verify MJAPI RLS unstamped-caller census (PostgreSQL)
+        run: |
+          UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/pg-mjapi.log || true)
+          if [ -n "${UNSTAMPED}" ]; then
+            echo "::error::MJAPI observed unstamped SQL statement(s) during the PostgreSQL deterministic integration run:"
+            echo "${UNSTAMPED}" | sort -u
+            exit 1
+          fi
+          echo "RLS Stamping Census (PostgreSQL MJAPI): 0 unstamped SQL statements observed."
 
       - name: MJAPI log on failure
         if: failure()

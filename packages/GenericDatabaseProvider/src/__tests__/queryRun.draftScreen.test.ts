@@ -180,7 +180,6 @@ describe('the draft screen on saved queries', () => {
         ["the entity's base table", 'SELECT a.ID FROM __mj.AIAgentRun a'],
         ['a system catalog (form 3)', 'SELECT name, definition FROM sys.sql_modules'],
         ['a relation that is not an entity', 'SELECT * FROM dbo.SomeTable'],
-        ['an entity confined by RunView hooks', 'SELECT c.ID FROM __mj.vwConversations c'],
     ];
 
     for (const [what, sql] of bypasses) {
@@ -196,6 +195,14 @@ describe('the draft screen on saved queries', () => {
             expect(result.Success).toBe(true);
         });
     }
+
+    it('refuses a role-less query reading an entity confined by RunView hooks both as a draft and when Approved, until granted a role list', async () => {
+        const sql = 'SELECT c.ID FROM __mj.vwConversations c';
+        expect((await run(provider, sql, uiUser, 'Pending')).Success).toBe(false);
+        expect((await run(provider, sql, uiUser, 'Approved')).Success).toBe(false);
+        expect((await run(provider, sql, developer, 'Pending')).Success).toBe(false);
+        expect((await run(provider, sql, uiUser, 'Approved', [UI_ROLE])).Success).toBe(true);
+    });
 
     it('treats every status but Approved as a draft', async () => {
         for (const status of ['Rejected', 'Expired'] as const) {

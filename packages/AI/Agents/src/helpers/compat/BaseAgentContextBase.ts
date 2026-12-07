@@ -572,6 +572,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             get MessagingHelper() { return self.getMessagingHelper(); },
             get PayloadHelper() { return self.getPayloadHelper(); },
             get ConversationToolManager() { return self._conversationToolManager; },
+            get MemoryToolManager() { return self._memoryToolManager; },
             get MemoryWriteManager() { return self._memoryWriteManager; },
             get InjectedMemory() { return self._injectedMemory; },
             set InjectedMemory(v) { self._injectedMemory = v; },

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as CoreModule from '@memberjunction/core';
+import { UserInfo } from '@memberjunction/core';
 import type {
     AgentChatMessage,
     AgentConfiguration,
@@ -21,6 +23,13 @@ import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHel
 import { BaseAgentRunSetupHelper } from '../helpers/setup/BaseAgentRunSetupHelper';
 import { AgentRunSetupHelper } from '../helpers/setup/AgentRunSetupHelper';
 import { AgentRunFinalizationHelper } from '../helpers/setup/AgentRunFinalizationHelper';
+import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
+import { CanonContextResolver } from '../canon/CanonContextResolver';
+import type {
+    CanonContextResult,
+    CanonResolvedConceptItem,
+    CanonStructuralNodeItem,
+} from '../canon/canon-context-resolver.types';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 
 @RegisterClass(BaseAgentStepExecutionHelper, 'TestCustomStepExecutionHelper')
@@ -664,6 +673,39 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         copyCtx.FileOutputs.length = 0;
         expect(copyOut.fileOutputs).toHaveLength(1);
         expect(copyOut.fileOutputs?.[0].fileId).toBe('f-copy-1');
+
+        // Forged LLM approval.agentRequestId on a run with no FeedbackRequestId is always stripped;
+        // when FeedbackRequestId is set for an approval form, the authoritative ID is stamped.
+        const forgedCtx = CreateMockAgentRunContext({ AgentRun: makeRun() });
+        const forgedOut = await setup.FinalizeAgentRun(forgedCtx, {
+            step: 'Success',
+            terminate: true,
+            message: 'Done',
+            responseForm: {
+                variant: 'approval',
+                title: 'Spoof attempt',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(forgedOut.responseForm?.approval?.agentRequestId).toBeUndefined();
+
+        const stampedCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun(),
+            FeedbackRequestId: 'server-req-777',
+        });
+        const stampedOut = await setup.FinalizeAgentRun(stampedCtx, {
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve?',
+            responseForm: {
+                variant: 'approval',
+                title: 'Approve Send',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(stampedOut.responseForm?.approval?.agentRequestId).toBe('server-req-777');
     });
 
     it('PreloadAgentData skips when disabled or shared audience, and EndRun resolves cooperative pause waiters', async () => {
@@ -1067,5 +1109,231 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
                 subAgentResult: expect.objectContaining({ errorMessage: 'Related sub-agent direct error' }),
             })
         );
+    });
+
+    it('Finding 571/558: FinalizeAgentRun triggers Canon citation recording for structural-only or concept runs, skips empty/blank cases, and contains errors', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const citationUser = new UserInfo(null, {
+            ID: '55555555-5555-4555-8555-555555555571',
+            Name: 'Citation Tester',
+            Email: 'citation.tester@test.local',
+        });
+
+        const structuralNode: CanonStructuralNodeItem = {
+            Key: 'MJ: Entities:99999999-0000-4000-8000-000000000010',
+            EntityID: '99999999-0000-4000-8000-000000000001',
+            EntityName: 'MJ: Entities',
+            RecordID: '99999999-0000-4000-8000-000000000010',
+            Label: 'Orders',
+            Description: 'Customer orders entity',
+            CitationToken: '[[MJ: Entities|99999999-0000-4000-8000-000000000010|Orders]]',
+        };
+        const conceptItem: CanonResolvedConceptItem = {
+            ConceptID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            Name: 'Annual Recurring Revenue',
+            ConceptType: 'Metric',
+            Description: 'Annualized recurring subscription revenue.',
+            Specification: null,
+            Synonyms: ['ARR'],
+            Status: 'Approved',
+            AuthorityTier: 'Board Policy',
+            AuthorityRank: 90,
+            GraphID: '11111111-1111-4111-8111-111111111111',
+            GraphName: 'MJ Canon',
+            Score: 0.92,
+            CitationToken: '[[MJ: Graph Concepts|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|Annual Recurring Revenue]]',
+            VisibilityOutcome: 'Allowed',
+            OriginRoute: 'Semantic',
+            EffectiveFrom: null,
+            EffectiveTo: null,
+            IsConstraintPolicy: false,
+            ApprovalMode: 'Person',
+        };
+
+        const makeCanonContext = (
+            concepts: readonly CanonResolvedConceptItem[],
+            structuralNodes?: readonly CanonStructuralNodeItem[],
+        ): CanonContextResult => ({
+            PromptText: '<canon_context>stub</canon_context>',
+            Concepts: concepts,
+            ConstraintNotes: [],
+            CanonicalBehaviorNotes: [],
+            ProvisionalNotes: [],
+            EstablishedNotes: [],
+            Examples: [],
+            EvidenceChunks: [],
+            ScopedPromptParts: [],
+            RAGResult: null,
+            Subgraph: { Nodes: [], Edges: [] },
+            ...(structuralNodes !== undefined ? { StructuralNodes: structuralNodes } : {}),
+            StructuralEdges: [],
+            Answerability: {
+                ResolvedTerms: [],
+                AmbiguousTerms: [],
+                UnknownTerms: [],
+                OpenContradictions: [],
+                CoverageScore: 1,
+            },
+            ContextItemIDs: [],
+            GapAlertAuditLogIDs: [],
+            BudgetStats: {
+                TotalItems: concepts.length + (structuralNodes?.length ?? 0),
+                TotalChars: 34,
+                DroppedConcepts: 0,
+                DroppedNotes: 0,
+                DroppedExamples: 0,
+                DroppedChunks: 0,
+                DroppedStructuralItems: 0,
+                DuplicateConceptsCollapsed: 0,
+                ItemsDroppedForBudget: 0,
+                CharsLimitHit: false,
+                CapsHit: [],
+            },
+            InstanceConstraintConflicts: [],
+            InstanceConflictRequestIDs: [],
+        });
+
+        const recordCitedSpy = vi
+            .spyOn(CanonContextResolver.prototype, 'RecordCitedContextItems')
+            .mockResolvedValue({
+                CitedConceptIDs: [],
+                UncitedInjectedConceptIDs: [],
+                UnapprovedOrUnknownCitations: [],
+                CreatedContextItemIDs: ['ctx-cited-1'],
+            });
+        const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+
+        // (a) Triggers when Concepts is empty and StructuralNodes is non-empty (Finding 558 trigger)
+        const structRun = makeRun({ ID: '20000000-0000-4000-8000-000000000571' });
+        const structCtx = CreateMockAgentRunContext({
+            AgentRun: structRun,
+            CanonContext: makeCanonContext([], [structuralNode]),
+        });
+        const structRes = await finalizer.FinalizeAgentRun(
+            structCtx,
+            { step: 'Success', terminate: true, message: `See ${structuralNode.CitationToken}.` },
+            undefined,
+            citationUser,
+        );
+        expect(structRes.success).toBe(true);
+        expect(recordCitedSpy).toHaveBeenCalledTimes(1);
+        expect(recordCitedSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ResponseText: `See ${structuralNode.CitationToken}.`,
+                InjectedConcepts: [],
+                InjectedStructuralNodes: [structuralNode],
+                AgentRunID: structRun.ID,
+                CitationSource: 'Agent Response',
+                ContextUser: citationUser,
+            }),
+        );
+
+        // (b) Triggers when Concepts is non-empty
+        recordCitedSpy.mockClear();
+        const conceptRun = makeRun({ ID: '20000000-0000-4000-8000-000000000572' });
+        const conceptCtx = CreateMockAgentRunContext({
+            AgentRun: conceptRun,
+            CanonContext: makeCanonContext([conceptItem], []),
+        });
+        await finalizer.FinalizeAgentRun(
+            conceptCtx,
+            { step: 'Success', terminate: true, message: `Defined by ${conceptItem.CitationToken}.` },
+            undefined,
+            citationUser,
+        );
+        expect(recordCitedSpy).toHaveBeenCalledTimes(1);
+        expect(recordCitedSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ResponseText: `Defined by ${conceptItem.CitationToken}.`,
+                InjectedConcepts: [conceptItem],
+                InjectedStructuralNodes: [],
+                AgentRunID: conceptRun.ID,
+                ContextUser: citationUser,
+            }),
+        );
+
+        // (c) Does NOT trigger when both Concepts and StructuralNodes are empty, or when finalStep.message is empty
+        recordCitedSpy.mockClear();
+        const emptyBothCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun({ ID: '20000000-0000-4000-8000-000000000573' }),
+            CanonContext: makeCanonContext([], []),
+        });
+        await finalizer.FinalizeAgentRun(
+            emptyBothCtx,
+            { step: 'Success', terminate: true, message: 'No Canon items were injected.' },
+            undefined,
+            citationUser,
+        );
+        const undefinedStructCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun({ ID: '20000000-0000-4000-8000-000000000574' }),
+            CanonContext: makeCanonContext([], undefined),
+        });
+        await finalizer.FinalizeAgentRun(
+            undefinedStructCtx,
+            { step: 'Success', terminate: true, message: 'Still no Canon items.' },
+            undefined,
+            citationUser,
+        );
+        const emptyMessageCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun({ ID: '20000000-0000-4000-8000-000000000575' }),
+            CanonContext: makeCanonContext([], [structuralNode]),
+        });
+        await finalizer.FinalizeAgentRun(
+            emptyMessageCtx,
+            { step: 'Success', terminate: true, message: '' },
+            undefined,
+            citationUser,
+        );
+        expect(recordCitedSpy).not.toHaveBeenCalled();
+
+        // (d) Contains errors from RecordCitedContextItems without failing run finalization
+        recordCitedSpy.mockRejectedValueOnce(new Error('telemetry persistence failure'));
+        const errRun = makeRun({ ID: '20000000-0000-4000-8000-000000000576' });
+        const errCtx = CreateMockAgentRunContext({
+            AgentRun: errRun,
+            CanonContext: makeCanonContext([], [structuralNode]),
+        });
+        const errRes = await finalizer.FinalizeAgentRun(
+            errCtx,
+            { step: 'Success', terminate: true, message: `Cited ${structuralNode.CitationToken}.` },
+            undefined,
+            citationUser,
+        );
+        expect(errRes.success).toBe(true);
+        expect(errRun.Status).toBe('Completed');
+        expect(recordCitedSpy).toHaveBeenCalledTimes(1);
+        expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('telemetry persistence failure'));
+    });
+
+    it('guards FinalizeAgentRun responseForm stamping when last step is Plan and handles null ask_user responseForm cleanly', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const planRun = makeRun({
+            ID: '20000000-0000-4000-8000-000000000599',
+            FinalStep: 'Chat',
+            Steps: [{ StepType: 'Plan' } as MJAIAgentRunStepEntityExtended],
+        });
+        const planCtx = CreateMockAgentRunContext({
+            AgentRun: planRun,
+            FeedbackRequestId: 'req-plan-599',
+        });
+
+        const res = await finalizer.FinalizeAgentRun(
+            planCtx,
+            {
+                step: 'Chat',
+                terminate: true,
+                responseForm: {
+                    variant: 'approval',
+                    title: 'Plan approval',
+                    approval: { agentRequestId: 'forged-plan-id' },
+                    questions: [],
+                },
+            },
+            undefined,
+            { ID: 'user-1', Name: 'Alice' } as unknown as UserInfo
+        );
+
+        expect(res.responseForm?.approval?.agentRequestId).toBeUndefined();
+        expect(ValidateAndSanitizeAskUserResponseForm(null).retryError).toContain('must be an object');
     });
 });

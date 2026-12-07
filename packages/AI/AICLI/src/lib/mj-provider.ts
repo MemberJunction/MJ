@@ -132,10 +132,13 @@ For security, consider using environment variables:
     actionEngine.SetAdhocSQLAuthorizer({
       Authorize: (sqlText, provider, contextUser) => {
         try {
+          const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(provider);
           const rendered = RenderPipeline.Run(sqlText, {
             Platform: provider.PlatformKey,
             ContextUser: contextUser,
             RequireReadStatement: true,
+            ProtectedBaseTables: protectedBaseTables,
+            Entities: provider.Entities,
           });
           const dialect = ClientClauseScreen.DialectFor(provider);
           ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
@@ -143,7 +146,8 @@ For security, consider using environment variables:
             provider.Entities,
             dialect,
             contextUser,
-            'ad-hoc SQL'
+            'ad-hoc SQL',
+            protectedBaseTables
           );
           return null;
         } catch (err: unknown) {

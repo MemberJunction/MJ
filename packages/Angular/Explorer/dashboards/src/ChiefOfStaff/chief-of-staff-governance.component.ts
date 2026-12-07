@@ -1053,6 +1053,13 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.cdr.markForCheck();
         }
     }
+
+    public OpenMyConnectedAccountsApp(): void {
+        const app = this.ProviderToUse.Applications.find(
+            (a) => a.Name.trim().toLowerCase() === 'my connected accounts'
+        );
+        void this.navigationService.OpenNavItemByName('Connected Accounts', undefined, app?.ID);
+    }
 }
 
 export function LoadChiefOfStaffGovernance(): void {

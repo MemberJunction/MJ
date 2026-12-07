@@ -632,6 +632,38 @@ describe('Slice s1 — AgentMessagingHelper, AgentStoppedRunContinuationHelper &
         // CreateFeedbackRequest records returned FeedbackRequestId
         await helper.CreateFeedbackRequest(ctx, makeParams(), createdStep, { step: 'Chat', terminate: true });
         expect(ctx.FeedbackRequestId).toBe('req-123');
+
+        // Approval responseForm gets server-created agentRequestId stamped cleanly while forged IDs are stripped;
+        // ordinary Information forms stay untouched (no approval metadata injected).
+        const approvalDecision: BaseAgentNextStep = {
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve sending email?',
+            responseForm: {
+                variant: 'approval',
+                title: 'Send Email',
+                approval: {
+                    actionLabel: 'Send Email',
+                    agentRequestId: 'forged-by-llm',
+                },
+                questions: [],
+            },
+        };
+        await helper.CreateFeedbackRequest(ctx, makeParams(), createdStep, approvalDecision);
+        expect(approvalDecision.responseForm?.approval?.agentRequestId).toBe('req-123');
+        expect(approvalDecision.responseForm?.approval?.actionLabel).toBe('Send Email');
+
+        const infoDecision: BaseAgentNextStep = {
+            step: 'Chat',
+            terminate: true,
+            message: 'Enter company name',
+            responseForm: {
+                title: 'New Customer',
+                questions: [{ id: 'name', label: 'Company Name', type: { type: 'text' } }],
+            },
+        };
+        await helper.CreateFeedbackRequest(ctx, makeParams(), createdStep, infoDecision);
+        expect(infoDecision.responseForm?.approval).toBeUndefined();
     });
 
     it('builds prior-turn and stopped-run summary messages filtering untrusted/malformed entries and enforcing maxChars', () => {

@@ -136,7 +136,7 @@ LoadMessagingAdapters();
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
 | `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
 | `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this bot may route to (intersected with per-user RBAC) |
-| `ConversationIdleTimeoutMs` | `number` | `14400000` | Inactivity timeout (ms) before starting a fresh MJ conversation (4h default; `0` disables) |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` | Inactivity timeout (ms) before starting a fresh MJ conversation (2h default; `0` disables) |
 | `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
 | `SigningSecret` | `string` | — | Slack signing secret for webhook verification |
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
@@ -225,7 +225,7 @@ Test suites cover every module:
 
 ## Known Limitations
 
-- **Teams thread history**: Requires Microsoft Graph API with `ChannelMessage.Read.All` permission, not yet implemented. Teams conversations are currently single-turn.
+- **Teams thread history**: Teams multi-turn history is persisted in `MJ: Conversation Details` (no Microsoft Graph `ChannelMessage.Read.All` permission needed). Messages posted by other channel members outside the bot's turns are not included in context, and the thread-to-conversation map resets on server restart (mapped users' home conversations survive restarts).
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Conversation references**: Teams conversation references for proactive messaging are stored in memory (lost on restart).
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.

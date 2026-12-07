@@ -59,7 +59,7 @@ The App ID created by Azure Bot Service is an Azure AD app registration. The def
 | Permission | Required? | Purpose |
 |------------|-----------|---------|
 | (none beyond default) | — | Bot Framework handles JWT validation and message routing automatically |
-| `ChannelMessage.Read.All` | Future | Will be needed when Teams thread history is implemented (not yet required) |
+| `ChannelMessage.Read.All` | Not required | Not needed — Teams multi-turn history is loaded from `MJ: Conversation Details` instead of Microsoft Graph |
 
 **Teams App Manifest Permissions:**
 

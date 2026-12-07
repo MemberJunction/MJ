@@ -125,6 +125,22 @@ function wrapInConversationResult(agentResult: Record<string, unknown>) {
     };
 }
 
+vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-core-plus')>();
+    return {
+        ...orig,
+        AgentUserPolicyEngine: {
+            get Instance() {
+                return {
+                    ResolvePolicyForAgentAndUser: vi.fn().mockResolvedValue({ status: 'none', policy: null }),
+                    ClearCache: vi.fn(),
+                };
+            },
+        },
+        LoadAndResolveEffectiveChannelPolicy: vi.fn().mockResolvedValue({ Mode: 'Reply Autonomous', Settings: null }),
+    };
+});
+
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: vi.fn(() => ({
         RunAgentInConversation: vi.fn().mockResolvedValue(
@@ -141,6 +157,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
         ),
         FollowHandoffs: vi.fn().mockResolvedValue([]),
     })),
+    ResolveOrCreateHomeConversation: vi.fn().mockResolvedValue({ conversationId: '' }),
     ResolveHandoffTarget: vi.fn(async (input: {
         AgentName: string;
         SourceAgentID: string;

@@ -9,12 +9,25 @@
  * platform-specific operations like sending messages and fetching threads.
  */
 
-import { AgentRunner, ResolveHandoffTarget } from '@memberjunction/ai-agents';
+import { AgentRunner, ResolveHandoffTarget, ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
-import { ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentUserPolicyEngine,
+    COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
+    ExecuteAgentParams,
+    ExecuteAgentResult,
+    FileOutputRef,
+    LoadAndResolveEffectiveChannelPolicy,
+    MAX_HANDOFF_HOPS,
+    MJAIAgentEntityExtended,
+} from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
-import { MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
+    MJArtifactEntity,
+    MJConversationDetailEntity,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -359,6 +372,14 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
+        // 8b. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
+        const messagingPolicyDenial = await this.checkMessagingChannelPolicy(agent, contextUser);
+        if (messagingPolicyDenial) {
+            const denialResponse = await this.formatResponse(null, agent, messagingPolicyDenial);
+            await this.sendFinalMessage(effectiveMessage, denialResponse);
+            return;
+        }
+
         // 9. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
         if (this.settings.ShowTypingIndicator !== false) {
             await this.safeShowTypingIndicator(effectiveMessage, agent);
@@ -376,7 +397,8 @@ export abstract class BaseMessagingAdapter {
             contextUser,
             conversationMessages,
             multiAgentNote,
-            existingEntry?.conversationId
+            existingEntry?.conversationId,
+            newCmd.isNewCommand
         );
     }
 
@@ -1211,15 +1233,23 @@ export abstract class BaseMessagingAdapter {
         contextUser: UserInfo,
         conversationMessages: ChatMessage[],
         multiAgentNote: string | null,
-        existingConversationId?: string
+        existingConversationId?: string,
+        forceNewConversation: boolean = false
     ): Promise<void> {
-        // Look up the MJ Conversation for this thread (or reuse the one resolved in handleMessageForThread).
-        // HandleMessage serializes same-thread turns, so by the time a follow-up message gets here
-        // the earlier turn has finished and stored the id below; RunAgentInConversation creates the
-        // conversation when there is none yet.
+        // Reuse the active thread conversation when present; if `/new` was requested, start fresh.
+        // Otherwise route mapped users into their durable per-(user, agent) home conversation
+        // (Master Plan §6.2), falling back to the thread map for unmapped service-account turns
+        // or when home-thread resolution is unavailable.
         const threadKey = this.getThreadKey(message);
-        const resolvedExistingConversationId = existingConversationId
-            ?? this.getThreadConversationId(threadKey, this.resolveIdleTimeoutMs(message));
+        const idleTimeoutMs = this.resolveIdleTimeoutMs(message);
+        const resolvedExistingConversationId = forceNewConversation
+            ? undefined
+            : (existingConversationId ?? await this.resolveConversationIdForMessage(
+                threadKey,
+                agent,
+                contextUser,
+                idleTimeoutMs
+            ));
 
         let agentResult: ConversationAgentResult;
         try {
@@ -1522,11 +1552,13 @@ export abstract class BaseMessagingAdapter {
         const userMessageText = this.stripBotMention(message.Text);
 
         try {
+            const sourceTypeId = this.resolvePlatformSourceTypeId();
             const conversationResult = await runner.RunAgentInConversation(params, {
                 conversationId,
                 userMessage: userMessageText,
                 createArtifacts: true,
                 conversationName: `${this.PlatformName}: ${userMessageText.substring(0, 80)}`,
+                sourceTypeId,
             });
 
             // Only link an artifact the user is meant to see. MJ marks an artifact
@@ -2149,7 +2181,114 @@ export abstract class BaseMessagingAdapter {
         this.fallbackContextUser = user;
     }
 
-    // ─── Conversation history, `/new` command, and thread map with idle rollover ──
+    /**
+     * Enforces normalized `MJ: AI Agent User Policy Communication Channels` (with legacy
+     * `MessagingChannelMode` fallback) for mapped MJ users before running an agent via Slack/Teams.
+     * Returns a user-facing denial message when disabled, or `null` when permitted.
+     */
+    private async checkMessagingChannelPolicy(
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo
+    ): Promise<string | null> {
+        const isFallbackServiceAccount =
+            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+        if (isFallbackServiceAccount || !contextUser.ID || !agent.ID) {
+            return null;
+        }
+        try {
+            const lookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                agent.ID,
+                contextUser.ID,
+                contextUser
+            );
+            if (lookup.status === 'error') {
+                return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+            }
+            if (lookup.status === 'none' || !lookup.policy) {
+                return null;
+            }
+            if (lookup.policy.Status !== 'Active') {
+                return `Your ${agent.Name} policy is currently ${lookup.policy.Status}; messaging replies are disabled.`;
+            }
+            const channelPolicy = await LoadAndResolveEffectiveChannelPolicy(
+                lookup.policy,
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING,
+                null,
+                contextUser
+            );
+            if (channelPolicy.Mode === 'Disabled') {
+                return `Messaging channel access is disabled in your ${agent.Name} policy.`;
+            }
+            if (channelPolicy.Mode !== 'Reply Autonomous') {
+                return `Your ${agent.Name} messaging channel mode is "${channelPolicy.Mode}"; interactive messaging replies require "Reply Autonomous".`;
+            }
+            return null;
+        } catch (err) {
+            LogError(
+                `${this.PlatformName}: failed to evaluate Messaging channel policy for agent '${agent.ID}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+        }
+    }
+
+    // ─── Home-thread routing, `/new` command, and thread map with idle rollover ──
+
+    /**
+     * Resolves the MJ Conversation ID for an incoming messaging turn.
+     *
+     * Mapped MJ users route into their durable per-(user, agent) home conversation via
+     * `ResolveOrCreateHomeConversation` so Slack/Teams turns survive restarts and unify
+     * with Explorer, routines, and wakes (Master Plan §6.2). Unmapped fallback-service-account
+     * turns (or environments where home-thread resolution is unavailable) fall back to the
+     * per-thread map.
+     */
+    private async resolveConversationIdForMessage(
+        threadKey: string,
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo,
+        idleTimeoutMs?: number
+    ): Promise<string | undefined> {
+        const isFallbackServiceAccount =
+            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+        if (!isFallbackServiceAccount && contextUser.ID && agent.ID) {
+            try {
+                const resolved = await ResolveOrCreateHomeConversation({
+                    userId: contextUser.ID,
+                    agentId: agent.ID,
+                    contextUser,
+                });
+                if (resolved.conversationId) {
+                    return resolved.conversationId;
+                }
+            } catch (err) {
+                LogError(
+                    `${this.PlatformName}: ResolveOrCreateHomeConversation failed for user ${contextUser.ID} / agent ${agent.ID}: ${
+                        err instanceof Error ? err.message : String(err)
+                    } — falling back to thread map`
+                );
+            }
+        }
+        return this.getThreadConversationId(threadKey, idleTimeoutMs);
+    }
+
+    /**
+     * Maps the adapter's `PlatformName` to the corresponding seeded `MJ: Conversation Detail Source Types.ID`.
+     */
+    private resolvePlatformSourceTypeId(): string {
+        const normalized = (this.PlatformName ?? '').trim().toLowerCase();
+        if (normalized.includes('slack')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.SLACK;
+        }
+        if (normalized.includes('teams')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.TEAMS;
+        }
+        if (normalized.includes('whatsapp')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WHATSAPP;
+        }
+        return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WEBHOOK;
+    }
 
     /**
      * Check whether the message begins with `/new` (after stripping bot mentions).

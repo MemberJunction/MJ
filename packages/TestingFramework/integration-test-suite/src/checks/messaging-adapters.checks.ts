@@ -217,7 +217,12 @@ async function checkMa1UserCacheAndFailClosedSenderMapping(ctx: IntegrationCheck
     await adapter.Initialize();
 
     // Regression guard: Initialize must never wipe UserCache.Instance
-    AssertEqual(UserCache.Instance.Users.length, userCountBefore, 'MA1: Initialize must preserve UserCache.Instance');
+    // (avoid exact count equality because earlier bundles or concurrent server activity can mutate UserCache)
+    Assert(UserCache.Instance.Users.length > 0, 'MA1: Initialize must not wipe UserCache.Instance');
+    Assert(
+        UserCache.Instance.Users.some((u) => UUIDsEqual(u.ID, ctx.User.ID)),
+        'MA1: ctx.User must still be in UserCache.Instance after Initialize'
+    );
 
     // Case-insensitive match on a real active MJ user
     const resolved = await adapter.ResolveUserForTest(buildMessage({ SenderEmail: ctx.User.Email.toUpperCase() }));
