@@ -36,9 +36,16 @@ export interface CodeExecutionParams {
     code: string;
 
     /**
-     * Programming language (currently only 'javascript' supported)
+     * Programming language (`'javascript'` runs on isolated-vm by default; `'python'` or
+     * stateful sessions route through `SubstrateCodeExecutionBackend`).
      */
-    language: 'javascript';
+    language: 'javascript' | 'python';
+
+    /**
+     * Optional durable session identifier. When provided, routes execution to a stateful
+     * Agent Substrate Actor so in-memory variables and `/workspace` files persist across turns.
+     */
+    statefulSessionId?: string;
 
     /**
      * Input data available to the code via 'input' variable

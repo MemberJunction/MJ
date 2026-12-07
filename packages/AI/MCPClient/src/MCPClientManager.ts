@@ -2076,10 +2076,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('ServerURL is required for StreamableHTTP transport');
         }
 
-        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName) ?? {};
+        const substrateActorTarget = connectionConfig.SubstrateActorTarget?.trim();
+        if (substrateActorTarget) {
+            headers['ate-target-actor'] = substrateActorTarget;
+        }
 
         return new StreamableHTTPClientTransport(new URL(serverConfig.ServerURL), {
-            requestInit: headers ? { headers } : undefined
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined
         });
     }
 
