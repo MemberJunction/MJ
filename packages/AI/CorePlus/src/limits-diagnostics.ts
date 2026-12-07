@@ -537,11 +537,46 @@ function minOptionalNumber(a: number | undefined, b: number | undefined): number
 }
 
 /**
+ * Extracts normalized `MJLimitsOverride` limits from an `AIAgentUserPolicy.Settings` value
+ * (either a raw JSON string or a parsed settings object, reading `.limits` or `.Limits`).
+ */
+export function ExtractLimitsOverrideFromSettingsValue(raw: unknown): MJLimitsOverride {
+    if (!raw) {
+        return {};
+    }
+    let obj: Record<string, unknown> | null = null;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return {};
+        }
+        const parsed = SafeJSONParse<RunawayJsonObject>(trimmed);
+        if (IsPlainObject(parsed)) {
+            obj = parsed as Record<string, unknown>;
+        }
+    } else if (IsPlainObject(raw)) {
+        obj = raw as Record<string, unknown>;
+    }
+    if (!obj) {
+        return {};
+    }
+    const nested = Object.prototype.hasOwnProperty.call(obj, 'limits')
+        ? obj['limits']
+        : Object.prototype.hasOwnProperty.call(obj, 'Limits')
+          ? obj['Limits']
+          : null;
+    if (!nested || !IsPlainObject(nested)) {
+        return {};
+    }
+    return NormalizeLimitsInput(nested);
+}
+
+/**
  * Merges a child `MJLimitsOverride` onto an ancestor ceiling `MJLimitsOverride` using
  * strictest-wins clamping on finite numeric upper bounds (iterations, costs, tokens, durations)
  * so derived instances can narrow limits further but never exceed an ancestor's ceiling.
  */
-function clampLimitsOverrideToCeiling(
+export function ClampLimitsOverrideToCeiling(
     ancestor: MJLimitsOverride,
     descendant: MJLimitsOverride
 ): MJLimitsOverride {
@@ -622,6 +657,47 @@ function clampLimitsOverrideToCeiling(
 }
 
 /**
+ * Compares a proposed `MJLimitsOverride` against a baseline ceiling and returns human-readable
+ * violations whenever a finite baseline upper bound is removed or raised.
+ */
+export function DetectLimitsOverrideWidening(
+    baseline: MJLimitsOverride,
+    proposed: MJLimitsOverride
+): string[] {
+    const violations: string[] = [];
+    const checkCap = (label: string, baseVal: number | undefined, nextVal: number | undefined): void => {
+        if (typeof baseVal !== 'number' || !Number.isFinite(baseVal)) {
+            return;
+        }
+        if (typeof nextVal !== 'number' || !Number.isFinite(nextVal)) {
+            violations.push(`Cannot remove limit cap ${label} (baseline: ${baseVal}).`);
+        } else if (nextVal > baseVal) {
+            violations.push(`Cannot raise limit cap ${label} from ${baseVal} to ${nextVal}.`);
+        }
+    };
+
+    checkCap('limits.AgentAbsoluteIterations', baseline.AgentAbsoluteIterations, proposed.AgentAbsoluteIterations);
+    checkCap('limits.MaxTasksPerAgentGraph', baseline.MaxTasksPerAgentGraph, proposed.MaxTasksPerAgentGraph);
+    checkCap('limits.MaxTasksPerGraph', baseline.MaxTasksPerGraph, proposed.MaxTasksPerGraph);
+    checkCap('limits.WhileLoopMaxIterations', baseline.WhileLoopMaxIterations, proposed.WhileLoopMaxIterations);
+    checkCap('limits.ForEachMaxIterations', baseline.ForEachMaxIterations, proposed.ForEachMaxIterations);
+    checkCap('limits.AgentChannelConsecutiveTurns', baseline.AgentChannelConsecutiveTurns, proposed.AgentChannelConsecutiveTurns);
+    checkCap('limits.AgentChannelWakesPerHour', baseline.AgentChannelWakesPerHour, proposed.AgentChannelWakesPerHour);
+
+    checkCap('limits.Budgets.PerRun.MaxCostUsd', baseline.Budgets?.PerRun?.MaxCostUsd, proposed.Budgets?.PerRun?.MaxCostUsd);
+    checkCap('limits.Budgets.PerRun.MaxTokens', baseline.Budgets?.PerRun?.MaxTokens, proposed.Budgets?.PerRun?.MaxTokens);
+    checkCap('limits.Budgets.PerRun.MaxWallClockMs', baseline.Budgets?.PerRun?.MaxWallClockMs, proposed.Budgets?.PerRun?.MaxWallClockMs);
+
+    checkCap('limits.Budgets.PerRoutine.MaxCostUsd', baseline.Budgets?.PerRoutine?.MaxCostUsd, proposed.Budgets?.PerRoutine?.MaxCostUsd);
+    checkCap('limits.Budgets.PerRoutine.MaxWallClockMs', baseline.Budgets?.PerRoutine?.MaxWallClockMs, proposed.Budgets?.PerRoutine?.MaxWallClockMs);
+
+    checkCap('limits.Budgets.PerUserPerDay.MaxCostUsd', baseline.Budgets?.PerUserPerDay?.MaxCostUsd, proposed.Budgets?.PerUserPerDay?.MaxCostUsd);
+    checkCap('limits.Budgets.PerUserPerDay.MaxWallClockMs', baseline.Budgets?.PerUserPerDay?.MaxWallClockMs, proposed.Budgets?.PerUserPerDay?.MaxWallClockMs);
+
+    return violations;
+}
+
+/**
  * Resolves the 5-tier limits hierarchy for an agent or workflow execution context.
  */
 export function ResolveAgentRunLimits(input: ResolveAgentRunLimitsInput): MJLimitsResolutionResult {
@@ -637,7 +713,7 @@ export function ResolveAgentRunLimits(input: ResolveAgentRunLimitsInput): MJLimi
         }
         agentOrWorkflow = canWiden
             ? mergeLimitsOverrides(agentOrWorkflow, ancestorOverride)
-            : clampLimitsOverrideToCeiling(agentOrWorkflow, ancestorOverride);
+            : ClampLimitsOverrideToCeiling(agentOrWorkflow, ancestorOverride);
     }
     const leafAgentOnlyOverride = ExtractAgentMetadataLimitsOverride(input.Agent, null);
     const leafCanWiden = ancestorAgents.length > 0 && DoesAgentAllowWidenFromBase(input.Agent?.Configuration);
@@ -646,10 +722,10 @@ export function ResolveAgentRunLimits(input: ResolveAgentRunLimitsInput): MJLimi
     }
     agentOrWorkflow = leafCanWiden
         ? mergeLimitsOverrides(agentOrWorkflow, leafAgentOnlyOverride)
-        : clampLimitsOverrideToCeiling(agentOrWorkflow, leafAgentOnlyOverride);
+        : ClampLimitsOverrideToCeiling(agentOrWorkflow, leafAgentOnlyOverride);
     if (input.WorkflowMetadata) {
         const workflowOnlyOverride = ExtractAgentMetadataLimitsOverride(null, input.WorkflowMetadata);
-        agentOrWorkflow = clampLimitsOverrideToCeiling(agentOrWorkflow, workflowOnlyOverride);
+        agentOrWorkflow = ClampLimitsOverrideToCeiling(agentOrWorkflow, workflowOnlyOverride);
     }
     // Regardless of allowWidenFromBase, mj.config.cjs org ceilings ALWAYS apply unconditionally.
     const effectiveMjConfig =
@@ -657,18 +733,18 @@ export function ResolveAgentRunLimits(input: ResolveAgentRunLimitsInput): MJLimi
             ? input.MjConfigLimits
             : LimitsConfigResolver.Instance.GetMjConfigLimits();
     if (usedAllowWiden && effectiveMjConfig) {
-        agentOrWorkflow = clampLimitsOverrideToCeiling(NormalizeLimitsInput(effectiveMjConfig), agentOrWorkflow);
+        agentOrWorkflow = ClampLimitsOverrideToCeiling(NormalizeLimitsInput(effectiveMjConfig), agentOrWorkflow);
     }
 
     let userPolicy: MJLimitsOverride = {};
     if (input.AncestorUserPolicies && input.AncestorUserPolicies.length > 0) {
         for (const ancestorPolicy of input.AncestorUserPolicies) {
             const ancestorPolicyOverride = ExtractUserPolicyLimitsOverride(ancestorPolicy, null);
-            userPolicy = clampLimitsOverrideToCeiling(userPolicy, ancestorPolicyOverride);
+            userPolicy = ClampLimitsOverrideToCeiling(userPolicy, ancestorPolicyOverride);
         }
     }
     const leafUserPolicyOverride = ExtractUserPolicyLimitsOverride(input.UserPolicy, input.UserPolicyLimitsOverride);
-    userPolicy = clampLimitsOverrideToCeiling(userPolicy, leafUserPolicyOverride);
+    userPolicy = ClampLimitsOverrideToCeiling(userPolicy, leafUserPolicyOverride);
     const runOverride = ExtractRunOverrideLimits(input.RunParams, input.RunOverride);
     const hasActiveUserPolicyLimits = Object.keys(userPolicy).length > 0;
     const contextUser = input.ContextUser ?? input.Options?.ContextUser ?? null;

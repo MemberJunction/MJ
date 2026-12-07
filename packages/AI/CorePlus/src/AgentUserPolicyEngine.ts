@@ -25,6 +25,7 @@ import {
     BaseSingleton,
     EscapeSQLString,
     GetGlobalObjectStore,
+    IsPlainObject,
     MJEvent,
     MJEventType,
     MJGlobal,
@@ -33,6 +34,7 @@ import {
     SQLExpressionValidator,
     UUIDsEqual,
 } from '@memberjunction/global';
+import type { MJLimitsOverride } from '@memberjunction/core';
 import { Subscription } from 'rxjs';
 import {
     BuildUpdatedAgentUserPolicySettingsBag,
@@ -43,6 +45,11 @@ import {
     type AgentUserPolicySettingValue,
     type IAgentUserPolicySettings,
 } from './AgentUserPolicySettingsSchema';
+import {
+    ClampLimitsOverrideToCeiling,
+    DetectLimitsOverrideWidening,
+    ExtractLimitsOverrideFromSettingsValue,
+} from './limits-diagnostics';
 import {
     AgentUserAutoApplyChangeTypeRule,
     DetectAutoApplyAndMailboxPolicyWidening,
@@ -572,6 +579,7 @@ export interface AgentPolicyBaselineSnapshot {
     MonitorAgentMailbox?: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
     EntityAccessRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[];
     ActionPolicyRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[];
+    Settings?: string | null;
 }
 
 /**
@@ -1327,8 +1335,12 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         const combinedEntityRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[] = [];
         const combinedActionRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[] = [];
         const instructionParts: string[] = [];
+        const mergedSettingsBag: Record<string, unknown> = {};
         const mergedUserPolicySettings: Record<string, AgentUserPolicySettingValue> = {};
-        let hasAnyPolicySettings = false;
+        let clampedLimits: MJLimitsOverride = {};
+        let hasClampedLimits = false;
+        let hasUserPolicySettings = false;
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
         for (const p of present) {
             combinedEntityRules.push(...this.resolveEntityRules(p));
             combinedActionRules.push(...this.resolveActionRules(p));
@@ -1336,15 +1348,43 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 instructionParts.push(p.InstructionsOverride.trim());
             }
             const rawSettings = SafeReadPolicyField(p, 'Settings', null);
+            const rawObj = this.parseRawSettingsObject(rawSettings);
+            if (rawObj) {
+                for (const key of Object.keys(rawObj)) {
+                    if (
+                        forbiddenKeys.has(key) ||
+                        key === 'UserPolicySettings' ||
+                        key === 'limits' ||
+                        key === 'Limits'
+                    ) {
+                        continue;
+                    }
+                    mergedSettingsBag[key] = rawObj[key];
+                }
+                const layerLimits = ExtractLimitsOverrideFromSettingsValue(rawObj);
+                if (Object.keys(layerLimits).length > 0) {
+                    clampedLimits = hasClampedLimits
+                        ? ClampLimitsOverrideToCeiling(clampedLimits, layerLimits)
+                        : layerLimits;
+                    hasClampedLimits = true;
+                }
+            }
             const parsedBag = ParseAgentUserPolicySettingsBag(rawSettings);
             if (parsedBag.UserPolicySettings && Object.keys(parsedBag.UserPolicySettings).length > 0) {
-                hasAnyPolicySettings = true;
+                hasUserPolicySettings = true;
                 Object.assign(mergedUserPolicySettings, parsedBag.UserPolicySettings);
             }
         }
-        const effectiveSettingsObject: IAgentUserPolicySettings | null = hasAnyPolicySettings
-            ? { UserPolicySettings: mergedUserPolicySettings }
-            : null;
+        if (hasClampedLimits) {
+            mergedSettingsBag['limits'] = clampedLimits;
+        }
+        if (hasUserPolicySettings) {
+            mergedSettingsBag['UserPolicySettings'] = mergedUserPolicySettings;
+        }
+        const effectiveSettingsObject: IAgentUserPolicySettings | null =
+            Object.keys(mergedSettingsBag).length > 0
+                ? (mergedSettingsBag as IAgentUserPolicySettings)
+                : null;
         const serializedSettings = effectiveSettingsObject ? JSON.stringify(effectiveSettingsObject) : null;
 
         const serializedEntityRules = combinedEntityRules.length > 0 ? JSON.stringify(combinedEntityRules) : null;
@@ -1440,6 +1480,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             MonitorAgentMailbox: SafeReadPolicyField(policy, 'MonitorAgentMailbox', false) === true,
             EntityAccessRules: JSON.parse(JSON.stringify(this.resolveEntityRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(JSON.stringify(this.resolveActionRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
+            Settings: SafeReadPolicyField(policy, 'Settings', null),
         };
     }
 
@@ -1503,6 +1544,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             ActionPolicyRules: JSON.parse(
                 JSON.stringify(parsedActionRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
+            Settings: readOld('Settings') ?? null,
         };
     }
 
@@ -1684,8 +1726,72 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             this.resolveActionRules(proposed),
             violations
         );
+        this.detectSettingsWidening(
+            effectiveBaseline.Settings ?? null,
+            SafeReadPolicyField(proposed, 'Settings', null),
+            violations
+        );
 
         return violations;
+    }
+
+    private parseRawSettingsObject(raw: string | null | undefined): Record<string, unknown> | null {
+        if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
+            return null;
+        }
+        const parsed = SafeJSONParse<Record<string, unknown>>(raw);
+        return IsPlainObject(parsed) ? parsed : null;
+    }
+
+    /**
+     * Prevents an executing agent in self-modification context from:
+     * 1. Widening or stripping any finite `Settings.limits` / `Settings.Limits` ceiling present in baseline.
+     * 2. Removing or mutating protected non-`UserPolicySettings` sibling keys in `Settings`.
+     * 3. Corrupting a valid baseline `Settings` bag with malformed/non-object JSON.
+     */
+    private detectSettingsWidening(
+        baselineRaw: string | null,
+        proposedRaw: string | null,
+        violations: string[]
+    ): void {
+        const baselineObj = this.parseRawSettingsObject(baselineRaw);
+        const proposedTrimmed = typeof proposedRaw === 'string' ? proposedRaw.trim() : '';
+        const proposedObj = this.parseRawSettingsObject(proposedRaw);
+
+        if (proposedTrimmed.length > 0 && !proposedObj) {
+            violations.push('Cannot set Settings to malformed or non-object JSON during agent policy self-modification.');
+            return;
+        }
+        if (!baselineObj) {
+            return;
+        }
+
+        const baselineLimits = ExtractLimitsOverrideFromSettingsValue(baselineObj);
+        if (Object.keys(baselineLimits).length > 0) {
+            const proposedLimits = proposedObj ? ExtractLimitsOverrideFromSettingsValue(proposedObj) : {};
+            violations.push(...DetectLimitsOverrideWidening(baselineLimits, proposedLimits));
+        }
+
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+        for (const key of Object.keys(baselineObj)) {
+            if (
+                forbiddenKeys.has(key) ||
+                key === 'UserPolicySettings' ||
+                key === 'limits' ||
+                key === 'Limits'
+            ) {
+                continue;
+            }
+            if (!proposedObj || !Object.prototype.hasOwnProperty.call(proposedObj, key)) {
+                violations.push(
+                    `Cannot remove protected Settings key '${key}' during agent policy self-modification.`
+                );
+            } else if (JSON.stringify(baselineObj[key]) !== JSON.stringify(proposedObj[key])) {
+                violations.push(
+                    `Cannot modify protected Settings key '${key}' during agent policy self-modification.`
+                );
+            }
+        }
     }
 
     /**

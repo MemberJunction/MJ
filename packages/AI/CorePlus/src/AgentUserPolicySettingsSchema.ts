@@ -383,7 +383,7 @@ export function ParseAgentUserPolicySettingsBag(
         const values: Record<string, AgentUserPolicySettingValue> = {};
         const src = bag.UserPolicySettings as Record<string, unknown>;
         for (const key of Object.keys(src)) {
-            if (FORBIDDEN_SETTING_KEYS.has(key)) {
+            if (!IsValidAgentUserPolicySettingKey(key)) {
                 continue;
             }
             const val = src[key];
@@ -394,6 +394,118 @@ export function ParseAgentUserPolicySettingsBag(
         out.UserPolicySettings = values;
     }
     return out;
+}
+
+/** Result of raw `AIAgentUserPolicy.Settings` JSON hygiene validation (independent of schema). */
+export interface AgentUserPolicySettingsRawValidationResult {
+    Valid: boolean;
+    Errors: AgentUserPolicySettingsValidationError[];
+    Bag: Record<string, unknown> | null;
+}
+
+/**
+ * Validates raw `AIAgentUserPolicy.Settings` JSON hygiene even when no `UserPolicySettingsSchema`
+ * is declared on the agent:
+ * - Rejects malformed JSON or non-plain-object roots.
+ * - Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`) at root or nested inside `UserPolicySettings`.
+ * - Ensures `UserPolicySettings`, when non-null, is a plain object whose keys satisfy
+ *   {@link IsValidAgentUserPolicySettingKey} and whose values are primitives (`null | boolean | string | finite number`).
+ */
+export function ValidateAgentUserPolicySettingsRawJson(
+    rawSettings: string | null | undefined
+): AgentUserPolicySettingsRawValidationResult {
+    if (rawSettings === null || rawSettings === undefined || rawSettings.trim().length === 0) {
+        return { Valid: true, Errors: [], Bag: null };
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawSettings);
+    } catch (err) {
+        return {
+            Valid: false,
+            Errors: [
+                {
+                    Key: '',
+                    Message: `Settings must be valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+                },
+            ],
+            Bag: null,
+        };
+    }
+    if (!IsPlainObject(parsed)) {
+        return {
+            Valid: false,
+            Errors: [{ Key: '', Message: 'Settings must be a JSON object.' }],
+            Bag: null,
+        };
+    }
+    const bag = parsed as Record<string, unknown>;
+    const errors: AgentUserPolicySettingsValidationError[] = [];
+    for (const rootKey of Object.getOwnPropertyNames(bag)) {
+        if (FORBIDDEN_SETTING_KEYS.has(rootKey)) {
+            errors.push({ Key: rootKey, Message: `Top-level Settings key '${rootKey}' is forbidden.` });
+        }
+    }
+    if (bag.UserPolicySettings !== undefined && bag.UserPolicySettings !== null) {
+        if (!IsPlainObject(bag.UserPolicySettings)) {
+            errors.push({ Key: 'UserPolicySettings', Message: 'Settings.UserPolicySettings must be a JSON object.' });
+        } else {
+            const ups = bag.UserPolicySettings as Record<string, unknown>;
+            for (const key of Object.getOwnPropertyNames(ups)) {
+                if (FORBIDDEN_SETTING_KEYS.has(key)) {
+                    errors.push({ Key: key, Message: `Setting key '${key}' is forbidden.` });
+                    continue;
+                }
+                if (!IsValidAgentUserPolicySettingKey(key)) {
+                    errors.push({
+                        Key: key,
+                        Message: `Setting key '${key}' must match [a-zA-Z][a-zA-Z0-9_.-]* and be at most 64 characters.`,
+                    });
+                    continue;
+                }
+                if (!isPrimitiveSettingValue(ups[key])) {
+                    errors.push({
+                        Key: key,
+                        Message: `Setting '${key}' must be a boolean, finite number, string, or null.`,
+                    });
+                }
+            }
+        }
+    }
+    return {
+        Valid: errors.length === 0,
+        Errors: errors,
+        Bag: errors.length === 0 ? bag : null,
+    };
+}
+
+/**
+ * Returns whether a raw `AIAgent.Configuration` JSON string explicitly declares the
+ * `UserPolicySettingsSchema` own property (including explicit `null`).
+ */
+export function JsonHasUserPolicySettingsSchemaKey(raw: string | null | undefined): boolean {
+    return ExtractRawUserPolicySettingsSchemaProperty(raw).Present;
+}
+
+/**
+ * Extracts the raw own property `UserPolicySettingsSchema` from an `AIAgent.Configuration` JSON
+ * string so server-side sandbox guards can detect additions, edits, or explicit clears (`null`).
+ */
+export function ExtractRawUserPolicySettingsSchemaProperty(
+    raw: string | null | undefined
+): { Present: boolean; Value: unknown } {
+    if (!raw || raw.trim().length === 0) {
+        return { Present: false, Value: undefined };
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (IsPlainObject(parsed) && Object.prototype.hasOwnProperty.call(parsed, 'UserPolicySettingsSchema')) {
+            return { Present: true, Value: (parsed as Record<string, unknown>)['UserPolicySettingsSchema'] };
+        }
+    } catch {
+        return { Present: false, Value: undefined };
+    }
+    return { Present: false, Value: undefined };
 }
 
 /**
@@ -448,10 +560,7 @@ export function ValidateAgentUserPolicySettingsUpdate(
 ): AgentUserPolicySettingsValidationResult {
     const errors: AgentUserPolicySettingsValidationError[] = [];
     const normalized: Record<string, AgentUserPolicySettingValue> = {};
-    if (!incomingValues) {
-        return { Valid: true, Errors: [], NormalizedValues: normalized };
-    }
-    if (!IsPlainObject(incomingValues)) {
+    if (incomingValues !== null && incomingValues !== undefined && !IsPlainObject(incomingValues)) {
         return {
             Valid: false,
             Errors: [{ Key: '', Message: 'UserPolicySettings must be a plain JSON object.' }],
@@ -459,14 +568,22 @@ export function ValidateAgentUserPolicySettingsUpdate(
         };
     }
 
+    const srcObj: Record<string, unknown> = incomingValues ?? {};
     const defByKey = new Map<string, AgentUserPolicySettingDefinition>();
     for (const def of schema?.settings ?? []) {
         defByKey.set(def.key, def);
     }
 
-    for (const key of Object.getOwnPropertyNames(incomingValues)) {
+    for (const key of Object.getOwnPropertyNames(srcObj)) {
         if (FORBIDDEN_SETTING_KEYS.has(key)) {
             errors.push({ Key: key, Message: `Setting key '${key}' is forbidden.` });
+            continue;
+        }
+        if (!IsValidAgentUserPolicySettingKey(key)) {
+            errors.push({
+                Key: key,
+                Message: `Setting key '${key}' must match [a-zA-Z][a-zA-Z0-9_.-]* and be at most 64 characters.`,
+            });
             continue;
         }
         const def = defByKey.get(key);
@@ -474,11 +591,25 @@ export function ValidateAgentUserPolicySettingsUpdate(
             errors.push({ Key: key, Message: `Unknown policy setting '${key}' is not declared by this agent's schema.` });
             continue;
         }
-        const check = validateAndCoerceSingleValue(def, incomingValues[key]);
+        const check = validateAndCoerceSingleValue(def, srcObj[key]);
         if (check.Valid) {
             normalized[key] = check.Value;
         } else if ('ErrorMessage' in check) {
             errors.push({ Key: key, Message: check.ErrorMessage });
+        }
+    }
+
+    // Reject omitted `required: true` settings unless a non-empty defaultValue covers them.
+    for (const def of schema?.settings ?? []) {
+        if (!def.required || Object.prototype.hasOwnProperty.call(srcObj, def.key)) {
+            continue;
+        }
+        const hasDefault =
+            def.defaultValue !== undefined &&
+            def.defaultValue !== null &&
+            !(def.type === 'string' && typeof def.defaultValue === 'string' && def.defaultValue.trim().length === 0);
+        if (!hasDefault) {
+            errors.push({ Key: def.key, Message: `Setting '${def.label}' is required.` });
         }
     }
 
@@ -552,7 +683,7 @@ export function BuildUpdatedAgentUserPolicySettingsBag(
     const baseObj = parseRawPlainSettingsObject(existingSettings);
     const cleanedValues: Record<string, AgentUserPolicySettingValue> = {};
     for (const key of Object.keys(userPolicySettings)) {
-        if (!FORBIDDEN_SETTING_KEYS.has(key) && isPrimitiveSettingValue(userPolicySettings[key])) {
+        if (IsValidAgentUserPolicySettingKey(key) && isPrimitiveSettingValue(userPolicySettings[key])) {
             cleanedValues[key] = userPolicySettings[key];
         }
     }
@@ -577,13 +708,17 @@ export function FormatAgentUserPolicySettingsForPrompt(
         const effective = ResolveEffectiveAgentUserPolicySettings(schema, policySettings, { Strict: true });
         return defs.map((def) => {
             const val = effective[def.key];
+            const safeLabel = sanitizePromptLabel(def.label);
             const displayVal = formatPromptValue(def, val);
-            return `  - **${def.label}** (\`${def.key}\`): ${displayVal}`;
+            return `  - **${safeLabel}** (\`${def.key}\`): ${displayVal}`;
         });
     }
     const bag = ParseAgentUserPolicySettingsBag(policySettings);
     const entries = Object.entries(bag.UserPolicySettings ?? {});
-    return entries.map(([key, val]) => `  - \`${key}\`: \`${val === null ? 'unset' : String(val)}\``);
+    return entries.map(([key, val]) => {
+        const safeVal = val === null ? 'unset' : sanitizePromptInlineText(String(val));
+        return `  - \`${key}\`: \`${safeVal}\``;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1085,6 +1220,30 @@ function parseRawPlainSettingsObject(
     return out;
 }
 
+/** Cap per-setting prompt text length so a single setting cannot bloat or hijack system prompts. */
+const MAX_PROMPT_SETTING_TEXT_LENGTH = 240;
+
+function sanitizePromptInlineText(raw: string): string {
+    // Strip ASCII control characters, collapse newlines/tabs to single spaces, and replace backticks
+    // so user-supplied values cannot break out of inline code spans or inject Markdown headings/blocks.
+    const singleLine = raw
+        .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/`/g, "'")
+        .trim();
+    if (singleLine.length <= MAX_PROMPT_SETTING_TEXT_LENGTH) {
+        return singleLine;
+    }
+    return `${singleLine.slice(0, MAX_PROMPT_SETTING_TEXT_LENGTH - 1)}…`;
+}
+
+function sanitizePromptLabel(raw: string): string {
+    return sanitizePromptInlineText(raw)
+        .replace(/[*_~#]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function formatPromptValue(def: AgentUserPolicySettingDefinition, value: AgentUserPolicySettingValue): string {
     if (value === null || value === '') {
         return '`unset`';
@@ -1093,8 +1252,11 @@ function formatPromptValue(def: AgentUserPolicySettingDefinition, value: AgentUs
         return value ? '`Enabled`' : '`Disabled`';
     }
     if (def.type === 'enum' && typeof value === 'string') {
+        const safeVal = sanitizePromptInlineText(value);
         const match = def.options?.find((o) => o.value === value);
-        return match && match.label !== value ? `\`${value}\` (${match.label})` : `\`${value}\``;
+        const safeLabel = match ? sanitizePromptLabel(match.label) : '';
+        return match && safeLabel && safeLabel !== safeVal ? `\`${safeVal}\` (${safeLabel})` : `\`${safeVal}\``;
     }
-    return `\`${String(value)}\``;
+    const safeText = sanitizePromptInlineText(String(value));
+    return safeText.length > 0 ? `\`${safeText}\`` : '`unset`';
 }

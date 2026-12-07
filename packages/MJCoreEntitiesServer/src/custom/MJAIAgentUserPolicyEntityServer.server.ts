@@ -15,6 +15,8 @@ import {
     AgentUserPolicyEngine,
     ApplyDefaultAgentUserPolicyValues,
     MAX_AGENT_INHERITANCE_DEPTH,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    ValidateAgentUserPolicySettingsRawJson,
     ValidateAgentUserPolicySettingsUpdate,
     type AgentUserPolicySettingsSchema,
 } from '@memberjunction/ai-core-plus';
@@ -56,7 +58,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
             if (!this.UserID && this.ContextCurrentUser) {
                 this.UserID = this.ContextCurrentUser.ID;
             }
-            const agentSchema = this.resolveCachedAgentPolicySettingsSchema();
+            const agentSchema = await this.resolveAgentPolicySettingsSchemaAsync();
             ApplyDefaultAgentUserPolicyValues(this, { agentSchema });
         }
         return super.Save(options);
@@ -65,7 +67,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
-        this.validateSettingsAgainstSchema(result);
+        this.validateSettingsAgainstSchema(result, this.resolveCachedAgentPolicySettingsSchema());
         this.validateAgentContextNonWideningSync(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
@@ -74,11 +76,22 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         this.validateOwnership(result);
-        this.validateSettingsAgainstSchema(result);
+        if (this.shouldValidateSettings()) {
+            const schema = await this.resolveAgentPolicySettingsSchemaAsync();
+            this.validateSettingsAgainstSchema(result, schema);
+        }
         await this.validateHomeConversationAsync(result);
         await this.validateAgentContextNonWideningAsync(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    private shouldValidateSettings(): boolean {
+        if (!this.IsSaved) {
+            return true;
+        }
+        const settingsField = this.GetFieldByName('Settings');
+        return !settingsField || settingsField.Dirty === true;
     }
 
     private resolveCachedAgentPolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
@@ -96,62 +109,117 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
         return null;
     }
 
-    private validateSettingsAgainstSchema(result: ValidationResult): void {
+    /**
+     * Resolves the effective `UserPolicySettingsSchema` for `this.AgentID`, checking cached
+     * `AIEngineBase` first and falling back to loading the agent chain from `this.ProviderToUse`
+     * when running in a cold/standalone server process where `AIEngineBase` is not loaded yet.
+     */
+    private async resolveAgentPolicySettingsSchemaAsync(): Promise<AgentUserPolicySettingsSchema | null> {
+        const cached = this.resolveCachedAgentPolicySettingsSchema();
+        if (cached) {
+            return cached;
+        }
+        if (!this.AgentID || !IsMetadataProvider(this.ProviderToUse)) {
+            return null;
+        }
+        const md = this.ProviderToUse;
+        const chainFromLeaf: MJAIAgentEntity[] = [];
+        const visited = new UUIDSet();
+        let currentId: string | null = this.AgentID;
+        let hops = 0;
+
+        while (currentId && hops <= MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentId)) {
+                break;
+            }
+            visited.Add(currentId);
+            const agent = await md.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', this.ContextCurrentUser);
+            if (!(await agent.Load(currentId))) {
+                break;
+            }
+            chainFromLeaf.push(agent);
+            currentId = agent.BaseAgentID ?? agent.ParentID ?? null;
+            hops++;
+        }
+
+        if (chainFromLeaf.length === 0) {
+            return null;
+        }
+        return ResolveAgentUserPolicySettingsSchemaFromChain(chainFromLeaf.reverse());
+    }
+
+    private pushUniqueValidationError(result: ValidationResult, error: ValidationErrorInfo): void {
+        const exists = result.Errors.some(
+            (existing) => existing.Source === error.Source && existing.Message === error.Message
+        );
+        if (!exists) {
+            result.Errors.push(error);
+        }
+    }
+
+    private validateSettingsAgainstSchema(
+        result: ValidationResult,
+        schema: AgentUserPolicySettingsSchema | null
+    ): void {
+        // Schema evolution safety: on existing saved records, skip Settings validation when Settings
+        // was not modified so future schema renames/removals never block saving unrelated columns.
+        if (!this.shouldValidateSettings()) {
+            return;
+        }
+
         const rawSettings = this.Settings;
-        if (rawSettings === null || rawSettings === undefined || rawSettings.trim().length === 0) {
-            return;
+        const hasRawSettings = rawSettings !== null && rawSettings !== undefined && rawSettings.trim().length > 0;
+
+        // Always validate Settings JSON hygiene (even when no UserPolicySettingsSchema is declared).
+        let parsedBag: Record<string, unknown> | null = null;
+        if (hasRawSettings) {
+            const rawValidation = ValidateAgentUserPolicySettingsRawJson(rawSettings);
+            if (!rawValidation.Valid) {
+                for (const err of rawValidation.Errors) {
+                    this.pushUniqueValidationError(
+                        result,
+                        new ValidationErrorInfo(
+                            'Settings',
+                            err.Key && err.Key !== 'UserPolicySettings'
+                                ? `Settings.UserPolicySettings.${err.Key}: ${err.Message}`
+                                : err.Message,
+                            rawSettings,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
+                return;
+            }
+            parsedBag = rawValidation.Bag;
         }
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(rawSettings);
-        } catch (err) {
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'Settings',
-                    `Settings must be valid JSON: ${err instanceof Error ? err.message : String(err)}`,
-                    rawSettings,
-                    ValidationErrorType.Failure
-                )
-            );
-            return;
-        }
-        if (!IsPlainObject(parsed)) {
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'Settings',
-                    'Settings must be a JSON object.',
-                    rawSettings,
-                    ValidationErrorType.Failure
-                )
-            );
-            return;
-        }
-        const bag = parsed as Record<string, unknown>;
-        if (bag.UserPolicySettings === undefined || bag.UserPolicySettings === null) {
-            return;
-        }
-        if (!IsPlainObject(bag.UserPolicySettings)) {
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'Settings',
-                    'Settings.UserPolicySettings must be a JSON object.',
-                    rawSettings,
-                    ValidationErrorType.Failure
-                )
-            );
-            return;
-        }
-        const schema = this.resolveCachedAgentPolicySettingsSchema();
+
         if (!schema || schema.settings.length === 0) {
             return;
         }
-        const validation = ValidateAgentUserPolicySettingsUpdate(
-            schema,
-            bag.UserPolicySettings as Record<string, unknown>
+
+        const userPolicySettingsObj =
+            parsedBag && IsPlainObject(parsedBag.UserPolicySettings)
+                ? (parsedBag.UserPolicySettings as Record<string, unknown>)
+                : null;
+
+        // If Settings is completely empty on a record, only run schema validation if the schema
+        // declares required settings without defaults (or if UserPolicySettings was explicitly provided).
+        const hasRequiredWithoutDefault = schema.settings.some(
+            (def) =>
+                def.required === true &&
+                (def.defaultValue === undefined ||
+                    def.defaultValue === null ||
+                    (def.type === 'string' && typeof def.defaultValue === 'string' && def.defaultValue.trim().length === 0))
         );
+        if (!userPolicySettingsObj && !hasRequiredWithoutDefault) {
+            return;
+        }
+
+        const validation = ValidateAgentUserPolicySettingsUpdate(schema, userPolicySettingsObj ?? {});
         if (!validation.Valid) {
             for (const err of validation.Errors) {
-                result.Errors.push(
+                this.pushUniqueValidationError(
+                    result,
                     new ValidationErrorInfo(
                         'Settings',
                         err.Key ? `Settings.UserPolicySettings.${err.Key}: ${err.Message}` : err.Message,

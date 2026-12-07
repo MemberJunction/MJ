@@ -538,4 +538,149 @@ describe('MJAIAgentUserPolicyEntityServer — Settings schema validation & base-
             clearSeededAgents();
         }
     });
+
+    it('enforces Settings JSON hygiene even when no UserPolicySettingsSchema is declared', () => {
+        clearSeededAgents();
+        const badKey = makeEntity();
+        badKey.UserID = OWNER;
+        badKey.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        badKey.Settings = JSON.stringify({ UserPolicySettings: { 'bad key\n###': 'val' } });
+        const r1 = badKey.Validate();
+        expect(r1.Success).toBe(false);
+        expect(r1.Errors.some((err) => err.Source === 'Settings')).toBe(true);
+
+        const nestedObj = makeEntity();
+        nestedObj.UserID = OWNER;
+        nestedObj.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        nestedObj.Settings = JSON.stringify({ UserPolicySettings: { validKey: { nested: true } } });
+        expect(nestedObj.Validate().Success).toBe(false);
+
+        const protoKey = makeEntity();
+        protoKey.UserID = OWNER;
+        protoKey.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        protoKey.Settings = '{"__proto__":{"evil":true}}';
+        expect(protoKey.Validate().Success).toBe(false);
+    });
+
+    it('falls back to loading the agent chain from ProviderToUse in ValidateAsync and Save when AIEngineBase cache is cold', async () => {
+        clearSeededAgents();
+        const requiredSchema = {
+            version: 1,
+            settings: [
+                { key: 'ownerTag', label: 'Owner Tag', type: 'string', required: true },
+                {
+                    key: 'briefingTone',
+                    label: 'Briefing Style',
+                    type: 'enum',
+                    defaultValue: 'Concise',
+                    options: [
+                        { value: 'Concise', label: 'Concise' },
+                        { value: 'Detailed', label: 'Detailed' },
+                    ],
+                },
+            ],
+            standardDefaults: { AutoApproveAmountThreshold: 325 },
+        };
+        const agentRows: Record<string, { ID: string; BaseAgentID: string | null; ParentID: string | null; Configuration: string | null }> = {
+            [BASE_AGENT_ID]: {
+                ID: BASE_AGENT_ID,
+                BaseAgentID: null,
+                ParentID: null,
+                Configuration: JSON.stringify({ UserPolicySettingsSchema: requiredSchema }),
+            },
+            [DERIVED_AGENT_ID]: {
+                ID: DERIVED_AGENT_ID,
+                BaseAgentID: BASE_AGENT_ID,
+                ParentID: null,
+                Configuration: null,
+            },
+        };
+        const coldProvider = {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => {
+                const state = { ID: '', BaseAgentID: null as string | null, ParentID: null as string | null, Configuration: null as string | null };
+                return {
+                    get ID() { return state.ID; },
+                    get BaseAgentID() { return state.BaseAgentID; },
+                    get ParentID() { return state.ParentID; },
+                    get Configuration() { return state.Configuration; },
+                    Load: vi.fn(async (id: string) => {
+                        const row = agentRows[id];
+                        if (!row) return false;
+                        state.ID = row.ID;
+                        state.BaseAgentID = row.BaseAgentID;
+                        state.ParentID = row.ParentID;
+                        state.Configuration = row.Configuration;
+                        return true;
+                    }),
+                };
+            }),
+        };
+
+        // ValidateAsync catches omitted required setting via DB fallback even though AIEngineBase is empty
+        const invalidPolicy = makeEntity();
+        invalidPolicy.IsSaved = false;
+        invalidPolicy.UserID = OWNER;
+        invalidPolicy.AgentID = DERIVED_AGENT_ID;
+        invalidPolicy.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        invalidPolicy.ProviderToUse = coldProvider;
+        invalidPolicy.Settings = JSON.stringify({ UserPolicySettings: { briefingTone: 'Detailed' } });
+        const valRes = await invalidPolicy.ValidateAsync();
+        expect(valRes.Success).toBe(false);
+        expect(valRes.Errors.some((err) => /ownerTag.*required/i.test(err.Message))).toBe(true);
+
+        // Save on new policy applies DB-loaded standardDefaults + schema defaults even when AIEngineBase is cold
+        const newPolicy = makeEntity();
+        newPolicy.IsSaved = false;
+        newPolicy.AgentID = DERIVED_AGENT_ID;
+        newPolicy.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        newPolicy.ProviderToUse = coldProvider;
+        newPolicy.AutoApproveAmountThreshold = null;
+        newPolicy.Settings = null;
+        await newPolicy.Save();
+        expect(newPolicy.AutoApproveAmountThreshold).toBe(325);
+        expect(JSON.parse(newPolicy.Settings!).UserPolicySettings.briefingTone).toBe('Concise');
+    });
+
+    it('skips Settings schema validation on existing saved rows when Settings is not dirty (schema evolution safety)', () => {
+        seedBaseAndDerivedAgents();
+        try {
+            const existing = makeEntity();
+            existing.IsSaved = true;
+            existing.UserID = OWNER;
+            existing.AgentID = DERIVED_AGENT_ID;
+            existing.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+            existing.Settings = JSON.stringify({ UserPolicySettings: { deprecatedOldKey: 'legacy-value' } });
+            existing.SetFieldState('Settings', { Dirty: false, OldValue: existing.Settings });
+            // Unrelated save succeeds when Settings is unchanged
+            expect(existing.Validate().Success).toBe(true);
+
+            // Once Settings IS dirty, schema validation runs and rejects the unknown key
+            existing.SetFieldState('Settings', { Dirty: true, OldValue: existing.Settings });
+            const dirtyRes = existing.Validate();
+            expect(dirtyRes.Success).toBe(false);
+            expect(dirtyRes.Errors.some((err) => err.Message.includes('deprecatedOldKey'))).toBe(true);
+        } finally {
+            clearSeededAgents();
+        }
+    });
+
+    it('blocks executing agent self-modification from stripping or widening Settings.limits', () => {
+        const preSettings = JSON.stringify({
+            orgLock: 'enabled',
+            limits: { AgentAbsoluteIterations: 10, Budgets: { PerRun: { MaxCostUsd: 2 } } },
+        });
+        const e = makeEntity();
+        e.IsSaved = true;
+        e.UserID = OWNER;
+        e.AgentID = BASE_AGENT_ID;
+        e.ExecutingAgentID = BASE_AGENT_ID;
+        e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        e.Settings = JSON.stringify({ orgLock: 'enabled' }); // stripped limits!
+        e.SetFieldState('Settings', { Dirty: true, OldValue: preSettings });
+
+        const res = e.Validate();
+        expect(res.Success).toBe(false);
+        expect(res.Errors.some((err) => /cannot widen privileges.*Cannot remove limit cap/i.test(err.Message))).toBe(true);
+    });
 });

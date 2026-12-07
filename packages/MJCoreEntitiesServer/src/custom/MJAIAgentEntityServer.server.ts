@@ -48,7 +48,9 @@ import {
     IsLegacyAIAgentConfigSqlDefault,
     IsPayloadPathSetWithinAncestor,
     IsPayloadScopeWithinAncestor,
+    ExtractRawUserPolicySettingsSchemaProperty,
     JsonHasAllowWidenFromBaseKey,
+    JsonHasUserPolicySettingsSchemaKey,
     LEGACY_AI_AGENT_CONFIG_SQL_DEFAULTS,
     MAX_AGENT_INHERITANCE_DEPTH,
     MJAIAgentEntityExtended,
@@ -591,6 +593,29 @@ export function ValidateAgentInheritanceAndSandbox(
                 ValidationErrorType.Failure
             )
         );
+    }
+
+    // 0b2. Admin-only Configuration.UserPolicySettingsSchema guard:
+    //      Non-administrator users (including personal derived instance owners) cannot set,
+    //      modify, or clear (null) Configuration.UserPolicySettingsSchema so derived instances
+    //      cannot hide standard guardrails, override standardDefaults, or spoof schema labels.
+    if (!isAdmin && User && configDirty) {
+        const preSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.PreSaveConfiguration);
+        const nextSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.Configuration);
+        const schemaChanged =
+            preSchemaProp.Present !== nextSchemaProp.Present ||
+            (preSchemaProp.Present &&
+                JSON.stringify(preSchemaProp.Value) !== JSON.stringify(nextSchemaProp.Value));
+        if (schemaChanged) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'Only administrators may set, modify, or clear Configuration.UserPolicySettingsSchema on an AI Agent.',
+                    Target.Configuration,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     // 0c. Path-traversal guard on PayloadScope and AttachmentRootPath (ALL users, root or derived,
@@ -2489,7 +2514,19 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             JsonHasAllowWidenFromBaseKey(
                 (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
             );
-        if (this.BaseAgentID || !isAdmin || hasDeclaredHelperPlugins || hasPathTraversal || hasAllowWidenKey) {
+        const hasUserPolicySettingsSchemaKey =
+            JsonHasUserPolicySettingsSchemaKey(this.Configuration) ||
+            JsonHasUserPolicySettingsSchemaKey(
+                (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
+            );
+        if (
+            this.BaseAgentID ||
+            !isAdmin ||
+            hasDeclaredHelperPlugins ||
+            hasPathTraversal ||
+            hasAllowWidenKey ||
+            hasUserPolicySettingsSchemaKey
+        ) {
             const guardBatch = this._saveGuardCache ?? (await this.loadGuardMetadataBatch());
             if (guardBatch.ErrorMessage) {
                 result.Errors.push(
