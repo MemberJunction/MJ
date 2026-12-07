@@ -4,6 +4,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { UserDialogComponent, UserDialogData } from './user-dialog.component';
+import type { UserAdminActor } from '../user-admin-permissions';
 import type { MJRoleEntity, MJUserEntity } from '@memberjunction/core-entities';
 
 /**
@@ -31,7 +32,8 @@ const ROLES = [
   { ID: 'r2', Name: 'User', Description: 'Standard access' },
 ] as unknown as MJRoleEntity[];
 
-const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES };
+const OWNER: UserAdminActor = { ID: 'owner-1', Type: 'Owner          ', RoleIDs: [] };
+const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES, actor: OWNER };
 
 const render = (data: UserDialogData = CREATE, visible = true) =>
   renderComponentFixture(UserDialogComponent, {
@@ -136,7 +138,7 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
     const fixture = renderComponentFixture(UserDialogComponent, {
       imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
       declarations: [UserDialogComponent],
-      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES }, visible: true },
+      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES, actor: OWNER }, visible: true },
     });
     expect(selectedCards(fixture)).toEqual([]);
 
@@ -154,9 +156,9 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
     const fixture = renderComponentFixture(UserDialogComponent, {
       imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
       declarations: [UserDialogComponent],
-      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES }, visible: true },
+      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES, actor: OWNER }, visible: true },
     });
-    fixture.componentRef.setInput('data', { mode: 'edit', user: user('u2'), availableRoles: ROLES });
+    fixture.componentRef.setInput('data', { mode: 'edit', user: user('u2'), availableRoles: ROLES, actor: OWNER });
     fixture.detectChanges();
 
     release('u1', ['r1']);
@@ -167,5 +169,44 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
     await flush();
     expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r2']);
     expect(selectedCards(fixture).length).toBe(1);
+  });
+
+  const renderEdit = (provider: object, target: MJUserEntity, actor: UserAdminActor) =>
+    renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Provider: provider, data: { mode: 'edit', user: target, availableRoles: ROLES, actor }, visible: true },
+    });
+  const input = (f: ReturnType<typeof render>, id: string) => query(f, '#' + id) as HTMLInputElement;
+
+  it("locks another user's account and the roles a non-Owner does not hold", async () => {
+    const { provider, release } = deferredProvider();
+    const admin: UserAdminActor = { ID: 'admin-1', Type: 'User', RoleIDs: ['r2'] };
+    const fixture = renderEdit(provider, user('u1'), admin);
+    release('u1', ['r1']);
+    await flush();
+
+    expect(input(fixture, 'name').disabled).toBe(true);
+    expect(input(fixture, 'firstName').disabled).toBe(true);
+    expect(input(fixture, 'role-r1').disabled).toBe(true);
+    expect(input(fixture, 'role-r2').disabled).toBe(false);
+
+    // A click on the unheld role's card changes nothing; the held role still toggles.
+    (queryAll(fixture, '.role-card')[0] as HTMLElement).click();
+    (queryAll(fixture, '.role-card')[1] as HTMLElement).click();
+    expect([...fixture.componentInstance.SelectedRoleIds].sort()).toEqual(['r1', 'r2']);
+  });
+
+  it('lets a non-Owner edit their own names but not their username, email or type', async () => {
+    const { provider, release } = deferredProvider();
+    const self: UserAdminActor = { ID: 'u1', Type: 'User', RoleIDs: [] };
+    const fixture = renderEdit(provider, user('u1'), self);
+    release('u1', []);
+    await flush();
+
+    expect(input(fixture, 'firstName').disabled).toBe(false);
+    expect(input(fixture, 'name').disabled).toBe(true);
+    expect(input(fixture, 'email').disabled).toBe(true);
+    expect((query(fixture, '#type') as HTMLSelectElement).disabled).toBe(true);
   });
 });

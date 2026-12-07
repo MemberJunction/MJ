@@ -77,7 +77,7 @@ function makeComponent(opts: {
   const c = Object.create(UserDialogComponent.prototype) as RoleUpdateHost;
   c.existingUserRoles = opts.existing ?? [];
   c.selectedRoleIds = new Set(opts.selected ?? []);
-  c.data = { mode: 'edit', availableRoles: ROLES };
+  c.data = { mode: 'edit', availableRoles: ROLES, actor: { ID: 'owner-1', Type: 'Owner', RoleIDs: [] } };
   c.Provider = {
     CreateTransactionGroup: vi.fn().mockResolvedValue(tg),
     GetEntityObject: vi.fn().mockImplementation(async () => queue.shift()),

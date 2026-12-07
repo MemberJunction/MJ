@@ -9,6 +9,14 @@ import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { UserDialogData, UserDialogResult } from './user-dialog/user-dialog.component';
 import { EnrolledRow, ServerRefusalReasons } from './transaction-group-refusals';
 import {
+  CanAssignRole,
+  CanChangeUserAccount,
+  CanCreateUsers,
+  CanDeleteUsers,
+  USER_ADMIN_REASONS,
+  UserAdminActor,
+} from './user-admin-permissions';
+import {
   BuildUserManagementAgentContext,
   IsValidUserStatusFilter,
   ResolveUserByIDOrName,
@@ -85,6 +93,15 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   }
   public isLoading = false;
   public error: string | null = null;
+  /**
+   * A refused or failed action (save, delete, bulk change). Shown as a dismissible banner above
+   * the list — unlike {@link error}, which is a LOAD failure and replaces the list.
+   */
+  public ActionError: string | null = null;
+  /** Confirmation of a completed action, shown in the same place as {@link ActionError}. */
+  public ActionNotice: string | null = null;
+  /** Tooltip texts for actions the signed-in user may not perform. */
+  public readonly Reasons = USER_ADMIN_REASONS;
 
   // Selection state for bulk actions
   public SelectedUserIds = new Set<string>();
@@ -681,10 +698,48 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     return this.SelectUser(user);
   }
   
+  /** The signed-in administrator, as the server's user and role guards evaluate them. */
+  public get Actor(): UserAdminActor | null {
+    const current = this.ProviderToUse.CurrentUser;
+    if (!current) return null;
+    return { ID: current.ID, Type: current.Type, RoleIDs: (current.UserRoles ?? []).map(r => r.RoleID) };
+  }
+
+  public get CanCreateUsers(): boolean {
+    return CanCreateUsers(this.Actor);
+  }
+
+  public get CanDeleteUsers(): boolean {
+    return CanDeleteUsers(this.Actor);
+  }
+
+  /** Activating, deactivating and the bulk status changes write the user's own record. */
+  public CanChangeAccount(user: MJUserEntity): boolean {
+    return CanChangeUserAccount(this.Actor, user.ID);
+  }
+
+  /** Bulk enable/disable applies only when every selected user is one this admin may change. */
+  public get CanChangeSelectedAccounts(): boolean {
+    return this.Users.filter(u => this.SelectedUserIds.has(u.ID)).every(u => this.CanChangeAccount(u));
+  }
+
+  /** The roles this admin may grant or remove — every role for an Owner, held roles otherwise. */
+  public get AssignableRoles(): MJRoleEntity[] {
+    const actor = this.Actor;
+    return this.Roles.filter(r => CanAssignRole(actor, r.ID));
+  }
+
+  public DismissActionMessage(): void {
+    this.ActionError = null;
+    this.ActionNotice = null;
+  }
+
   public createNewUser(): void {
+    if (!this.CanCreateUsers) return;
     this.UserDialogData = {
       mode: 'create',
-      availableRoles: this.Roles
+      availableRoles: this.Roles,
+      actor: this.Actor
     };
     this.ShowUserDialog = true;
   }
@@ -693,7 +748,8 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     this.UserDialogData = {
       user: user,
       mode: 'edit',
-      availableRoles: this.Roles
+      availableRoles: this.Roles,
+      actor: this.Actor
     };
     this.ShowUserDialog = true;
   }
@@ -736,7 +792,9 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     } catch (error: unknown) {
       console.error('Error deleting user:', error);
       this.ngZone.run(() => {
-        this.error = error instanceof Error ? error.message : 'Failed to delete user';
+        // Close the confirmation: leaving it open over the message only invites the same refusal.
+        this.ShowDeleteConfirm = false;
+        this.ActionError = error instanceof Error ? error.message : 'Failed to delete user';
         this.cdr.markForCheck();
       });
     }
@@ -764,7 +822,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
         // refused on one row, then succeeds on a row they may edit (their own), keeps reading the
         // stale refusal. `loadInitialData()` is the only other place `error` is reset and this path
         // does not call it.
-        this.error = null;
+        this.ActionError = null;
         this.calculateStats();
         this.cdr.markForCheck();
       });
@@ -772,7 +830,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
       console.error('Error updating user status:', error);
       this.ngZone.run(() => {
         user.IsActive = !user.IsActive; // Revert on error
-        this.error = error instanceof Error ? error.message : 'Failed to update user status';
+        this.ActionError = error instanceof Error ? error.message : 'Failed to update user status';
         this.cdr.markForCheck();
       });
     }
@@ -785,7 +843,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   
   public ExportUsers(): void {
     if (this.FilteredUsers.length === 0) {
-      this.error = 'No users to export';
+      this.ActionError = 'No users to export';
       return;
     }
 
@@ -825,7 +883,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
       }
     } catch (error) {
       console.error('Error exporting users:', error);
-      this.error = 'Failed to export users';
+      this.ActionError = 'Failed to export users';
     }
   }
 
@@ -1191,7 +1249,8 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     } catch (error: unknown) {
       console.error('Bulk action failed:', error);
       this.ngZone.run(() => {
-        this.error = error instanceof Error ? error.message : 'Bulk action failed';
+        this.ShowBulkActionConfirm = false;
+        this.ActionError = error instanceof Error ? error.message : 'Bulk action failed';
         this.cdr.markForCheck();
       });
     } finally {
@@ -1212,10 +1271,21 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
 
     const md = this.ProviderToUse;
     const tg = await md.CreateTransactionGroup();
+    const refusals: string[] = [];
     for (const user of users) {
       user.IsActive = isActive;
       user.TransactionGroup = tg;
-      await user.Save();
+      // Inside a group Save() only enrols the row; false is a client-side refusal that leaves it
+      // out, and an all-refused batch would otherwise submit an empty group and report success.
+      if (!await user.Save()) {
+        refusals.push(`${user.Name}: ${user.LatestResult?.CompleteMessage ?? 'refused without a reason'}`);
+      }
+    }
+    if (refusals.length > 0) {
+      for (const user of users) {
+        user.IsActive = !isActive;
+      }
+      throw new Error(`Failed to update users — nothing was changed.\n${refusals.join('\n')}`);
     }
     if (!await tg.Submit()) {
       // Server rolled back — restore in-memory flags to their prior state
@@ -1335,14 +1405,20 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
         }
       }
 
+      const roleName = this.Roles.find(r => UUIDsEqual(r.ID, this.BulkRoleId))?.Name ?? 'the role';
+      const assignedCount = usersNeedingRole.length;
       this.ClearSelection();
       this.ShowBulkRoleAssign = false;
       this.BulkRoleId = '';
       await this.LoadInitialData();
+      this.ActionNotice = assignedCount > 0
+        ? `Assigned ${roleName} to ${assignedCount} user${assignedCount === 1 ? '' : 's'}.`
+        : `Every selected user already has ${roleName}.`;
     } catch (error: unknown) {
       console.error('Bulk role assignment failed:', error);
       this.ngZone.run(() => {
-        this.error = error instanceof Error ? error.message : 'Bulk role assignment failed';
+        this.ShowBulkRoleAssign = false;
+        this.ActionError = error instanceof Error ? error.message : 'Bulk role assignment failed';
         this.cdr.markForCheck();
       });
     } finally {

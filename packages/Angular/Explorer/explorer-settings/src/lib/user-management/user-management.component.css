@@ -555,3 +555,10 @@
     padding: 0.625rem 0.75rem;
   }
 }
+
+/* Result of the last action. pre-line keeps one refused row per line; white-space inherits into the alert. */
+.action-message {
+  display: block;
+  margin-bottom: var(--mj-space-3);
+  white-space: pre-line;
+}
