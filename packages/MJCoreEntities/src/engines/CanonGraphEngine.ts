@@ -17,7 +17,7 @@ import {
     CanUserReadEntity,
     ClampGraphDepth,
     ClampGraphMaxNodes,
-    EntityReadRLSMatchesFilterOnly,
+    EntityReadRLSExemptOrMatchesFilterOnly,
     GraphEngine,
     IsCanonGraph,
     IsFieldReadableByAll,
@@ -867,15 +867,16 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
-        // When MJ: Graphs carries ONLY `UI: Accessible Graphs` RLS and no FLS, node policy, visibility rule,
-        // API-key filter, or AuditCollector applies, FilterReadableGraphs below enforces the exact same
-        // per-graph Read predicate without paying a round-trip query + AuditLog write per lookup.
+        // When every principal is exempt from RLS on MJ: Graphs or governed solely by `UI: Accessible Graphs`
+        // RLS — and no FLS, node policy, visibility rule, API-key filter, or AuditCollector applies —
+        // FilterReadableGraphs below enforces the exact same per-graph Read predicate without paying a
+        // round-trip query + AuditLog write per lookup.
         const rlsCoveredByGraphPermissions =
             !options.AuditCollector &&
             !graphsEntity.FieldLevelSecurityApplies &&
             GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&
             !HasRegisteredVisibilityRule(graphsEntity, provider) &&
-            principals.every((p) => EntityReadRLSMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
+            principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
         let candidateGraphs: MJGraphEntity[];
         if (rlsCoveredByGraphPermissions) {
             candidateGraphs = graphs.filter((g) => g.Status === 'Active');

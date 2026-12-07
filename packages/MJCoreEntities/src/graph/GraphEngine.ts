@@ -175,6 +175,30 @@ export function EntityReadRLSMatchesFilterOnly(
 }
 
 /**
+ * True when `entity`'s effective read row-level security for `principal` introduces no row
+ * restriction outside `expectedFilterId`: `principal` is active, carries no non-role (e.g.
+ * API-key) row filter (`SkipRoleClause: true`), and is either exempt from role RLS on `entity`
+ * (`UserExemptFromRowLevelSecurity`) or governed solely by role filter `expectedFilterId`. Fails
+ * closed when RLS exemption metadata is absent.
+ */
+export function EntityReadRLSExemptOrMatchesFilterOnly(
+    entity: EntityInfo,
+    principal: UserInfo,
+    expectedFilterId: string,
+): boolean {
+    if (!IsActivePrincipal(principal) || typeof entity.UserExemptFromRowLevelSecurity !== 'function') {
+        return false;
+    }
+    if (hasNonRoleRowFilter(entity, principal)) {
+        return false;
+    }
+    if (entity.UserExemptFromRowLevelSecurity(principal, EntityPermissionType.Read)) {
+        return true;
+    }
+    return EntityReadRLSMatchesFilterOnly(entity, principal, expectedFilterId);
+}
+
+/**
  * Named `MJ: Authorizations` grant required for every approval, rejection/deprecation, edit-of-approved,
  * or delete-of-approved decision on `MJ: Graph Edges` and `MJ: Graph Concepts`.
  */
@@ -2461,20 +2485,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
     ): Promise<boolean> {
         for (const p of principals) {
-            if (!IsActivePrincipal(p)) {
+            if (!EntityReadRLSExemptOrMatchesFilterOnly(edgeEntity, p, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID)) {
                 return false;
             }
-            if (hasNonRoleRowFilter(edgeEntity, p)) {
-                return false;
-            }
-            if (edgeEntity.UserExemptFromRowLevelSecurity(p, EntityPermissionType.Read)) {
-                continue;
-            }
-            if (!EntityReadRLSMatchesFilterOnly(edgeEntity, p, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID)) {
-                return false;
-            }
-            if (!(await this.CheckGraphPermission(p, graph.ID, 'Read', provider))) {
-                return false;
+            if (!edgeEntity.UserExemptFromRowLevelSecurity(p, EntityPermissionType.Read)) {
+                if (!(await this.CheckGraphPermission(p, graph.ID, 'Read', provider))) {
+                    return false;
+                }
             }
         }
         return true;

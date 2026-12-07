@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { RowLevelSecurityFilterInfo, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, ClassifyConceptMatches, type ConceptMatch } from '../../engines/CanonGraphEngine';
 import {
+    EntityReadRLSExemptOrMatchesFilterOnly,
     EntityReadRLSMatchesFilterOnly,
     GraphEngine,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
@@ -350,15 +351,39 @@ describe('CanonGraphEngine', () => {
             expect(mixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
             expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
 
-            // Reader holding BOTH an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role
-            // MUST be turned away by EntityReadRLSMatchesFilterOnly and fall back to FilterNodesForUser.
+            // Reader holding BOTH an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role:
+            // EntityReadRLSMatchesFilterOnly stays strict (returns false), while ResolveReadableActiveGraphs
+            // still takes the shortcut when no API-key filter or AuditCollector applies and enforces per-graph
+            // permissions in FilterReadableGraphs.
             vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(true);
             expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(true);
             provider.ReadLog = [];
             const exemptMixed = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
                 Provider: provider,
             });
             expect(exemptMixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
+
+            // With AuditCollector, an exempt principal still uses FilterNodesForUser so caller audit rows are emitted.
+            const exemptAudit = new Map();
+            const exemptAudited = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+                AuditCollector: exemptAudit,
+            });
+            expect(exemptAudited.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+            expect(exemptAudit.size).toBeGreaterThan(0);
+
+            // An API-key row filter STILL disqualifies an RLS-exempt principal from the shortcut.
+            vi.spyOn(graphsEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue(`[ID] = '${IDS.GraphCanon}'`);
+            expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            provider.ReadLog = [];
+            const exemptApiKey = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+            });
+            expect(exemptApiKey.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
             expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
         });
 

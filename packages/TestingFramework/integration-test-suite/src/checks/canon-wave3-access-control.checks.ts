@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    EntityReadRLSExemptOrMatchesFilterOnly,
     EntityReadRLSMatchesFilterOnly,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     GetRegisteredGraphExpansionService,
@@ -1280,6 +1281,11 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     { ID: roleUnfiltered.ID, Name: roleUnfiltered.Name },
                     { ID: roleReadG1.ID, Name: roleReadG1.Name },
                 ]);
+                const exemptFullAccessUser = await createUserWithRoles('exempt', [
+                    { ID: roleUnfiltered.ID, Name: roleUnfiltered.Name },
+                ]);
+                await grantGraphUser(g1.ID, exemptFullAccessUser.ID, 'Read');
+                await grantGraphUser(g2.ID, exemptFullAccessUser.ID, 'Read');
                 const readUser = await createUserWithRoles('read', [{ ID: roleReadG1.ID, Name: roleReadG1.Name }]);
                 const useUser = await createUserWithRoles('use', [{ ID: roleUseG1.ID, Name: roleUseG1.Name }]);
                 const approveUser = await createUserWithRoles('approve', [{ ID: roleApproveG1.ID, Name: roleApproveG1.Name }]);
@@ -1390,6 +1396,11 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     UserRoles: bothUserBase.UserRoles,
                     APIKeyRowFilters: apiKeyBindings,
                 });
+                const exemptApiKeyUser = new UserInfo(ctx.Provider, {
+                    ...exemptFullAccessUser,
+                    UserRoles: exemptFullAccessUser.UserRoles,
+                    APIKeyRowFilters: apiKeyBindings,
+                });
 
                 // Warm preload edge caches on BOTH g1 and g2 as Owner BEFORE testing restricted/denied callers.
                 const seedNode = { EntityName: 'MJ: Entities', RecordID: companiesEntity.ID };
@@ -1474,9 +1485,48 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 await assertParity('No-grant', noGrantUser, [], []);
                 await assertParity('API-key-filter', apiKeyUser, [g1.ID], [e1.ID]);
 
+                // Non-Owner, non-Admin caller exempt from RLS via unfiltered entity-read role:
+                // EntityReadRLSMatchesFilterOnly rejects the exemption (strict), while the graph-list and
+                // preload-edge shortcuts admit exempt principals without an API-key row filter and match DB.
+                AssertEqual(
+                    graphsMeta.UserExemptFromRowLevelSecurity(exemptFullAccessUser, EntityPermissionType.Read),
+                    true,
+                    'W3A5 Exempt-unfiltered-role: expected MJ: Graphs RLS exemption',
+                );
+                AssertEqual(
+                    EntityReadRLSMatchesFilterOnly(graphsMeta, exemptFullAccessUser, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID),
+                    false,
+                    'W3A5 Exempt-unfiltered-role: EntityReadRLSMatchesFilterOnly MUST reject exempt user',
+                );
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(graphsMeta, exemptFullAccessUser, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID),
+                    true,
+                    'W3A5 Exempt-unfiltered-role: EntityReadRLSExemptOrMatchesFilterOnly MUST admit exempt user without API-key filter',
+                );
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(edgesMeta, exemptFullAccessUser, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID),
+                    true,
+                    'W3A5 Exempt-unfiltered-role: EntityReadRLSExemptOrMatchesFilterOnly MUST admit exempt user on MJ: Graph Edges',
+                );
+                await assertParity('Exempt-unfiltered-role', exemptFullAccessUser, [g1.ID, g2.ID], [e1.ID, e2.ID]);
+
+                // Exempt user carrying an API-key row filter MUST fail EntityReadRLSExemptOrMatchesFilterOnly and match DB.
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(graphsMeta, exemptApiKeyUser, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID),
+                    false,
+                    'W3A5 Exempt-with-API-key-filter: EntityReadRLSExemptOrMatchesFilterOnly MUST reject API-key filtered exempt user on MJ: Graphs',
+                );
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(edgesMeta, exemptApiKeyUser, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID),
+                    false,
+                    'W3A5 Exempt-with-API-key-filter: EntityReadRLSExemptOrMatchesFilterOnly MUST reject API-key filtered exempt user on MJ: Graph Edges',
+                );
+                await assertParity('Exempt-with-API-key-filter', exemptApiKeyUser, [g1.ID], [e1.ID]);
+
                 // Mixed user holding BOTH an unfiltered role and an RLS-bound role: SQL RLS is lifted on DB
                 // (`UserExemptFromRowLevelSecurity === true`), so EntityReadRLSMatchesFilterOnly MUST turn
-                // this user away and per-graph permissions still restrict ResolveReadableActiveGraphs/Subgraph to g1.
+                // this user away, EntityReadRLSExemptOrMatchesFilterOnly admits the shortcut cleanly, and
+                // per-graph permissions restrict ResolveReadableActiveGraphs/Subgraph identically (g1 only).
                 AssertEqual(
                     graphsMeta.UserExemptFromRowLevelSecurity(mixedUnfilteredUser, EntityPermissionType.Read),
                     true,
@@ -1496,6 +1546,16 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     EntityReadRLSMatchesFilterOnly(edgesMeta, mixedUnfilteredUser, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID),
                     false,
                     'W3A5 Mixed-unfiltered-and-RLS-role: EntityReadRLSMatchesFilterOnly MUST reject exempt user on MJ: Graph Edges',
+                );
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(graphsMeta, mixedUnfilteredUser, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID),
+                    true,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: EntityReadRLSExemptOrMatchesFilterOnly MUST admit exempt mixed user on MJ: Graphs',
+                );
+                AssertEqual(
+                    EntityReadRLSExemptOrMatchesFilterOnly(edgesMeta, mixedUnfilteredUser, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID),
+                    true,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: EntityReadRLSExemptOrMatchesFilterOnly MUST admit exempt mixed user on MJ: Graph Edges',
                 );
                 const mixedDbGraphsRes = await rv.RunView<{ ID: string }>(
                     {
@@ -1534,6 +1594,15 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     JSON.stringify(normalizeSortedIds(mixedInCodeGraphs.map((g) => g.ID))),
                     JSON.stringify(normalizeSortedIds([g1.ID])),
                     'W3A5 Mixed: ResolveReadableActiveGraphs must still enforce per-graph permissions (g1 only)',
+                );
+                const mixedAuditedGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([g1.Name, g2.Name], mixedUnfilteredUser, {
+                    Provider: ctx.Provider,
+                    AuditCollector: new Map(),
+                });
+                AssertEqual(
+                    JSON.stringify(normalizeSortedIds(mixedAuditedGraphs.map((g) => g.ID))),
+                    JSON.stringify(normalizeSortedIds([g1.ID])),
+                    'W3A5 Mixed: ResolveReadableActiveGraphs audited fallback must match shortcut result (g1 only)',
                 );
                 const mixedInCodeEdges: string[] = [];
                 for (const gName of [g1.Name, g2.Name]) {
