@@ -857,7 +857,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             }
             const saved = await conv.Save();
             if (saved) {
-                // Master Plan §6.2: the onboarding conversation becomes the new personal agent's home thread.
+                // Master Plan §6.2: the onboarding conversation becomes the new personal agent's primary thread.
                 try {
                     await SetHomeConversation({
                         userId: contextUser.ID,

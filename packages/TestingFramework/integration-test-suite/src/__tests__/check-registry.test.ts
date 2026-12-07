@@ -392,7 +392,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
         ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
-        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 4], // W3A1-W3A4 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, and visibility audit logs (IT211)
+        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 5], // W3A1-W3A5 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, visibility audit logs, and RLS-vs-preload parity matrix (IT211)
         ['canon-wave4-scope-graphs', CanonWave4ScopeGraphsChecks, 1], // W4S1 Wave 4 Slice 4.1 MJ: Search Scope Graphs governed Graph lane, empty-scope isolation, legacy fallback & ExplainScope (IT212)
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
@@ -516,7 +516,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave2-graph-links': 4,
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
-        'canon-wave3-access-control': 4,
+        'canon-wave3-access-control': 5,
         'canon-wave4-context-resolver': 4,
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
