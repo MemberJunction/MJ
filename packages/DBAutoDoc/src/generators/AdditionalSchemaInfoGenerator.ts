@@ -43,18 +43,12 @@ import { PickBestPKCandidate } from '../discovery/ApplyPrimaryKeys.js';
 import { DetectedOrganicKeysOutput, OrganicKeyConfig } from '../discovery/OrganicKeyTranslator.js';
 import { EnumCandidateGate } from '../discovery/EnumCandidateGate.js';
 import { GetIndexAdvisorData } from '../plugins/index-advisor/IndexAdvisorPlugin.js';
+import { IndexMigrationGenerator } from '../plugins/index-advisor/IndexMigrationGenerator.js';
 import type { IndexProposal } from '../plugins/index-advisor/IndexAdvisorTypes.js';
+import type { AutoDocExporterOptions } from '../plugins/types.js';
 
-/** SQL Server `sysname` maximum identifier length (128 characters). */
-const MAX_PROPOSED_INDEX_NAME_LENGTH = 128; // SQL Server sysname identifier max length (128 chars)
-
-/** Deterministic proposed index name (`IX_<Table>_<Col1>_<Col2>`, max 128 chars). */
-export function BuildProposedIndexName(tableName: string, columns: readonly string[]): string {
-  const raw = `IX_${tableName}_${columns.join('_')}`.replace(/[^A-Za-z0-9_]+/g, '_');
-  return raw.length > MAX_PROPOSED_INDEX_NAME_LENGTH
-    ? raw.slice(0, MAX_PROPOSED_INDEX_NAME_LENGTH)
-    : raw;
-}
+/** Database platform a proposed index name is built for. */
+type IndexNameProvider = AutoDocExporterOptions['Provider'];
 
 /** Per-table proposed index entry emitted into `additionalSchemaInfo.json` for CodeGen. */
 export interface ProposedIndexEntry {
@@ -96,6 +90,12 @@ export interface AdditionalSchemaInfoOptions {
    * Defaults to `GetIndexAdvisorData(state)?.Proposed` when omitted.
    */
   ProposedIndexes?: IndexProposal[];
+  /**
+   * Platform the proposed index names are built for, so each name matches the index the Index
+   * Advisor migration creates (PostgreSQL names carry a hash suffix). Defaults to the platform the
+   * state file was analyzed on, then `sqlserver`.
+   */
+  Provider?: IndexNameProvider;
   /**
    * Fold value-list spellings that differ only by letter case or surrounding whitespace.
    * Defaults to true when the state contains an active (non-skipped) data quality phase.
@@ -165,6 +165,7 @@ export class AdditionalSchemaInfoGenerator {
   private readonly plainEnumGate = new EnumCandidateGate({ FoldSpellingVariants: false });
   private readonly foldingEnumGate = new EnumCandidateGate({ FoldSpellingVariants: true });
   private activeEnumGate: EnumCandidateGate = this.plainEnumGate;
+  private indexNameProvider: IndexNameProvider = 'sqlserver';
 
   /**
    * Generate additionalSchemaInfo JSON from analysis state.
@@ -188,6 +189,7 @@ export class AdditionalSchemaInfoGenerator {
       options.FoldSpellingVariants ??
       (state.phases?.dataQuality !== undefined && state.phases.dataQuality.Status !== 'skipped');
     this.activeEnumGate = foldVariants ? this.foldingEnumGate : this.plainEnumGate;
+    this.indexNameProvider = this.resolveIndexNameProvider(state, options.Provider);
     const result: AdditionalSchemaInfoOutput = {
       Schemas: this.generateSchemaNameInfo(state),
     };
@@ -285,6 +287,13 @@ export class AdditionalSchemaInfoGenerator {
     return entry?.OrganicKeys ?? [];
   }
 
+  /** The platform proposed index names are built for: the explicit option, else the analyzed platform, else SQL Server. */
+  private resolveIndexNameProvider(state: DatabaseDocumentation, explicit: IndexNameProvider | undefined): IndexNameProvider {
+    if (explicit) return explicit;
+    const analyzed = state.database?.provider;
+    return analyzed === 'postgresql' || analyzed === 'mysql' || analyzed === 'sqlserver' ? analyzed : 'sqlserver';
+  }
+
   /**
    * Collects Index Advisor proposals for a specific schema.table as `ProposedIndexEntry[]`
    * for `additionalSchemaInfo.json`.
@@ -305,7 +314,7 @@ export class AdditionalSchemaInfoGenerator {
     );
     return matched.map((p) => {
       const entry: ProposedIndexEntry = {
-        Name: BuildProposedIndexName(p.TableName, p.Columns),
+        Name: IndexMigrationGenerator.IndexName(p, this.indexNameProvider),
         Columns: [...p.Columns],
       };
       if (p.IncludeColumns && p.IncludeColumns.length > 0) {
