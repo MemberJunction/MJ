@@ -33,6 +33,7 @@ import {
     SelectableGovernanceAgent,
 } from './chief-of-staff-agent-context';
 import {
+    BuildAllowInboxOrganizationFromChannelRows,
     BuildUntrustedSendersDraftFromChannelRows,
     INBOUND_UNTRUSTED_CHANNELS,
     LoadPolicyChannelRowsForPolicy,
@@ -108,6 +109,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public PolicyDirty = false;
     public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
     public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
+    public DraftAllowInboxOrganization = false;
     public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
     public readonly UntrustedSendersOptions = UNTRUSTED_SENDERS_POLICY_OPTIONS;
     public readonly InstructionsWarningThreshold = INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD;
@@ -837,6 +839,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public async LoadPolicyChannelRows(): Promise<void> {
         this.PolicyChannelRows = await LoadPolicyChannelRowsForPolicy(this.ProviderToUse, this.PolicyEntity?.ID);
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.cdr.markForCheck();
     }
 
@@ -948,6 +951,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.MarkPolicyDirty();
     }
 
+    public ToggleAllowInboxOrganization(): void {
+        this.DraftAllowInboxOrganization = !this.DraftAllowInboxOrganization;
+        this.MarkPolicyDirty();
+    }
+
     public ToggleApprovalGuardrail(
         field:
             | 'AllowInterAgentCoordination'
@@ -995,6 +1003,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public ResetDraftPolicy(): void {
         this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.PolicyDirty = false;
         this.cdr.markForCheck();
     }
@@ -1068,6 +1077,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     desiredDraft: this.DraftUntrustedSenders,
                     policyDraft: this.DraftPolicy,
                     priorPolicyDraft,
+                    allowInboxOrganization: this.DraftAllowInboxOrganization,
                 });
             }
 
@@ -1082,9 +1092,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                         desiredDraft: this.DraftUntrustedSenders,
                         policyDraft: this.DraftPolicy,
                         priorPolicyDraft,
+                        allowInboxOrganization: this.DraftAllowInboxOrganization,
                     });
                 }
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+                this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
                 this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
                 this.PolicyDirty = false;
                 this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);

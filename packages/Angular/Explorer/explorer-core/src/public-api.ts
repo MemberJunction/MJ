@@ -78,6 +78,7 @@ export * from './lib/shell/services/profile-dialog.service'
 // OAuth Module
 export * from './lib/oauth/oauth.module'
 export * from './lib/oauth/oauth-callback.component'
+export * from './lib/oauth/connected-account-oauth-consent-handler'
 
 // Routing Module - must be imported directly in root app module
 export * from './app-routing.module'

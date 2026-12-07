@@ -102,6 +102,7 @@ export interface IUserConnectedAccountOAuthStore {
         TenantId?: string | null;
     }): Promise<ConnectPolicyCheckResult>;
     ConsumeOAuthNonce?(nonce: string, expiresAtMs: number): Promise<boolean>;
+    GetExistingGrantedScopes?(userId: string, typeId: string, accountId?: string | null): Promise<string | null>;
     UpsertConnectedAccountAndToken(
         input: PersistedConnectedAccountTokenInput
     ): Promise<{ ConnectedAccountId: string }>;
@@ -229,6 +230,47 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
     public async IsProviderEnabledForOrg(providerName: string): Promise<boolean> {
         const accountType = await this.ResolveAccountType(providerName);
         return Boolean(accountType && accountType.Status === 'Active' && accountType.IsEnabledForOrg);
+    }
+
+    public async GetExistingGrantedScopes(
+        userId: string,
+        typeId: string,
+        accountId?: string | null
+    ): Promise<string | null> {
+        try {
+            const systemUser = await this.resolveSystemUser();
+            const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+            const filterParts = [
+                `UserID='${EscapeSQLString(userId)}'`,
+                `TypeID='${EscapeSQLString(typeId)}'`,
+                `Status <> 'Disconnected'`,
+            ];
+            if (accountId?.trim()) {
+                filterParts.push(`ID='${EscapeSQLString(accountId.trim())}'`);
+            }
+            const res = await rv.RunView<{ GrantedScopes?: string | null }>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: filterParts.join(' AND '),
+                    Fields: ['GrantedScopes'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            if (!res.Success || res.Results.length === 0) {
+                return null;
+            }
+            const raw = res.Results[0]?.GrantedScopes;
+            return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+        } catch (error) {
+            LogError(
+                `[UserConnectedAccountOAuthStore] Non-fatal error reading existing GrantedScopes: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
+            return null;
+        }
     }
 
     public async ConsumeOAuthNonce(nonce: string, expiresAtMs: number): Promise<boolean> {
