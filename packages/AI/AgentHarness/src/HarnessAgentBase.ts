@@ -41,8 +41,11 @@ import { ISandboxProvider, SandboxHandle, SandboxWorkspaceOptions, WorkspaceKey 
 import { LocalDirectorySandboxProvider } from './sandbox/LocalDirectorySandboxProvider.js';
 import { DockerSandboxProvider } from './sandbox/DockerSandboxProvider.js';
 import { CloudSandboxProvider } from './sandbox/CloudSandboxProvider.js';
+import { SubstrateSandboxProvider } from './sandbox/SubstrateSandboxProvider.js';
+import { SUBSTRATE_SECRET_PLACEHOLDER } from './substrate/SubstrateControlClient.js';
 import {
     CloudSandboxOptions,
+    SubstrateSandboxOptions,
     HarnessAccountPoolExecutionOptions,
     HarnessActivityHeartbeatCallback,
     HarnessActivityHeartbeatInfo,
@@ -162,7 +165,9 @@ export interface HarnessAgentConfig {
         image?: string;
         workspaceScope?: HarnessWorkspaceScope;
         networkPolicy?: HarnessNetworkPolicy;
+        allowedHosts?: string[];
         cloud?: CloudSandboxOptions;
+        substrate?: SubstrateSandboxOptions;
         workspace?: SandboxWorkspaceOptions;
     };
     mcpServerUrl?: string;
@@ -1431,10 +1436,21 @@ export class HarnessAgentBase extends BaseAgent {
             }
 
             const rows = grants.Success ? (grants.Results ?? []) : [];
+            const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
             for (const grant of rows) {
                 if (!grant.EnvVariableName) {
                     // No variable name means the adapter decides how to surface it; nothing to
                     // inject generically.
+                    continue;
+                }
+                if (isSubstrateSandbox) {
+                    // Zero-credential sandbox mode: never load plaintext secret bytes into the
+                    // Substrate Actor environment. Place a non-secret placeholder that
+                    // atenet-egress replaces on the wire via MJSubstrateCredentialProvider.
+                    environment[grant.EnvVariableName] = SUBSTRATE_SECRET_PLACEHOLDER;
+                    if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
+                        hasExplicitApiKeyGrant = true;
+                    }
                     continue;
                 }
                 const credOutcome = await this.loadCredentialValueWithStatus(
@@ -1738,12 +1754,14 @@ export class HarnessAgentBase extends BaseAgent {
                 return new CloudSandboxProvider(config.sandbox?.cloud);
             case 'docker':
                 return new DockerSandboxProvider({ defaultImage: config.sandbox?.image });
+            case 'substrate':
+                return new SubstrateSandboxProvider(config.sandbox?.substrate);
             case 'local':
             case undefined:
                 return new LocalDirectorySandboxProvider();
             default:
                 throw new Error(
-                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud'.`,
+                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud', 'substrate'.`,
                 );
         }
     }

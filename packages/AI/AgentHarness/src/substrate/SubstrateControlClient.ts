@@ -1,0 +1,332 @@
+import {
+    HarnessNetworkPolicy,
+    SubstrateCredentialInjectionRule,
+    SubstrateSnapshotFidelity,
+} from '../types.js';
+
+/** Lifecycle state of an Agent Substrate Actor (mirrors `substrate.ateapi.v1.ActorState`). */
+export type SubstrateActorState = 'RUNNING' | 'SUSPENDED' | 'CRASHED' | 'UNKNOWN';
+
+/** Standard metadata block shared by Substrate resources (`ateapi.proto` `ResourceMetadata`). */
+export interface SubstrateResourceMetadata {
+    atespace: string;
+    name: string;
+    uid?: string;
+    version?: number;
+}
+
+/** Agent Substrate Actor resource. */
+export interface SubstrateActor {
+    metadata: SubstrateResourceMetadata;
+    actorTemplateName?: string;
+    state?: SubstrateActorState;
+}
+
+/** Header replacement effect applied by `atenet-egress` on matched HTTPS traffic. */
+export interface SubstrateReplaceHeaderEffect {
+    header: string;
+    prefix?: string;
+    credentialUri?: string;
+    actorJwt?: {
+        audiences: string[];
+        expirationSeconds?: number;
+    };
+}
+
+/** HTTPS egress rule (MITM-intercepted by `atenet-egress` for policy & header injection). */
+export interface SubstrateHttpsRule {
+    hostnames: string[];
+    ports?: number[];
+    effects?: {
+        replaceHeaders?: SubstrateReplaceHeaderEffect[];
+    };
+}
+
+/** One rule entry in a Substrate `EgressPolicy`. */
+export interface SubstrateEgressRule {
+    https?: SubstrateHttpsRule;
+}
+
+/** Default-deny L7 egress policy attached to an Actor (`ateapi.proto` `EgressPolicy`). */
+export interface SubstrateEgressPolicy {
+    metadata: SubstrateResourceMetadata;
+    rules: SubstrateEgressRule[];
+}
+
+/** Snapshot tag pinned to external object storage (`ateapi.proto` `Tag`). */
+export interface SubstrateTag {
+    metadata: SubstrateResourceMetadata;
+    sourceActorName?: string;
+}
+
+/** Options for creating a new Substrate Actor. */
+export interface CreateSubstrateActorInput {
+    atespace: string;
+    name: string;
+    actorTemplateName: string;
+    preferredFidelity?: SubstrateSnapshotFidelity;
+    sourceTagName?: string;
+}
+
+/**
+ * Typed control-plane client interface for `substrate.ateapi.v1.Control`.
+ *
+ * Abstracted behind an interface so unit tests, HTTP/Connect transports, and direct gRPC
+ * transports share one strongly-typed contract with zero `any` types.
+ */
+export interface ISubstrateControlClient {
+    GetActor(atespace: string, name: string): Promise<SubstrateActor | null>;
+    CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor>;
+    ResumeActor(atespace: string, name: string): Promise<SubstrateActor>;
+    SuspendActor(atespace: string, name: string): Promise<SubstrateActor>;
+    RevertActor(atespace: string, name: string): Promise<SubstrateActor>;
+    DeleteActor(atespace: string, name: string): Promise<void>;
+    CreateActorEgressPolicy(
+        atespace: string,
+        actorName: string,
+        rules: SubstrateEgressRule[],
+    ): Promise<SubstrateEgressPolicy>;
+    CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag>;
+}
+
+/** Default LLM vendor API hostnames permitted under `mcp-only` and `allowlist` policies. */
+export const DEFAULT_LLM_VENDOR_HOSTS: readonly string[] = [
+    'api.anthropic.com',
+    'api.openai.com',
+    'generativelanguage.googleapis.com',
+];
+
+/** Placeholder value placed in sandbox env vars when `atenet-egress` injects real secrets on the wire. */
+export const SUBSTRATE_SECRET_PLACEHOLDER = 'ate-placeholder';
+
+/**
+ * Compiles MJ's `HarnessNetworkPolicy` plus optional `allowedHosts` and `CredentialInjectionRules`
+ * into Agent Substrate's default-deny `SubstrateEgressRule[]`.
+ *
+ * - `'none'`: empty rule list (`[]`) — Substrate blocks all outbound DNS and TCP/UDP.
+ * - `'mcp-only'`: allows HTTPS only to LLM vendor hosts + MJ MCPServer host.
+ * - `'allowlist'`: `'mcp-only'` hosts + explicit `allowedHosts`.
+ * - `'open'`: wildcard HTTPS (`*`) plus any credential-injection rules.
+ */
+export function CompileSubstrateEgressRules(options: {
+    networkPolicy: HarnessNetworkPolicy;
+    llmVendorHosts?: readonly string[];
+    mcpServerHost?: string;
+    mcpJwtAudience?: string;
+    allowedHosts?: readonly string[];
+    credentialInjectionRules?: readonly SubstrateCredentialInjectionRule[];
+}): SubstrateEgressRule[] {
+    if (options.networkPolicy === 'none') {
+        return [];
+    }
+
+    const rules: SubstrateEgressRule[] = [];
+    const injectionByHost = new Map<string, SubstrateReplaceHeaderEffect[]>();
+    for (const rule of options.credentialInjectionRules ?? []) {
+        const host = rule.Hostname.trim().toLowerCase();
+        if (!host) {
+            continue;
+        }
+        const existing = injectionByHost.get(host) ?? [];
+        existing.push({
+            header: rule.Header,
+            prefix: rule.Prefix ?? '',
+            credentialUri: rule.CredentialUri,
+        });
+        injectionByHost.set(host, existing);
+    }
+
+    const permittedHosts = new Set<string>();
+    const llmHosts = options.llmVendorHosts ?? DEFAULT_LLM_VENDOR_HOSTS;
+    for (const h of llmHosts) {
+        const clean = h.trim().toLowerCase();
+        if (clean) {
+            permittedHosts.add(clean);
+        }
+    }
+
+    if (options.networkPolicy === 'allowlist') {
+        for (const h of options.allowedHosts ?? []) {
+            const clean = h.trim().toLowerCase();
+            if (clean) {
+                permittedHosts.add(clean);
+            }
+        }
+    } else if (options.networkPolicy === 'open') {
+        permittedHosts.add('*');
+    }
+
+    // Add MCPServer rule with actorJwt injection when configured.
+    const mcpHost = options.mcpServerHost?.trim().toLowerCase();
+    if (mcpHost) {
+        rules.push({
+            https: {
+                hostnames: [mcpHost],
+                ports: [443],
+                effects: {
+                    replaceHeaders: [
+                        {
+                            header: 'Authorization',
+                            prefix: 'Bearer ',
+                            actorJwt: {
+                                audiences: [options.mcpJwtAudience ?? `https://${mcpHost}`],
+                                expirationSeconds: 900,
+                            },
+                        },
+                    ],
+                },
+            },
+        });
+        permittedHosts.delete(mcpHost);
+    }
+
+    // Emit dedicated rules for hosts that require out-of-band credential injection.
+    for (const [host, effects] of injectionByHost.entries()) {
+        if (options.networkPolicy === 'open' || permittedHosts.has(host)) {
+            rules.push({
+                https: {
+                    hostnames: [host],
+                    ports: [443],
+                    effects: { replaceHeaders: effects },
+                },
+            });
+            permittedHosts.delete(host);
+        }
+    }
+
+    // Remaining permitted hosts without header injection share one allow rule.
+    if (permittedHosts.size > 0) {
+        rules.push({
+            https: {
+                hostnames: Array.from(permittedHosts).sort(),
+                ports: [443],
+            },
+        });
+    }
+
+    return rules;
+}
+
+/**
+ * HTTP/Connect-JSON transport implementation of {@link ISubstrateControlClient} targeting
+ * `ate-api-server` (`substrate.ateapi.v1.Control/*`).
+ *
+ * Uses Node's built-in `fetch` so `@memberjunction/ai-agent-harness` requires zero native gRPC
+ * dependencies while speaking the standard Connect/gRPC-JSON wire format.
+ */
+export class HttpSubstrateControlClient implements ISubstrateControlClient {
+    private readonly baseUrl: string;
+    private readonly fetchImpl: typeof fetch;
+    private readonly bearerToken?: string;
+
+    public constructor(options: {
+        baseUrl: string;
+        bearerToken?: string;
+        fetchImpl?: typeof fetch;
+    }) {
+        this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+        this.bearerToken = options.bearerToken;
+        this.fetchImpl = options.fetchImpl ?? fetch;
+    }
+
+    public async GetActor(atespace: string, name: string): Promise<SubstrateActor | null> {
+        const res = await this.rpc<SubstrateActor | null>('GetActor', {
+            actor: { atespace, name },
+        }, true);
+        return res;
+    }
+
+    public async CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor> {
+        return this.rpc<SubstrateActor>('CreateActor', {
+            actor: {
+                metadata: { atespace: input.atespace, name: input.name },
+                actorTemplateName: input.actorTemplateName,
+                ...(input.preferredFidelity ? { preferredFidelity: input.preferredFidelity } : {}),
+                ...(input.sourceTagName ? { sourceTagName: input.sourceTagName } : {}),
+            },
+        });
+    }
+
+    public async ResumeActor(atespace: string, name: string): Promise<SubstrateActor> {
+        const res = await this.rpc<{ actor?: SubstrateActor }>('ResumeActor', {
+            actor: { atespace, name },
+        });
+        return res.actor ?? { metadata: { atespace, name }, state: 'RUNNING' };
+    }
+
+    public async SuspendActor(atespace: string, name: string): Promise<SubstrateActor> {
+        const res = await this.rpc<{ actor?: SubstrateActor }>('SuspendActor', {
+            actor: { atespace, name },
+        });
+        return res.actor ?? { metadata: { atespace, name }, state: 'SUSPENDED' };
+    }
+
+    public async RevertActor(atespace: string, name: string): Promise<SubstrateActor> {
+        const res = await this.rpc<{ actor?: SubstrateActor }>('RevertActor', {
+            actor: { atespace, name },
+        });
+        return res.actor ?? { metadata: { atespace, name }, state: 'SUSPENDED' };
+    }
+
+    public async DeleteActor(atespace: string, name: string): Promise<void> {
+        await this.rpc<Record<string, unknown>>('DeleteActor', {
+            actor: { atespace, name },
+        }, true);
+    }
+
+    public async CreateActorEgressPolicy(
+        atespace: string,
+        actorName: string,
+        rules: SubstrateEgressRule[],
+    ): Promise<SubstrateEgressPolicy> {
+        return this.rpc<SubstrateEgressPolicy>('CreateActorEgressPolicy', {
+            actor: { atespace, name: actorName },
+            policy: {
+                metadata: { atespace, name: 'default' },
+                rules,
+            },
+        });
+    }
+
+    public async CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag> {
+        return this.rpc<SubstrateTag>('CreateTag', {
+            actor: { atespace, name: actorName },
+            tag: {
+                metadata: { atespace, name: tagName },
+            },
+        });
+    }
+
+    private async rpc<T>(method: string, body: Record<string, unknown>, allowNotFound = false): Promise<T> {
+        const url = `${this.baseUrl}/substrate.ateapi.v1.Control/${method}`;
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+        };
+        if (this.bearerToken) {
+            headers['Authorization'] = `Bearer ${this.bearerToken}`;
+        }
+
+        const response = await this.fetchImpl(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+        });
+
+        if (allowNotFound && response.status === 404) {
+            return null as T;
+        }
+
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(
+                `Substrate Control.${method} failed (${response.status} ${response.statusText}): ${detail}`,
+            );
+        }
+
+        const text = await response.text();
+        if (!text) {
+            return {} as T;
+        }
+        return JSON.parse(text) as T;
+    }
+}

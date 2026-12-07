@@ -2,7 +2,47 @@ import { MJAIAgentHarnessEntity } from '@memberjunction/core-entities';
 import { SandboxExecutor } from './sandbox/SandboxExecutor.js';
 
 /** Sandbox execution provider kind. */
-export type HarnessSandboxProviderType = 'local' | 'docker' | 'cloud';
+export type HarnessSandboxProviderType = 'local' | 'docker' | 'cloud' | 'substrate';
+
+/** Snapshot fidelity preference for Agent Substrate actors. */
+export type SubstrateSnapshotFidelity = 'MEMORY' | 'ROOTFS' | 'VOLUMES';
+
+/**
+ * Agent Substrate runtime options when `sandbox.provider === 'substrate'`.
+ */
+export interface SubstrateSandboxOptions {
+    /** Substrate atespace (tenant/namespace isolation boundary). Defaults to `'mj-default'`. */
+    atespace?: string;
+    /** Name of the Golden Snapshot `ActorTemplate` to hydrate from. Defaults to `'mj-harness-sandbox'`. */
+    actorTemplateName?: string;
+    /** Base URL of `ate-api-server` (or local proxy). Defaults to `process.env.SUBSTRATE_ATE_API_URL` or `'http://127.0.0.1:8080'`. */
+    ateApiAddress?: string;
+    /** Base URL of `atenet-router` for `ate-target-actor` HTTP routing. Defaults to `process.env.SUBSTRATE_ATE_ROUTER_URL` or `'http://127.0.0.1:8000'`. */
+    ateRouterAddress?: string;
+    /** Preferred snapshot fidelity on suspend/resume. Defaults to `'MEMORY'`. */
+    preferredFidelity?: SubstrateSnapshotFidelity;
+    /** Additional egress hostnames allowed when `networkPolicy === 'allowlist'`. */
+    allowedHosts?: string[];
+    /** Hostname of MJ's MCPServer allowed under `'mcp-only'` and `'allowlist'` policies. */
+    mcpServerHost?: string;
+    /** LLM vendor hostnames allowed under `'mcp-only'` and `'allowlist'` policies. */
+    llmVendorHosts?: string[];
+}
+
+/**
+ * Header-replacement egress rule used by Agent Substrate (`atenet-egress`) for out-of-band
+ * credential injection so plaintext secrets never enter the sandbox.
+ */
+export interface SubstrateCredentialInjectionRule {
+    /** Destination hostname (e.g. `'api.anthropic.com'`). */
+    Hostname: string;
+    /** HTTP header to overwrite on outbound requests (e.g. `'x-api-key'` or `'Authorization'`). */
+    Header: string;
+    /** Optional prefix prepended to the injected secret (e.g. `'Bearer '`). */
+    Prefix?: string;
+    /** Substrate credential URI resolved by `MJSubstrateCredentialProvider` (`ate-secret://mj.local/...`). */
+    CredentialUri: string;
+}
 
 /**
  * Authentication mode for local CLI harness sessions.
