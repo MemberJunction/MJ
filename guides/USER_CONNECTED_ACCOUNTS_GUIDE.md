@@ -1,0 +1,357 @@
+# MemberJunction User Connected Accounts & OAuth Architecture Guide
+
+> **Start here before connecting personal user credentials, adding a new connected account type, binding accounts to AI Agents or Applications, or implementing delegated OAuth execution across Mail, Calendar, Meetings, and Work Surfaces.**
+
+**A metadata-driven, Calendly-style per-user connection and encrypted token-custody substrate (`OAuth2 PKCE`, `OAuth2`, `API Key`, and `Personal Access Token`), paired with strict owner-only isolation, polymorphic default-deny bindings, and non-fallback runtime enforcement.**
+
+---
+
+## Table of Contents
+
+1. [Executive & Architectural Overview](#1-executive--architectural-overview)
+2. [End-to-End Architecture & PKCE Flows](#2-end-to-end-architecture--pkce-flows)
+3. [Schema, Metadata Catalog & Server Custody Entities](#3-schema-metadata-catalog--server-custody-entities)
+4. [Polymorphic Bindings & Scope Intersection (`EvaluateConnectedAccountAccess`)](#4-polymorphic-bindings--scope-intersection-evaluateconnectedaccountaccess)
+5. [OAuth HTTP Subsystem, Cryptography, SSRF & Cluster Hardening](#5-oauth-http-subsystem-cryptography-ssrf--cluster-hardening)
+6. [Delegated Runtime Consumption & Enterprise Policy Enforcement](#6-delegated-runtime-consumption--enterprise-policy-enforcement)
+7. [Explorer User Experience (`My Connected Accounts` & `My Agents`)](#7-explorer-user-experience-my-connected-accounts--my-agents)
+8. [Administrator Configuration Walkthrough](#8-administrator-configuration-walkthrough)
+9. [Implementation & Hardening Status](#9-implementation--hardening-status)
+
+---
+
+## 1. Executive & Architectural Overview
+
+Historically, integrations either relied on privileged **organization-wide credentials** (which grant broad tenant access that application code must carefully filter user by user) or forced teams to build bespoke OAuth endpoints for every new SaaS connector.
+
+MemberJunction **User Connected Accounts** solves both problems cleanly:
+
+- **Personal delegation by default:** Individual users authorize only their own external identity (Microsoft 365, Google, Slack, Zoom, GitHub, HubSpot, Linear, or any custom metadata-defined connector) using **OAuth 2.0 with PKCE (`S256`)** or a **Personal Access Token / API Key**. Tokens operate under that user's own external permissions rather than tenant-wide admin secrets.
+- **Metadata-driven extensible catalog (`MJ: User Connected Account Types`):** Adding a new OAuth2 PKCE provider or API-key integration requires adding one metadata row (`OAuthConfigJSON` or `FieldSchemaJSON`) — no custom controllers, UI modals, or database migrations.
+- **Zero-API-access encrypted vault (`MJ: User Connected Account Tokens`):** Access tokens, refresh tokens, and API keys are stored encrypted 1:1 with `AllowAllRowsAPI = 0`, zero UI/Developer/Integration API grants, and `System`-only server custody. Neither AI agents nor client browsers ever receive raw secrets.
+- **Default-deny polymorphic bindings (`MJ: User Connected Account Bindings`):** Connecting an external account grants **zero** agents or applications automatic access. Every user explicitly toggles which **`MJ: AI Agents`** or **`MJ: Applications`** records may access each connected account — and optionally narrows allowed OAuth scopes (`AllowedScopesJSON`).
+- **Fail-closed safety (`SF-1`):** If a user connects a personal account that later expires, is revoked, is disabled by organization policy, or lacks a required agent/application binding, runtime resolvers fail cleanly with an actionable reconnect message rather than falling back silently to organization or utility mailboxes.
+
+### Key Shipped Packages & Metadata
+
+| Layer | Location | Primary Responsibilities |
+|---|---|---|
+| **Migrations** | `migrations/v6/V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.sql` (+ `migrations-pg/`) | `UserConnectedAccountType`, mandatory `UserConnectedAccount.TypeID` + `Label` (`Provider` dropped), `UserConnectedAccountBinding` composite FK + triggers, inline RLS & core seeds. |
+| **Metadata Seeds** | `metadata/user-connected-account-types/.user-connected-account-types.json`, `metadata/applications/.my-connected-accounts-application.json` | 7 shipped account types and the top-level **My Connected Accounts** Explorer app. |
+| **Entities & Pure Policy** | `@memberjunction/core-entities` (`packages/MJCoreEntities/src/custom/connectedAccountAccess.ts`, `meetingProviderConstants.ts`) | Generated entity classes, JSON schemas (`OAuthConfigJSON`, `FieldSchemaJSON`), URL/IP SSRF helpers, strict scope parsing, and `EvaluateConnectedAccountAccess`. |
+| **Server Custody & SSRF** | `@memberjunction/core-entities-server` (`MJUserConnectedAccount*EntityServer.server.ts`, `safeOAuthFetch.ts`) | Server mutations, pre-`RunView` / single-record read hooks, DNS-pinned `SafeOAuthHttpsFetch`, upstream disconnect revocation hooks, and atomic work-surface purge. |
+| **OAuth HTTP Routes & Crypto** | `@memberjunction/server` (`packages/MJServer/src/oauth/*`, `coreRoutes.ts`, `index.ts`) | `/oauth/connected-accounts/*` routes (`ApiRoute`), HKDF + AES-256-GCM state & launch tickets, Redis replay store, allowlisted CORS, and secret entry. |
+| **Runtime Resolvers & Drivers** | `@memberjunction/core-actions`, `@memberjunction/ai-agents`, `@memberjunction/communication-*` | `DefaultUserDelegatedOAuthTokenResolver`, `DefaultMeetingCredentialResolver`, `DefaultWorkSurfaceOAuthResolver`, `/v1.0/me` pinning (`MSGraphProvider`), and per-request Gmail delegation. |
+| **Explorer UI** | `@memberjunction/ng-dashboards` (`packages/Angular/Explorer/dashboards/src/ConnectedAccounts/`) | `ConnectedAccountsResourceComponent` (**My Connected Accounts**) and `AgentConnectedAccountsPanelComponent` (**My Agents → Agents → Connected Accounts**). |
+
+---
+
+## 2. End-to-End Architecture & PKCE Flows
+
+### 2.1 High-Level Component & Custody Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["MemberJunction Explorer (Browser)"]
+        MCA["My Connected Accounts App<br/>(ConnectedAccountsResourceComponent)"]
+        ACP["My Agents -> Connected Accounts Tab<br/>(AgentConnectedAccountsPanelComponent)"]
+    end
+
+    subgraph Server["MJAPI Express OAuth Subsystem (/oauth/connected-accounts/*)"]
+        CORS["Strict Origin CORS Middleware<br/>(Allowlisted Explorer Origins Only)"]
+        ROUTES["UserConnectedAccountOAuthRoutes<br/>(Rate-Limited Public & Auth Routers)"]
+        CRYPTO["connectedAccountStateCrypto<br/>(HKDF + AES-256-GCM State & 60s Ticket)"]
+        REDIS["Redis Store (REDIS_URL)<br/>Atomic Nonce Replay + 35s Refresh Lease"]
+        FETCH["SafeOAuthHttpsFetch<br/>(DNS-Pinned, No Redirects, Public IPs Only)"]
+    end
+
+    subgraph Data["SQL Server / PostgreSQL + Native DB RLS"]
+        TYPES["MJ: User Connected Account Types<br/>(Catalog, Config, IsEnabledForOrg)"]
+        ACCTS["MJ: User Connected Accounts<br/>(Owner Metadata, TypeID, Label, Status)"]
+        TOKENS["MJ: User Connected Account Tokens<br/>(System-Only AES-256-GCM Encrypted Vault)"]
+        BINDS["MJ: User Connected Account Bindings<br/>(Agent / App Target + AllowedScopesJSON)"]
+    end
+
+    subgraph Execution["Delegated Runtime Consumption"]
+        GATE["EvaluateConnectedAccountAccess<br/>(Owner + Active Type + 0-Binding Deny + Scope Intersection)"]
+        MAIL["User-Scoped Mail & Calendar Actions<br/>(MSGraph /v1.0/me, Gmail primary)"]
+        MEET["DefaultMeetingCredentialResolver<br/>(Zoom / Teams / Meet)"]
+        SURF["DefaultWorkSurfaceOAuthResolver<br/>(Observed Activity Polling)"]
+    end
+
+    MCA -->|"Authenticated REST"| CORS --> ROUTES
+    ACP -->|"GraphQL / RunView (Owner RLS)"| BINDS
+    ROUTES --> CRYPTO
+    ROUTES --> REDIS
+    ROUTES --> FETCH
+    ROUTES -->|"System Vault Custody"| TOKENS
+    ROUTES -->|"Owner Account Metadata"| ACCTS
+    TYPES --> GATE
+    ACCTS --> GATE
+    BINDS --> GATE
+    TOKENS -->|"Read Strictly as System"| MAIL & MEET & SURF
+    GATE --> MAIL & MEET & SURF
+```
+
+### 2.2 Calendly-Style OAuth 2.0 PKCE + Launch-Ticket Flow (`H-1` / `M-1`)
+
+When Explorer (`http(s)://explorer...`) and MJAPI (`http(s)://api...`) run on different origins or ports, browsers withhold `SameSite=Lax` cookies on background `fetch()` calls or subresource redirects. MemberJunction solves this without lowering cookies to `SameSite=None` by separating **authenticated initiation**, a **single-use top-level popup launch ticket (`/start-redirect`)**, an **unauthenticated binding-cookie callback**, and an **authenticated `/complete` exchange**:
+
+```mermaid
+sequenceDiagram
+    actor User as Authenticated MJ User
+    participant Explorer as My Connected Accounts UI
+    participant MJAPI as MJAPI /oauth/connected-accounts/:typeCode/*
+    participant Vault as System Token Vault + Redis
+    participant IdP as External OAuth Provider (Entra, Google, Slack, Zoom)
+
+    User->>Explorer: Click "Connect" (+ optional Label / Scopes)
+    Explorer->>MJAPI: POST /start (Bearer JWT + Origin)
+    MJAPI->>MJAPI: Verify Origin allowlist, Type active+enabled, generate PKCE S256 verifier & HKDF-derived AES-256-GCM state + 60s LaunchTicket
+    MJAPI-->>Explorer: 200 { authorizeUrl, launchUrl, expiresAt } + Set-Cookie mj_oauth_cb (HttpOnly; SameSite=Lax)
+
+    Explorer->>MJAPI: Open Popup -> GET /start-redirect?ticket=... (Top-level navigation)
+    MJAPI->>Vault: Redeem single-use LaunchTicket & validate authorizeUrl SSRF policy
+    MJAPI-->>IdP: 302 Redirect to IdP Authorize URL + Set-Cookie mj_oauth_cb (HttpOnly; SameSite=Lax; Max-Age=600)
+
+    User->>IdP: Authenticate & Grant Consent
+    IdP-->>MJAPI: GET /callback?code=...&state=... (delivers SameSite=Lax mj_oauth_cb cookie)
+    MJAPI->>MJAPI: Clear mj_oauth_cb cookie immediately; verify GCM state + browser-binding cookie (nonce NOT yet consumed, code NOT exchanged)
+    MJAPI-->>Explorer: Callback HTML posts { Status: 'pending_completion', Code, State } strictly to verified opener TargetOrigin
+
+    Explorer->>MJAPI: POST /complete (Bearer JWT + { code, state })
+    MJAPI->>Vault: Atomically consume one-time nonce in Redis / store
+    MJAPI->>IdP: POST tokenUrl via SafeOAuthHttpsFetch (PKCE code_verifier, DNS-pinned, 0 redirects)
+    MJAPI->>IdP: GET userInfoUrl via SafeOAuthHttpsFetch (resolve profileMapping)
+    MJAPI->>MJAPI: Check ValidateConnectPolicy & 409 identity_mismatch guard
+    MJAPI->>Vault: Save Account + Encrypted Token JSON strictly as System user
+    MJAPI-->>Explorer: 200 { success: true, connectedAccountId, externalEmail }
+```
+
+### 2.3 Secret Credential Flow (`API Key` & `Personal Access Token`)
+
+Connectors whose `AuthFlow` is `'API Key'` or `'Personal Access Token'` (such as GitHub or Linear) bypass OAuth popups cleanly:
+
+1. `GET /oauth/connected-accounts/providers` returns the connector's metadata-driven `FieldSchemaJSON` (field names, display types `text` / `password` / `url` / `email`, validation flags, and `availableScopes`).
+2. Explorer renders a dynamic modal form from `FieldSchemaJSON`.
+3. Submitting the modal calls `POST /oauth/connected-accounts/:typeCode/connect-secret` over authenticated JSON with optional `Label`, `AccountId` (rotation/update), and `GrantedScopes`.
+4. MJAPI validates every field against `FieldSchemaJSON`, rejects reserved/prototype keys and oversized values, derives `ExternalAccountID`, `ExternalEmail`, `DisplayName`, and `TenantID` from mapped fields, persists `MJ: User Connected Accounts` + encrypted `MJ: User Connected Account Tokens` under `System`, and **never echoes submitted secret fields back in HTTP responses**.
+
+---
+
+## 3. Schema, Metadata Catalog & Server Custody Entities
+
+Four tightly coordinated entities model types, user accounts, encrypted tokens, and agent/application bindings:
+
+### 3.1 Entity Reference
+
+| Entity (`BaseTable`) | Sensitivity / API Posture | Key Columns & Structural Constraints |
+|---|---|---|
+| **`MJ: User Connected Account Types`** (`UserConnectedAccountType`) | Admin-configured metadata catalog (`Read` for users, `Create/Update/Delete` restricted by `MJUserConnectedAccountTypeEntityServer` to `System` or `Owner`) | `Name` (`UNIQUE`), `Code` (`UNIQUE`), `Category` (`Productivity \| Communication \| Meetings \| CRM \| Developer Tools \| Project Management \| Other`), `AuthFlow` (`OAuth2 PKCE \| OAuth2 \| API Key \| Personal Access Token`), `OAuthConfigJSON`, `FieldSchemaJSON`, `OrgAppCredentialID` (FK → `MJ: Credentials`), `DriverClass`, `IsEnabledForOrg` (default `0`), `AllowMultiplePerUser` (default `0`), `Status` (`Active \| Deprecated \| Disabled`). |
+| **`MJ: User Connected Accounts`** (`UserConnectedAccount`) | Sensitive owner-only (`SENSITIVE_RLS_ENTITY_NAMES`, `UserOwnedConnectedAccounts` DB RLS, pre-`RunView` & single-record read hooks, immutable trigger on `UserID` & `TypeID`) | Mandatory **`TypeID`** FK (`NOT NULL` — legacy `Provider` column backfilled and dropped in `V202612061200`), optional `Label NVARCHAR(100)`, `UserID`, `ExternalAccountID`, `ExternalEmail`, `DisplayName`, `TenantID`, `Status` (`Connected \| Expired \| Revoked \| Error \| Disconnected`), `GrantedScopes`, `ConnectedAt`, `LastRefreshedAt`, `ExpiresAt`, `LastError`, `DisconnectedAt`. Composite `UQ_UserConnectedAccount_ID_UserID (ID, UserID)` + filtered `UQ_UserConnectedAccount_User_Type_Ext`. |
+| **`MJ: User Connected Account Tokens`** (`UserConnectedAccountToken`) | Strictly `System`-only vault (`AllowAllRowsAPI = 0`, zero UI/Developer/Integration permissions, `SENSITIVE_RLS_ENTITY_NAMES`, `MJUserConnectedAccountTokenEntityServer` blocks non-`System` read/write) | 1:1 `UserConnectedAccountID` FK (cascades cleanly on disconnect), `EncryptedTokenJSON` (AES-256-GCM payload encrypted via `@memberjunction/encryption` `EncryptionEngine`). |
+| **`MJ: User Connected Account Bindings`** (`UserConnectedAccountBinding`) | Sensitive owner-only (`SENSITIVE_RLS_ENTITY_NAMES`, `UserOwnedConnectedAccountBindings` DB RLS, pre-`RunView` & single-record read hooks, `trgUserConnectedAccountBinding_ImmutableOwnership`) | `UserConnectedAccountID`, `UserID` (enforced equal to parent `Account.UserID` via composite FK `FK_UserConnectedAccountBinding_Account (UserConnectedAccountID, UserID) ON DELETE CASCADE`), `TargetEntityID` (allowlisted to `MJ: AI Agents` or `MJ: Applications`), `TargetRecordID` (UUID), `IsEnabled` (default `1`), `AllowedScopesJSON` (optional strict allowlist array). |
+
+### 3.2 Shipped Connected Account Types (`metadata/user-connected-account-types/`)
+
+Every built-in connector ships with **`IsEnabledForOrg: false`** until an administrator enables it:
+
+| Name (`Code`) | Category | `AuthFlow` | Multiple Per User | Shipped Deterministic ID | Primary Integrations |
+|---|---|---|---|---|---|
+| **Microsoft 365** (`microsoft365`) | `Productivity` | `OAuth2 PKCE` | `false` | `48AB30EF-A276-4296-A6CB-2FDE7DADFA85` | Outlook Mail, Outlook Calendar, Teams Meetings, Teams Transcripts, Teams Channels Work Surface |
+| **Google** (`google`) | `Productivity` | `OAuth2 PKCE` | `false` | `152F51CD-B915-4F9A-8294-38B677A2BCBD` | Gmail (Read & Compose Drafts), Google Calendar, Google Meet Transcripts |
+| **Slack** (`slack`) | `Communication` | `OAuth2 PKCE` | `false` | `5BD74A9F-AE6B-4B41-91C6-CEB34763F983` | Slack Channel Work Surface & Workspace Directory |
+| **Zoom** (`zoom`) | `Meetings` | `OAuth2 PKCE` | `false` | `9AEDAB74-7EAD-4151-9057-54B126A7CE7D` | Zoom Meeting Creation, Cloud Recordings & Transcripts |
+| **GitHub** (`github`) | `Developer Tools` | `Personal Access Token` | `true` | `41431084-3060-4A8A-92C7-C3641FB2EA60` | Personal GitHub PATs (`repo:read`, `repo:write`) |
+| **HubSpot** (`hubspot`) | `CRM` | `OAuth2 PKCE` | `false` | `27348321-FC2C-4AFF-8FF1-D9C90F7F4CD4` | HubSpot Contacts, Companies, and Deals |
+| **Linear** (`linear`) | `Project Management` | `API Key` | `true` | `BFAB1956-CC15-4BBE-BBB6-B512B998050E` | Personal Linear API Keys (`issues:read`, `issues:write`) |
+
+> **Migrations-only bootstrap guarantee:** Migration `V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.sql` seeds the four core types (`Microsoft 365`, `Google`, `Slack`, `Zoom`) inline with the exact deterministic UUIDs above so existing `UserConnectedAccount` rows backfill cleanly before `mj sync push` runs.
+
+### 3.3 Server Entity Invariants (`@memberjunction/core-entities-server`)
+
+- **`MJUserConnectedAccountEntityServer`:**
+  - Non-`System` callers cannot create new `MJ: User Connected Accounts` rows directly (`Status = 'Connected'` rows can only be minted by `System` inside `/oauth/connected-accounts/*` after PKCE verification or `connect-secret`).
+  - Owner updates from the UI may only edit `Label` or transition `Status` to `'Disconnected'` — modifying `UserID`, `TypeID`, or any field in `SERVER_MANAGED_CONNECTED_ACCOUNT_FIELDS` (`ExternalAccountID`, `ExternalEmail`, `DisplayName`, `TenantID`, `GrantedScopes`, `ConnectedAt`, `LastRefreshedAt`, `ExpiresAt`, `LastError`, `DisconnectedAt`) is refused fail-closed.
+  - Transitioning to `'Disconnected'` or deleting an account invokes the registered upstream provider revoker (`RegisterConnectedAccountProviderRevoker`), purges dependent Work Surface preferences and observed `MJ: Work Activities` via `PurgeWorkSurfacesForConnectedAccount`, deletes vault token rows, and removes bindings (`ON DELETE CASCADE` on account delete).
+- **`MJUserConnectedAccountBindingEntityServer`:**
+  - Only the owning user (or `System`) can create, read, toggle, scope-narrow, or delete bindings; `UserID` must match the parent connected account's `UserID`.
+  - When creating or enabling a binding, enforces that the parent account is `Status === 'Connected'` and its `TypeID` is `Status === 'Active'` and `IsEnabledForOrg === true`.
+  - Enforces `TargetEntityID` allowlist (`MJ: AI Agents` or `MJ: Applications` only); when binding to an `MJ: AI Agents` record, verifies the caller actually has access along the agent's inheritance chain (`MAX_AGENT_INHERITANCE_DEPTH = 5`).
+  - Validates `AllowedScopesJSON` strictly via `ParseBindingAllowedScopesStrict` (valid JSON array of non-empty scope strings without `*` wildcards or whitespace).
+- **`MJUserConnectedAccountTypeEntityServer`:**
+  - Requires `System` or `Owner` privileges for writes.
+  - Validates every `OAuthConfigJSON` endpoint URL (`authorizeUrl`, `tokenUrl`, `userInfoUrl`, `revokeUrl`) with `ValidateConnectedAccountOAuthUrl`, enforces safe `envPrefix` and `defaultTenantId`, validates `FieldSchemaJSON` (blocking reserved token-envelope field names and prototype pollution keys), and sanitizes `IconClass` / `LogoURL`.
+
+---
+
+## 4. Polymorphic Bindings & Scope Intersection (`EvaluateConnectedAccountAccess`)
+
+Every delegated token consumer calls the single shared gate **`EvaluateConnectedAccountAccess`** (`@memberjunction/core-entities`, `packages/MJCoreEntities/src/custom/connectedAccountAccess.ts`) before returning any credential:
+
+1. **Owner Match (`owner_mismatch`):** Verifies `UUIDsEqual(Account.UserID, OwnerUserId)`.
+2. **Account Active (`not_connected`):** Requires `Account.Status === 'Connected'`.
+3. **Type Active & Org-Enabled (`type_disabled`):** Loads `MJ: User Connected Account Types` and requires `Status === 'Active'` **and** `IsEnabledForOrg === true`. Disabling a type immediately halts all runtime token resolution organization-wide without waiting for token expiry.
+4. **Polymorphic Binding Gate (Fail-Closed Default-Deny):** Whenever `AgentId`, `ApplicationId`, or `RequireExplicitBinding: true` is present:
+   - **Zero bindings (`ownerBindings.length === 0`) → DENIED (`binding_required`).** Connecting an account never implicitly authorizes any agent or app.
+   - **Agent binding precedence (`not_bound_or_disabled`):** When `AgentId` is present, an enabled binding targeting that exact `AgentId` is mandatory. An Application binding **never** bypasses a missing or disabled Agent binding. If both `AgentId` and `ApplicationId` bindings exist and the Application binding is explicitly disabled, access is denied.
+   - **Application-only check:** When `ApplicationId` is supplied without `AgentId`, an enabled binding targeting that `ApplicationId` is mandatory.
+5. **Scope Allowlist & Multi-Target Intersection (`invalid_binding_scopes` / `scope_denied`):**
+   - `AllowedScopesJSON = null` allows all scopes granted on that connected account.
+   - `AllowedScopesJSON = []` denies all scoped operations fail-closed.
+   - Malformed JSON or wildcards (`*`) deny access (`invalid_binding_scopes`).
+   - When both Agent and Application bindings are enabled, `intersectScopeAllowlists` computes the strict case-insensitive intersection of both allowlists and checks every `RequiredScopes` item (`scope_denied` if any required scope is missing).
+
+---
+
+## 5. OAuth HTTP Subsystem, Cryptography, SSRF & Cluster Hardening
+
+### 5.1 Mounted Routes (`ApiRoute('/oauth')`)
+
+`coreRoutes.ts` mounts connected-account routers under `ApiRoute('/oauth/connected-accounts')` (`UserConnectedAccountOAuthRoutes.ts`), and `packages/MJServer/src/index.ts` exempts that prefix from `CreateGlobalCorsMiddleware` so `CreateConnectedAccountCorsMiddleware` handles all CORS preflights and headers strictly using the explicit HTTP/HTTPS allowlist in `ResolveAllowedConnectedAccountOrigin` (never `*`):
+
+| Method & Path | Auth & Rate Limit | Purpose |
+|---|---|---|
+| `GET /oauth/connected-accounts/providers` | Auth + API limiter | Lists active `MJ: User Connected Account Types` with org enablement, app credential readiness, `FieldSchema`, and `AvailableScopes`. |
+| `POST /oauth/connected-accounts/:typeCode/org-enabled` | Auth (`Owner` only) + API limiter | Toggles `MJ: User Connected Account Types.IsEnabledForOrg`. |
+| `POST /oauth/connected-accounts/:typeCode/start` | Auth + Origin check + API limiter | Initiates PKCE `S256` flow, sets `HttpOnly; SameSite=Lax` cookie, returns `{ authorizeUrl, launchUrl, expiresAt }`. |
+| `GET /oauth/connected-accounts/:typeCode/start-redirect` | Public + Callback limiter (`ticket=...`) | Redeems 60-second single-use AEAD launch ticket in top-level popup navigation, sets `HttpOnly; SameSite=Lax` `mj_oauth_cb` cookie (`Max-Age=600`), validates `authorizeUrl`, and sends `302` redirect to IdP. |
+| `GET /oauth/connected-accounts/:typeCode/callback` | Public + Callback limiter (`code`, `state`) | Immediately expires `mj_oauth_cb` cookie, validates single-occurrence query parameters, verifies AEAD state + `mj_oauth_cb` cookie **without** consuming the state nonce or exchanging `code`, and posts `{ Status: 'pending_completion', Code, State }` strictly to the verified opener `TargetOrigin`. |
+| `POST /oauth/connected-accounts/:typeCode/complete` | Auth + Origin check + API limiter | Consumes single-use nonce (via Redis store when configured), exchanges PKCE authorization code via `SafeOAuthHttpsFetch`, maps profile fields, enforces domain/tenant policy + `409 identity_mismatch` check, and saves account + encrypted token under `System`. |
+| `POST /oauth/connected-accounts/:typeCode/connect-secret` | Auth + API limiter | Validates `fields` payload against `FieldSchemaJSON`, writes encrypted token under `System`, and returns non-secret connection metadata only. |
+| `POST /oauth/connected-accounts/:typeCode/disconnect` | Auth + API limiter | Triggers best-effort upstream revocation, purges dependent Work Surface preferences/activities, clears vault tokens, and disconnects account(s). |
+
+### 5.2 Cryptographic & Multi-Instance Safeguards
+
+- **Dedicated Key Material (`MJ_OAUTH_STATE_HMAC_SECRET`):** OAuth state and launch tickets use HKDF domain-separated sub-keys derived from `MJ_OAUTH_STATE_HMAC_SECRET` (>= 32 characters, strictly isolated from `MJ_COMMS_HMAC_SECRET`) to seal/unseal AES-256-GCM AEAD payloads (`connectedAccountStateCrypto.ts`). MJAPI fails startup loudly when `NODE_ENV=production`, `MJ_MULTI_INSTANCE=true`, or `MJAPI_PUBLIC_URL` is non-loopback without a valid `MJ_OAUTH_STATE_HMAC_SECRET`.
+- **Identity Mismatch Protection (`409 identity_mismatch` & `IdentityChanged` Cleanup):** When reconnecting a specific existing slot (`AccountId` supplied), if `userInfoUrl` returns a different `ExternalAccountID`, `/complete` rejects with `HTTP 409` (`errorCode: 'identity_mismatch'`) instead of overwriting that connection slot's identity or bindings. When replacing a single-account slot (`AllowMultiplePerUser = false`) without `AccountId`, an `IdentityChanged` transition automatically purges prior agent/application bindings (`purgeAccountBindings`) so permissions never carry over to a different external identity.
+- **SSRF & DNS-Rebinding Protection (`ValidateConnectedAccountOAuthUrl` + `SafeOAuthHttpsFetch`):**
+  - Only `https:` on default port `443` is permitted; embedded credentials, backslashes, `{accessToken}` placeholders, single-label internal hostnames, loopback, RFC1918 private, link-local, CGNAT (`100.64.0.0/10`), cloud IMDS (`169.254.169.254`), NAT64, Teredo, 6to4, and IPv6 ULA ranges (`IsPrivateOrLoopbackIpAddress`) are rejected.
+  - Outbound token exchanges, profile fetches, revocations, and token refreshes resolve DNS upfront via `SafeOAuthHttpsFetch`, reject any non-public IP, pin the TCP socket lookup directly to the verified public IPs (eliminating TOCTOU DNS rebinding), block all HTTP `3xx` redirects (`redirect: 'error'` and socket-level 3xx refusal), enforce a `15s` timeout, and cap responses at `1 MiB`.
+- **Multi-Instance Redis Requirement (`REDIS_URL`):**
+  - `packages/MJServer/src/index.ts` wires `REDIS_URL` into both `SetConnectedAccountOAuthReplayStore` (cross-replica atomic single-use nonce consumption) and `SetDelegatedOAuthRefreshLeaseProvider` (`35s` distributed refresh-token rotation lock).
+  - Running without Redis is **single-instance only**: MJAPI fails startup when `MJ_MULTI_INSTANCE=true` without `REDIS_URL`, and logs a prominent startup warning whenever `REDIS_URL` is unset (even when `MJ_MULTI_INSTANCE` is unset) because multi-replica deployments **must** configure `REDIS_URL` so OAuth replay protection and refresh-token rotation locks span every replica.
+- **Disconnect & Upstream Revocation Semantics:**
+  - `UserConnectedAccountOAuthService` revokes access/refresh tokens upstream best-effort on disconnect for **Google** (`oauth2.googleapis.com/revoke`), **Slack** (`slack.com/api/auth.revoke`), **Zoom** (`zoom.us/oauth/revoke`), and custom metadata types declaring `OAuthConfigJSON.revokeUrl`.
+  - **Microsoft Entra ID v2 caveat:** Microsoft Entra ID v2 exposes no unprivileged per-grant HTTP revocation endpoint for single delegated applications. Disconnecting Microsoft 365 immediately purges MJ's encrypted vault tokens and Work Surface data; users who also want to remove Microsoft-side application consent can revoke it directly at [`https://myaccount.microsoft.com`](https://myaccount.microsoft.com).
+
+---
+
+## 6. Delegated Runtime Consumption & Enterprise Policy Enforcement
+
+Three MJ runtime subsystems consume `MJ: User Connected Accounts` tokens automatically when authorized:
+
+### 6.1 Mail & Calendar Actions (`DefaultUserDelegatedOAuthTokenResolver`)
+
+- **4-Gate Policy Evaluation (`UserScopedCommunication` / `Verify My Communication Capabilities`):**
+  1. Checks `MJ: Communication Providers.AllowUserDelegatedOAuth` (ships **`0`** / disabled by default).
+  2. Resolves `MJ: User Connected Accounts` for the active `contextUser` under `EvaluateConnectedAccountAccess` (`AgentId`, `ApplicationId`, `RequiredScopes`).
+  3. Validates the connected account's `ExternalEmail` against `AllowedEmailDomains` and `TenantID` against `AllowedOAuthTenantIDs` (including handling multi-tenant Microsoft Entra ID authorities via `ResolveMicrosoftEntraAuthorityTenantId`). When `AllowUserDelegatedOAuth = 1` with an **empty** `AllowedEmailDomains`, personal consumer accounts (such as `@gmail.com` or `@outlook.com`) are permitted unless restricted by domain/tenant allowlists.
+  4. **No Silent Fallback (`SF-1` — `InspectBrokenDelegatedConnection`):** Whenever a user holds a non-`Disconnected` personal connection that is expired, revoked, errored, disabled at the org/type level, unbound to the running agent, or blocked by domain/tenant policy, `EnterpriseMailboxSecurityGate` refuses silent fallback to enterprise credentials or utility mailboxes and returns a structured reconnect prompt.
+- **Strict Per-User Endpoint Pinning:**
+  - **`MSGraphProvider`:** When `delegatedAccessToken` is passed, `MSGraphProvider` unconditionally locks `useDelegatedMeEndpoint = true` and routes all Mail, Calendar, and Subscription calls to `/v1.0/me` (never `/v1.0/users/{mailbox}`), ignoring conflicting `Identifier` or `useDelegatedMeEndpoint: false` overrides and keeping `allowDelegatedSend` opt-in.
+  - **`GmailProvider`:** Authenticates solely with the per-request `accessToken` / `delegatedAccessToken` (never inheriting `GMAIL_REFRESH_TOKEN` or client secrets), pins Calendar calls to `'primary'` (`usePrimaryCalendar`) when `delegatedAccessToken` or `useDelegatedMeEndpoint` is active, and requires explicit `allowDelegatedSend: true` opt-in for outbound send/reply/forward actions.
+- **Single-Flight & Distributed Refresh:** Near expiry (`DEFAULT_TOKEN_REFRESH_BUFFER_MS`, 2 minutes), `DefaultUserDelegatedOAuthTokenResolver` coalesces concurrent in-process refreshes, acquires a distributed Redis lease (`DelegatedOAuthRefreshLeaseProvider`, `OAUTH_REFRESH_LEASE_TTL_MS = 35_000` when `REDIS_URL` is configured), polls peer-refreshed vault writes, exchanges refresh tokens via `SafeOAuthHttpsFetch`, and persists redacted failure diagnostics (`RedactOAuthSecrets`) on terminal token revocation.
+
+### 6.2 Conferencing & Transcripts (`DefaultMeetingCredentialResolver`)
+
+- `BaseMeetingProvider` and `BaseTranscriptSource` call `DefaultMeetingCredentialResolver` (`packages/Actions/CoreActions/src/custom/meetings/meeting-provider-credentials.ts`).
+- It checks for an active user connected account matching `MJ: Meeting Providers.ConnectedAccountProvider` FIRST under `EvaluateConnectedAccountAccess` (`AgentId`, `ApplicationId`, `RequiredScopes`) before considering `OrgCredentialID`, and threads `VerifiedExternalEmails` / `VerifiedExternalAccountIDs` cleanly into participant verification and host-credential checks (e.g., Zoom and Teams).
+
+### 6.3 Work Surfaces (`DefaultWorkSurfaceOAuthResolver`)
+
+- Work Surface polling drivers (`MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, `GoogleCalendarSurface`, `SlackSurface`, `TeamsChatSurface`) call `DefaultWorkSurfaceOAuthResolver` (`packages/AI/Agents/src/work-surfaces/base-work-surface-source.ts`).
+- `DefaultWorkSurfaceOAuthResolver` evaluates `EvaluateConnectedAccountAccess` with `RequireExplicitBinding: true` by default so Work Surface background polling only executes for bound, active, org-enabled accounts and stops immediately on disconnect or type disablement.
+
+---
+
+## 7. Explorer User Experience (`My Connected Accounts` & `My Agents`)
+
+MemberJunction ships two integrated Explorer views in `@memberjunction/ng-dashboards`:
+
+1. **My Connected Accounts (`ConnectedAccountsResourceComponent`, `metadata/applications/.my-connected-accounts-application.json`):**
+   - Registered as a default user application (`DefaultSequence: 16`, `DefaultForNewUser: true`) with URL query-param state (`?search=&category=&status=`).
+   - Displays summary stats (connected accounts, enabled bindings, available types), category-grouped connector cards with search and popover filters (`Category`, `Status`), 1-click **Connect** / **Reconnect** / **Disconnect** buttons, multi-account **Label** support (`AllowMultiplePerUser = true`), and a dynamic `FieldSchemaJSON` credential modal for API Key / Personal Access Token types.
+   - Includes a slide-out **Manage Access & Bindings** drawer showing toggle switches for every accessible `MJ: AI Agents` and `MJ: Applications` target plus per-binding checkboxes mapped to `OAuthConfigJSON.availableScopes` / `FieldSchemaJSON.availableScopes` (`AllowedScopesJSON`).
+   - **Co-agent safety boundary:** Exposes read-only filter/navigation/refresh client tools to the Explorer co-agent; connecting, disconnecting, secret submission, and binding edits are strictly human-driven UI actions and co-agent context never receives tokens or secret inputs.
+2. **My Agents → Agents → [Agent] → Connected Accounts (`AgentConnectedAccountsPanelComponent`):**
+   - Embedded as the **Connected Accounts** sub-tab inside `ChiefOfStaffGovernanceComponent` (`packages/Angular/Explorer/dashboards/src/ChiefOfStaff/`).
+   - Lets the user see which personal connected accounts exist, toggle whether that specific agent is bound to each account, customize scoped permissions (`AllowedScopesJSON`), or jump straight to **My Connected Accounts**.
+3. **What Is Followed (`ChiefOfStaffFollowedSurfacesComponent`):**
+   - Links directly to connected accounts status and routes full account/surface disconnects through `WorkSurface.DisconnectConnectedAccount` and `POST /oauth/connected-accounts/:typeCode/disconnect`.
+
+---
+
+## 8. Administrator Configuration Walkthrough
+
+Follow these steps to enable **My Connected Accounts** in a deployment:
+
+### Step 1 — Configure Server Security & Clustering Environment Variables
+
+Set on every MJAPI instance:
+
+```bash
+# Required in production, multi-instance, or any non-loopback MJAPI_PUBLIC_URL (>= 32 chars, dedicated secret)
+MJ_OAUTH_STATE_HMAC_SECRET="replace-with-a-unique-64-char-random-secret"
+
+# Strongly required for any multi-replica deployment (enforced at startup if MJ_MULTI_INSTANCE=true)
+REDIS_URL="redis://..."
+MJ_MULTI_INSTANCE="true"
+
+# Ensure public API URL matches the redirect base registered with external IdPs
+MJAPI_PUBLIC_URL="https://api.example.com"
+```
+
+Verify that Explorer's URL is allowed in MJAPI CORS configuration (`configInfo.cors` / `MJAPI_PUBLIC_URL` / Explorer origin) so `CreateConnectedAccountCorsMiddleware` accepts credentialed `/oauth/connected-accounts/*` requests.
+
+### Step 2 — Register External OAuth App Redirect URIs & Credentials
+
+Register the callback URI `<MJAPI_PUBLIC_URL>/oauth/connected-accounts/<typeCode>/callback` (respecting `MJAPI_BASE_PATH` if MJAPI is mounted under a subpath) in each provider portal, then store credentials either in `MJ: Credentials` (linked via `UserConnectedAccountType.OrgAppCredentialID` or matching `OAuthConfigJSON.credentialNames`) or via environment variables (`OAUTH_<ENVPREFIX>_CLIENT_ID`, `_CLIENT_SECRET`, `_TENANT_ID`, `_REDIRECT_URI`):
+
+| Connector (`typeCode`) | Redirect URI | Credential Lookup Names (`MJ: Credentials`) or Env Prefix | Provider Portal Notes |
+|---|---|---|---|
+| **Microsoft 365** (`microsoft365`) | `https://<api>/oauth/connected-accounts/microsoft365/callback` | `OAuth - Microsoft 365`, `ConnectedAccount:Microsoft 365`, `OAuth:microsoft365` · `OAUTH_MICROSOFT365_*` | Entra ID App Registration (Web redirect URI). Delegated Graph permissions: `User.Read`, `Mail.ReadWrite`, `Calendars.ReadWrite`, `OnlineMeetings.ReadWrite`, `OnlineMeetingTranscript.Read.All`, `ChannelMessage.Read.All`, plus `offline_access`. Use `TENANT_ID=common` for multi-tenant SaaS (and restrict via `MJ: Communication Providers.AllowedOAuthTenantIDs`), or pin a single directory GUID. |
+| **Google** (`google`) | `https://<api>/oauth/connected-accounts/google/callback` | `OAuth - Google`, `ConnectedAccount:Google`, `OAuth:google` · `OAUTH_GOOGLE_*` | Google Cloud Console OAuth 2.0 Web Client. Enable Gmail, Google Calendar, and Google Meet REST APIs; `extraAuthorizeParams` requests `access_type=offline&prompt=consent` for refresh tokens. |
+| **Slack** (`slack`) | `https://<api>/oauth/connected-accounts/slack/callback` | `OAuth - Slack`, `ConnectedAccount:Slack`, `OAuth:slack` · `OAUTH_SLACK_*` | Slack App OAuth & Permissions. Grant User Token Scopes (`channels:read`, `channels:history`, `users:read`). |
+| **Zoom** (`zoom`) | `https://<api>/oauth/connected-accounts/zoom/callback` | `OAuth - Zoom`, `ConnectedAccount:Zoom`, `OAuth:zoom` · `OAUTH_ZOOM_*` | Zoom Marketplace General/OAuth App (`basic` token auth). Add `user:read`, `meeting:read`, `meeting:write`, `cloud_recording:read`. |
+| **HubSpot** (`hubspot`) | `https://<api>/oauth/connected-accounts/hubspot/callback` | `OAuth - HubSpot`, `ConnectedAccount:HubSpot`, `OAuth:hubspot` · `OAUTH_HUBSPOT_*` | HubSpot Public App with CRM read scopes (`crm.objects.contacts.read`, `crm.objects.companies.read`, `crm.objects.deals.read`). |
+| **GitHub** (`github`) / **Linear** (`linear`) | *(None — Secret entry flow)* | *(Per-user PAT / API Key submitted via modal)* | Enable `IsEnabledForOrg = 1` in `MJ: User Connected Account Types`; no org-wide OAuth client ID is required. |
+
+### Step 3 — Enable Account Types & Communication Provider Opt-Ins
+
+1. As an **Owner** admin, enable desired connectors in **My Connected Accounts** (`POST /oauth/connected-accounts/:typeCode/org-enabled` with `{ "enabled": true }`, or set `MJ: User Connected Account Types.IsEnabledForOrg = 1`).
+2. For personal delegated **Mail & Calendar** execution, inspect the target `MJ: Communication Providers` record (such as `Microsoft Graph` or `Gmail`) and explicitly opt in:
+   - Set **`AllowUserDelegatedOAuth = 1`**.
+   - Configure **`AllowedEmailDomains`** (comma/semicolon-separated corporate domains) and, for Microsoft Entra ID, **`AllowedOAuthTenantIDs`** if external personal accounts should be blocked.
+3. Remind users to bind their connected account to **Chief of Staff** (or another target agent/app) inside **My Connected Accounts → Manage Access & Bindings** or **My Agents → Connected Accounts**.
+
+### Step 4 — Add Custom Metadata-Driven Account Types (Zero Code Changes)
+
+To add an internal or third-party connector (such as Salesforce, Notion, Jira, or a custom REST API):
+
+1. Create a new `MJ: User Connected Account Types` row with unique `Name`, URL-safe `Code`, `Category`, and `AuthFlow` (`'OAuth2 PKCE'`, `'OAuth2'`, `'API Key'`, or `'Personal Access Token'`).
+2. Supply **`OAuthConfigJSON`** (`authorizeUrl`, `tokenUrl`, optional `userInfoUrl`, optional `revokeUrl`, `defaultScopes`, `scopeParam`, `tokenAuthMethod`, `credentialNames`/`envPrefix`, `profileMapping`, `availableScopes`) **or** **`FieldSchemaJSON`** (`secretFields`, `fields`, `availableScopes`). Note that all OAuth URLs must pass strict HTTPS SSRF validation.
+3. Set `IsEnabledForOrg = 1` and configure app credentials if using OAuth — **My Connected Accounts** discovers and renders the new connector dynamically.
+
+---
+
+## 9. Implementation & Hardening Status
+
+| Capability | Status | Enforcement & Verification Scope |
+|---|---|---|
+| **Metadata-driven catalog (`MJ: User Connected Account Types`, 7 shipped types)** | Implemented (`#7265`) | SQL Server + PostgreSQL migration (`V202612061200`), metadata seeds, and `MJUserConnectedAccountTypeEntityServer` validation + SSRF checks. |
+| **Mandatory `TypeID`, multi-account `Label`, dropped legacy `Provider` column** | Implemented (`#7265`) | Schema backfill trigger, `trgUserConnectedAccount_ImmutableOwnership`, `UQ_UserConnectedAccount_ID_UserID`, `UQ_UserConnectedAccount_User_Type_Ext`. |
+| **Polymorphic `MJ: User Connected Account Bindings` + fail-closed `EvaluateConnectedAccountAccess`** | Implemented (`#7265`) | Default-deny (`0` bindings = denied), Agent-precedence gate, strict `AllowedScopesJSON` intersection, Native DB RLS (`SENSITIVE_RLS_ENTITY_NAMES`, 27 entities). |
+| **OAuth PKCE `S256` + `SameSite=Lax` `start-redirect` ticket + Secret flow (`/connect-secret`)** | Implemented (`#7262`, `#7265`) | HKDF + AES-256-GCM state/ticket, authenticated `/complete`, DNS-pinned SSRF `SafeOAuthHttpsFetch`, `409 identity_mismatch`, best-effort upstream revocation. |
+| **Redis replay store & distributed 35s refresh lease (`REDIS_URL` / `MJ_MULTI_INSTANCE`)** | Implemented (`#7262`, `#7265`) | Fail-closed startup when `MJ_MULTI_INSTANCE=true` without `REDIS_URL`; startup warning whenever `REDIS_URL` is unset. |
+| **Delegated Mail, Calendar, Meeting & Work Surface enforcement (`SF-1`, `/v1.0/me`)** | Implemented (`#7262`, `#7265`) | `DefaultUserDelegatedOAuthTokenResolver`, `DefaultMeetingCredentialResolver`, `DefaultWorkSurfaceOAuthResolver`, `InspectBrokenDelegatedConnection` non-fallback. |
+| **Explorer UI (`My Connected Accounts` app & `My Agents → Connected Accounts` tab)** | Implemented (`#7265`) | Category catalog, OAuth & dynamic `FieldSchemaJSON` dialogs, Access & Bindings drawer, and read-only co-agent safety boundary. |
+
+---
+
+## Companion Guides
+
+- **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Executive overview, `My Agents`, inbound channels, Field Suggestions, Work Surfaces, and rollout playbook.
+- **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — How meeting providers and transcript sources consume per-user connected accounts before `OrgCredentialID`.
+- **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — SQL Server and PostgreSQL native RLS across `MJ: User Connected Accounts`, `Tokens`, and `Bindings`.
+- **[Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md)** — Authorizations, Entity Permissions / RLS, and per-record permissions across MemberJunction.
