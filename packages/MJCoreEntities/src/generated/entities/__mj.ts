@@ -1,5 +1,5 @@
 import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, CompositeKey, ValidationResult, ValidationErrorInfo, ValidationErrorType, Metadata, ProviderType, DatabaseProviderBase, RunView } from "@memberjunction/core";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual, TryBase64ToBytes } from "@memberjunction/global";
 export * from '../schemas/__mj.js';
 import type {
   MJAIActionEntityType,
@@ -106917,7 +106917,7 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
     * @method
     */
     public ValidateDataLengthMatchesBytes(result: ValidationResult) {
-    	if (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {
+    	if (this.Data != null && this.Bytes != null && (TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes) {
     		result.Errors.push(new ValidationErrorInfo(
     			"Bytes",
     			"The byte count must match the actual length of the audio data.",

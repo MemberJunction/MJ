@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Routine",
-      "Description": "Scheduled or triggered user routine execution routed into the home thread.",
+      "Description": "Scheduled or triggered user routine execution routed into the primary thread.",
       "IconClass": "fa-solid fa-clock-rotate-left"
     },
     "primaryKey": {
@@ -108,7 +108,7 @@
   {
     "fields": {
       "Name": "Webhook",
-      "Description": "External webhook event routed into the home thread.",
+      "Description": "External webhook event routed into the primary thread.",
       "IconClass": "fa-solid fa-webhook"
     },
     "primaryKey": {

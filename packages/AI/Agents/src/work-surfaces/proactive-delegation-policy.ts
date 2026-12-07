@@ -754,7 +754,7 @@ export function EvaluateProactiveOpportunity(
         return {
             action: 'ProposeToUser',
             reason: 'policy_mode_propose',
-            explanation: 'User policy is in Propose mode; posting a 1-click research proposal to the Home Thread instead of auto-running.',
+            explanation: 'User policy is in Propose mode; posting a 1-click research proposal to the Primary Thread instead of auto-running.',
             opportunity,
             remainingDailyBudgetUSD: remainingBudget,
             remainingDailyRuns: remainingRuns,
