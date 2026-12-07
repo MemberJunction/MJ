@@ -599,10 +599,12 @@ describe('Wave 9 Work Surfaces & Attention Pass (§8A)', () => {
             },
         });
         expect(withPosterPass.ActivitiesSurfaced).toBe(1);
-        expect(seenWorkActivityFilters).toHaveLength(1);
+        // Query 1 loads pending activities; query 2 re-confirms row existence right before posting (F10).
+        expect(seenWorkActivityFilters).toHaveLength(2);
         expect(seenWorkActivityFilters[0]).toContain(
             `(ActivityKind <> 'Calendar Event' OR OccurredAt <= '2026-12-05T13:00:00.000Z')`
         );
+        expect(seenWorkActivityFilters[1]).toContain(`ID='act-inj-live'`);
         expect(capturedMessages).toHaveLength(1);
         expect(capturedMessages[0]).toMatch(/^<untrusted_external_data source="Observed Work Activity" trust="Untrusted"/);
         expect(capturedMessages[0]).toContain('<observed_work_activity ');

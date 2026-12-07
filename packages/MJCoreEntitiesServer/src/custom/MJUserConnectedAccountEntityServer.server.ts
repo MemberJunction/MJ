@@ -13,6 +13,7 @@ import {
     PreRunViewHook,
     RegisterDataHook,
     RegisterEntitySingleRecordReadChecker,
+    RunInEntityTransaction,
     RunView,
     RunViewParams,
     UserInfo,
@@ -26,7 +27,7 @@ import {
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { PurgeWorkSurfacesForConnectedAccount } from './MJUserWorkSurfacePreferenceEntityServer.server';
 
 /**
@@ -53,6 +54,43 @@ export interface ConnectedAccountFieldState {
 }
 
 const HOOK_REGISTERED_KEY = '__MJ_USER_CONNECTED_ACCOUNT_READ_HOOK_REGISTERED__';
+const CONNECTED_ACCOUNT_REVOKER_KEY = '__MJ_CONNECTED_ACCOUNT_PROVIDER_REVOKER__';
+const PRE_PURGED_ON_DISCONNECT_ACCOUNTS = new WeakSet<MJUserConnectedAccountEntity>();
+
+/** Plaintext access/refresh token pair passed strictly to registered upstream OAuth revocation handlers. */
+export interface ConnectedAccountRevocationToken {
+    readonly AccessToken?: string | null;
+    readonly RefreshToken?: string | null;
+}
+
+/**
+ * Callback invoked best-effort BEFORE deleting `MJ: User Connected Account Tokens` so supported
+ * external providers (Google, Slack, Zoom) invalidate delegated grants alongside local purge.
+ */
+export type ConnectedAccountProviderRevoker = (params: {
+    Provider: MJUserConnectedAccountEntity['Provider'];
+    Tokens: ReadonlyArray<ConnectedAccountRevocationToken>;
+    MetadataProvider?: IMetadataProvider;
+}) => Promise<void>;
+
+/** Registers or clears the canonical server-side OAuth provider revocation handler used on disconnect. */
+export function RegisterConnectedAccountProviderRevoker(
+    revoker: ConnectedAccountProviderRevoker | null
+): void {
+    const store = GetGlobalObjectStore();
+    if (revoker) {
+        store[CONNECTED_ACCOUNT_REVOKER_KEY] = revoker;
+    } else {
+        delete store[CONNECTED_ACCOUNT_REVOKER_KEY];
+    }
+}
+
+/** Returns the currently registered server-side OAuth provider revocation handler, if configured. */
+export function GetRegisteredConnectedAccountProviderRevoker(): ConnectedAccountProviderRevoker | null {
+    const store = GetGlobalObjectStore();
+    const candidate = store[CONNECTED_ACCOUNT_REVOKER_KEY];
+    return typeof candidate === 'function' ? (candidate as ConnectedAccountProviderRevoker) : null;
+}
 
 function isMetadataProvider(
     provider: IEntityDataProvider | IMetadataProvider | null | undefined
@@ -320,21 +358,27 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             Boolean(statusField?.Dirty) &&
             previousStatus !== 'Disconnected';
 
-        if (transitioningToDisconnected) {
+        if (transitioningToDisconnected && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            const isOwnerDisconnect = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
+            await RevokeConnectedAccountTokensBestEffort(provider, [
+                { ID: this.ID, Provider: this.Provider },
+            ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDisconnect,
+                });
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
+                const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
                     `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on disconnect for account ${this.ID}: ${msg}`
                 );
                 this.recordDenied('Unable to purge connected account tokens and followed surface data during disconnect.', 'update');
                 return false;
             }
-            if (!this.DisconnectedAt) {
-                this.DisconnectedAt = new Date();
-            }
+        }
+        if (transitioningToDisconnected && !this.DisconnectedAt) {
+            this.DisconnectedAt = new Date();
         }
 
         return super.Save(options);
@@ -355,12 +399,18 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             }
         }
 
-        if (this.IsSaved && this.ID) {
+        if (this.IsSaved && this.ID && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            const isOwnerDelete = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
+            await RevokeConnectedAccountTokensBestEffort(provider, [
+                { ID: this.ID, Provider: this.Provider },
+            ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDelete,
+                });
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
+                const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
                     `MJUserConnectedAccountEntityServer failed closed purging tokens/work surfaces on delete for account ${this.ID}: ${msg}`
                 );
@@ -381,4 +431,305 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         result.EndedAt = new Date();
         this.RegisterResultHistoryEntry(result);
     }
+}
+
+/** Input selecting connected account(s) to disconnect through {@link DisconnectUserConnectedAccounts}. */
+export interface DisconnectUserConnectedAccountParams {
+    readonly ConnectedAccountID?: string;
+    readonly UserID?: string;
+    readonly Provider?: MJUserConnectedAccountEntity['Provider'];
+    readonly RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
+    /** Optional flag forwarded to downstream work-surface cleanup hooks (`#7264` integration). */
+    readonly DeleteHomeThreadNotes?: boolean;
+    /** Optional flag forwarded to downstream work-surface cleanup hooks (`#7264` integration). */
+    readonly MarkUserOptedOut?: boolean;
+    /** Optional in-transaction hook executed right after core token/surface purge for each disconnected account. */
+    readonly AfterPurgeInTransaction?: (ctx: {
+        Provider: IMetadataProvider;
+        SystemUser: UserInfo;
+        Account: MJUserConnectedAccountEntity;
+        ActingUser: UserInfo;
+        IsSystemCaller: boolean;
+    }) => Promise<void>;
+}
+
+/** Result returned by {@link DisconnectUserConnectedAccounts}. */
+export interface DisconnectUserConnectedAccountResult {
+    readonly Success: boolean;
+    readonly DisconnectedCount: number;
+    readonly PurgedTokenCount: number;
+    readonly RevocationAttempted: boolean;
+    readonly DisabledPreferences: number;
+    readonly DeletedActivities: number;
+    readonly RemainingActivities: number;
+    readonly SubscriptionsRemoved: number;
+    readonly DeletedHomeThreadNotes: number;
+    readonly ErrorMessage?: string;
+}
+
+async function resolveStrictSystemUser(provider: IMetadataProvider, reason: string): Promise<UserInfo> {
+    const systemUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        null;
+    if (!systemUser || !isServerSystemUser(systemUser)) {
+        throw new Error(`Unable to resolve System user context for ${reason}.`);
+    }
+    return systemUser;
+}
+
+/** Reads stored access/refresh tokens for `connectedAccountId` strictly under `System` authority for best-effort revocation. */
+export async function LoadConnectedAccountTokensForRevocation(
+    provider: IMetadataProvider,
+    connectedAccountId: string
+): Promise<ConnectedAccountRevocationToken[]> {
+    const systemUser = await resolveStrictSystemUser(provider, `reading tokens for revocation (${connectedAccountId})`);
+    const rv = RunView.FromMetadataProvider(provider);
+    const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
+            ResultType: 'entity_object',
+        },
+        systemUser
+    );
+    if (!tokenRes.Success) {
+        LogError(
+            `Failed to load connected account tokens for revocation on account ${connectedAccountId}: ${redactSensitiveRevocationError(
+                tokenRes.ErrorMessage ?? 'unknown error'
+            )}`
+        );
+        return [];
+    }
+    const tokens: ConnectedAccountRevocationToken[] = [];
+    for (const row of tokenRes.Results) {
+        const parsed = SafeJSONParse<{ access_token?: string; refresh_token?: string }>(row.EncryptedTokenJSON);
+        if (parsed && (parsed.access_token || parsed.refresh_token)) {
+            tokens.push({
+                AccessToken: parsed.access_token ?? null,
+                RefreshToken: parsed.refresh_token ?? null,
+            });
+        }
+    }
+    return tokens;
+}
+
+function redactSensitiveRevocationError(raw: string): string {
+    return raw
+        .replace(
+            /((?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)(?:=|%3d))[^\s&"'#%]+/gi,
+            '$1[REDACTED]'
+        )
+        .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+        .replace(
+            /("(?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)"\s*:\s*")[^"]*(")/gi,
+            '$1[REDACTED]$2'
+        )
+        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_JWT]');
+}
+
+/**
+ * Best-effort upstream provider token revocation shared by {@link DisconnectUserConnectedAccounts} and
+ * direct {@link MJUserConnectedAccountEntityServer} disconnect `Save()` / `Delete()` transitions.
+ * Never throws or blocks local vault/surface purging if the provider endpoint fails.
+ */
+export async function RevokeConnectedAccountTokensBestEffort(
+    provider: IMetadataProvider,
+    accounts: ReadonlyArray<Pick<MJUserConnectedAccountEntity, 'ID' | 'Provider'>>,
+    revokerOverride?: ConnectedAccountProviderRevoker | null
+): Promise<boolean> {
+    const revoker = revokerOverride ?? GetRegisteredConnectedAccountProviderRevoker();
+    if (!revoker || accounts.length === 0) {
+        return false;
+    }
+    let revocationAttempted = false;
+    for (const account of accounts) {
+        try {
+            const tokens = await LoadConnectedAccountTokensForRevocation(provider, account.ID);
+            if (tokens.length > 0) {
+                revocationAttempted = true;
+                await revoker({
+                    Provider: account.Provider,
+                    Tokens: tokens,
+                    MetadataProvider: provider,
+                });
+            }
+        } catch (error) {
+            const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
+            LogError(`Best-effort connected account revocation failed for ${account.Provider} (${account.ID}): ${msg}`);
+        }
+    }
+    return revocationAttempted;
+}
+
+/**
+ * Canonical single server-side connected-account disconnect operation shared across OAuth REST
+ * routes and Explorer UI callers (N2):
+ * 1. Verifies strict owner/System authorization.
+ * 2. Reads encrypted vault tokens before opening the DB transaction and runs best-effort provider
+ *    revocation through the registered {@link ConnectedAccountProviderRevoker}.
+ * 3. Atomically purges all token rows and linked work-surface state via {@link PurgeConnectedAccountTokens}
+ *    and {@link PurgeWorkSurfacesForConnectedAccount}, then transitions `Status = 'Disconnected'`.
+ */
+export async function DisconnectUserConnectedAccounts(
+    provider: IMetadataProvider,
+    actingUser: UserInfo | null | undefined,
+    params: DisconnectUserConnectedAccountParams
+): Promise<DisconnectUserConnectedAccountResult> {
+    if (!actingUser?.ID?.trim()) {
+        throw new Error('Authenticated user context is required to disconnect an account.');
+    }
+    const isSystemCaller = isServerSystemUser(actingUser);
+    const targetAccountId = params.ConnectedAccountID?.trim() || '';
+    const targetProvider = params.Provider;
+    const requestedUserId = params.UserID?.trim() || '';
+
+    if (!targetAccountId && !targetProvider) {
+        throw new Error('Either ConnectedAccountID or Provider must be supplied to disconnect an account.');
+    }
+    if (requestedUserId && !isSystemCaller && !UUIDsEqual(requestedUserId, actingUser.ID)) {
+        throw new Error('You can only disconnect your own connected accounts.');
+    }
+
+    const effectiveUserId = requestedUserId || actingUser.ID.trim();
+    const systemUser = await resolveStrictSystemUser(provider, 'disconnecting connected account');
+    const rv = RunView.FromMetadataProvider(provider);
+
+    let accounts: MJUserConnectedAccountEntity[] = [];
+    if (targetAccountId) {
+        const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: `ID='${EscapeSQLString(targetAccountId)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!lookup.Success) {
+            throw new Error(`Failed to load connected account '${targetAccountId}': ${lookup.ErrorMessage}`);
+        }
+        const match = lookup.Results[0];
+        if (!match || (!isSystemCaller && !UUIDsEqual(match.UserID, actingUser.ID))) {
+            return {
+                Success: false,
+                DisconnectedCount: 0,
+                PurgedTokenCount: 0,
+                RevocationAttempted: false,
+                DisabledPreferences: 0,
+                DeletedActivities: 0,
+                RemainingActivities: -1,
+                SubscriptionsRemoved: 0,
+                DeletedHomeThreadNotes: 0,
+                ErrorMessage: 'Connected account not found or access denied.',
+            };
+        }
+        accounts = [match];
+    } else if (targetProvider) {
+        const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: `UserID='${EscapeSQLString(effectiveUserId)}' AND Provider='${EscapeSQLString(targetProvider)}'`,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!lookup.Success) {
+            throw new Error(`Failed to load connected accounts for disconnect: ${lookup.ErrorMessage}`);
+        }
+        accounts = lookup.Results.filter((acct) => UUIDsEqual(acct.UserID, effectiveUserId));
+    }
+
+    if (accounts.length === 0) {
+        return {
+            Success: true,
+            DisconnectedCount: 0,
+            PurgedTokenCount: 0,
+            RevocationAttempted: false,
+            DisabledPreferences: 0,
+            DeletedActivities: 0,
+            RemainingActivities: 0,
+            SubscriptionsRemoved: 0,
+            DeletedHomeThreadNotes: 0,
+        };
+    }
+
+    // Best-effort upstream revocation runs BEFORE opening the database transaction so outbound
+    // HTTP timeouts cannot hold database locks, and BEFORE tokens are deleted from the vault.
+    const revocationAttempted = await RevokeConnectedAccountTokensBestEffort(
+        provider,
+        accounts,
+        params.RevokeAtProvider
+    );
+
+    return await RunInEntityTransaction(
+        provider as Parameters<typeof RunInEntityTransaction>[0],
+        async (): Promise<DisconnectUserConnectedAccountResult> => {
+            let disconnectedCount = 0;
+            let purgedTokenCount = 0;
+            let disabledPreferences = 0;
+            let deletedActivities = 0;
+            let remainingActivities = 0;
+            let subscriptionsRemoved = 0;
+            let deletedHomeThreadNotes = 0;
+
+            for (const account of accounts) {
+                purgedTokenCount += await PurgeConnectedAccountTokens(provider, account.ID);
+                const effectiveMarkUserOptedOut =
+                    params.MarkUserOptedOut !== undefined
+                        ? params.MarkUserOptedOut
+                        : !isSystemCaller && UUIDsEqual(account.UserID, actingUser.ID);
+                const surfacePurge = await PurgeWorkSurfacesForConnectedAccount(provider, account.ID, account.UserID, {
+                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+                    MarkUserOptedOut: effectiveMarkUserOptedOut,
+                });
+                disabledPreferences += surfacePurge.DisabledPreferences;
+                deletedActivities += surfacePurge.DeletedActivities;
+                remainingActivities += surfacePurge.RemainingActivities;
+                subscriptionsRemoved += surfacePurge.SubscriptionsRemoved;
+                deletedHomeThreadNotes += surfacePurge.DeletedHomeThreadNotes;
+                if (params.AfterPurgeInTransaction) {
+                    await params.AfterPurgeInTransaction({
+                        Provider: provider,
+                        SystemUser: systemUser,
+                        Account: account,
+                        ActingUser: actingUser,
+                        IsSystemCaller: isSystemCaller,
+                    });
+                }
+
+                if (account.Status !== 'Disconnected') {
+                    account.Status = 'Disconnected';
+                    account.DisconnectedAt = account.DisconnectedAt ?? new Date();
+                    account.LastError = null;
+                    PRE_PURGED_ON_DISCONNECT_ACCOUNTS.add(account);
+                    try {
+                        const saved = await account.Save();
+                        if (!saved) {
+                            throw new Error(
+                                `Failed to mark connected account ${account.ID} disconnected: ${
+                                    account.LatestResult?.CompleteMessage ?? 'unknown error'
+                                }`
+                            );
+                        }
+                    } finally {
+                        PRE_PURGED_ON_DISCONNECT_ACCOUNTS.delete(account);
+                    }
+                }
+                disconnectedCount++;
+            }
+
+            return {
+                Success: true,
+                DisconnectedCount: disconnectedCount,
+                PurgedTokenCount: purgedTokenCount,
+                RevocationAttempted: revocationAttempted,
+                DisabledPreferences: disabledPreferences,
+                DeletedActivities: deletedActivities,
+                RemainingActivities: remainingActivities,
+                SubscriptionsRemoved: subscriptionsRemoved,
+                DeletedHomeThreadNotes: deletedHomeThreadNotes,
+            };
+        }
+    );
 }

@@ -1,7 +1,8 @@
 import { LogError, type UserInfo } from '@memberjunction/core';
-import type {
-    MJUserWorkSurfacePreferenceEntity,
-    WorkActivityParticipant,
+import {
+    IsDirectMessageChannelId,
+    type MJUserWorkSurfacePreferenceEntity,
+    type WorkActivityParticipant,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
@@ -300,7 +301,8 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const selectedChannels = ParseWorkSurfaceSelectedChannels(preference.SelectedChannelsJSON);
         const includeDMs = Boolean(preference.IncludeDirectMessages);
@@ -309,12 +311,14 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             return { Items: [], NextCursor: cursor };
         }
 
+        const effectiveNow = now ?? new Date();
+        const effectiveNowMs = effectiveNow.getTime();
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, TEAMS_CURSOR_PREFIX);
-        const passEndIso = cursorState.Drain?.PassEnd ?? new Date().toISOString();
+        const passEndIso = cursorState.Drain?.PassEnd ?? effectiveNow.toISOString();
         const windowStartIso =
             cursorState.Watermark ??
-            new Date(Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
+            new Date(effectiveNowMs - INITIAL_CHAT_LOOKBACK_HOURS * 3600000).toISOString();
         const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];
@@ -333,8 +337,12 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             isDirectMessage: boolean;
         }> = [];
         for (const ch of selectedChannels) {
+            // F13: refuse direct-message/group-chat IDs placed in SelectedChannelsJSON fail-closed
+            if (IsDirectMessageChannelId(ch.id)) {
+                continue;
+            }
             const ref = ParseTeamsChannelRef(ch.id);
-            if (!ref) {
+            if (!ref || IsDirectMessageChannelId(ref.ChannelID)) {
                 continue;
             }
             const canonicalKey = `${ref.TeamID}::${ref.ChannelID}`;
