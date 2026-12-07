@@ -904,6 +904,37 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         expect(invalidAnonLiteral.Platforms.sqlserver.Layer).toBe('Application');
         expect(invalidAnonLiteral.Platforms.postgresql.Layer).toBe('Application');
 
+        // Compound expressions adjacent to '0'/'1' must fall back to Application (not Native):
+        for (const compoundAnonFilter of [
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'::int`,
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' || '0'`,
+            `LoggedByUserID = '{{UserID}}' AND '0' || '1' <> '{{IsAnonymous}}'`,
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' + '0'`,
+            `LoggedByUserID = '{{UserID}}' AND '1'::int <> '{{IsAnonymous}}'`,
+        ]) {
+            const compoundRes = ClassifyRowLevelSecurityFilter({
+                FilterText: compoundAnonFilter,
+                Entity: activityEntity,
+                Catalog: slice0Catalog,
+            });
+            expect(compoundRes.Platforms.sqlserver.Layer, compoundAnonFilter).toBe('Application');
+            expect(compoundRes.Platforms.postgresql.Layer, compoundAnonFilter).toBe('Application');
+        }
+
+        // Valid parenthesized / clause-bounded LHS and RHS shapes stay Native / Native:
+        for (const validBoundedFilter of [
+            `(LoggedByUserID = '{{UserID}}' AND ('{{IsAnonymous}}' <> '1'))`,
+            `(LoggedByUserID = '{{UserID}}' AND ('0' = '{{IsAnonymous}}' OR LoggedByUserID IS NOT NULL))`,
+        ]) {
+            const boundedRes = ClassifyRowLevelSecurityFilter({
+                FilterText: validBoundedFilter,
+                Entity: activityEntity,
+                Catalog: slice0Catalog,
+            });
+            expect(boundedRes.Platforms.sqlserver.Layer, validBoundedFilter).toBe('Native');
+            expect(boundedRes.Platforms.postgresql.Layer, validBoundedFilter).toBe('Native');
+        }
+
         // 2. Canonical Example A (Deal) — dual-dialect Native / Native
         const exampleASS = `(
             EXISTS (

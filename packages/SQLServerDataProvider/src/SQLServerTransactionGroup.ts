@@ -1,23 +1,10 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from "@memberjunction/core";
+import { Metadata, RLS_SESSION_KEYS, ComputeRLSSessionStampKey, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from "@memberjunction/core";
 import sql from 'mssql';
 import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { GenericDatabaseProvider } from "@memberjunction/generic-database-provider";
 import { ApplySQLServerSessionStamp } from "./rlsSessionStamping";
 
-const SQLSERVER_RLS_STAMP_PARAM_COUNT = 8; // 8 canonical mj.* session keys bound when EnableRLSSessionStamping is true
-
-function rlsStampKey(stamp: RLSSessionStamp): string {
-    return JSON.stringify([
-        stamp.UserID,
-        stamp.RoleIDsCSV,
-        stamp.UserEmail,
-        stamp.ScopeResourceID,
-        stamp.ScopeResourceType,
-        stamp.ActingOrganizationID,
-        stamp.ActingPersonID,
-        stamp.ActingScopeID,
-    ]);
-}
+const SQLSERVER_RLS_STAMP_PARAM_COUNT = Object.keys(RLS_SESSION_KEYS).length; // canonical mj.* session keys bound when EnableRLSSessionStamping is true
 
 type SqlGroupRowValue = string | number | boolean | Date | Uint8Array | object | null | undefined;
 type SqlGroupRow = Record<string, SqlGroupRowValue>;
@@ -544,8 +531,9 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
     ): Promise<void> {
         // Chunk items when cumulative parameters would exceed MaxBatchParameterCount (1800)
         // to avoid SQL Server's 2100-parameter limit per request. When RLS session stamping is
-        // enabled, reserve 8 parameters for the mj.* stamp and split whenever consecutive items
-        // resolve different RLS identities so each chunk runs under one exact identity.
+        // enabled, reserve SQLSERVER_RLS_STAMP_PARAM_COUNT parameters for the mj.* stamp and
+        // split whenever consecutive items resolve different RLS identities so each chunk runs
+        // under one exact identity.
         const stampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
         const paramBudget = stampEnabled
             ? Math.max(1, SQLServerTransactionGroup.MaxBatchParameterCount - SQLSERVER_RLS_STAMP_PARAM_COUNT)
@@ -565,7 +553,7 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                     `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity?.EntityInfo?.Name ?? 'entity'} (Transaction Group, batched)`
                 )
                 : undefined;
-            const itemKey = itemStamp ? rlsStampKey(itemStamp) : null;
+            const itemKey = itemStamp ? ComputeRLSSessionStampKey(itemStamp) : null;
             const stampChanged = stampEnabled && currentChunk.length > 0 && itemKey !== currentStampKey;
 
             if (currentChunk.length > 0 && (stampChanged || currentParamCount + itemParamCount > paramBudget)) {

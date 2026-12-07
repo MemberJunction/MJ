@@ -655,14 +655,15 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
         const allowBracketIdentifiers = RowLevelSecurityFilterInfo.allowsBracketIdentifiers(options?.platform);
         const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
-        const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
+        const unresolvedMatch = ret.match(/\{\{(?:User\w+|Acting\w+|ScopeResource\w+|SupportScope\w+|IsAnonymous)\}\}/);
         if (unresolvedMatch) {
-            // Session-scoped {{Acting*}} tokens have no value outside an explicit acting/audit
-            // context; fail closed to (1=0) rather than emitting raw '{{Acting*}}' into SQL
-            // (which crashes UUID/typed columns on both SQL Server and PostgreSQL).
+            // Session-scoped {{Acting*}} tokens and {{IsAnonymous}} cannot stay literal when
+            // unresolved (e.g. `'{{IsAnonymous}}' <> '1'` evaluates TRUE if left in place);
+            // fail closed to (1=0) rather than emitting raw tokens into SQL.
             if (
                 options?.unresolvedBehavior === 'match-nothing' ||
-                (options?.unresolvedBehavior !== 'legacy' && unresolvedMatch[0].startsWith('{{Acting'))
+                (options?.unresolvedBehavior !== 'legacy' &&
+                    (unresolvedMatch[0].startsWith('{{Acting') || unresolvedMatch[0] === '{{IsAnonymous}}'))
             ) {
                 // Fail closed AND diagnosably: '' substitution is only safe for equality shapes
                 // (Col <> '' or LIKE '%%' match everything), so an unresolved token collapses
@@ -861,6 +862,15 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         }
         if (token === 'IsAnonymous') {
             if (!user.ID || user.ID.trim().length === 0) {
+                return '';
+            }
+            // Align fail-closed with BuildRLSSessionStamp: an unscoped IsMagicLinkAnonymous
+            // caller without MagicLinkScope.ResourceID or AnonymousVisitorID stamps empty -> NULL.
+            const scopeResourceId =
+                user.MagicLinkScope?.ResourceID?.trim() ||
+                (user.IsMagicLinkAnonymous ? user.AnonymousVisitorID?.trim() : '') ||
+                '';
+            if (user.IsMagicLinkAnonymous && scopeResourceId.length === 0) {
                 return '';
             }
             return user.IsMagicLinkAnonymous || Boolean(user.WidgetGuestContext) ? '1' : '0';

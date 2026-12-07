@@ -195,6 +195,28 @@ export const RLS_SESSION_KEYS = Object.freeze({
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
 
 /**
+ * Computes a deterministic identity key for an {@link RLSSessionStamp} covering every stamped
+ * `mj.*` session field (`UserID`, `RoleIDsCSV`, `UserEmail`, `ScopeResource*`, `Acting*`,
+ * `SupportScope*`, and `IsAnonymous`). Used by batched transaction groups across database
+ * providers so items with distinct session attributes never share a session stamp.
+ */
+export function ComputeRLSSessionStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+    ]);
+}
+
+/**
  * Internal mode for provider/DDL/transaction-control bypass of normal user RLS stamping.
  * Carried via a private symbol rather than a public property on `ExecuteSQLOptions` so
  * untrusted/external callers cannot pass a JSON skip flag.

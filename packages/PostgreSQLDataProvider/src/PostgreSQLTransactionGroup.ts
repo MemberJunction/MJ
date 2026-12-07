@@ -1,21 +1,8 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from '@memberjunction/core';
+import { ComputeRLSSessionStampKey, Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from '@memberjunction/core';
 import pg from 'pg';
 import { PostgreSQLDataProvider } from './PostgreSQLDataProvider.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { ApplyPostgreSQLSessionStamp } from './rlsSessionStamping.js';
-
-function rlsStampKey(stamp: RLSSessionStamp): string {
-    return JSON.stringify([
-        stamp.UserID,
-        stamp.RoleIDsCSV,
-        stamp.UserEmail,
-        stamp.ScopeResourceID,
-        stamp.ScopeResourceType,
-        stamp.ActingOrganizationID,
-        stamp.ActingPersonID,
-        stamp.ActingScopeID,
-    ]);
-}
 
 /**
  * PostgreSQL implementation of the TransactionGroupBase.
@@ -337,7 +324,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                     item.BaseEntity?.ContextCurrentUser,
                     `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`
                 );
-                const key = rlsStampKey(stamp);
+                const key = ComputeRLSSessionStampKey(stamp);
                 if (firstKey === null) {
                     firstKey = key;
                     batchStamp = stamp;

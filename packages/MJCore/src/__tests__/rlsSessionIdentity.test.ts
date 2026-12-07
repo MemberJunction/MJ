@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
     AssertEntityEligibleForRLSEnforcement,
     BuildRLSSessionStamp,
+    ComputeRLSSessionStampKey,
     DatabaseProviderBase,
     EMPTY_RLS_SESSION_STAMP,
     FormatRLSBooleanSessionValue,
@@ -348,5 +349,30 @@ describe('RLSSessionContext', () => {
         });
 
         expect(observedAmbientDuringOp).toEqual([system.ID, system.ID, alice.ID, alice.ID]);
+    });
+});
+
+describe('ComputeRLSSessionStampKey', () => {
+    it('produces distinct keys when stamps share UserID but differ in IsAnonymous or SupportScope*', () => {
+        const regularStamp = BuildRLSSessionStamp(
+            makeUser({ ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' })
+        );
+        const widgetGuestUser = makeUser({ ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' });
+        widgetGuestUser.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+        const widgetGuestStamp = BuildRLSSessionStamp(widgetGuestUser);
+
+        expect(regularStamp.UserID).toBe(widgetGuestStamp.UserID);
+        expect(regularStamp.IsAnonymous).toBe(false);
+        expect(widgetGuestStamp.IsAnonymous).toBe(true);
+        expect(ComputeRLSSessionStampKey(regularStamp)).not.toBe(ComputeRLSSessionStampKey(widgetGuestStamp));
+
+        const supportUserA = makeUser({ ID: '11111111-1111-1111-1111-111111111111' });
+        supportUserA.SupportAccessScope = { ConversationID: '44444444-4444-4444-8444-444444444441' };
+        const supportUserB = makeUser({ ID: '11111111-1111-1111-1111-111111111111' });
+        supportUserB.SupportAccessScope = { ConversationID: '44444444-4444-4444-8444-444444444442' };
+
+        expect(ComputeRLSSessionStampKey(BuildRLSSessionStamp(supportUserA))).not.toBe(
+            ComputeRLSSessionStampKey(BuildRLSSessionStamp(supportUserB))
+        );
     });
 });

@@ -1634,14 +1634,46 @@ const CSV_SPLIT_FUNCTIONS = new Set([
     'string_split', 'string_to_array', 'regexp_split_to_table', 'string_to_table',
 ]);
 const IS_ANONYMOUS_LITERAL_PATTERN = /^(?:[Nn])?'(?:0|1)'$/;
+const IS_ANONYMOUS_LHS_PREV_KEYWORDS = new Set([
+    'AND', 'OR', 'NOT', 'WHERE', 'ON', 'HAVING', 'WHEN', 'THEN', 'ELSE', 'CASE',
+]);
+const IS_ANONYMOUS_RHS_NEXT_KEYWORDS = new Set([
+    'AND', 'OR', 'THEN', 'ELSE', 'END', 'WHEN',
+]);
+
+function isValidIsAnonymousLiteralBoundary(
+    adjacent: { Kind: string; Text: string } | undefined,
+    side: 'lhs' | 'rhs'
+): boolean {
+    if (!adjacent || adjacent.Kind === 'comma' || adjacent.Kind === 'semicolon') {
+        return true;
+    }
+    if (side === 'lhs') {
+        if (adjacent.Kind === 'open') {
+            return true;
+        }
+        return adjacent.Kind === 'word' && IS_ANONYMOUS_LHS_PREV_KEYWORDS.has(adjacent.Text.toUpperCase());
+    }
+    if (adjacent.Kind === 'close') {
+        return true;
+    }
+    return adjacent.Kind === 'word' && IS_ANONYMOUS_RHS_NEXT_KEYWORDS.has(adjacent.Text.toUpperCase());
+}
 
 function resolveIsAnonymousLiteralType(
-    token: { Kind: string; Text: string } | undefined
+    tokens: ReadonlyArray<{ Kind: string; Text: string }>,
+    literalIdx: number,
+    side: 'lhs' | 'rhs'
 ): { Kind: RLSFilterColumnValueKind | null; Label?: string } {
-    if (token?.Kind === 'string' && IS_ANONYMOUS_LITERAL_PATTERN.test(token.Text)) {
-        return { Kind: 'text', Label: token.Text };
+    const token = tokens[literalIdx];
+    if (token?.Kind !== 'string' || !IS_ANONYMOUS_LITERAL_PATTERN.test(token.Text)) {
+        return { Kind: null };
     }
-    return { Kind: null };
+    const adjacent = side === 'lhs' ? tokens[literalIdx - 1] : tokens[literalIdx + 1];
+    if (!isValidIsAnonymousLiteralBoundary(adjacent, side)) {
+        return { Kind: null };
+    }
+    return { Kind: 'text', Label: token.Text };
 }
 
 function mapSqlTypeNameToValueKind(typeName: string): RLSFilterColumnValueKind | null {
@@ -1927,13 +1959,13 @@ function analyzeTokenComparisonContexts(
             // `<lhsExpr> =|<>|!= <tokenExpr>`
             paired = resolveLhsExpressionType(lhsEndIdx);
             if (paired.Kind === null && span.Token === 'IsAnonymous') {
-                paired = resolveIsAnonymousLiteralType(tokens[lhsEndIdx]);
+                paired = resolveIsAnonymousLiteralType(tokens, lhsEndIdx, 'lhs');
             }
         } else if (rhsStartIdx !== null) {
             // `<tokenExpr> =|<>|!= <rhsExpr>`
             paired = resolveRhsExpressionType(rhsStartIdx);
             if (paired.Kind === null && span.Token === 'IsAnonymous') {
-                paired = resolveIsAnonymousLiteralType(tokens[rhsStartIdx]);
+                paired = resolveIsAnonymousLiteralType(tokens, rhsStartIdx, 'rhs');
             }
         } else if (
             next?.Kind === 'word' &&
