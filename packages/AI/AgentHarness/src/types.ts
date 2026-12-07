@@ -27,6 +27,8 @@ export interface SubstrateSandboxOptions {
     mcpServerHost?: string;
     /** LLM vendor hostnames allowed under `'mcp-only'` and `'allowlist'` policies. */
     llmVendorHosts?: string[];
+    /** When true, `HarnessAgentBase` checkpoints a durable Substrate snapshot `Tag` after each clean step. */
+    checkpointOnStep?: boolean;
 }
 
 /**

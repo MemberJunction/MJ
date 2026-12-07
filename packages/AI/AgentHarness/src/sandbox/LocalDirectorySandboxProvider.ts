@@ -157,8 +157,11 @@ export class LocalDirectorySandboxProvider implements ISandboxProvider {
     }
 
     /** @inheritdoc */
-    public async Finalize(handle: SandboxHandle, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
-        if (!handle.Ephemeral) {
+    public async Finalize(
+        handle: SandboxHandle,
+        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
+    ): Promise<void> {
+        if (!handle.Ephemeral || outcome === 'awaiting_feedback') {
             // Durable scopes keep their files — that is the whole point of them.
             return;
         }

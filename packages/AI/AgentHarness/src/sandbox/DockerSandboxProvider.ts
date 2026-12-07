@@ -184,7 +184,10 @@ export class DockerSandboxProvider implements ISandboxProvider {
     }
 
     /** @inheritdoc */
-    public async Finalize(handle: SandboxHandle, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    public async Finalize(
+        handle: SandboxHandle,
+        _outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
+    ): Promise<void> {
         const containerName = BuildContainerName(handle.Key.RunId);
         const hostPath = join(this.hostRootPath, this.buildRelativePath(handle.Key));
         let stopError: unknown;
