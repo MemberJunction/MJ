@@ -669,16 +669,95 @@ const SAFE_EXTRA_FILTER_SQL_KEYWORDS = new Set<string>([
 const SAFE_ORDER_BY_CLAUSE_RE =
     /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
 
+export function IsAsciiSqlIdentStart(ch: string): boolean {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
+}
+
 function isAsciiIdentChar(ch: string): boolean {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch === '_';
+    return IsAsciiSqlIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+export function IsAsciiSqlWhitespace(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+export function SkipSqlWhitespace(sql: string, pos: number): number {
+    let i = pos;
+    while (i < sql.length && IsAsciiSqlWhitespace(sql[i])) {
+        i++;
+    }
+    return i;
+}
+
+export interface ParsedSqlIdentifier {
+    readonly RawLower: string;
+    readonly Quoted: boolean;
+    readonly Start: number;
+    readonly End: number;
+}
+
+/**
+ * Reads a single SQL identifier (`[...]`, `"..."`, or bare `[A-Za-z_][A-Za-z0-9_]*`) starting at
+ * `pos` in O(token length) linear time with zero regex backtracking. Returns `null` when `pos` does
+ * not start a valid identifier or starts an unclosed `[...]` / `"..."` delimiter.
+ */
+export function ReadSqlIdentifierAt(sql: string, pos: number): ParsedSqlIdentifier | null {
+    if (pos >= sql.length) {
+        return null;
+    }
+    const ch = sql[pos];
+    if (ch === '[') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === ']') {
+                if (sql[j + 1] === ']') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/\]\]/g, ']').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, Quoted: true, Start: pos, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (ch === '"') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === '"') {
+                if (sql[j + 1] === '"') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/""/g, '"').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, Quoted: true, Start: pos, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (IsAsciiSqlIdentStart(ch)) {
+        let j = pos + 1;
+        while (j < sql.length && isAsciiIdentChar(sql[j])) {
+            j++;
+        }
+        return { RawLower: sql.slice(pos, j).toLowerCase(), Quoted: false, Start: pos, End: j };
+    }
+    return null;
 }
 
 function matchDollarQuoteTag(sql: string, pos: number): string | null {
     if (sql[pos] !== '$') {
         return null;
     }
-    const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(pos));
-    return m ? m[0] : null;
+    let j = pos + 1;
+    if (j < sql.length && IsAsciiSqlIdentStart(sql[j])) {
+        j++;
+        while (j < sql.length && isAsciiIdentChar(sql[j])) {
+            j++;
+        }
+    }
+    return j < sql.length && sql[j] === '$' ? sql.slice(pos, j + 1) : null;
 }
 
 export interface StripSqlCommentsAndLiteralsOptions {
@@ -701,6 +780,12 @@ export function StripSqlCommentsAndLiterals(
 ): string {
     const nestedBlockComments = options?.nestedBlockComments !== false;
     const out: string[] = [];
+    let noClosingBracket = false;
+    let noClosingFlatComment = false;
+    const failedNestedCommentStarts = new Set<number>();
+    const failedDoubleQuoteStarts = new Set<number>();
+    const failedSingleQuoteStarts = new Set<number>();
+    const missingDollarTags = new Set<string>();
     let i = 0;
     while (i < fragment.length) {
         const ch = fragment[i];
@@ -714,11 +799,17 @@ export function StripSqlCommentsAndLiterals(
             continue;
         }
         // 2. Block comment (PostgreSQL nested depth when enabled, or T-SQL non-nested first-close)
-        if (ch === '/' && fragment[i + 1] === '*') {
+        if (
+            ch === '/' &&
+            fragment[i + 1] === '*' &&
+            !(nestedBlockComments ? failedNestedCommentStarts.has(i) : noClosingFlatComment)
+        ) {
             let depth = 1;
             let j = i + 2;
+            const nestedStarts: number[] = [];
             while (j < fragment.length && depth > 0) {
                 if (nestedBlockComments && fragment[j] === '/' && fragment[j + 1] === '*') {
+                    nestedStarts.push(j);
                     depth++;
                     j += 2;
                 } else if (fragment[j] === '*' && fragment[j + 1] === '/') {
@@ -733,14 +824,23 @@ export function StripSqlCommentsAndLiterals(
                 i = j;
                 continue;
             }
+            if (nestedBlockComments) {
+                for (const pos of nestedStarts) {
+                    failedNestedCommentStarts.add(pos);
+                }
+            } else {
+                noClosingFlatComment = true;
+            }
         }
         // 3. Double-quoted SQL identifier ("..." with "" escape) — preserve verbatim
-        if (ch === '"') {
+        if (ch === '"' && !failedDoubleQuoteStarts.has(i)) {
             let j = i + 1;
             let closed = false;
+            const parityStarts: number[] = [];
             while (j < fragment.length) {
                 if (fragment[j] === '"') {
                     if (fragment[j + 1] === '"') {
+                        parityStarts.push(j + 1);
                         j += 2;
                     } else {
                         j++;
@@ -756,9 +856,12 @@ export function StripSqlCommentsAndLiterals(
                 i = j;
                 continue;
             }
+            for (const pos of parityStarts) {
+                failedDoubleQuoteStarts.add(pos);
+            }
         }
         // 4. Bracketed SQL identifier ([...] with ]] escape) — preserve verbatim
-        if (ch === '[') {
+        if (ch === '[' && !noClosingBracket) {
             let j = i + 1;
             let closed = false;
             while (j < fragment.length) {
@@ -779,17 +882,19 @@ export function StripSqlCommentsAndLiterals(
                 i = j;
                 continue;
             }
+            noClosingBracket = true;
         }
         // 5. PostgreSQL dollar-quoted string literal ($tag$...$tag$)
         if (ch === '$') {
             const tag = matchDollarQuoteTag(fragment, i);
-            if (tag) {
+            if (tag && !missingDollarTags.has(tag)) {
                 const closeIdx = fragment.indexOf(tag, i + tag.length);
                 if (closeIdx !== -1) {
                     out.push(' ');
                     i = closeIdx + tag.length;
                     continue;
                 }
+                missingDollarTags.add(tag);
             }
         }
         // 6. Single-quoted string literal (E'...', N'...', '...')
@@ -797,10 +902,12 @@ export function StripSqlCommentsAndLiterals(
             (ch === 'E' || ch === 'e' || ch === 'N' || ch === 'n') &&
             fragment[i + 1] === "'" &&
             (i === 0 || !isAsciiIdentChar(fragment[i - 1]));
-        if (ch === "'" || isPrefixedQuote) {
+        const quoteStart = isPrefixedQuote ? i + 1 : i;
+        if ((ch === "'" || isPrefixedQuote) && !failedSingleQuoteStarts.has(quoteStart)) {
             const isPgEscaped = (ch === 'E' || ch === 'e') && isPrefixedQuote;
-            let j = isPrefixedQuote ? i + 2 : i + 1;
+            let j = quoteStart + 1;
             let closed = false;
+            const parityStarts: number[] = [];
             while (j < fragment.length) {
                 if (isPgEscaped && fragment[j] === '\\' && j + 1 < fragment.length) {
                     j += 2;
@@ -808,6 +915,9 @@ export function StripSqlCommentsAndLiterals(
                 }
                 if (fragment[j] === "'") {
                     if (fragment[j + 1] === "'") {
+                        if (!isPgEscaped) {
+                            parityStarts.push(j + 1);
+                        }
                         j += 2;
                     } else {
                         j++;
@@ -822,6 +932,11 @@ export function StripSqlCommentsAndLiterals(
                 out.push(' ');
                 i = j;
                 continue;
+            }
+            if (!isPgEscaped) {
+                for (const pos of parityStarts) {
+                    failedSingleQuoteStarts.add(pos);
+                }
             }
         }
         out.push(ch);
@@ -852,25 +967,38 @@ function sqlFragmentReferencesRestrictedColumn(
     const normalizedParamKeys = new Set(
         Object.keys(parameters ?? {}).map((k) => k.trim().replace(/^@/, '').toLowerCase()),
     );
-    const tokenRe = /(@[A-Za-z_][A-Za-z0-9_]*)|\[([^\]]+)\]|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)/g;
     for (const stripped of StripSqlCommentsAndLiteralsVariants(sqlText)) {
-        tokenRe.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = tokenRe.exec(stripped)) !== null) {
-            if (match[1]) {
-                const paramName = match[1].slice(1).toLowerCase();
+        let i = 0;
+        while (i < stripped.length) {
+            const ch = stripped[i];
+            if (IsAsciiSqlWhitespace(ch)) {
+                i++;
+                continue;
+            }
+            if (ch === '@' && i + 1 < stripped.length && IsAsciiSqlIdentStart(stripped[i + 1])) {
+                let j = i + 2;
+                while (j < stripped.length && isAsciiIdentChar(stripped[j])) {
+                    j++;
+                }
+                const paramName = stripped.slice(i + 1, j).toLowerCase();
                 if (!normalizedParamKeys.has(paramName)) {
                     return true;
                 }
+                i = j;
                 continue;
             }
-            const raw = (match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase();
-            if (!raw || SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(raw)) {
+            if (ch === '[' || ch === '"' || IsAsciiSqlIdentStart(ch)) {
+                const ident = ReadSqlIdentifierAt(stripped, i);
+                if (!ident) {
+                    return true; // Unclosed bracket or quote fails closed in O(N) without regex backtracking
+                }
+                if (!SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(ident.RawLower) && !allowedFieldsLower.has(ident.RawLower)) {
+                    return true;
+                }
+                i = ident.End;
                 continue;
             }
-            if (!allowedFieldsLower.has(raw)) {
-                return true;
-            }
+            i++;
         }
     }
     return false;

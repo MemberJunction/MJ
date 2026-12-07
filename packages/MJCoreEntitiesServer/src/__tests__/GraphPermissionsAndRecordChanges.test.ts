@@ -2553,6 +2553,14 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                     `SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc WHERE rc.EntityID = '${ENT_PROPOSALS}' ORDER BY rc.ID`,
                 ),
             ).toBe(false);
+            // Linear O(N) anti-ReDoS guarantee on repeated unclosed delimiters (CodeQL js/polynomial-redos fix)
+            const polyT0 = Date.now();
+            for (const polyPrefix of ['['.repeat(20000), '"'.repeat(20001), "'".repeat(20001), '/*'.repeat(20000)]) {
+                const polyPayload = `${polyPrefix} FullRecordJSON`;
+                expect(DoesRecordChangeQueryProbeRestrictedColumns({ EntityName: 'MJ: Record Changes', ExtraFilter: polyPayload })).toBe(true);
+                expect(DoesRecordChangeSqlProbeRestrictedColumns(`SELECT ID FROM __mj.vwRecordChanges WHERE ${polyPayload}`)).toBe(true);
+            }
+            expect(Date.now() - polyT0).toBeLessThan(200);
             const sortOracleQueryRes = await EvaluateGraphRecordChangeQueryRows(
                 secretMatchedRows.map((r) => ({ ID: r['ID'], EntityID: r['EntityID'], RecordID: r['RecordID'], FullRecordJSON: r['FullRecordJSON'] })),
                 "SELECT ID, EntityID, RecordID, CASE WHEN FullRecordJSON LIKE '%SECRET%' THEN 0 ELSE 1 END AS SortKey FROM __mj.vwRecordChanges ORDER BY 4, ID",

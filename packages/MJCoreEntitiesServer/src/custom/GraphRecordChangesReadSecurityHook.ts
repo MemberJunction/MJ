@@ -23,9 +23,13 @@ import {
 import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
 import {
     DoesRunViewQueryProbeRestrictedColumns,
+    IsAsciiSqlIdentStart,
+    IsAsciiSqlWhitespace,
     IsProtectedHookExemptUser,
     IsProtectedHookSystemUser,
     QuoteSqlColumnForProvider,
+    ReadSqlIdentifierAt,
+    SkipSqlWhitespace,
     StripSqlCommentsAndLiteralsVariants,
 } from './ProtectedEntityReadHookHelper';
 import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
@@ -94,20 +98,6 @@ function getRedactedRecordChangeRowsSet(): WeakSet<object> {
     return store[GLOBAL_KEY_REDACTED_RC_ROWS] as WeakSet<object>;
 }
 
-const SAFE_SELECT_IDENT_PATTERN = '(?:\\[(?:\\]\\]|[^\\]])+\\]|"(?:""|[^"])+"|[A-Za-z_][A-Za-z0-9_]*)';
-const SAFE_SELECT_WILDCARD_RE = new RegExp(`^(?:${SAFE_SELECT_IDENT_PATTERN}\\s*\\.\\s*){0,2}\\*$`);
-const SAFE_SELECT_LITERAL_ALIAS_RE = new RegExp(`^AS\\s+${SAFE_SELECT_IDENT_PATTERN}$`, 'i');
-const SAFE_SELECT_COLUMN_RE = new RegExp(
-    `^((?:${SAFE_SELECT_IDENT_PATTERN}\\s*\\.\\s*){0,2}${SAFE_SELECT_IDENT_PATTERN})(?:\\s+(?:AS\\s+)?(${SAFE_SELECT_IDENT_PATTERN}))?$`,
-    'i',
-);
-const FROM_TABLE_TARGET_RE = new RegExp(
-    `^(${SAFE_SELECT_IDENT_PATTERN}(?:\\s*\\.\\s*${SAFE_SELECT_IDENT_PATTERN}){0,2})(?=$|[\\s,;])`,
-    'i',
-);
-const FROM_ALIAS_AS_RE = new RegExp(`^AS\\s+(${SAFE_SELECT_IDENT_PATTERN})(?=$|[\\s,;])`, 'i');
-const FROM_ALIAS_BARE_RE = new RegExp(`^(${SAFE_SELECT_IDENT_PATTERN})(?=$|[\\s,;])`, 'i');
-const FROM_CLAUSE_ALLOWED_TAIL_RE = /^(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT)\b/i;
 const FROM_DISALLOWED_ALIAS_KEYWORDS = new Set<string>([
     'where', 'join', 'inner', 'left', 'right', 'full', 'cross', 'outer',
     'natural', 'apply', 'pivot', 'unpivot', 'lateral', 'tablesample',
@@ -115,20 +105,101 @@ const FROM_DISALLOWED_ALIAS_KEYWORDS = new Set<string>([
     'limit', 'offset', 'fetch', 'for', 'option', 'with', 'on', 'using',
     'into', 'set', 'values', 'as',
 ]);
-const REMAINDER_TOKEN_RE = new RegExp(
-    `(${SAFE_SELECT_IDENT_PATTERN})\\s*\\.\\s*(${SAFE_SELECT_IDENT_PATTERN})|(${SAFE_SELECT_IDENT_PATTERN})`,
-    'g',
-);
+const ALLOWED_REMAINDER_START_KEYWORDS = new Set<string>([
+    'where', 'group', 'having', 'order', 'offset', 'fetch', 'limit',
+]);
+const PAGINATION_ALLOWED_KEYWORDS = new Set<string>([
+    'first', 'next', 'row', 'rows', 'only',
+]);
 
-function normalizeSelectIdent(token: string): string {
-    const t = token.trim();
-    if (t.startsWith('[') && t.endsWith(']')) {
-        return t.slice(1, -1).replace(/\]\]/g, ']').trim().toLowerCase();
+interface ParsedQualifiedSqlName {
+    readonly Segments: string[];
+    readonly Wildcard: boolean;
+    readonly End: number;
+}
+
+function parseQualifiedSqlNameAt(
+    sql: string,
+    pos: number,
+    maxSegments: number,
+    allowTrailingWildcard: boolean,
+): ParsedQualifiedSqlName | null {
+    const segments: string[] = [];
+    let cursor = SkipSqlWhitespace(sql, pos);
+    if (allowTrailingWildcard && cursor < sql.length && sql[cursor] === '*') {
+        return { Segments: [], Wildcard: true, End: cursor + 1 };
     }
-    if (t.startsWith('"') && t.endsWith('"')) {
-        return t.slice(1, -1).replace(/""/g, '"').trim().toLowerCase();
+    const first = ReadSqlIdentifierAt(sql, cursor);
+    if (!first) {
+        return null;
     }
-    return t.toLowerCase();
+    segments.push(first.RawLower);
+    cursor = first.End;
+
+    while (segments.length < maxSegments) {
+        const afterWs = SkipSqlWhitespace(sql, cursor);
+        if (afterWs >= sql.length || sql[afterWs] !== '.') {
+            break;
+        }
+        const afterDot = SkipSqlWhitespace(sql, afterWs + 1);
+        if (allowTrailingWildcard && afterDot < sql.length && sql[afterDot] === '*') {
+            return { Segments: segments, Wildcard: true, End: afterDot + 1 };
+        }
+        const nextIdent = ReadSqlIdentifierAt(sql, afterDot);
+        if (!nextIdent) {
+            return null;
+        }
+        segments.push(nextIdent.RawLower);
+        cursor = nextIdent.End;
+    }
+    return { Segments: segments, Wildcard: false, End: cursor };
+}
+
+function isFromTargetBoundary(sql: string, pos: number): boolean {
+    if (pos >= sql.length) {
+        return true;
+    }
+    const ch = sql[pos];
+    return IsAsciiSqlWhitespace(ch) || ch === ',' || ch === ';';
+}
+
+function isSelectItemAllowed(item: string): boolean {
+    const qname = parseQualifiedSqlNameAt(item, 0, 3, true);
+    if (!qname) {
+        return false;
+    }
+    let pos = SkipSqlWhitespace(item, qname.End);
+    if (qname.Wildcard) {
+        return qname.Segments.length <= 2 && pos === item.length;
+    }
+    if (pos === item.length) {
+        return true; // Plain column or qualified column (bare restricted columns are redacted per-row)
+    }
+    // Stripped constant literal alias: `'lit' AS alias` -> `AS alias`
+    if (qname.Segments.length === 1 && qname.Segments[0] === 'as' && !item.startsWith('"') && !item.startsWith('[')) {
+        const litAlias = ReadSqlIdentifierAt(item, pos);
+        return Boolean(litAlias && SkipSqlWhitespace(item, litAlias.End) === item.length);
+    }
+    // Plain column with optional `[AS] alias`
+    const nextToken = ReadSqlIdentifierAt(item, pos);
+    if (!nextToken) {
+        return false;
+    }
+    let aliasIdent = nextToken;
+    if (!nextToken.Quoted && nextToken.RawLower === 'as') {
+        const afterAs = SkipSqlWhitespace(item, nextToken.End);
+        const explicitAlias = ReadSqlIdentifierAt(item, afterAs);
+        if (!explicitAlias) {
+            return false;
+        }
+        aliasIdent = explicitAlias;
+    }
+    if (SkipSqlWhitespace(item, aliasIdent.End) !== item.length) {
+        return false;
+    }
+    const srcCol = qname.Segments[qname.Segments.length - 1];
+    const aliasCol = aliasIdent.RawLower;
+    return aliasCol === srcCol || REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(srcCol);
 }
 
 function selectListHasRestrictedExpressionOrRename(strippedSql: string, fromIndex: number | null): boolean {
@@ -139,7 +210,7 @@ function selectListHasRestrictedExpressionOrRename(strippedSql: string, fromInde
     if (!selectClause) {
         return false;
     }
-    if (/[()]/.test(selectClause)) {
+    if (selectClause.includes('(') || selectClause.includes(')')) {
         return true;
     }
     for (const rawItem of selectClause.split(',')) {
@@ -147,120 +218,196 @@ function selectListHasRestrictedExpressionOrRename(strippedSql: string, fromInde
         if (!item) {
             continue; // Stripped constant string literal (e.g. SELECT 'uuid' AS EntityID)
         }
-        if (SAFE_SELECT_WILDCARD_RE.test(item) || SAFE_SELECT_LITERAL_ALIAS_RE.test(item)) {
-            continue;
-        }
-        const colMatch = SAFE_SELECT_COLUMN_RE.exec(item);
-        if (!colMatch) {
+        if (!isSelectItemAllowed(item)) {
             return true;
-        }
-        const srcSegments = colMatch[1].split('.');
-        const srcCol = normalizeSelectIdent(srcSegments[srcSegments.length - 1]);
-        const aliasRaw = colMatch[2];
-        if (aliasRaw) {
-            const aliasCol = normalizeSelectIdent(aliasRaw);
-            if (aliasCol !== srcCol && !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(srcCol)) {
-                return true;
-            }
         }
     }
     return false;
 }
 
-function paginationClauseHasDisallowedTokens(remainder: string): boolean {
-    const clauseRe =
-        /\b(?:OFFSET|FETCH|LIMIT)\b([\s\S]*?)(?=\b(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT|FOR|OPTION|UNION|INTERSECT|EXCEPT)\b|$)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = clauseRe.exec(remainder)) !== null) {
-        const cleaned = m[1]
-            .replace(/\b(?:FIRST|NEXT|ROW|ROWS|ONLY)\b/gi, ' ')
-            .replace(/\b\d+\b/g, ' ')
-            .trim();
-        if (cleaned.length > 0) {
+function findFirstUnquotedFromStart(sql: string, startPos: number): { Start: number; End: number } | null {
+    let i = startPos;
+    while (i < sql.length) {
+        const ch = sql[i];
+        if (ch === '[' || ch === '"' || IsAsciiSqlIdentStart(ch)) {
+            const ident = ReadSqlIdentifierAt(sql, i);
+            if (!ident) {
+                return null;
+            }
+            if (!ident.Quoted && ident.RawLower === 'from') {
+                return { Start: ident.Start, End: ident.End };
+            }
+            i = ident.End;
+            continue;
+        }
+        i++;
+    }
+    return null;
+}
+
+function remainderProbesRestrictedTokens(
+    remainder: string,
+    tableAlias: string | null,
+    tableBaseName: string,
+): boolean {
+    const firstIdent = ReadSqlIdentifierAt(remainder, 0);
+    if (!firstIdent || firstIdent.Quoted || !ALLOWED_REMAINDER_START_KEYWORDS.has(firstIdent.RawLower)) {
+        return true;
+    }
+    if ((firstIdent.RawLower === 'group' || firstIdent.RawLower === 'order')) {
+        const byStart = SkipSqlWhitespace(remainder, firstIdent.End);
+        const byIdent = ReadSqlIdentifierAt(remainder, byStart);
+        if (!byIdent || byIdent.Quoted || byIdent.RawLower !== 'by') {
             return true;
         }
+    }
+
+    let clauseMode: 'standard' | 'order_or_group_by' | 'pagination' = 'standard';
+    let i = 0;
+    while (i < remainder.length) {
+        const ch = remainder[i];
+        if (IsAsciiSqlWhitespace(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '@') {
+            return true;
+        }
+        if (ch >= '0' && ch <= '9') {
+            if (clauseMode === 'order_or_group_by') {
+                return true;
+            }
+            while (i < remainder.length && remainder[i] >= '0' && remainder[i] <= '9') {
+                i++;
+            }
+            continue;
+        }
+        if (ch === '[' || ch === '"' || IsAsciiSqlIdentStart(ch)) {
+            const first = ReadSqlIdentifierAt(remainder, i);
+            if (!first) {
+                return true;
+            }
+            const afterFirst = SkipSqlWhitespace(remainder, first.End);
+            if (afterFirst < remainder.length && remainder[afterFirst] === '.') {
+                if (clauseMode === 'pagination') {
+                    return true;
+                }
+                const afterDot = SkipSqlWhitespace(remainder, afterFirst + 1);
+                const col = ReadSqlIdentifierAt(remainder, afterDot);
+                if (!col) {
+                    return true;
+                }
+                if (first.RawLower !== tableAlias && first.RawLower !== tableBaseName) {
+                    return true;
+                }
+                if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(col.RawLower)) {
+                    return true;
+                }
+                i = col.End;
+                continue;
+            }
+
+            const raw = first.RawLower;
+            if (!first.Quoted) {
+                if (raw === 'order' || raw === 'group') {
+                    const afterKeyword = SkipSqlWhitespace(remainder, first.End);
+                    const nextToken = ReadSqlIdentifierAt(remainder, afterKeyword);
+                    if (nextToken && !nextToken.Quoted && nextToken.RawLower === 'by') {
+                        clauseMode = 'order_or_group_by';
+                        i = nextToken.End;
+                        continue;
+                    }
+                    return true;
+                }
+                if (raw === 'offset' || raw === 'fetch' || raw === 'limit') {
+                    clauseMode = 'pagination';
+                    i = first.End;
+                    continue;
+                }
+                if (raw === 'where' || raw === 'having') {
+                    clauseMode = 'standard';
+                    i = first.End;
+                    continue;
+                }
+                if (clauseMode === 'pagination') {
+                    if (!PAGINATION_ALLOWED_KEYWORDS.has(raw)) {
+                        return true;
+                    }
+                    i = first.End;
+                    continue;
+                }
+                if (SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(raw) || REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(raw)) {
+                    i = first.End;
+                    continue;
+                }
+                return true;
+            }
+            if (clauseMode === 'pagination' || !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(raw)) {
+                return true;
+            }
+            i = first.End;
+            continue;
+        }
+        if (clauseMode === 'pagination') {
+            return true;
+        }
+        i++;
     }
     return false;
 }
 
 function doesSingleSqlVariantProbeRestrictedColumns(stripped: string): boolean {
-    const trimmed = stripped.trim().replace(/;\s*$/, '').trim();
+    let trimmed = stripped.trim();
+    if (trimmed.endsWith(';')) {
+        trimmed = trimmed.slice(0, -1).trim();
+    }
     if (!trimmed) {
         return false;
     }
-    if (trimmed.includes(';') || !/^SELECT\b/i.test(trimmed)) {
+    if (trimmed.includes(';')) {
         return true;
     }
-    const fromMatch = /\bFROM\b/i.exec(trimmed);
-    if (selectListHasRestrictedExpressionOrRename(trimmed, fromMatch ? fromMatch.index : null)) {
+    const leadingIdent = ReadSqlIdentifierAt(trimmed, 0);
+    if (!leadingIdent || leadingIdent.Quoted || leadingIdent.RawLower !== 'select') {
         return true;
     }
-    if (!fromMatch) {
+    const fromSpan = findFirstUnquotedFromStart(trimmed, leadingIdent.End);
+    if (selectListHasRestrictedExpressionOrRename(trimmed, fromSpan ? fromSpan.Start : null)) {
+        return true;
+    }
+    if (!fromSpan) {
         return false;
     }
-    const afterFrom = trimmed.slice(fromMatch.index + fromMatch[0].length).trim();
-    const tableMatch = FROM_TABLE_TARGET_RE.exec(afterFrom);
-    if (!tableMatch) {
+    const afterFrom = trimmed.slice(fromSpan.End).trim();
+    const tableTarget = parseQualifiedSqlNameAt(afterFrom, 0, 3, false);
+    if (!tableTarget || !isFromTargetBoundary(afterFrom, tableTarget.End)) {
         return true;
     }
-    const tableSegments = tableMatch[1].split('.');
-    const tableBaseName = normalizeSelectIdent(tableSegments[tableSegments.length - 1]);
-    let remainder = afterFrom.slice(tableMatch[0].length).trim();
+    const tableBaseName = tableTarget.Segments[tableTarget.Segments.length - 1];
+    let remPos = SkipSqlWhitespace(afterFrom, tableTarget.End);
 
     let tableAlias: string | null = null;
-    const aliasAsMatch = FROM_ALIAS_AS_RE.exec(remainder);
-    if (aliasAsMatch) {
-        tableAlias = normalizeSelectIdent(aliasAsMatch[1]);
-        remainder = remainder.slice(aliasAsMatch[0].length).trim();
-    } else {
-        const aliasBareMatch = FROM_ALIAS_BARE_RE.exec(remainder);
-        if (aliasBareMatch) {
-            const candidate = normalizeSelectIdent(aliasBareMatch[1]);
-            if (!FROM_DISALLOWED_ALIAS_KEYWORDS.has(candidate)) {
-                tableAlias = candidate;
-                remainder = remainder.slice(aliasBareMatch[0].length).trim();
+    const maybeAliasOrKeyword = ReadSqlIdentifierAt(afterFrom, remPos);
+    if (maybeAliasOrKeyword && isFromTargetBoundary(afterFrom, maybeAliasOrKeyword.End)) {
+        if (!maybeAliasOrKeyword.Quoted && maybeAliasOrKeyword.RawLower === 'as') {
+            const afterAs = SkipSqlWhitespace(afterFrom, maybeAliasOrKeyword.End);
+            const explicitAlias = ReadSqlIdentifierAt(afterFrom, afterAs);
+            if (!explicitAlias || !isFromTargetBoundary(afterFrom, explicitAlias.End)) {
+                return true;
             }
+            tableAlias = explicitAlias.RawLower;
+            remPos = SkipSqlWhitespace(afterFrom, explicitAlias.End);
+        } else if (maybeAliasOrKeyword.Quoted || !FROM_DISALLOWED_ALIAS_KEYWORDS.has(maybeAliasOrKeyword.RawLower)) {
+            tableAlias = maybeAliasOrKeyword.RawLower;
+            remPos = SkipSqlWhitespace(afterFrom, maybeAliasOrKeyword.End);
         }
     }
 
+    const remainder = afterFrom.slice(remPos).trim();
     if (remainder.length === 0) {
         return false;
     }
-    if (!FROM_CLAUSE_ALLOWED_TAIL_RE.test(remainder)) {
-        return true;
-    }
-    if (paginationClauseHasDisallowedTokens(remainder)) {
-        return true;
-    }
-    const positionalSortOrGroupRe =
-        /\b(?:ORDER|GROUP)\s+BY\b([\s\S]*?)(?=\b(?:HAVING|ORDER\s+BY|OFFSET|FETCH|LIMIT|FOR|OPTION|UNION|INTERSECT|EXCEPT)\b|$)/gi;
-    let clauseMatch: RegExpExecArray | null;
-    while ((clauseMatch = positionalSortOrGroupRe.exec(remainder)) !== null) {
-        if (/\b\d+\b/.test(clauseMatch[1])) {
-            return true;
-        }
-    }
-
-    REMAINDER_TOKEN_RE.lastIndex = 0;
-    let tokenMatch: RegExpExecArray | null;
-    while ((tokenMatch = REMAINDER_TOKEN_RE.exec(remainder)) !== null) {
-        if (tokenMatch[1] && tokenMatch[2]) {
-            const qualifier = normalizeSelectIdent(tokenMatch[1]);
-            const column = normalizeSelectIdent(tokenMatch[2]);
-            if (qualifier !== tableAlias && qualifier !== tableBaseName) {
-                return true;
-            }
-            if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(column)) {
-                return true;
-            }
-        } else if (tokenMatch[3]) {
-            const ident = normalizeSelectIdent(tokenMatch[3]);
-            if (!SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident) && !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return remainderProbesRestrictedTokens(remainder, tableAlias, tableBaseName);
 }
 
 /**
