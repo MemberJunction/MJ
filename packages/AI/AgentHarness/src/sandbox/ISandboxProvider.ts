@@ -87,6 +87,8 @@ export interface SandboxConfig {
     AllowedHosts?: string[];
     /** Out-of-band egress credential injection rules (used by `SubstrateSandboxProvider`). */
     CredentialInjectionRules?: SubstrateCredentialInjectionRule[];
+    /** Optional Substrate snapshot Tag name to seed a copy-on-write forked Actor from (`Concurrency: 'fork'`). */
+    SourceSnapshotTag?: string;
     /** Workspace mode and attach boundary configuration (honoured by local provider). */
     workspace?: SandboxWorkspaceOptions;
     /** Pre-resolved host path when `workspace.pathFromPayload` was evaluated by the caller. */
@@ -155,5 +157,8 @@ export interface ISandboxProvider {
      * Must be safe to call on every exit path including crash and cancellation, and must not throw —
      * a finalize that throws inside a failure path masks the original error with a cleanup error.
      */
-    Finalize(handle: SandboxHandle, outcome: 'success' | 'failure' | 'cancelled'): Promise<void>;
+    Finalize(
+        handle: SandboxHandle,
+        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
+    ): Promise<void>;
 }

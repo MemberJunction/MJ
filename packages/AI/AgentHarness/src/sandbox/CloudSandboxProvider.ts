@@ -108,7 +108,7 @@ export class CloudSandboxProvider implements ISandboxProvider {
     /** @inheritdoc */
     public async Finalize(
         handle: SandboxHandle,
-        outcome: 'success' | 'failure' | 'cancelled',
+        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
     ): Promise<void> {
         try {
             const sessionKey =

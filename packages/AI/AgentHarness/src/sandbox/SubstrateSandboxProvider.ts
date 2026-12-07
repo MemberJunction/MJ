@@ -160,19 +160,23 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     public async Provision(key: WorkspaceKey, config: SandboxConfig): Promise<SandboxHandle> {
         const merged = this.mergeOptions(config.substrate);
         const atespace = merged.atespace;
-        const actorName = BuildSubstrateActorName(key);
+        const isFork = config.Concurrency === 'fork' || Boolean(config.SourceSnapshotTag);
+        const actorName = isFork
+            ? finalizeDnsLabel(`fork-${normalizeSegment(key.RunId, 32)}-${normalizeSegment(key.AgentId, 20)}`)
+            : BuildSubstrateActorName(key);
         const client = this.getControlClient(merged.ateApiAddress);
 
         const startMs = Date.now();
         let coldStartMs: number | undefined;
 
-        const existing = await client.GetActor(atespace, actorName);
+        const existing = isFork ? null : await client.GetActor(atespace, actorName);
         if (!existing) {
             await client.CreateActor({
                 atespace,
                 name: actorName,
                 actorTemplateName: merged.actorTemplateName,
                 preferredFidelity: merged.preferredFidelity,
+                sourceTagName: config.SourceSnapshotTag,
             });
             const rules = CompileSubstrateEgressRules({
                 networkPolicy: config.NetworkPolicy ?? 'mcp-only',
@@ -237,15 +241,29 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     /** @inheritdoc */
     public async Finalize(
         handle: SandboxHandle,
-        outcome: 'success' | 'failure' | 'cancelled',
+        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
     ): Promise<void> {
         const meta = this.parseCleanupToken(handle);
-        const runStatus = outcome === 'success' ? 'Completed' : outcome === 'cancelled' ? 'Cancelled' : 'Failed';
+        const runStatus =
+            outcome === 'awaiting_feedback'
+                ? 'Suspended'
+                : outcome === 'success'
+                  ? 'Completed'
+                  : outcome === 'cancelled'
+                    ? 'Cancelled'
+                    : 'Failed';
         this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, runStatus);
 
         try {
             const client = this.getControlClient(meta.ateApiAddress);
-            if (handle.Ephemeral) {
+            if (outcome === 'awaiting_feedback') {
+                // Zero-cost hibernation: even ephemeral run actors suspend & pin a snapshot Tag
+                // while waiting for human approval (`MJ: AI Agent Requests`) or wake triggers.
+                const awaitTag = finalizeDnsLabel(`await-${normalizeSegment(handle.Key.RunId, 50)}`);
+                await client.SuspendActor(meta.atespace, meta.actorName);
+                await client.CreateTag(meta.atespace, meta.actorName, awaitTag);
+                LogStatus(`Substrate actor hibernated for AwaitingFeedback: ${meta.atespace}/${meta.actorName} (tag=${awaitTag})`);
+            } else if (handle.Ephemeral) {
                 await client.DeleteActor(meta.atespace, meta.actorName);
                 LogStatus(`Substrate actor deleted (${outcome}): ${meta.atespace}/${meta.actorName}`);
             } else if (outcome === 'cancelled' || outcome === 'failure') {
@@ -262,6 +280,22 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             const detail = error instanceof Error ? error.message : String(error);
             LogError(`Failed to finalize Substrate actor ${meta.atespace}/${meta.actorName}: ${detail}`);
         }
+    }
+
+    /**
+     * Creates an independent copy-on-write forked Actor seeded from a pinned snapshot `Tag`
+     * (for conversation branches or parallel sub-agents sharing a workspace snapshot).
+     */
+    public async ForkFromTag(
+        targetKey: WorkspaceKey,
+        sourceTagName: string,
+        config: SandboxConfig = { NetworkPolicy: 'mcp-only' },
+    ): Promise<SandboxHandle> {
+        return this.Provision(targetKey, {
+            ...config,
+            Concurrency: 'fork',
+            SourceSnapshotTag: sourceTagName,
+        });
     }
 
     /** Captures a durable snapshot Tag at a verified step boundary. */
