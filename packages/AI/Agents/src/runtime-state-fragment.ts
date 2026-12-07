@@ -52,6 +52,28 @@ export interface RuntimeStateScratchpad {
 }
 
 /**
+ * Per-turn runtime meter readout (Freehand / Lean Loop).
+ *
+ * State-only readout appended to the trailing `<mj-runtime-state>` fragment so the model can see
+ * context usage, run spend, remaining tree budget, and elapsed time without invalidating the
+ * cached prompt prefix.
+ */
+export interface RuntimeStateMeter {
+    /** Current conversation context size in tokens. */
+    ContextTokens?: number;
+    /** Maximum context window in tokens (optional, for percentage display). */
+    MaxContextTokens?: number;
+    /** Cumulative cost of this run so far in USD. */
+    RunCostUsd?: number;
+    /** Remaining budget in the agent tree in USD. */
+    BudgetRemainingUsd?: number;
+    /** Elapsed wall-clock time for the run in seconds. */
+    ElapsedSeconds?: number;
+    /** Current loop turn number (1-indexed). */
+    TurnNumber?: number;
+}
+
+/**
  * Everything the fragment can carry. Each block is optional so the fragment honors the same
  * `includeDateTimeInPrompt` / `includeScratchpadDocs` / `includePayloadInPrompt` flags the template
  * does: a block the agent has turned off is omitted in either placement.
@@ -64,6 +86,8 @@ export interface RuntimeStateFragmentInput {
      * is undefined/null/{}" (`{ Value: ... }`). Serialized compactly, as the template's `dump` filter does.
      */
     Payload?: { Value: unknown } | null;
+    /** Optional per-turn cost/context/budget/elapsed readout. Off by default unless supplied. */
+    Meter?: RuntimeStateMeter | null;
     /** The rendered child prompt, when the specialization is being relocated. Omitted otherwise. */
     Specialization?: string | null;
 }
@@ -107,7 +131,41 @@ export class RuntimeStateFragmentBuilder {
         if (input.Payload) {
             blocks.push(this.renderPayload(input.Payload.Value));
         }
+        if (input.Meter) {
+            const meterLine = this.renderMeter(input.Meter);
+            if (meterLine) {
+                blocks.push(meterLine);
+            }
+        }
         return blocks.join('\n\n');
+    }
+
+    private renderMeter(meter: RuntimeStateMeter): string {
+        const segments: string[] = [];
+        if (typeof meter.TurnNumber === 'number' && Number.isFinite(meter.TurnNumber)) {
+            segments.push(`turn=${Math.floor(meter.TurnNumber)}`);
+        }
+        if (typeof meter.ContextTokens === 'number' && Number.isFinite(meter.ContextTokens)) {
+            if (typeof meter.MaxContextTokens === 'number' && meter.MaxContextTokens > 0) {
+                const pct = Math.round((meter.ContextTokens / meter.MaxContextTokens) * 100);
+                segments.push(`context=${meter.ContextTokens.toLocaleString('en-US')}/${meter.MaxContextTokens.toLocaleString('en-US')} tok (${pct}%)`);
+            } else {
+                segments.push(`context=${meter.ContextTokens.toLocaleString('en-US')} tok`);
+            }
+        }
+        if (typeof meter.RunCostUsd === 'number' && Number.isFinite(meter.RunCostUsd)) {
+            segments.push(`cost=$${meter.RunCostUsd.toFixed(4)}`);
+        }
+        if (typeof meter.BudgetRemainingUsd === 'number' && Number.isFinite(meter.BudgetRemainingUsd)) {
+            segments.push(`budget_remaining=$${meter.BudgetRemainingUsd.toFixed(4)}`);
+        }
+        if (typeof meter.ElapsedSeconds === 'number' && Number.isFinite(meter.ElapsedSeconds)) {
+            segments.push(`elapsed=${meter.ElapsedSeconds.toFixed(1)}s`);
+        }
+        if (segments.length === 0) {
+            return '';
+        }
+        return `## Runtime Meter\n${segments.join(' | ')}`;
     }
 
     private renderDateTime(dt: RuntimeStateDateTime): string {

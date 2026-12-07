@@ -241,3 +241,29 @@ describe('EscapeRuntimeStateTagsInMessage', () => {
         expect(m.toolCalls?.[0].arguments.code).toBe(`<${RUNTIME_STATE_TAG}>state</${RUNTIME_STATE_TAG}>`);
     });
 });
+
+describe('RuntimeStateFragmentBuilder Meter', () => {
+    it('omits the meter section when Meter is undefined (off by default)', () => {
+        const builder = new RuntimeStateFragmentBuilder();
+        const out = builder.Build({ DateTime: FROZEN.DateTime });
+        expect(out).not.toContain('## Runtime Meter');
+    });
+
+    it('renders a compact one-line Runtime Meter inside <mj-runtime-state> when Meter is supplied', () => {
+        const builder = new RuntimeStateFragmentBuilder();
+        const out = builder.Build({
+            DateTime: FROZEN.DateTime,
+            Meter: {
+                TurnNumber: 3,
+                ContextTokens: 14500,
+                MaxContextTokens: 200000,
+                RunCostUsd: 0.0425,
+                BudgetRemainingUsd: 1.9575,
+                ElapsedSeconds: 12.4,
+            },
+        });
+        expect(out).toContain('## Runtime Meter\nturn=3 | context=14,500/200,000 tok (7%) | cost=$0.0425 | budget_remaining=$1.9575 | elapsed=12.4s');
+        expect(out.startsWith(`<${RUNTIME_STATE_TAG}>`)).toBe(true);
+        expect(out.endsWith(`</${RUNTIME_STATE_TAG}>`)).toBe(true);
+    });
+});

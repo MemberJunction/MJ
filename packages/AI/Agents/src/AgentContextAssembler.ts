@@ -35,6 +35,7 @@ import {
     EscapeRuntimeStateTagsInMessage,
     RuntimeStateDateTime,
     RuntimeStateFragmentBuilder,
+    RuntimeStateMeter,
     RuntimeStateScratchpad,
 } from './runtime-state-fragment';
 import {
@@ -58,6 +59,8 @@ export interface BuildRuntimeStateFragmentInput<P = unknown> {
     Payload: P;
     IncludePayload: boolean;
     Specialization: string | null;
+    /** Optional per-turn runtime meter (off by default unless supplied). */
+    Meter?: RuntimeStateMeter | null;
 }
 
 /**
@@ -205,6 +208,7 @@ export class AgentContextAssembler {
             Scratchpad: input.Scratchpad,
             // Same value the agent type injects for the template (`payload || {}`), so both placements agree.
             Payload: input.IncludePayload ? { Value: input.Payload || {} } : null,
+            Meter: input.Meter ?? null,
             Specialization: input.Specialization,
         });
     }
