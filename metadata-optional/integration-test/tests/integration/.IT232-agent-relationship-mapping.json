@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT223 - Agent Relationship Mapping",
+    "Name": "IT232 - Agent Relationship Mapping",
     "Description": "Deterministic, zero-LLM run of a Flow parent (IT: Relationship Flow Parent) whose Sub-Agent step reaches IT: Relationship Specialist through its MJ: AI Agent Relationships row. RM1: the row's {\"*\": \"*\"} input mapping starts the specialist with the whole parent payload; its output mapping replaces spec.dependencies (so the dependency the specialist removed is gone, and the spec's title is kept) and appends the specialist's review note to notes. RM2: a parent payload with no spec fails the specialist's StartingPayloadValidation before its prompt runs, and nothing is merged back.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
