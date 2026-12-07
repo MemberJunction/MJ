@@ -161,6 +161,56 @@ export function BuildFoldedPostgreSQLBeginAndStampSQL(
     return `${beginCmd}${timeoutCmd} SELECT ${setCalls};`;
 }
 
+const POSTGRESQL_USER_AUDIT_STAMP_SQL = `SELECT set_config('${RLS_SESSION_KEYS.UserID}', $1, $2)`;
+
+/**
+ * Builds the lightweight single-key `SELECT set_config('mj.user_id', $1, $2)` query used on
+ * write paths when native RLS enforcement is `'off'` and at least one loaded entity tracks
+ * CodeGen user-audit columns (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`).
+ */
+export function BuildPostgreSQLUserAuditStampQuery(
+    userId: string | null,
+    isLocal: boolean = true
+): PostgreSQLRLSSessionStampQuery {
+    return {
+        SQL: POSTGRESQL_USER_AUDIT_STAMP_SQL,
+        Params: [userId ?? '', isLocal],
+    };
+}
+
+/**
+ * Builds a single simple-protocol SQL message folding `BEGIN`, optional `SET LOCAL statement_timeout`,
+ * and `SELECT set_config('mj.user_id', <val>, true)` into one network round-trip.
+ */
+export function BuildFoldedPostgreSQLBeginAndUserAuditStampSQL(
+    userId: string | null,
+    escapeLiteral: (str: string) => string,
+    options?: { ReadOnly?: boolean; TimeoutMs?: number }
+): string {
+    const val = userId ?? '';
+    if (val.includes('\0')) {
+        throw new Error(`User-audit session context value for "${RLS_SESSION_KEYS.UserID}" cannot contain NUL bytes.`);
+    }
+    const beginCmd = options?.ReadOnly ? 'BEGIN READ ONLY;' : 'BEGIN;';
+    const timeoutCmd =
+        options?.TimeoutMs !== undefined && Number.isFinite(options.TimeoutMs)
+            ? ` SET LOCAL statement_timeout = ${Math.floor(options.TimeoutMs)};`
+            : '';
+    return `${beginCmd}${timeoutCmd} SELECT set_config('${RLS_SESSION_KEYS.UserID}', ${escapeLiteral(val)}, true);`;
+}
+
+/**
+ * Applies the lightweight transaction-local `mj.user_id` session setting onto `client`.
+ */
+export async function ApplyPostgreSQLUserAuditStamp(
+    client: PGRLSStampableClient,
+    userId: string | null,
+    isLocal: boolean = true
+): Promise<void> {
+    const { SQL, Params } = BuildPostgreSQLUserAuditStampQuery(userId, isLocal);
+    await client.query(SQL, [...Params]);
+}
+
 /**
  * Applies all 8 `mj.*` session keys onto `client` in a single parameterized round-trip.
  * Must be executed inside an active transaction when `isLocal` is `true` so the settings
