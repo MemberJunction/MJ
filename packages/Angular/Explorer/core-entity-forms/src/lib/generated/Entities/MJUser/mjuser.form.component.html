@@ -4295,31 +4295,6 @@
         }
     </mj-collapsible-panel>
 
-    <!-- User Work Surface Preferences (Admin Opted In By User ID) Section -->
-    <mj-collapsible-panel
-        SectionKey="mJUserWorkSurfacePreferencesAdminOptedInByUserID"
-        SectionName="User Work Surface Preferences (Admin Opted In By User ID)"
-        Icon="fa-solid fa-table"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
-                [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
-                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
     <!-- User Connected Account Bindings Section -->
     <mj-collapsible-panel
         SectionKey="mJUserConnectedAccountBindings"
@@ -4339,6 +4314,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccountBindings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Work Surface Preferences (Admin Opted In By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserWorkSurfacePreferencesAdminOptedInByUserID"
+        SectionName="User Work Surface Preferences (Admin Opted In By User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

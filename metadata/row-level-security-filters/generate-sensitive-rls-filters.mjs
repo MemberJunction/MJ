@@ -186,9 +186,10 @@ function makeRecord(id, name, description, sqlserverText, postgresqlText) {
 function wrapConversationChild(dialect, convPredicate) {
   const cid = qIdent(dialect, 'ConversationID');
   const cId = col(dialect, 'c', 'ID');
-  // Correlated EXISTS (W4): lets both SQL Server and PostgreSQL seek PK_Conversation_ID directly
-  // on ConversationID instead of materializing all accessible Conversations per row.
-  return `EXISTS (SELECT 1 FROM ${tbl(dialect, 'Conversation', 'c')} WHERE ${cId} = ${cid} AND (${convPredicate}))`;
+  const cDel = col(dialect, 'c', '__mj_DeletedAt');
+  // Correlated EXISTS (W4) + SF1 live-parent guard: lets both SQL Server and PostgreSQL seek
+  // PK_Conversation_ID directly while hiding/blocking children of soft-deleted Conversations.
+  return `EXISTS (SELECT 1 FROM ${tbl(dialect, 'Conversation', 'c')} WHERE ${cId} = ${cid} AND ${cDel} IS NULL AND (${convPredicate}))`;
 }
 
 function wrapConversationDetailChild(dialect, convPredicate) {
@@ -198,7 +199,7 @@ function wrapConversationDetailChild(dialect, convPredicate) {
   return (
     `EXISTS (SELECT 1 FROM ${tbl(dialect, 'ConversationDetail', 'cd')} ` +
     `INNER JOIN ${tbl(dialect, 'Conversation', 'c')} ON ${c('ID')} = ${cd('ConversationID')} ` +
-    `WHERE ${cd('ID')} = ${cdId} AND (${convPredicate}))`
+    `WHERE ${cd('ID')} = ${cdId} AND ${c('__mj_DeletedAt')} IS NULL AND (${convPredicate}))`
   );
 }
 
@@ -224,7 +225,7 @@ export function BuildSensitiveRLSFilterRecords() {
     wrapConversationDetailChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildAccessibleRatings = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationDetailChild(d, '1 = 1')}) OR ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
 
   const buildOwnRatings = (d) =>
     `(${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
@@ -239,13 +240,15 @@ export function BuildSensitiveRLSFilterRecords() {
     `AND ${wrapConversationChild(d, `${nonAnchoredGuard(d, 'c')} AND (${col(d, 'c', 'TypeID')} IS NULL OR ${col(d, 'c', 'TypeID')} <> '${AGENT_CHANNEL_TYPE_ID}')`)})`;
 
   const buildChannelPartCreate = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}') ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}'))`;
+    `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `AND (${col(d, null, 'UserID')} = '{{UserID}}' ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}')))`;
 
   const buildChannelPartOwn = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}'))`;
+    `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `AND (${col(d, null, 'UserID')} = '{{UserID}}' ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL)))`;
 
   return [
     makeRecord(

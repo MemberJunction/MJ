@@ -41,7 +41,7 @@ import { AIVideoRunner } from '@memberjunction/ai-prompts';
 import { BaseEntity } from '@memberjunction/core';
 import { MJFileStorageProviderEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { FilterByUUIDs, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, FilterByUUIDs, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
     CreatePreAuthUploadUrlPayload,
     FileSearchOptions,
@@ -60,6 +60,7 @@ import {
     type FakeRenderDriverOptions,
     VideoRenderEngine,
 } from '@memberjunction/video-studio';
+import { DeleteMatching } from './_it-live-agent-harness';
 import { AccountFixture, CreateAccountFixture } from './storage.checks';
 
 export const CLIP_DURATION_SECONDS = 6;
@@ -963,4 +964,32 @@ export async function UseMemoryStorage(
         DriverKey: driverKey,
         restore,
     };
+}
+
+/**
+ * Deletes any `MJ: Files` rows tracked by explicit ID (`fileIds`) and, when a `UseMemoryStorage`
+ * handle is present, any leftover rows uploaded to its driver scoped strictly to that fixture
+ * provider's `ProviderID` so cleanup never removes rows belonging to another provider.
+ */
+export async function DeleteTrackedFixtureFiles(
+    ctx: IntegrationCheckContext,
+    fileIds: ReadonlyArray<string>,
+    storage?: Pick<MemoryStorageHandle, 'Driver' | 'Provider'>,
+): Promise<void> {
+    const fileFilters: string[] = [];
+    const uniqueFiles = [...new Set(fileIds)];
+    if (uniqueFiles.length > 0) {
+        const quotedFiles = uniqueFiles.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        fileFilters.push(`ID IN (${quotedFiles})`);
+    }
+    const storageKeys = storage?.Driver.Keys ?? [];
+    if (storageKeys.length > 0 && storage?.Provider?.ID) {
+        const quotedKeys = storageKeys.map((k) => `'${EscapeSQLString(k)}'`).join(',');
+        fileFilters.push(
+            `(ProviderID='${EscapeSQLString(storage.Provider.ID)}' AND ProviderKey IN (${quotedKeys}))`,
+        );
+    }
+    if (fileFilters.length > 0) {
+        await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', fileFilters.join(' OR '));
+    }
 }
