@@ -1,4 +1,4 @@
-import { RLS_SESSION_KEYS, RLSSessionStamp } from '@memberjunction/core';
+import { FormatRLSBooleanSessionValue, RLS_SESSION_KEYS, RLSSessionStamp } from '@memberjunction/core';
 
 /**
  * Minimal client interface required to stamp PostgreSQL session settings.
@@ -9,7 +9,7 @@ export interface PGRLSStampableClient {
 }
 
 /**
- * Single-round-trip parameterized `SELECT set_config(...)` statement that sets all 8 canonical
+ * Single-round-trip parameterized `SELECT set_config(...)` statement that sets all 11 canonical
  * `mj.*` session keys atomically.
  *
  * PostgreSQL's `set_config(name, NULL, true)` resets the custom GUC to empty string `''` rather
@@ -23,16 +23,17 @@ export interface PostgreSQLRLSSessionStampQuery {
 
 const POSTGRESQL_RLS_STAMP_SQL =
     `SELECT ` +
-    `set_config('${RLS_SESSION_KEYS.UserID}', $1, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.RoleIDs}', $2, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.UserEmail}', $3, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.ScopeResourceID}', $4, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.ScopeResourceType}', $5, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingOrganizationID}', $6, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingPersonID}', $7, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingScopeID}', $8, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.SupportScopeUserID}', $9, $11), ` +
-    `set_config('${RLS_SESSION_KEYS.SupportScopeConversationID}', $10, $11)`;
+    `set_config('${RLS_SESSION_KEYS.UserID}', $1, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.RoleIDs}', $2, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.UserEmail}', $3, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.ScopeResourceID}', $4, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.ScopeResourceType}', $5, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingOrganizationID}', $6, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingPersonID}', $7, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingScopeID}', $8, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.SupportScopeUserID}', $9, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.SupportScopeConversationID}', $10, $12), ` +
+    `set_config('${RLS_SESSION_KEYS.IsAnonymous}', $11, $12)`;
 
 // PostgreSQL statements that PostgreSQL itself forbids from executing inside a transaction block
 // (SQLSTATE 25001: active_sql_transaction). Must be marked with MarkInternalRLSSessionStampSkip(..., 'ddl-or-non-tx').
@@ -94,7 +95,7 @@ export function IsPostgreSQLNonTransactionalDDL(query: string): boolean {
 
 /**
  * Builds the single-statement `SELECT set_config(...)` query and ordered parameter array for
- * all 8 `mj.*` keys.
+ * all 11 `mj.*` keys.
  *
  * @param stamp   Normalized per-statement identity stamp (absent fields become `''`).
  * @param isLocal When `true` (default), settings are transaction-local (`SET LOCAL` semantics)
@@ -117,6 +118,7 @@ export function BuildPostgreSQLSessionStampQuery(
             stamp.ActingScopeID ?? '',
             stamp.SupportScopeUserID ?? '',
             stamp.SupportScopeConversationID ?? '',
+            FormatRLSBooleanSessionValue(stamp.IsAnonymous) ?? '',
             isLocal,
         ],
     };
@@ -124,7 +126,7 @@ export function BuildPostgreSQLSessionStampQuery(
 
 /**
  * Builds a single simple-protocol SQL message folding `BEGIN [READ ONLY]`, optional
- * `SET LOCAL statement_timeout`, and all 8 `set_config(..., true)` calls into **one network
+ * `SET LOCAL statement_timeout`, and all 11 `set_config(..., true)` calls into **one network
  * round-trip** using `pg`'s own `escapeLiteral`. Reduces stamped PostgreSQL execution from
  * 4 round-trips (`BEGIN` + `set_config` + statement + `COMMIT`) to 3 round-trips.
  */
@@ -144,6 +146,7 @@ export function BuildFoldedPostgreSQLBeginAndStampSQL(
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID ?? ''],
         [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID ?? ''],
         [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID ?? ''],
+        [RLS_SESSION_KEYS.IsAnonymous, FormatRLSBooleanSessionValue(stamp.IsAnonymous) ?? ''],
     ];
     const beginCmd = options?.ReadOnly ? 'BEGIN READ ONLY;' : 'BEGIN;';
     const timeoutCmd =
@@ -212,7 +215,7 @@ export async function ApplyPostgreSQLUserAuditStamp(
 }
 
 /**
- * Applies all 8 `mj.*` session keys onto `client` in a single parameterized round-trip.
+ * Applies all 11 `mj.*` session keys onto `client` in a single parameterized round-trip.
  * Must be executed inside an active transaction when `isLocal` is `true` so the settings
  * remain visible to subsequent statements on `client` and vanish automatically on `COMMIT`/`ROLLBACK`.
  */
@@ -227,7 +230,7 @@ export async function ApplyPostgreSQLSessionStamp(
 
 /**
  * Opens a transaction (`BEGIN [READ ONLY]`), optionally applies `SET LOCAL statement_timeout`,
- * and stamps all 8 `mj.*` keys — folded into ONE network round-trip whenever `client.escapeLiteral`
+ * and stamps all 11 `mj.*` keys — folded into ONE network round-trip whenever `client.escapeLiteral`
  * is available (standard on `pg.PoolClient`), with an automatic fallback to separate calls for
  * custom/mock clients.
  */
