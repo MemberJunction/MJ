@@ -117,7 +117,7 @@ export async function ClaimNotetakerSessionLease(params: {
         throw new NotetakerPolicyError(
             'INVALID_STATE',
             `Could not claim NotetakerSession '${Session.ID}' for ${TargetStatus.toLowerCase()}: ${
-                Session.LatestResult?.Message ?? 'Concurrent status transition or save failure'
+                Session.LatestResult?.CompleteMessage || Session.LatestResult?.Message || 'Concurrent status transition or save failure'
             }`
         );
     }

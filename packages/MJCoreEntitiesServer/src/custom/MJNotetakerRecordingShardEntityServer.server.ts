@@ -11,7 +11,7 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { Base64ToBytes, EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import {
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -87,7 +87,11 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
     }
 
     if (shardDataBase64 != null && shardDataBase64.length > 0) {
-        const decodedLen = Base64ToBytes(shardDataBase64).byteLength;
+        const decoded = TryBase64ToBytes(shardDataBase64);
+        if (!decoded) {
+            return 'Recording shard Data must be a valid base64-encoded binary payload.';
+        }
+        const decodedLen = decoded.byteLength;
         if (decodedLen > MAX_NOTETAKER_RECORDING_SHARD_BYTES) {
             return `Recording shard payload exceeds maximum size of ${MAX_NOTETAKER_RECORDING_SHARD_BYTES} bytes (2 MiB).`;
         }
@@ -233,6 +237,33 @@ export async function PurgeNotetakerSessionShards(
 export class MJNotetakerRecordingShardEntityServer extends MJNotetakerRecordingShardEntity {
     public override get EnforceSyncValidateOnTransactionVariable(): boolean {
         return true;
+    }
+
+    /**
+     * Overrides the generated `ValidateDataLengthMatchesBytes` check because `Data` is a binary
+     * (`varbinary(MAX)` / `BYTEA`) column represented as a base64 string on `BaseEntity`: `Bytes`
+     * must equal the decoded byte length (matching DB CHECK `DATALENGTH(Data) = Bytes` /
+     * `octet_length("Data") = "Bytes"`), not the base64 character length (`this.Data.length`).
+     */
+    public override ValidateDataLengthMatchesBytes(result: ValidationResult): void {
+        if (this.Data == null || this.Bytes == null) {
+            return;
+        }
+        const decoded = TryBase64ToBytes(this.Data);
+        if (decoded === null) {
+            // BaseEntity.Validate() already records an invalid-base64 error on the Data field.
+            return;
+        }
+        if (decoded.byteLength !== this.Bytes) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Bytes',
+                    'The byte count must match the actual length of the audio data.',
+                    this.Bytes,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     public override Validate(): ValidationResult {

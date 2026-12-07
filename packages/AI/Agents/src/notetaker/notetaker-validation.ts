@@ -303,7 +303,7 @@ export async function PersistInitialNotetakerParticipants(
         row.CanRead = Boolean(participant.CanRead);
         if (!(await row.Save())) {
             throw new Error(
-                `Failed to save participant '${row.DisplayName}': ${row.LatestResult?.Message ?? 'Save returned false'}`
+                `Failed to save participant '${row.DisplayName}': ${row.LatestResult?.CompleteMessage || row.LatestResult?.Message || 'Save returned false'}`
             );
         }
     }

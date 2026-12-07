@@ -360,4 +360,26 @@ describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enfo
         expect(await shard.Save()).toBe(false);
         expect(shard.LatestResult?.Message).toContain('Only the owner');
     });
+
+    it('validates Data byte length against decoded base64 bytes rather than base64 string length', () => {
+        const validShard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: SAMPLE_BYTES.byteLength,
+            dataBase64: SAMPLE_BASE64,
+        });
+        const validResult = validShard.Validate();
+        expect(validResult.Success).toBe(true);
+        expect(validResult.Errors).toHaveLength(0);
+
+        const mismatchedShard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: SAMPLE_BASE64.length, // base64 string length !== decoded byte length
+            dataBase64: SAMPLE_BASE64,
+        });
+        const mismatchedResult = mismatchedShard.Validate();
+        expect(mismatchedResult.Success).toBe(false);
+        expect(mismatchedResult.Errors.some((e) => e.Source === 'Bytes')).toBe(true);
+    });
 });

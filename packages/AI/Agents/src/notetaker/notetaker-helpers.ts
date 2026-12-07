@@ -405,7 +405,7 @@ export function CreateDefaultNotetakerAudioStorageAdapter(provider: IMetadataPro
             file.Status = 'Uploaded';
             if (!(await file.Save())) {
                 await storageProvider.DeleteObject(objectKey).catch(() => false);
-                throw new Error(`Failed to create MJ: Files record: ${file.LatestResult?.Message ?? 'Save failed'}`);
+                throw new Error(`Failed to create MJ: Files record: ${file.LatestResult?.CompleteMessage || file.LatestResult?.Message || 'Save failed'}`);
             }
             return { FileID: file.ID };
         },
@@ -584,7 +584,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         transcript.Status = 'Processing';
     }
     if (!(await transcript.Save())) {
-        throw new Error(`Failed to save Transcript: ${transcript.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Transcript: ${transcript.LatestResult?.CompleteMessage || transcript.LatestResult?.Message || 'Save returned false'}`);
     }
 
     // Allocate monotonic RunNumber = MAX(RunNumber) + 1 so retries never collide on UQ_TranscriptionRun_Transcript_RunNumber
@@ -622,7 +622,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
     run.Status = 'Running';
     run.StartedAt = params.StartedAt;
     if (!(await run.Save())) {
-        throw new Error(`Failed to save TranscriptionRun: ${run.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save TranscriptionRun: ${run.LatestResult?.CompleteMessage || run.LatestResult?.Message || 'Save returned false'}`);
     }
 
     let wordCount = 0;
@@ -651,7 +651,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
             segEntity.WordsJSON = item.WordsJSON;
             segEntity.IsFinal = true;
             if (!(await segEntity.Save())) {
-                throw new Error(`Failed to save TranscriptSegment #${i}: ${segEntity.LatestResult?.Message ?? 'Save failed'}`);
+                throw new Error(`Failed to save TranscriptSegment #${i}: ${segEntity.LatestResult?.CompleteMessage || segEntity.LatestResult?.Message || 'Save failed'}`);
             }
             savedSegments.push({ ID: segEntity.ID, StartMs: item.StartMs, EndMs: item.EndMs });
         }
@@ -660,7 +660,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         run.SegmentCount = Segments.length;
         run.CompletedAt = params.CompletedAt;
         if (!(await run.Save())) {
-            throw new Error(`Failed to finalize TranscriptionRun: ${run.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to finalize TranscriptionRun: ${run.LatestResult?.CompleteMessage || run.LatestResult?.Message || 'Save returned false'}`);
         }
 
         transcript.ActiveTranscriptionRunID = run.ID;
@@ -669,7 +669,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         transcript.DurationMs = params.DurationMs;
         transcript.Status = 'Ready';
         if (!(await transcript.Save())) {
-            throw new Error(`Failed to finalize Transcript: ${transcript.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to finalize Transcript: ${transcript.LatestResult?.CompleteMessage || transcript.LatestResult?.Message || 'Save returned false'}`);
         }
     } catch (err) {
         run.Status = 'Failed';
@@ -717,7 +717,7 @@ export async function PublishNotetakerNoteToArtifactRecord(params: {
         artifact.DelegateRecordID = Session.ID;
     }
     if (!(await artifact.Save())) {
-        throw new Error(`Failed to save Artifact: ${artifact.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Artifact: ${artifact.LatestResult?.CompleteMessage || artifact.LatestResult?.Message || 'Save returned false'}`);
     }
 
     let nextArtifactVersion = 1;
@@ -750,13 +750,13 @@ export async function PublishNotetakerNoteToArtifactRecord(params: {
     version.ContentMode = 'Text';
     version.UserID = Session.OwnerUserID;
     if (!(await version.Save())) {
-        throw new Error(`Failed to save Artifact Version: ${version.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Artifact Version: ${version.LatestResult?.CompleteMessage || version.LatestResult?.Message || 'Save returned false'}`);
     }
 
     if (!Note.ArtifactID || !UUIDsEqual(Note.ArtifactID, artifact.ID)) {
         Note.ArtifactID = artifact.ID;
         if (!(await Note.Save())) {
-            throw new Error(`Failed to link ArtifactID on NotetakerNote: ${Note.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to link ArtifactID on NotetakerNote: ${Note.LatestResult?.CompleteMessage || Note.LatestResult?.Message || 'Save returned false'}`);
         }
     }
 
@@ -858,7 +858,7 @@ export async function PersistVersionedNotetakerNote(params: {
             if (!(await prior.Save())) {
                 throw new Error(
                     `Failed to clear IsCurrent on prior NotetakerNote '${prior.ID}': ${
-                        prior.LatestResult?.Message ?? 'Save returned false'
+                        prior.LatestResult?.CompleteMessage || prior.LatestResult?.Message || 'Save returned false'
                     }`
                 );
             }
@@ -876,7 +876,7 @@ export async function PersistVersionedNotetakerNote(params: {
     note.VersionNumber = nextVersion;
     note.IsCurrent = true;
     if (!(await note.Save())) {
-        throw new Error(`Failed to save NotetakerNote: ${note.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save NotetakerNote: ${note.LatestResult?.CompleteMessage || note.LatestResult?.Message || 'Save returned false'}`);
     }
     return { Note: note, VersionNumber: nextVersion };
 }

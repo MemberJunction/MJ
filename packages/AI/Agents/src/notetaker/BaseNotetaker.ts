@@ -266,7 +266,7 @@ export abstract class BaseNotetaker {
         session.StartedAt = serverNow;
 
         if (!(await session.Save())) {
-            throw new Error(`Failed to start NotetakerSession: ${session.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to start NotetakerSession: ${session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'}`);
         }
 
         if (input.Participants && input.Participants.length > 0) {
@@ -364,7 +364,7 @@ export abstract class BaseNotetaker {
         shard.RecordedAt = boundedRecordedAt;
 
         if (!(await shard.Save())) {
-            throw new Error(`Failed to save NotetakerRecordingShard: ${shard.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to save NotetakerRecordingShard: ${shard.LatestResult?.CompleteMessage || shard.LatestResult?.Message || 'Save returned false'}`);
         }
 
         return {
@@ -413,7 +413,7 @@ export abstract class BaseNotetaker {
         session.ScratchpadMarkdown = `${existingMarkdown}${prefix}${line}`;
         session.ScratchpadAnchorsJSON = JSON.stringify(anchors);
         if (!(await session.Save())) {
-            throw new Error(`Failed to append scratchpad anchor: ${session.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to append scratchpad anchor: ${session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'}`);
         }
         return anchor;
     }
@@ -681,7 +681,7 @@ export abstract class BaseNotetaker {
             if (!(await session.Save(commitOpts))) {
                 throw new Error(
                     `Failed to transition NotetakerSession '${session.ID}' to Enhancing: ${
-                        session.LatestResult?.Message ?? 'Save returned false'
+                        session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
                     }`
                 );
             }
@@ -917,7 +917,7 @@ export abstract class BaseNotetaker {
         if (!(await session.Save(completeOpts))) {
             throw new Error(
                 `Failed to transition NotetakerSession '${session.ID}' to Completed: ${
-                    session.LatestResult?.Message ?? 'Save returned false'
+                    session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
                 }`
             );
         }
