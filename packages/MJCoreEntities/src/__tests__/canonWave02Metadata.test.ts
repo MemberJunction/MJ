@@ -6,6 +6,7 @@
  * - D30/D32: Knowledge Hub Canon autonomy settings initialized to Review (single source per class;
  *       never-automatic list lives in code, not settings) and 'What ships switched off' flags OFF
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,10 @@ import {
 } from '../generated/schemas/__mj.js';
 import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider.js';
 import { PERMISSION_DOMAIN_ICONS } from '../engines/PermissionEngine.js';
+import {
+    GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+} from '../graph/GraphEngine.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../');
 
@@ -167,6 +172,36 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 };
                 expect(typeof variants.FilterText?.postgresql, filterName).toBe('string');
                 expect(variants.FilterText!.postgresql!.trim().length, filterName).toBeGreaterThan(0);
+            }
+        });
+
+        it('pins SHA-256 hashes of UI: Accessible Graphs and Graph: Accessible Edges against in-code permission shortcuts', () => {
+            // Update CheckGraphPermission / FilterReadableGraphs and this hash together if either RLS filter changes.
+            const driftWarning =
+                'RLS filter definition changed — update CheckGraphPermission / FilterReadableGraphs and this hash together';
+            const expectedFilters = [
+                {
+                    name: 'UI: Accessible Graphs',
+                    id: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+                    filterTextSha256: 'a9dd3ebd4214da0143dfe10820d51c4fa545f1f1fe58d837b23f59c43e38c549',
+                    platformVariantsSha256: '8fc74b3191e438315cb2c46f2b88c5a538fb12482d6a28623622823c74c02e33',
+                },
+                {
+                    name: 'Graph: Accessible Edges',
+                    id: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+                    filterTextSha256: 'cb49423af5b3807a51a41ade5b186a7a1d73f6f4c20f1862130e83fe27313e97',
+                    platformVariantsSha256: '3802ee9a9f2c69ff5f0dc931f42f0d08b1047be744e95d9a52f132fedc256e82',
+                },
+            ] as const;
+
+            for (const expected of expectedFilters) {
+                const filter = rlsFilters.find((f) => f.fields.Name === expected.name);
+                expect(filter, `${expected.name}: ${driftWarning}`).toBeDefined();
+                expect(filter!.primaryKey.ID, `${expected.name}: ${driftWarning}`).toBe(expected.id);
+                const filterTextHash = crypto.createHash('sha256').update(filter!.fields.FilterText, 'utf8').digest('hex');
+                const variantsHash = crypto.createHash('sha256').update(filter!.fields.PlatformVariants ?? '', 'utf8').digest('hex');
+                expect(filterTextHash, `${expected.name} FilterText: ${driftWarning}`).toBe(expected.filterTextSha256);
+                expect(variantsHash, `${expected.name} PlatformVariants: ${driftWarning}`).toBe(expected.platformVariantsSha256);
             }
         });
 

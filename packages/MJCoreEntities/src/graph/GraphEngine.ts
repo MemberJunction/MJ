@@ -123,6 +123,19 @@ export const UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID = '462D8750-FF1F-4FEC-BF4B-074F1
  */
 export const GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID = '7F2A9D41-3E85-4C12-9A6B-5D0E8F1C3A74';
 
+/** True when `principal` is a non-null active user record with an ID. */
+export function IsActivePrincipal(principal: UserInfo | null | undefined): principal is UserInfo {
+    return Boolean(principal && principal.ID && principal.IsActive !== false);
+}
+
+/** True when `entity` exists and every principal is active and permitted to read `entity`. */
+export function CanPrincipalsReadEntity(
+    entity: EntityInfo | undefined,
+    principals: readonly (UserInfo | null | undefined)[],
+): boolean {
+    return Boolean(entity) && principals.every((p) => IsActivePrincipal(p) && CanUserReadEntity(entity, p));
+}
+
 function hasNonRoleRowFilter(entity: EntityInfo, principal: UserInfo): boolean {
     return (
         typeof entity.GetEffectiveRowFilterWhereClause === 'function' &&
@@ -141,7 +154,7 @@ export function EntityReadRLSMatchesFilterOnly(
     principal: UserInfo,
     expectedFilterId: string,
 ): boolean {
-    if (!principal || !principal.ID || principal.IsActive === false) {
+    if (!IsActivePrincipal(principal)) {
         return false;
     }
     if (hasNonRoleRowFilter(entity, principal)) {
@@ -1288,7 +1301,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         action: PermissionAction,
         provider?: IMetadataProvider,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || !graphId || graphId.trim().length === 0) {
+        if (!IsActivePrincipal(user) || !graphId || graphId.trim().length === 0) {
             return false;
         }
         if (user.Type?.trim().toLowerCase() === 'owner') {
@@ -1415,7 +1428,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (remaining.length === 0) {
                 return [];
             }
-            if (!principal.ID || principal.IsActive === false) {
+            if (!IsActivePrincipal(principal)) {
                 return [];
             }
             if (graphsEntity && !CanUserReadEntity(graphsEntity, principal)) {
@@ -1645,24 +1658,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const dataProvider = this.graphProvider(provider);
         const principals = this.principals(user, options.AudienceReaders);
-        const conceptsPromise = this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
-        let preloadEdgesPromise: Promise<PreloadedGraphEdges | null> | null = null;
-        if (graph.LoadMode === 'Preload' && options.IncludeProposed !== true && !this.preloadedEdges.Get(graph.ID)) {
-            const edgeEntity = dataProvider.EntityByName(GRAPH_EDGES_ENTITY);
-            if (
-                edgeEntity &&
-                principals.every((p) => CanUserReadEntity(edgeEntity, p)) &&
-                (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, dataProvider))
-            ) {
-                preloadEdgesPromise = this.preloadedEdgesOf(graph);
-            }
-        }
-        await Promise.all([conceptsPromise, ...(preloadEdgesPromise ? [preloadEdgesPromise] : [])]);
+        await this.warmSubgraphData(graph, options, principals, user, provider, dataProvider);
 
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
         const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
-
         const { discovered, visibleByKey, capped, maxNodes } = await this.traverse(
             graph,
             seeds,
@@ -1675,7 +1675,38 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!options.AuditCollector) {
             EmitConsolidatedVisibilityAuditEvent('GraphEngine.Subgraph', principals, auditCollector, dataProvider);
         }
+        return this.assembleSubgraphResult(graph, discovered, visibleByKey, capped, maxNodes, effectiveOptions, principals, dataProvider);
+    }
 
+    private async warmSubgraphData(
+        graph: MJGraphEntity,
+        options: GraphTraversalOptions,
+        principals: readonly UserInfo[],
+        user: UserInfo,
+        provider: IMetadataProvider | undefined,
+        dataProvider: GraphDataProvider,
+    ): Promise<void> {
+        const conceptsPromise = this.EnsureGraphConceptsLoaded(graph.ID, user, provider);
+        let preloadEdgesPromise: Promise<PreloadedGraphEdges | null> | null = null;
+        if (graph.LoadMode === 'Preload' && options.IncludeProposed !== true && !this.preloadedEdges.Get(graph.ID)) {
+            const edgeEntity = dataProvider.EntityByName(GRAPH_EDGES_ENTITY);
+            if (CanPrincipalsReadEntity(edgeEntity, principals) && (await this.canServePreloadStoredEdges(graph, edgeEntity!, principals, dataProvider))) {
+                preloadEdgesPromise = this.preloadedEdgesOf(graph);
+            }
+        }
+        await Promise.all([conceptsPromise, ...(preloadEdgesPromise ? [preloadEdgesPromise] : [])]);
+    }
+
+    private async assembleSubgraphResult(
+        graph: MJGraphEntity,
+        discovered: Map<string, DiscoveredNode>,
+        visibleByKey: Map<string, GraphNodeView>,
+        capped: boolean,
+        maxNodes: number,
+        effectiveOptions: GraphTraversalOptions,
+        principals: UserInfo[],
+        dataProvider: GraphDataProvider,
+    ): Promise<GraphSubgraph> {
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const edges = new Map(
             (await this.collectEdgesBetween(graph, discovered, effectiveOptions, principals, dataProvider)).map((e) => [
@@ -2423,7 +2454,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
     ): Promise<boolean> {
         for (const p of principals) {
-            if (!p || !p.ID || p.IsActive === false) {
+            if (!IsActivePrincipal(p)) {
                 return false;
             }
             if (hasNonRoleRowFilter(edgeEntity, p)) {
@@ -2460,11 +2491,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
     ): Promise<StoredEdgeRow[]> {
         const edgeEntity = provider.EntityByName(GRAPH_EDGES_ENTITY);
-        if (!edgeEntity || !principals.every((p) => CanUserReadEntity(edgeEntity, p))) {
+        if (!CanPrincipalsReadEntity(edgeEntity, principals)) {
             return [];
         }
         const includeProposed = options.IncludeProposed === true;
-        if (graph.LoadMode === 'Preload' && !includeProposed && (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, provider))) {
+        if (graph.LoadMode === 'Preload' && !includeProposed && (await this.canServePreloadStoredEdges(graph, edgeEntity!, principals, provider))) {
             const preloaded = await this.preloadedEdgesOf(graph);
             if (preloaded) {
                 return this.preloadEdgesFor(preloaded, frontierKeys);
@@ -3596,7 +3627,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return;
         }
         const rcEntity = provider.EntityByName(RECORD_CHANGES_ENTITY);
-        if (!rcEntity || !principals.every((p) => CanUserReadEntity(rcEntity, p))) {
+        if (!CanPrincipalsReadEntity(rcEntity, principals)) {
             return;
         }
         const rows = await this.readRecordChangesForNodes(staleViews, principals[0], provider);

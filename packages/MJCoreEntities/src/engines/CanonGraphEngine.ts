@@ -13,6 +13,7 @@ import {
     type GraphTraversalOptions,
 } from '../graph/BaseGraphEdgeProvider';
 import {
+    CanPrincipalsReadEntity,
     CanUserReadEntity,
     ClampGraphDepth,
     ClampGraphMaxNodes,
@@ -863,7 +864,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const principals = [user, ...(options.AudienceReaders ?? [])];
-        if (!principals.every((p) => p && p.ID && p.IsActive !== false && CanUserReadEntity(graphsEntity, p))) {
+        if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
         // When MJ: Graphs carries ONLY `UI: Accessible Graphs` RLS and no FLS, node policy, visibility rule,
