@@ -672,6 +672,11 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const includeDateTime = agentTypePromptParams?.includeDateTimeInPrompt !== false;
         const includeScratchpad = agentTypePromptParams?.includeScratchpadDocs !== false;
         const includePayload = agentTypePromptParams?.includePayloadInPrompt !== false;
+        const includeMeter =
+            agentTypePromptParams?.includeRuntimeMeter === true ||
+            process.env.MJ_AGENT_RUNTIME_METER === '1';
+
+        const meter = includeMeter ? this.buildRuntimeMeter(ctx) : null;
 
         const specialization = await ctx.Hooks.ResolveRelocatedSpecialization(
             promptParams,
@@ -688,6 +693,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             Scratchpad: includeScratchpad ? ctx.Hooks.ReadScratchpadFromTemplateData(data) : null,
             Payload: payload || {},
             IncludePayload: includePayload,
+            Meter: meter,
             Specialization: specialization,
         });
         if (!fragment) {
@@ -699,6 +705,39 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             params
         );
         return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
+    }
+
+    private buildRuntimeMeter(ctx: AgentRunContext): {
+        TurnNumber: number;
+        ContextTokens?: number;
+        RunCostUsd?: number;
+        BudgetRemainingUsd?: number;
+        ElapsedSeconds?: number;
+    } {
+        const budget = ctx.TreeBudget as
+            | {
+                  totalTokens?: number;
+                  totalCost?: number;
+                  maxCost?: number;
+                  startedAtMs?: number;
+              }
+            | undefined;
+        const runCost = typeof budget?.totalCost === 'number' ? budget.totalCost : undefined;
+        const maxCost = typeof budget?.maxCost === 'number' && budget.maxCost > 0 ? budget.maxCost : undefined;
+        const budgetRemaining =
+            runCost !== undefined && maxCost !== undefined ? Math.max(0, maxCost - runCost) : undefined;
+        const elapsedSeconds =
+            typeof budget?.startedAtMs === 'number' && budget.startedAtMs > 0
+                ? Math.max(0, (Date.now() - budget.startedAtMs) / 1000)
+                : undefined;
+
+        return {
+            TurnNumber: ctx.PromptTurnCount + 1,
+            ...(typeof budget?.totalTokens === 'number' ? { ContextTokens: budget.totalTokens } : {}),
+            ...(runCost !== undefined ? { RunCostUsd: runCost } : {}),
+            ...(budgetRemaining !== undefined ? { BudgetRemainingUsd: budgetRemaining } : {}),
+            ...(elapsedSeconds !== undefined ? { ElapsedSeconds: elapsedSeconds } : {}),
+        };
     }
 
     public async ResolveRelocatedSpecialization(
